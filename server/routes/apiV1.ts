@@ -1855,6 +1855,55 @@ export function createApiV1Router(
           cancelledReason
         );
 
+        // ذخیره دائمی اطلاعات مالی لغو نوبت (بازگشت به کیف پول / جریمه سالن) در متادیتای پرداخت نوبت
+        if (status === 'CANCELLED') {
+          try {
+            const aptLookup = await pool.query(
+              `
+              SELECT COALESCE(legacy_demo_id, id::text) AS ext_id, reference_code
+              FROM appointments
+              WHERE id::text = $1 OR legacy_demo_id = $1 OR reference_code = $1
+              LIMIT 1
+              `,
+              [req.params.id]
+            );
+            const metaKeys = [req.params.id];
+            if (aptLookup.rows[0]?.ext_id) metaKeys.push(String(aptLookup.rows[0].ext_id));
+            if (aptLookup.rows[0]?.reference_code) {
+              metaKeys.push(String(aptLookup.rows[0].reference_code));
+            }
+            const refundedRaw = Number(req.body?.refundedToWalletToman);
+            const penaltyRaw = Number(req.body?.cancellationPenaltyToman);
+            const depositRaw = Number(req.body?.depositPaidToman);
+            const cancelledByRole =
+              req.body?.cancelledByRole === 'BUSINESS_OWNER'
+                ? 'BUSINESS_OWNER'
+                : req.body?.cancelledByRole === 'CUSTOMER'
+                  ? 'CUSTOMER'
+                  : undefined;
+            const cancelledAtJalali =
+              typeof req.body?.cancelledAtJalali === 'string' &&
+              req.body.cancelledAtJalali.trim()
+                ? req.body.cancelledAtJalali.trim()
+                : undefined;
+            await saveAppointmentPaymentMetaInDb(pool, metaKeys, {
+              ...(Number.isFinite(depositRaw) && depositRaw > 0
+                ? { depositPaidToman: Math.round(depositRaw) }
+                : {}),
+              ...(Number.isFinite(refundedRaw) && refundedRaw >= 0
+                ? { refundedToWalletToman: Math.round(refundedRaw) }
+                : {}),
+              ...(Number.isFinite(penaltyRaw) && penaltyRaw >= 0
+                ? { cancellationPenaltyToman: Math.round(penaltyRaw) }
+                : {}),
+              ...(cancelledByRole ? { cancelledByRole } : {}),
+              ...(cancelledAtJalali ? { cancelledAtJalali } : {}),
+            });
+          } catch {
+            // ignore in minimal mock tests
+          }
+        }
+
         // ارسال پیامک اطلاع‌رسانی تایید یا رد/لغو نوبت به مشتری صرفاً پس از تعیین وضعیت توسط صاحب سالن
         if (status === 'CONFIRMED' || status === 'CANCELLED') {
           void dispatchCustomerAppointmentStatusSms({
@@ -3119,9 +3168,10 @@ export function createApiV1Router(
         const ip = String(req.ip || req.socket.remoteAddress || '127.0.0.1');
         const ua = String(req.headers['user-agent'] || 'web');
 
-        // صدور نشست بدون OTP یا رمز عبور تاییدشده کاملاً ممنوع است
+        // صدور نشست بدون OTP یا رمز عبور تاییدشده کاملاً ممنوع است، اما خود کاربر احرازهویت‌شده مجاز به ثبت/همگام‌سازی حساب و کسب‌وکار خود است
         const result = await syncRegisteredAccountsInDb(pool, scopedAccounts, {
           issueSessionForPhone: undefined,
+          authenticatedActorPhone: authUser.phone,
           requestIp: ip,
           userAgent: ua,
         });
@@ -3358,6 +3408,10 @@ export function createApiV1Router(
             depositPaidToman: exactDeposit,
             paymentMethod: savedMeta.paymentMethod,
             paymentTrackingCode: savedMeta.paymentTrackingCode,
+            refundedToWalletToman: savedMeta.refundedToWalletToman,
+            cancellationPenaltyToman: savedMeta.cancellationPenaltyToman,
+            cancelledByRole: savedMeta.cancelledByRole,
+            cancelledAtJalali: savedMeta.cancelledAtJalali,
             status: String(r.status),
             notes: r.notes ? String(r.notes) : undefined,
           };

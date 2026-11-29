@@ -583,11 +583,22 @@ export const realApiClient = {
   async updateAppointmentStatus(
     id: string,
     status: AppointmentStatus,
-    cancelledReason?: string
+    cancelledReason?: string,
+    meta?: {
+      refundedToWalletToman?: number;
+      cancellationPenaltyToman?: number;
+      cancelledByRole?: 'CUSTOMER' | 'BUSINESS_OWNER';
+      cancelledAtJalali?: string;
+      depositPaidToman?: number;
+    }
   ): Promise<void> {
     await requestJson(`/api/v1/appointments/${encodeURIComponent(id)}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status, cancelledReason }),
+      body: JSON.stringify({
+        status,
+        cancelledReason,
+        ...(meta || {}),
+      }),
     });
   },
 

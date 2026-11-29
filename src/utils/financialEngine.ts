@@ -800,9 +800,21 @@ export function doesSettlementBelongToBusiness(
   return Boolean(sName && bizName && sName === bizName);
 }
 
+export interface AdminDepositLedgerEntry {
+  appointment: AppointmentItem;
+  business: BusinessItem;
+  servicePriceToman: number;
+  depositPaidToman: number;
+  refundedToWalletToman: number;
+  penaltyForSalonToman: number;
+  salonCreditToman: number;
+  isCancelled: boolean;
+}
+
 export interface BusinessFinancialDossierSummary {
   business: BusinessItem;
   bookings: AppointmentItem[];
+  cancelledBookings: AppointmentItem[];
   cancelledBookingsCount: number;
   bookingsCount: number;
   pendingBookingsCount: number;
@@ -813,6 +825,14 @@ export interface BusinessFinancialDossierSummary {
   commissionPercent: number;
   totalServiceToman: number;
   totalDepositCollectedToman: number;
+  /** جمع بیعانه‌های پرداخت‌شده روی نوبت‌های لغوشده (ورودی واقعی درگاه/کیف پول که پس از رزرو لغو شده است) */
+  cancelledDepositsCollectedToman: number;
+  /** سهم بازگشتی به اعتبار کیف پول مشتریان از نوبت‌های لغوشده */
+  cancelledRefundedToWalletToman: number;
+  /** سهم جریمه لغو دیرهنگام متعلق به سالن */
+  cancelledPenaltyForSalonToman: number;
+  /** جمع کل بیعانه‌های ورودی درگاه/کیف پول (فعال + لغوشده) */
+  totalGatewayDepositsReceivedToman: number;
   totalRemainingInSalonToman: number;
   totalPlatformCommissionToman: number;
   totalSalonGrossNetToman: number;
@@ -826,12 +846,16 @@ export interface BusinessFinancialDossierSummary {
   freeTrialRemaining: number;
   hasActivePaidSubscription: boolean;
   latestPaidSettlement?: SettlementRequestItem;
+  depositLedgerEntries: AdminDepositLedgerEntry[];
 }
 
 export interface PlatformAdminFinancialSummary {
   businessDossiers: BusinessFinancialDossierSummary[];
   realBusinesses: BusinessItem[];
   activeAppointments: AppointmentItem[];
+  cancelledAppointments: AppointmentItem[];
+  /** دفتر کل یکپارچه تمام نوبت‌های دارای بیعانه (فعال و لغوشده) برای شفافیت ۱۰۰٪ مالی */
+  allDepositLedgerEntries: AdminDepositLedgerEntry[];
   totalBusinesses: number;
   activeBusinesses: number;
   pendingBusinesses: number;
@@ -842,7 +866,16 @@ export interface PlatformAdminFinancialSummary {
   cancelledBookings: number;
   totalServiceVolumeToman: number;
   totalRemainingInSalonToman: number;
+  /** بیعانه امانی نوبت‌های فعال (منتسب به سالن‌ها) */
   totalOnlineDepositsToman: number;
+  /** جمع کل بیعانه‌های پرداخت‌شده روی نوبت‌های لغوشده */
+  cancelledDepositsCollectedToman: number;
+  /** جمع اعتبار بازگشتی به کیف پول مشتریان بابت لغو نوبت (تعهد کیف پول پلتفرم) */
+  cancelledRefundedToWalletToman: number;
+  /** جمع جریمه لغو دیرهنگام متعلق به سالن‌ها */
+  cancelledPenaltyForSalonToman: number;
+  /** کل بیعانه‌های واقعی واردشده به درگاه/کیف پول (نوبت‌های فعال + لغوشده) */
+  totalGatewayDepositsReceivedToman: number;
   totalPaidSettlementsToman: number;
   totalPendingPayableToman: number;
   approvedOrdersToman: number;
@@ -850,8 +883,98 @@ export interface PlatformAdminFinancialSummary {
   pendingOrdersCount: number;
   /** درآمد خالص پلتفرم تایم‌تو (فقط فروش اشتراک و تبلیغات — کارمزد نوبت ۰٪) */
   platformNetRevenueToman: number;
-  /** گردش مالی کل آنلاین (جمع بیعانه‌های امانی سالن‌ها + سفارش‌های تاییدشده اشتراک/تبلیغات، بدون دوباره‌شماری تسویه‌ها) */
+  /** گردش مالی کل آنلاین (کل بیعانه‌های دریافتی فعال و لغوشده + سفارش‌های تاییدشده اشتراک/تبلیغات، بدون دوباره‌شماری تسویه‌ها) */
   grossOnlineTurnoverToman: number;
+}
+
+/**
+ * تفکیک دقیق مالی یک نوبت لغوشده: بیعانه پرداخت‌شده، بازگشت به کیف پول مشتری و سهم جریمه سالن
+ */
+export function resolveCancelledAppointmentDepositSplit(params: {
+  appointment: AppointmentItem;
+  business?: BusinessItem;
+  service?: ServiceItem;
+  commissionConfig?: CategoryCommissionConfig;
+}): {
+  servicePriceToman: number;
+  depositPaidToman: number;
+  refundedToWalletToman: number;
+  penaltyForSalonToman: number;
+} {
+  const { appointment, business, service, commissionConfig } = params;
+  const breakdown = resolveAppointmentFinancialBreakdown({
+    appointment,
+    business,
+    service,
+    commissionConfig,
+  });
+
+  const explicitDeposit =
+    typeof appointment.depositPaidToman === 'number' &&
+    Number.isFinite(appointment.depositPaidToman) &&
+    appointment.depositPaidToman >= 0
+      ? Math.round(appointment.depositPaidToman)
+      : undefined;
+
+  const depositPaidToman =
+    explicitDeposit !== undefined
+      ? explicitDeposit
+      : breakdown.baseDepositToman;
+
+  if (depositPaidToman <= 0) {
+    return {
+      servicePriceToman: breakdown.totalServicePriceToman,
+      depositPaidToman: 0,
+      refundedToWalletToman: 0,
+      penaltyForSalonToman: 0,
+    };
+  }
+
+  const hasExplicitRefund =
+    typeof appointment.refundedToWalletToman === 'number' &&
+    Number.isFinite(appointment.refundedToWalletToman) &&
+    appointment.refundedToWalletToman >= 0;
+  const hasExplicitPenalty =
+    typeof appointment.cancellationPenaltyToman === 'number' &&
+    Number.isFinite(appointment.cancellationPenaltyToman) &&
+    appointment.cancellationPenaltyToman >= 0;
+
+  let refundedToWalletToman = depositPaidToman;
+  let penaltyForSalonToman = 0;
+
+  if (hasExplicitRefund && hasExplicitPenalty) {
+    refundedToWalletToman = Math.min(
+      depositPaidToman,
+      Math.round(appointment.refundedToWalletToman!)
+    );
+    penaltyForSalonToman = Math.min(
+      depositPaidToman - refundedToWalletToman,
+      Math.round(appointment.cancellationPenaltyToman!)
+    );
+  } else if (hasExplicitRefund) {
+    refundedToWalletToman = Math.min(
+      depositPaidToman,
+      Math.round(appointment.refundedToWalletToman!)
+    );
+    penaltyForSalonToman = Math.max(0, depositPaidToman - refundedToWalletToman);
+  } else if (hasExplicitPenalty) {
+    penaltyForSalonToman = Math.min(
+      depositPaidToman,
+      Math.round(appointment.cancellationPenaltyToman!)
+    );
+    refundedToWalletToman = Math.max(0, depositPaidToman - penaltyForSalonToman);
+  } else {
+    // پیش‌فرض تراز: در لغو بدون جریمه ثبت‌شده، ۱۰۰٪ بیعانه به اعتبار کیف پول مشتری برگشته است
+    refundedToWalletToman = depositPaidToman;
+    penaltyForSalonToman = 0;
+  }
+
+  return {
+    servicePriceToman: breakdown.totalServicePriceToman,
+    depositPaidToman,
+    refundedToWalletToman,
+    penaltyForSalonToman,
+  };
 }
 
 /**
@@ -883,9 +1006,10 @@ export function computeBusinessFinancialDossier(params: {
   const allBizApts = dedupedApts.filter((a) =>
     doesAppointmentBelongToBusiness(a, business)
   );
-  const cancelledBookingsCount = allBizApts.filter(
+  const cancelledBizApts = allBizApts.filter(
     (a) => a.status === AppointmentStatus.Cancelled
-  ).length;
+  );
+  const cancelledBookingsCount = cancelledBizApts.length;
   const activeBizApts = allBizApts.filter(
     (a) => a.status !== AppointmentStatus.Cancelled
   );
@@ -896,6 +1020,7 @@ export function computeBusinessFinancialDossier(params: {
   let pendingBookingsCount = 0;
   let confirmedBookingsCount = 0;
   let completedBookingsCount = 0;
+  const depositLedgerEntries: AdminDepositLedgerEntry[] = [];
 
   for (const apt of activeBizApts) {
     if (apt.status === AppointmentStatus.Pending) pendingBookingsCount += 1;
@@ -912,7 +1037,53 @@ export function computeBusinessFinancialDossier(params: {
     totalServiceToman += breakdown.totalServicePriceToman;
     totalDepositCollectedToman += breakdown.baseDepositToman;
     totalRemainingInSalonToman += breakdown.remainingInSalonToman;
+
+    if (breakdown.baseDepositToman > 0 || breakdown.totalServicePriceToman > 0) {
+      depositLedgerEntries.push({
+        appointment: apt,
+        business,
+        servicePriceToman: breakdown.totalServicePriceToman,
+        depositPaidToman: breakdown.baseDepositToman,
+        refundedToWalletToman: 0,
+        penaltyForSalonToman: 0,
+        salonCreditToman: breakdown.baseDepositToman,
+        isCancelled: false,
+      });
+    }
   }
+
+  let cancelledDepositsCollectedToman = 0;
+  let cancelledRefundedToWalletToman = 0;
+  let cancelledPenaltyForSalonToman = 0;
+
+  for (const apt of cancelledBizApts) {
+    const matchedService = apt.serviceId ? serviceById.get(apt.serviceId) : undefined;
+    const split = resolveCancelledAppointmentDepositSplit({
+      appointment: apt,
+      business,
+      service: matchedService,
+      commissionConfig,
+    });
+    cancelledDepositsCollectedToman += split.depositPaidToman;
+    cancelledRefundedToWalletToman += split.refundedToWalletToman;
+    cancelledPenaltyForSalonToman += split.penaltyForSalonToman;
+
+    if (split.depositPaidToman > 0 || split.servicePriceToman > 0) {
+      depositLedgerEntries.push({
+        appointment: apt,
+        business,
+        servicePriceToman: split.servicePriceToman,
+        depositPaidToman: split.depositPaidToman,
+        refundedToWalletToman: split.refundedToWalletToman,
+        penaltyForSalonToman: split.penaltyForSalonToman,
+        salonCreditToman: split.penaltyForSalonToman,
+        isCancelled: true,
+      });
+    }
+  }
+
+  const totalGatewayDepositsReceivedToman =
+    totalDepositCollectedToman + cancelledDepositsCollectedToman;
 
   const bizSettlements = (settlementRequests || []).filter((s) =>
     doesSettlementBelongToBusiness(s, business)
@@ -929,7 +1100,9 @@ export function computeBusinessFinancialDossier(params: {
       0
     );
 
-  const totalSalonGrossNetToman = totalDepositCollectedToman;
+  // سهم قابل پرداخت به سالن = بیعانه نوبت‌های فعال + جریمه لغو دیرهنگام (بیعانه‌های برگشتی به کیف پول مشتری متعلق به سالن نیست)
+  const totalSalonGrossNetToman =
+    totalDepositCollectedToman + cancelledPenaltyForSalonToman;
   const netPayableToman = Math.max(
     0,
     totalSalonGrossNetToman - totalAlreadySettledToman
@@ -960,6 +1133,7 @@ export function computeBusinessFinancialDossier(params: {
   return {
     business,
     bookings: activeBizApts,
+    cancelledBookings: cancelledBizApts,
     cancelledBookingsCount,
     bookingsCount,
     pendingBookingsCount,
@@ -970,6 +1144,10 @@ export function computeBusinessFinancialDossier(params: {
     commissionPercent: 0,
     totalServiceToman,
     totalDepositCollectedToman,
+    cancelledDepositsCollectedToman,
+    cancelledRefundedToWalletToman,
+    cancelledPenaltyForSalonToman,
+    totalGatewayDepositsReceivedToman,
     totalRemainingInSalonToman,
     totalPlatformCommissionToman: 0,
     totalSalonGrossNetToman,
@@ -983,12 +1161,13 @@ export function computeBusinessFinancialDossier(params: {
     freeTrialRemaining,
     hasActivePaidSubscription,
     latestPaidSettlement: paidSettlements[0],
+    depositLedgerEntries,
   };
 }
 
 /**
  * منبع واحد و تضمینی محاسبه آمار کلان پلتفرم در تمام صفحات پنل مدیریت (/admin, /admin/payments, /admin/reports)
- * جمع ردیف‌های کسب‌وکارها همواره دقیقاً برابر با ارقام کلان بالای داشبورد است (بدون دوباره‌شماری تسویه شبا).
+ * جمع ردیف‌های کسب‌وکارها همواره دقیقاً برابر با ارقام کلان بالای داشبورد است (بدون دوباره‌شماری تسویه شبا و بدون ناپدیدشدن بیعانه نوبت‌های لغوشده).
  */
 export function computePlatformAdminSummary(params: {
   businesses: BusinessItem[];
@@ -1024,15 +1203,28 @@ export function computePlatformAdminSummary(params: {
     }
   );
 
-  // مرتب‌سازی: ابتدا سالن‌های دارای مانده تسویه‌نشده یا نوبت بیشتر
+  // مرتب‌سازی: ابتدا سالن‌های دارای مانده تسویه‌نشده یا ورودی بیعانه (حتی نوبت لغوشده) یا نوبت بیشتر
   businessDossiers.sort(
     (a, b) =>
       b.netPayableToman - a.netPayableToman ||
+      b.totalGatewayDepositsReceivedToman - a.totalGatewayDepositsReceivedToman ||
       b.bookingsCount - a.bookingsCount ||
+      b.cancelledBookingsCount - a.cancelledBookingsCount ||
       b.totalServiceToman - a.totalServiceToman
   );
 
   const activeAppointments = businessDossiers.flatMap((d) => d.bookings);
+  const cancelledAppointments = businessDossiers.flatMap((d) => d.cancelledBookings);
+  const allDepositLedgerEntries = businessDossiers
+    .flatMap((d) => d.depositLedgerEntries)
+    .sort((a, b) => {
+      const timeDiff = (b.appointment.createdAtMs || 0) - (a.appointment.createdAtMs || 0);
+      if (timeDiff !== 0) return timeDiff;
+      return String(b.appointment.dateJalali || '').localeCompare(
+        String(a.appointment.dateJalali || '')
+      );
+    });
+
   const totalBookings = businessDossiers.reduce((s, d) => s + d.bookingsCount, 0);
   const pendingBookings = businessDossiers.reduce(
     (s, d) => s + d.pendingBookingsCount,
@@ -1062,6 +1254,20 @@ export function computePlatformAdminSummary(params: {
     (s, d) => s + d.totalDepositCollectedToman,
     0
   );
+  const cancelledDepositsCollectedToman = businessDossiers.reduce(
+    (s, d) => s + d.cancelledDepositsCollectedToman,
+    0
+  );
+  const cancelledRefundedToWalletToman = businessDossiers.reduce(
+    (s, d) => s + d.cancelledRefundedToWalletToman,
+    0
+  );
+  const cancelledPenaltyForSalonToman = businessDossiers.reduce(
+    (s, d) => s + d.cancelledPenaltyForSalonToman,
+    0
+  );
+  const totalGatewayDepositsReceivedToman =
+    totalOnlineDepositsToman + cancelledDepositsCollectedToman;
   const totalPaidSettlementsToman = businessDossiers.reduce(
     (s, d) => s + d.totalAlreadySettledToman,
     0
@@ -1098,6 +1304,8 @@ export function computePlatformAdminSummary(params: {
     businessDossiers,
     realBusinesses,
     activeAppointments,
+    cancelledAppointments,
+    allDepositLedgerEntries,
     totalBusinesses: realBusinesses.length,
     activeBusinesses,
     pendingBusinesses,
@@ -1109,13 +1317,19 @@ export function computePlatformAdminSummary(params: {
     totalServiceVolumeToman,
     totalRemainingInSalonToman,
     totalOnlineDepositsToman,
+    cancelledDepositsCollectedToman,
+    cancelledRefundedToWalletToman,
+    cancelledPenaltyForSalonToman,
+    totalGatewayDepositsReceivedToman,
     totalPaidSettlementsToman,
     totalPendingPayableToman,
     approvedOrdersToman,
     pendingOrdersToman,
     pendingOrdersCount: pendingOrders.length,
     platformNetRevenueToman: approvedOrdersToman,
-    grossOnlineTurnoverToman: totalOnlineDepositsToman + approvedOrdersToman,
+    grossOnlineTurnoverToman:
+      totalGatewayDepositsReceivedToman + approvedOrdersToman,
   };
 }
+
 

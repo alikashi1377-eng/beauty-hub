@@ -66,6 +66,7 @@ import {
   normalizeDepositPercent,
   resolveAppointmentFinancialBreakdown,
   resolveBusinessSubscriptionQuotaStatus,
+  resolveCancelledAppointmentDepositSplit,
 } from '../../utils/financialEngine';
 import { isBusinessReadyForPublicDisplay } from '../../components/business/BusinessProfileCompletionWidget';
 import { getSavedSessionToken } from '../../services/apiClient';
@@ -394,9 +395,31 @@ const BusinessFinancialDossierTable: React.FC<{
                         : 'بیعانه ۰٪'}
                     </span>
                     <span className="font-bold text-[#0057FF]">
-                      {formatPriceToman(dossier.totalDepositCollectedToman)}
+                      فعال: {formatPriceToman(dossier.totalDepositCollectedToman)}
                     </span>
                   </div>
+                  {dossier.cancelledDepositsCollectedToman > 0 ? (
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-1 text-[10px] text-amber-900 font-bold space-y-0.5">
+                      <span className="block">
+                        لغوشده دریافتی:{' '}
+                        <strong>
+                          {formatPriceToman(dossier.cancelledDepositsCollectedToman)}
+                        </strong>
+                      </span>
+                      {dossier.cancelledRefundedToWalletToman > 0 ? (
+                        <span className="block text-rose-700">
+                          بازگشت به کیف پول مشتری:{' '}
+                          {formatPriceToman(dossier.cancelledRefundedToWalletToman)}
+                        </span>
+                      ) : null}
+                      {dossier.cancelledPenaltyForSalonToman > 0 ? (
+                        <span className="block text-emerald-700">
+                          سهم جریمه سالن:{' '}
+                          {formatPriceToman(dossier.cancelledPenaltyForSalonToman)}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <div className="text-sm font-black text-emerald-700">
                     مانده شبا: {formatPriceToman(dossier.netPayableToman)}
                   </div>
@@ -472,25 +495,44 @@ const BusinessFinancialDossierTable: React.FC<{
         ]}
       />
 
-      {/* نوار جمع کل تراز‌شده (۱۰۰٪ برابر با مجموع ردیف‌ها و کارت‌های بالای داشبورد) */}
+      {/* نوار جمع کل تراز‌شده (۱۰۰٪ برابر با مجموع ردیف‌ها، شامل بیعانه‌های فعال و لغوشده) */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-[#CBD5E1]/70 text-xs tabular-nums">
         <div className="p-2.5 rounded-xl bg-white border border-[#E2E8F0]">
-          <span className="text-[10px] text-[#64748B] block">جمع نوبت‌های فعال</span>
+          <span className="text-[10px] text-[#64748B] block">
+            نوبت‌های فعال / لغوشده
+          </span>
           <strong className="font-black text-[#061138]">
-            {toPersianDigits(platformSummary.totalBookings)} رزرو
-          </strong>
-        </div>
-        <div className="p-2.5 rounded-xl bg-white border border-[#E2E8F0]">
-          <span className="text-[10px] text-[#64748B] block">جمع ارزش کل خدمات</span>
-          <strong className="font-black text-[#061138]">
-            {formatPriceToman(platformSummary.totalServiceVolumeToman)}
+            {toPersianDigits(platformSummary.totalBookings)} فعال
+            {platformSummary.cancelledBookings > 0
+              ? ` · ${toPersianDigits(platformSummary.cancelledBookings)} لغو`
+              : ''}
           </strong>
         </div>
         <div className="p-2.5 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE]">
-          <span className="text-[10px] text-[#1D4ED8] block">جمع بیعانه آنلاین</span>
+          <span className="text-[10px] text-[#1D4ED8] block">
+            کل بیعانه ورودی درگاه
+          </span>
           <strong className="font-black text-[#0057FF]">
-            {formatPriceToman(platformSummary.totalOnlineDepositsToman)}
+            {formatPriceToman(platformSummary.totalGatewayDepositsReceivedToman)}
           </strong>
+          {platformSummary.cancelledDepositsCollectedToman > 0 ? (
+            <span className="text-[10px] text-[#475569] block">
+              فعال: {formatPriceToman(platformSummary.totalOnlineDepositsToman)}
+            </span>
+          ) : null}
+        </div>
+        <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+          <span className="text-[10px] text-amber-900 block">
+            بیعانه لغوشده / کیف پول مشتری
+          </span>
+          <strong className="font-black text-amber-900">
+            {formatPriceToman(platformSummary.cancelledRefundedToWalletToman)}
+          </strong>
+          {platformSummary.cancelledPenaltyForSalonToman > 0 ? (
+            <span className="text-[10px] text-emerald-700 block font-bold">
+              جریمه سالن: {formatPriceToman(platformSummary.cancelledPenaltyForSalonToman)}
+            </span>
+          ) : null}
         </div>
         <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#CBD5E1]">
           <span className="text-[10px] text-[#475569] block">واریزشده به سالن‌ها</span>
@@ -1236,9 +1278,22 @@ export const AdminDashboardPage: React.FC = () => {
                 title="تفکیک دقیق گردش مالی آنلاین (بدون دوباره‌شماری)"
               >
                 <p>
-                  <strong>بیعانه امانی سالن‌ها (۱۰۰٪ سهم سالن):</strong>{' '}
+                  <strong>کل بیعانه‌های ورودی درگاه (فعال + لغوشده):</strong>{' '}
+                  {formatPriceToman(platformSummary.totalGatewayDepositsReceivedToman)}
+                </p>
+                <p>
+                  <strong>بیعانه امانی نوبت‌های فعال (۱۰۰٪ سهم سالن):</strong>{' '}
                   {formatPriceToman(platformSummary.totalOnlineDepositsToman)}
                 </p>
+                {platformSummary.cancelledDepositsCollectedToman > 0 ? (
+                  <p className="text-amber-800">
+                    <strong>بیعانه نوبت‌های لغوشده (اعتبار کیف پول مشتریان):</strong>{' '}
+                    {formatPriceToman(platformSummary.cancelledRefundedToWalletToman)}
+                    {platformSummary.cancelledPenaltyForSalonToman > 0
+                      ? ` · جریمه سالن: ${formatPriceToman(platformSummary.cancelledPenaltyForSalonToman)}`
+                      : ''}
+                  </p>
+                ) : null}
                 <p>
                   <strong>تسویه‌شده به شبای سالن‌ها:</strong>{' '}
                   {formatPriceToman(platformSummary.totalPaidSettlementsToman)}
@@ -1262,9 +1317,15 @@ export const AdminDashboardPage: React.FC = () => {
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#10B981] font-extrabold tabular-nums">
                 مانده تسویه شبا: {formatPriceToman(platformSummary.totalPendingPayableToman)}
               </span>
-              <span className="text-[#6B6480] tabular-nums font-bold">
-                درآمد اشتراک: {formatPriceToman(platformSummary.platformNetRevenueToman)}
-              </span>
+              {platformSummary.cancelledRefundedToWalletToman > 0 ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-extrabold tabular-nums">
+                  کیف پول مشتریان (لغو): {formatPriceToman(platformSummary.cancelledRefundedToWalletToman)}
+                </span>
+              ) : (
+                <span className="text-[#6B6480] tabular-nums font-bold">
+                  درآمد اشتراک: {formatPriceToman(platformSummary.platformNetRevenueToman)}
+                </span>
+              )}
             </div>
           </div>
           <div className="w-11 h-11 rounded-2xl border border-[#E6E0F5] bg-[#FAF8FF] flex items-center justify-center shrink-0">
@@ -1575,19 +1636,48 @@ export const AdminDashboardPage: React.FC = () => {
                 {
                   key: 'finance',
                   header: 'مبلغ خدمت و بیعانه آنلاین',
-                  render: ({ breakdown }) => (
-                    <div className="space-y-0.5 text-xs tabular-nums">
-                      <span className="font-extrabold text-[#061138] block">
-                        کل: {formatPriceToman(breakdown.totalServicePriceToman)}
-                      </span>
-                      <span className="text-[#0057FF] font-bold block">
-                        بیعانه: {formatPriceToman(breakdown.baseDepositToman)}
-                      </span>
-                      <span className="text-[10px] text-[#64748B] block">
-                        حضوری: {formatPriceToman(breakdown.remainingInSalonToman)}
-                      </span>
-                    </div>
-                  ),
+                  render: ({ apt, biz, breakdown }) => {
+                    if (apt.status === AppointmentStatus.Cancelled) {
+                      const split = resolveCancelledAppointmentDepositSplit({
+                        appointment: apt,
+                        business: biz,
+                        commissionConfig: paymentConfig,
+                      });
+                      return (
+                        <div className="space-y-0.5 text-xs tabular-nums">
+                          <span className="font-extrabold text-[#64748B] line-through block">
+                            کل: {formatPriceToman(split.servicePriceToman)}
+                          </span>
+                          <span className="text-amber-800 font-extrabold block">
+                            بیعانه پرداختی: {formatPriceToman(split.depositPaidToman)}
+                          </span>
+                          <span className="text-[10px] text-rose-700 font-bold block">
+                            {split.refundedToWalletToman > 0
+                              ? `بازگشت به کیف پول مشتری: ${formatPriceToman(split.refundedToWalletToman)}`
+                              : 'بدون بازگشت وجه'}
+                          </span>
+                          {split.penaltyForSalonToman > 0 ? (
+                            <span className="text-[10px] text-emerald-700 font-bold block">
+                              سهم جریمه سالن: {formatPriceToman(split.penaltyForSalonToman)}
+                            </span>
+                          ) : null}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="space-y-0.5 text-xs tabular-nums">
+                        <span className="font-extrabold text-[#061138] block">
+                          کل: {formatPriceToman(breakdown.totalServicePriceToman)}
+                        </span>
+                        <span className="text-[#0057FF] font-bold block">
+                          بیعانه: {formatPriceToman(breakdown.baseDepositToman)}
+                        </span>
+                        <span className="text-[10px] text-[#64748B] block">
+                          حضوری: {formatPriceToman(breakdown.remainingInSalonToman)}
+                        </span>
+                      </div>
+                    );
+                  },
                 },
                 {
                   key: 'status',
@@ -1754,9 +1844,15 @@ export const AdminBusinessesPage: React.FC = () => {
     platformBusinessNotices,
     sendPlatformBusinessNotice,
     deletePlatformBusinessNotice,
+    syncAdminLiveNow,
     showToast,
   } = usePrototypeData();
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSyncingBusinesses, setIsSyncingBusinesses] = useState(false);
+
+  useEffect(() => {
+    void syncAdminLiveNow();
+  }, []);
   const [statusFilter, setStatusFilter] = useState<
     ApprovalStatus | 'ALL' | 'VIP'
   >('ALL');
@@ -1942,15 +2038,35 @@ export const AdminBusinessesPage: React.FC = () => {
           { label: 'بررسی کسب‌وکارها و پیام‌ها' },
         ]}
         actions={
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            onClick={() => openSendNoticeModal('ALL')}
-          >
-            <Megaphone className="w-4 h-4" />
-            <span>ارسال اطلاعیه / پیام به صاحبان کسب‌وکار</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isSyncingBusinesses}
+              onClick={async () => {
+                setIsSyncingBusinesses(true);
+                try {
+                  await syncAdminLiveNow();
+                  showToast('لیست کسب‌وکارهای ثبت‌نام‌شده از دیتابیس بروزرسانی شد ✓');
+                } finally {
+                  setIsSyncingBusinesses(false);
+                }
+              }}
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncingBusinesses ? 'animate-spin' : ''}`} />
+              <span>{isSyncingBusinesses ? 'در حال دریافت...' : 'بروزرسانی زنده'}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => openSendNoticeModal('ALL')}
+            >
+              <Megaphone className="w-4 h-4" />
+              <span>ارسال اطلاعیه / پیام به صاحبان کسب‌وکار</span>
+            </Button>
+          </div>
         }
       />
 
@@ -2897,6 +3013,7 @@ export const AdminUsersPage: React.FC = () => {
     deleteReviewByAdmin,
     replyToReview,
     refreshRealData,
+    syncAdminLiveNow,
     updateBusinessApproval,
     updateAdminUserRecord,
     deleteAdminUserRecord,
@@ -2907,6 +3024,10 @@ export const AdminUsersPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [reviewFilter, setReviewFilter] = useState<'ALL' | 'REPORTED' | 'CRITICAL'>('ALL');
   const [isRefreshingUsers, setIsRefreshingUsers] = useState(false);
+
+  useEffect(() => {
+    void syncAdminLiveNow();
+  }, []);
   const [page, setPage] = useState(1);
   const [inspectingBusiness, setInspectingBusiness] =
     useState<BusinessItem | null>(null);
@@ -3068,7 +3189,7 @@ export const AdminUsersPage: React.FC = () => {
             onClick={async () => {
               setIsRefreshingUsers(true);
               try {
-                await refreshRealData();
+                await Promise.all([refreshRealData(), syncAdminLiveNow()]);
               } finally {
                 setIsRefreshingUsers(false);
               }
@@ -5129,7 +5250,9 @@ export const AdminPaymentsPage: React.FC = () => {
     paymentConfig.shebaNumber || ''
   );
   const [sendingReminders, setSendingReminders] = useState(false);
-
+  const [depositLedgerFilter, setDepositLedgerFilter] = useState<
+    'ALL' | 'ACTIVE' | 'CANCELLED'
+  >('ALL');
   const [detectedServerIp, setDetectedServerIp] = useState<string>('');
 
   useEffect(() => {
@@ -5219,6 +5342,161 @@ export const AdminPaymentsPage: React.FC = () => {
 
       {/* پرونده مالی و کارکرد هر کسب‌وکار و ثبت واریز هفتگی + ارسال صورتحساب */}
       <BusinessFinancialDossierTable businesses={businesses} />
+
+      {/* دفتر کل تراکنش‌های بیعانه نوبت‌ها (شامل نوبت‌های فعال و نوبت‌های لغوشده با بازگشت به کیف پول مشتری) */}
+      <Card className="space-y-4 border border-[#CBD5E1]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3">
+          <div className="space-y-0.5">
+            <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
+              دفتر کل تراکنش‌های بیعانه نوبت‌ها (فعال و لغوشده)
+            </h2>
+            <p className="text-xs text-[#64748B]">
+              ثبت شفاف تمام بیعانه‌های پرداخت‌شده توسط مشتریان — حتی پس از لغو نوبت، وضعیت بازگشت به کیف پول مشتری یا سهم جریمه سالن دقیقاً در اینجا نمایش داده می‌شود.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#F8FAFC] p-1 rounded-xl border border-[#E2E8F0]">
+            {(
+              [
+                {
+                  id: 'ALL' as const,
+                  label: `همه (${toPersianDigits(paymentSummary.allDepositLedgerEntries.length)})`,
+                },
+                {
+                  id: 'ACTIVE' as const,
+                  label: `نوبت فعال (${toPersianDigits(paymentSummary.allDepositLedgerEntries.filter((e) => !e.isCancelled).length)})`,
+                },
+                {
+                  id: 'CANCELLED' as const,
+                  label: `لغوشده / کیف پول (${toPersianDigits(paymentSummary.allDepositLedgerEntries.filter((e) => e.isCancelled).length)})`,
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setDepositLedgerFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                  depositLedgerFilter === tab.id
+                    ? 'bg-[#0057FF] text-white'
+                    : 'text-[#475569] hover:text-[#061138]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <ResponsiveTable
+          keyExtractor={(entry) => entry.appointment.id}
+          data={paymentSummary.allDepositLedgerEntries.filter((entry) =>
+            depositLedgerFilter === 'ALL'
+              ? true
+              : depositLedgerFilter === 'CANCELLED'
+                ? entry.isCancelled
+                : !entry.isCancelled
+          )}
+          emptyMessage="هنوز تراکنش بیعانه‌ای در این فیلتر ثبت نشده است."
+          columns={[
+            {
+              key: 'customer',
+              header: 'مشتری و کد پیگیری',
+              render: (entry) => (
+                <div className="space-y-0.5 text-xs">
+                  <span className="font-extrabold text-[#061138] block">
+                    {entry.appointment.customerName || 'مشتری تایم تو'}
+                  </span>
+                  <span dir="ltr" className="font-mono text-[11px] font-bold text-[#0057FF] block">
+                    {entry.appointment.customerPhone || entry.appointment.customerPhoneMasked}
+                  </span>
+                  <span dir="ltr" className="font-mono text-[10px] text-[#64748B] block">
+                    {entry.appointment.paymentTrackingCode || entry.appointment.referenceCode}
+                  </span>
+                </div>
+              ),
+            },
+            {
+              key: 'salon',
+              header: 'سالن / خدمت و زمان نوبت',
+              render: (entry) => (
+                <div className="space-y-0.5 text-xs">
+                  <span className="font-extrabold text-[#061138] block">
+                    {entry.business.name}
+                  </span>
+                  <span className="text-[11px] text-[#475569] block">
+                    {entry.appointment.serviceTitle}
+                  </span>
+                  <span className="text-[10px] text-[#64748B] tabular-nums block">
+                    {toPersianDigits(entry.appointment.dateJalali)} · ساعت{' '}
+                    {toPersianDigits(entry.appointment.timeSlot)}
+                  </span>
+                </div>
+              ),
+            },
+            {
+              key: 'deposit',
+              header: 'بیعانه پرداخت‌شده',
+              render: (entry) => (
+                <div className="space-y-0.5 text-xs tabular-nums">
+                  <span className="font-black text-[#0057FF] block">
+                    {formatPriceToman(entry.depositPaidToman)}
+                  </span>
+                  <span className="text-[10px] text-[#64748B] block">
+                    {entry.appointment.paymentMethod === 'WALLET'
+                      ? 'پرداخت از کیف پول'
+                      : 'درگاه آنلاین زیبال'}
+                  </span>
+                </div>
+              ),
+            },
+            {
+              key: 'accounting',
+              header: 'وضعیت تسویه / بازگشت وجه',
+              render: (entry) =>
+                entry.isCancelled ? (
+                  <div className="space-y-0.5 text-xs tabular-nums">
+                    <StatusBadge label="لغوشده" tone="danger" />
+                    {entry.refundedToWalletToman > 0 ? (
+                      <span className="text-[11px] font-extrabold text-amber-800 block">
+                        بازگشت به کیف پول مشتری:{' '}
+                        {formatPriceToman(entry.refundedToWalletToman)}
+                      </span>
+                    ) : null}
+                    {entry.penaltyForSalonToman > 0 ? (
+                      <span className="text-[11px] font-extrabold text-emerald-700 block">
+                        سهم جریمه سالن:{' '}
+                        {formatPriceToman(entry.penaltyForSalonToman)}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="space-y-0.5 text-xs tabular-nums">
+                    <StatusBadge
+                      label={
+                        entry.appointment.status === AppointmentStatus.Completed
+                          ? 'انجام‌شده'
+                          : entry.appointment.status === AppointmentStatus.Confirmed
+                            ? 'تاییدشده'
+                            : 'در انتظار تایید'
+                      }
+                      tone={
+                        entry.appointment.status === AppointmentStatus.Completed
+                          ? 'success'
+                          : entry.appointment.status === AppointmentStatus.Confirmed
+                            ? 'primary'
+                            : 'warning'
+                      }
+                    />
+                    <span className="text-[11px] font-bold text-emerald-700 block">
+                      اعتبار تسویه شبا برای سالن:{' '}
+                      {formatPriceToman(entry.salonCreditToman)}
+                    </span>
+                  </div>
+                ),
+            },
+          ]}
+        />
+      </Card>
 
       {/* کارت ۱: تنظیمات درگاه پرداخت اینترنتی زیبال (Zibal) */}
       <Card className="space-y-4 border-2 border-[#0057FF]/25">

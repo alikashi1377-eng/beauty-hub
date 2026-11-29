@@ -365,6 +365,9 @@ export interface AppointmentItem {
   paymentMethod?: 'GATEWAY' | 'WALLET';
   paymentTrackingCode?: string;
   refundedToWalletToman?: number;
+  cancellationPenaltyToman?: number;
+  cancelledByRole?: 'CUSTOMER' | 'BUSINESS_OWNER';
+  cancelledAtJalali?: string;
   createdAtMs?: number;
   status: AppointmentStatus;
   notes?: string;

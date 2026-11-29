@@ -806,13 +806,18 @@ async function ensureRegisteredOwnerBusinessesInDb(
       );
     }
 
+    const normalizePhone11 = (raw: unknown): string => {
+      const digits = toEnglishDigits(String(raw || '')).replace(/\D/g, '');
+      if (/^09\d{9}$/.test(digits)) return digits;
+      if (/^989\d{9}$/.test(digits)) return `0${digits.slice(2)}`;
+      if (/^9\d{9}$/.test(digits)) return `0${digits}`;
+      return digits;
+    };
+
     // جمع‌آوری تمام حساب‌هایی که نقش صاحب کسب‌وکار دارند (از رجیستری یا overrides)
     const candidateByPhone = new Map<string, Record<string, unknown>>();
     for (const item of registryItems) {
-      const cleanPhone = String(item?.phone || '')
-        .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-        .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-        .replace(/\D/g, '');
+      const cleanPhone = normalizePhone11(item?.phone);
       if (!/^09\d{9}$/.test(cleanPhone) || deletedPhones.has(cleanPhone)) {
         continue;
       }
@@ -820,10 +825,7 @@ async function ensureRegisteredOwnerBusinessesInDb(
       candidateByPhone.set(cleanPhone, { ...item, cleanPhone });
     }
     for (const [rawKey, ov] of Object.entries(overridesMap)) {
-      const cleanPhone = String(ov?.phone || rawKey || '')
-        .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-        .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-        .replace(/\D/g, '');
+      const cleanPhone = normalizePhone11(ov?.phone || rawKey);
       if (!/^09\d{9}$/.test(cleanPhone) || deletedPhones.has(cleanPhone)) {
         continue;
       }
@@ -832,14 +834,18 @@ async function ensureRegisteredOwnerBusinessesInDb(
     }
 
     for (const [cleanPhone, item] of candidateByPhone.entries()) {
+      try {
       const rawRole = String(item.role || '').trim().toLowerCase();
       const rawRoleLabel = String(item.roleLabel || '').trim();
       const candidateFullName = String(item.fullName || '').trim();
       const isOwnerCandidate =
         rawRole === 'owner' ||
         rawRole === 'business_owner' ||
+        rawRole === 'specialist' ||
+        rawRole === 'independent_specialist' ||
         rawRoleLabel.includes('کسب‌وکار') ||
         rawRoleLabel.includes('سالن') ||
+        rawRoleLabel.includes('متخصص') ||
         Boolean(item.businessName && String(item.businessName).trim()) ||
         Boolean(item.businessId && String(item.businessId).trim()) ||
         candidateFullName.includes('جزینی');
@@ -959,7 +965,8 @@ async function ensureRegisteredOwnerBusinessesInDb(
 
       const resolvedSalonName = explicitSalonName;
 
-      const neighborhood = String(item.neighborhood || 'چهارباغ بالا').trim();
+      const neighborhood =
+        String(item.neighborhood || '').trim() || 'مرکز شهر';
       const address = String(
         item.address || `${city}، ${neighborhood}`
       ).trim();
@@ -974,7 +981,9 @@ async function ensureRegisteredOwnerBusinessesInDb(
       const bizType =
         item.businessType === 'MEN_BARBERSHOP'
           ? 'MEN_BARBERSHOP'
-          : item.businessType === 'INDEPENDENT_SPECIALIST'
+          : item.businessType === 'INDEPENDENT_SPECIALIST' ||
+              rawRole === 'specialist' ||
+              rawRole === 'independent_specialist'
             ? 'INDEPENDENT_SPECIALIST'
             : 'WOMEN_SALON';
       const bizTypeLabel =
@@ -986,15 +995,31 @@ async function ensureRegisteredOwnerBusinessesInDb(
             : bizType === 'INDEPENDENT_SPECIALIST'
               ? 'متخصص مستقل زیبایی'
               : 'سالن زیبایی زنانه');
-      const legacyId =
+      let legacyId: string | null =
         item.businessId &&
         String(item.businessId).trim() &&
         !/^biz-[1-8]$/.test(String(item.businessId).trim())
           ? String(item.businessId).trim()
           : null;
-      const slug = item.slug
+      if (legacyId) {
+        const legacyCheck = await client.query(
+          `SELECT 1 FROM businesses WHERE legacy_demo_id = $1 LIMIT 1`,
+          [legacyId]
+        );
+        if (legacyCheck.rowCount && legacyCheck.rowCount > 0) {
+          legacyId = null;
+        }
+      }
+      let slug = item.slug
         ? normalizeValidSlug(String(item.slug), 'salon')
         : `salon-${cleanPhone.slice(-4)}-${crypto.randomBytes(2).toString('hex')}`;
+      const slugCheck = await client.query(
+        `SELECT 1 FROM businesses WHERE slug = $1 LIMIT 1`,
+        [slug]
+      );
+      if (slugCheck.rowCount && slugCheck.rowCount > 0) {
+        slug = `${slug.slice(0, 68)}-${crypto.randomBytes(3).toString('hex')}`;
+      }
 
       const insertedBiz = await client.query(
         `
@@ -1112,6 +1137,51 @@ async function ensureRegisteredOwnerBusinessesInDb(
           ON CONFLICT (business_id, day_of_week) DO NOTHING
           `,
           [newBizUuid, idx, dayName, isOpen]
+        );
+      }
+
+      // ثبت اعلان جدید برای مدیر کل تا ثبت‌نام هر کسب‌وکار یا متخصص جدید در پنل مدیریت نمایش داده شود
+      try {
+        const notifItem = {
+          id: `notif-biz-${newBizUuid}`,
+          type: 'NEW_BUSINESS',
+          title: `ثبت‌نام کسب‌وکار جدید: ${resolvedSalonName}`,
+          message: `${fullName} (${persianPhone}) کسب‌وکار «${resolvedSalonName}» را در ${city} ثبت کرد.`,
+          businessId: legacyId || newBizUuid,
+          businessName: resolvedSalonName,
+          ownerName: fullName,
+          ownerPhone: persianPhone,
+          city,
+          createdAtJalali: resolveValidJoinedJalaliServer(
+            extraMeta.createdAtJalali,
+            new Date()
+          ),
+          isRead: false,
+        };
+        await client.query(
+          `
+          INSERT INTO platform_kv_store (key, value_json, updated_at)
+          VALUES ('admin_notifications', jsonb_build_array($1::jsonb), NOW())
+          ON CONFLICT (key) DO UPDATE
+          SET value_json = CASE
+            WHEN EXISTS (
+              SELECT 1 FROM jsonb_array_elements(COALESCE(platform_kv_store.value_json, '[]'::jsonb)) elem
+              WHERE elem->>'id' = $2
+            ) THEN platform_kv_store.value_json
+            ELSE jsonb_build_array($1::jsonb) || COALESCE(platform_kv_store.value_json, '[]'::jsonb)
+          END,
+          updated_at = NOW()
+          `,
+          [JSON.stringify(notifItem), notifItem.id]
+        );
+      } catch {
+        // ignore notification failure
+      }
+      } catch (bizErr) {
+        console.error(
+          '[ensureRegisteredOwnerBusinessesInDb] skipped failed candidate:',
+          cleanPhone,
+          bizErr instanceof Error ? bizErr.message : bizErr
         );
       }
     }
@@ -1525,6 +1595,10 @@ export interface AppointmentPaymentMetaRecord {
   paymentTrackingCode?: string;
   zibalTrackId?: string;
   priceToman?: number;
+  refundedToWalletToman?: number;
+  cancellationPenaltyToman?: number;
+  cancelledByRole?: 'CUSTOMER' | 'BUSINESS_OWNER';
+  cancelledAtJalali?: string;
   updatedAt?: string;
 }
 
@@ -1627,6 +1701,28 @@ export async function saveAppointmentPaymentMetaInDb(
         : {}),
       ...(typeof meta.priceToman === 'number' && Number.isFinite(meta.priceToman)
         ? { priceToman: Math.max(0, Math.round(meta.priceToman)) }
+        : {}),
+      ...(typeof meta.refundedToWalletToman === 'number' &&
+      Number.isFinite(meta.refundedToWalletToman)
+        ? {
+            refundedToWalletToman: Math.max(
+              0,
+              Math.round(meta.refundedToWalletToman)
+            ),
+          }
+        : {}),
+      ...(typeof meta.cancellationPenaltyToman === 'number' &&
+      Number.isFinite(meta.cancellationPenaltyToman)
+        ? {
+            cancellationPenaltyToman: Math.max(
+              0,
+              Math.round(meta.cancellationPenaltyToman)
+            ),
+          }
+        : {}),
+      ...(meta.cancelledByRole ? { cancelledByRole: meta.cancelledByRole } : {}),
+      ...(meta.cancelledAtJalali
+        ? { cancelledAtJalali: String(meta.cancelledAtJalali).trim() }
         : {}),
       updatedAt: new Date().toISOString(),
     };
@@ -2426,7 +2522,8 @@ export function formatDateToJalaliServer(
 }
 
 /**
- * بررسی و اصلاح تاریخ عضویت/ثبت شمسی (حذف تاریخ‌های فیک ۱۴۰۵/۰۸/۰۵ و تبدیل تاریخ‌های میلادی به شمسی واقعی)
+ * بررسی و استخراج تاریخ واقعی عضویت/ثبت شمسی
+ * تاریخ ثبت واقعی در پایگاه داده (created_at) همواره ملاک اصلی است تا تاریخ هیچ کاربری به «امروز» بازنویسی نشود.
  */
 export function resolveValidJoinedJalaliServer(
   candidateJalali?: unknown,
@@ -2434,27 +2531,30 @@ export function resolveValidJoinedJalaliServer(
 ): string {
   const raw = String(candidateJalali || '').trim();
   const eng = toEnglishDigits(raw);
-  const isFakePlaceholder =
+  const isPlaceholder =
     !eng ||
     eng === 'امروز' ||
     eng === 'جدید' ||
     eng === 'ثبت جدید' ||
-    eng.startsWith('1405/08/05') ||
-    eng.startsWith('1405/08/01') ||
-    eng.startsWith('1405/07/');
+    eng === 'ثبت‌شده' ||
+    eng === 'فعال';
 
   const dbJalali = createdAtFallback
     ? formatDateToJalaliServer(createdAtFallback)
     : '';
+  const dbJalaliEng = dbJalali ? toEnglishDigits(dbJalali) : '';
   const todayJalali = formatDateToJalaliServer(new Date());
 
-  if (!isFakePlaceholder && /^(13|14)\d{2}\/\d{1,2}\/\d{1,2}$/.test(eng)) {
+  if (!isPlaceholder && /^(13|14)\d{2}\/\d{1,2}\/\d{1,2}$/.test(eng)) {
     const [jy, jm, jd] = eng.split('/');
-    const normalizedCandidate = toPersianDigitsServer(
-      `${jy}/${jm.padStart(2, '0')}/${jd.padStart(2, '0')}`
-    );
-    // اگر تاریخ کاندید دقیقاً تاریخ امروز بود ولی در دیتابیس تاریخ ثبت واقعی قدیمی‌تری وجود داشت، تاریخ واقعی دیتابیس اولویت دارد
-    if (dbJalali && normalizedCandidate === todayJalali && dbJalali !== todayJalali) {
+    const candidateCanonicalEng = `${jy}/${jm.padStart(2, '0')}/${jd.padStart(2, '0')}`;
+    const normalizedCandidate = toPersianDigitsServer(candidateCanonicalEng);
+    // اگر تاریخ واقعی دیتابیس (created_at) قدیمی‌تر از مقدار رجیستری است (مثلاً رجیستری قبلاً به امروز آلوده شده بود)، تاریخ واقعی دیتابیس اولویت قطعی دارد
+    if (
+      dbJalali &&
+      /^(13|14)\d{2}\/\d{2}\/\d{2}$/.test(dbJalaliEng) &&
+      dbJalaliEng < candidateCanonicalEng
+    ) {
       return dbJalali;
     }
     return normalizedCandidate;
@@ -2464,7 +2564,7 @@ export function resolveValidJoinedJalaliServer(
     return dbJalali;
   }
 
-  if (!isFakePlaceholder && /^\d{4}[/-]\d{1,2}[/-]\d{1,2}/.test(eng)) {
+  if (!isPlaceholder && /^\d{4}[/-]\d{1,2}[/-]\d{1,2}/.test(eng)) {
     return formatDateToJalaliServer(eng.replace(/\//g, '-'));
   }
 
@@ -6273,7 +6373,7 @@ export async function onboardBusinessInDb(
       ownerName: ownerNameClean,
       ownerPhone: toPersianDigitsServer(normalizedPhone),
       city,
-      createdAtJalali: 'امروز',
+      createdAtJalali: formatDateToJalaliServer(new Date()),
       isRead: false,
     };
     await client.query(
@@ -7326,6 +7426,10 @@ export async function getAdminOverviewPayloadInDb(
         depositPaidToman: exactDeposit,
         paymentMethod: savedMeta.paymentMethod,
         paymentTrackingCode: savedMeta.paymentTrackingCode,
+        refundedToWalletToman: savedMeta.refundedToWalletToman,
+        cancellationPenaltyToman: savedMeta.cancellationPenaltyToman,
+        cancelledByRole: savedMeta.cancelledByRole,
+        cancelledAtJalali: savedMeta.cancelledAtJalali,
         status: r.status as AppointmentStatus,
         notes: r.notes ? String(r.notes) : undefined,
       };
@@ -8587,6 +8691,7 @@ export async function syncRegisteredAccountsInDb(
   }>,
   options?: {
     issueSessionForPhone?: string;
+    authenticatedActorPhone?: string;
     requestIp?: string;
     userAgent?: string;
   }
@@ -8639,15 +8744,34 @@ export async function syncRegisteredAccountsInDb(
     const targetSessionPhone = toEnglishDigits(
       options?.issueSessionForPhone || ''
     ).replace(/\D/g, '');
+    const authActorDigits = toEnglishDigits(
+      options?.authenticatedActorPhone || ''
+    ).replace(/\D/g, '');
+    const actorSelfPhone =
+      targetSessionPhone ||
+      (/^09\d{9}$/.test(authActorDigits)
+        ? authActorDigits
+        : /^989\d{9}$/.test(authActorDigits)
+          ? `0${authActorDigits.slice(2)}`
+          : /^9\d{9}$/.test(authActorDigits)
+            ? `0${authActorDigits}`
+            : '');
 
     for (const acc of accountsInput) {
-      const cleanPhone = toEnglishDigits(acc.phone || '').replace(/\D/g, '');
+      const rawAccDigits = toEnglishDigits(acc.phone || '').replace(/\D/g, '');
+      const cleanPhone = /^09\d{9}$/.test(rawAccDigits)
+        ? rawAccDigits
+        : /^989\d{9}$/.test(rawAccDigits)
+          ? `0${rawAccDigits.slice(2)}`
+          : /^9\d{9}$/.test(rawAccDigits)
+            ? `0${rawAccDigits}`
+            : rawAccDigits;
       if (!/^09\d{9}$/.test(cleanPhone) || SEED_DUMMY_PHONES.has(cleanPhone)) {
         continue;
       }
 
-      // اگر کاربر دوباره ثبت‌نام کرد، از لیست حذف‌شده‌ها خارج شود
-      if (targetSessionPhone && cleanPhone === targetSessionPhone) {
+      // اگر خود کاربر احرازهویت‌شده در حال ثبت‌نام/بروزرسانی حسابش است، از لیست حذف‌شده‌ها خارج شود
+      if (actorSelfPhone && cleanPhone === actorSelfPhone) {
         deletedPhones.delete(cleanPhone);
       } else if (deletedPhones.has(cleanPhone)) {
         continue;
@@ -8665,15 +8789,20 @@ export async function syncRegisteredAccountsInDb(
           : rawAccName;
       const rawAccCity = (acc.city || 'اصفهان').trim();
       const city = !rawAccCity || rawAccCity === 'تهران' ? 'اصفهان' : rawAccCity;
-      const roleStr = String(acc.role || '');
+      const roleStr = String(acc.role || '').trim();
+      const roleLower = roleStr.toLowerCase();
       const isSuperAdminAccount =
-        roleStr === 'admin' ||
-        roleStr === 'PLATFORM_ADMIN' ||
+        roleLower === 'admin' ||
+        roleLower === 'platform_admin' ||
         cleanPhone === '09138201042' ||
         cleanPhone === '09134337596';
       const roleLabel = isSuperAdminAccount
         ? 'مدیر کل پلتفرم'
-        : roleStr === 'owner' || roleStr === 'BUSINESS_OWNER'
+        : roleLower === 'owner' ||
+            roleLower === 'business_owner' ||
+            roleLower === 'specialist' ||
+            roleLower === 'independent_specialist' ||
+            Boolean(acc.businessName && String(acc.businessName).trim())
           ? 'صاحب کسب‌وکار'
           : 'مشتری عادی';
 
@@ -8701,11 +8830,12 @@ export async function syncRegisteredAccountsInDb(
             ELSE COALESCE(NULLIF(EXCLUDED.default_city, ''), users.default_city)
           END,
           updated_at = NOW()
-        RETURNING id, is_active
+        RETURNING id, is_active, created_at
         `,
         [cleanPhone, fullName, city]
       );
       const userId = String(userUpsertRes.rows[0].id);
+      const userCreatedAt = userUpsertRes.rows[0].created_at ?? null;
 
       if (isSuperAdminAccount) {
         try {
@@ -8731,7 +8861,7 @@ export async function syncRegisteredAccountsInDb(
       if (
         candidateRawPwd.length >= 4 &&
         candidateRawPwd !== 'Timeto@1234' &&
-        (!targetSessionPhone || cleanPhone === targetSessionPhone)
+        (!actorSelfPhone || cleanPhone === actorSelfPhone)
       ) {
         const salt = crypto.randomBytes(16).toString('hex');
         const derived = crypto
@@ -8740,7 +8870,7 @@ export async function syncRegisteredAccountsInDb(
         const pwdHash = `scrypt$${salt}$${derived}`;
         // فقط برای حسابی که در حال ثبت‌نام است رمز را به‌روزرسانی می‌کنیم؛
         // برای سایر رکوردها هرگز رمز قبلی موجود در دیتابیس را بازنویسی نمی‌کنیم.
-        if (targetSessionPhone && cleanPhone === targetSessionPhone) {
+        if (actorSelfPhone && cleanPhone === actorSelfPhone) {
           await client.query(
             `
             INSERT INTO user_passwords (user_id, password_hash, updated_at)
@@ -8780,7 +8910,7 @@ export async function syncRegisteredAccountsInDb(
         city,
         joinedJalali: resolveValidJoinedJalaliServer(
           (existingIdx >= 0 ? existingRec.joinedJalali : undefined) || acc.joinedJalali,
-          null
+          userCreatedAt
         ),
         isActive: true,
         ...(acc.businessId ? { businessId: acc.businessId } : {}),

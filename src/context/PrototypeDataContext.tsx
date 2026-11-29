@@ -28,6 +28,11 @@ import {
   shouldCustomerBootstrapOverwriteAppointments,
 } from '../utils/appointmentSync';
 import {
+  formatMsToJalaliPersian,
+  isInvalidOrPlaceholderJalaliDate,
+  resolveAccurateJoinedJalali,
+} from '../utils/adminDateUtils';
+import {
   AdPackageItem,
   AdminNotificationItem,
   AdminNotificationSettings,
@@ -844,19 +849,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             rawMerged.createdAtJalali ||
             ''
         ).trim();
-        const rawCreatedEng = toEnglishDigitsClient(candidateDateStr);
-        const isFakeDate =
-          !rawCreatedEng ||
-          rawCreatedEng === 'امروز' ||
-          rawCreatedEng === 'جدید' ||
-          rawCreatedEng === 'ثبت جدید' ||
-          rawCreatedEng.startsWith('1405/08/05') ||
-          rawCreatedEng.startsWith('1405/08/01') ||
-          rawCreatedEng.startsWith('1405/07/') ||
-          rawCreatedEng.startsWith('202');
+        const isFakeDate = isInvalidOrPlaceholderJalaliDate(candidateDateStr);
         const fixedCreatedJalali = isFakeDate
           ? matchedRegUser?.joinedJalali &&
-            !toEnglishDigitsClient(matchedRegUser.joinedJalali).startsWith('1405/08/05')
+            !isInvalidOrPlaceholderJalaliDate(matchedRegUser.joinedJalali)
             ? matchedRegUser.joinedJalali
             : todayJalaliStr
           : candidateDateStr;
@@ -2905,7 +2901,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           salonName.includes('لیزر') ||
           String(payload.salonInfo?.typeLabel || '').includes('لیزر');
 
-        const generatedSlug = `salon-${cleanPayloadPhone.slice(-4) || Math.floor(1000 + Math.random() * 8999)}`;
+        const slugSuffix = Math.random().toString(36).slice(2, 6);
+        const generatedSlug = `salon-${cleanPayloadPhone.slice(-4) || Math.floor(1000 + Math.random() * 8999)}-${slugSuffix}`;
         createdBusinessSlug = generatedSlug;
 
         const newBiz: BusinessItem = {
@@ -2992,7 +2989,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ownerName: payload.fullName,
           ownerPhone: payload.phone,
           city: newBiz.city,
-          createdAtJalali: 'امروز',
+          createdAtJalali:
+            getUpcomingJalaliDays(1)[0]?.dateJalali ||
+            formatMsToJalaliPersian(Date.now()),
           isRead: false,
         };
 
@@ -3040,7 +3039,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         ownerName: payload.fullName,
         ownerPhone: payload.phone,
         city: payload.salonInfo?.city || 'اصفهان',
-        createdAtJalali: 'امروز',
+        createdAtJalali:
+          getUpcomingJalaliDays(1)[0]?.dateJalali ||
+          formatMsToJalaliPersian(Date.now()),
         isRead: false,
       };
       setAdminNotifications((prev) => {
@@ -3140,7 +3141,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             };
           }
         );
-        const syncRes = await realApiClient.syncRegisteredAccounts({
+        const syncPayload = {
           accounts: allLocalAccounts.length
             ? allLocalAccounts
             : [
@@ -3148,7 +3149,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   phone: payload.phone,
                   fullName: payload.fullName,
                   city: payload.salonInfo?.city || 'اصفهان',
-                  role: payload.role === 'BUSINESS_OWNER' ? 'owner' : 'customer',
+                  role: (payload.role === 'BUSINESS_OWNER'
+                    ? 'owner'
+                    : 'customer') as 'owner' | 'customer',
                   ...(explicitPassword ? { password: explicitPassword } : {}),
                   businessId: createdBusinessId,
                   businessName: payload.salonInfo?.businessName,
@@ -3161,7 +3164,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                 },
               ],
           issueSessionForPhone: payload.phone,
-        });
+        };
+        let syncRes: Awaited<
+          ReturnType<typeof realApiClient.syncRegisteredAccounts>
+        >;
+        try {
+          syncRes = await realApiClient.syncRegisteredAccounts(syncPayload);
+        } catch {
+          await new Promise((r) => window.setTimeout(r, 450));
+          syncRes = await realApiClient.syncRegisteredAccounts(syncPayload);
+        }
         if (Array.isArray(syncRes.registeredUsers)) {
           setAdminUsers(syncRes.registeredUsers);
         }
@@ -5193,8 +5205,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   ) => {
     const targetApt = appointments.find((a) => a.id === id);
 
-    // محاسبه مبلغ بازگشت بیعانه به کیف پول مشتری در صورت لغو نوبت
+    // محاسبه مبلغ بازگشت بیعانه به کیف پول مشتری و سهم جریمه سالن در صورت لغو نوبت
     let refundedAmount = 0;
+    let penaltyForSalon = 0;
+    let cancelledDepositPaid = 0;
+    const cancelDateJalali =
+      getUpcomingJalaliDays(1)[0]?.dateJalali ||
+      formatMsToJalaliPersian(Date.now());
     if (
       status === AppointmentStatus.Cancelled &&
       targetApt &&
@@ -5207,15 +5224,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         targetApt.depositPaidToman && targetApt.depositPaidToman > 0
           ? targetApt.depositPaidToman
           : Math.round((targetApt.priceToman || 300000) * (depositPct / 100));
+      cancelledDepositPaid = baseDepositPaid;
 
       if (typeof customRefundAmountToman === 'number') {
-        refundedAmount = Math.max(0, Math.round(customRefundAmountToman));
+        refundedAmount = Math.min(
+          baseDepositPaid,
+          Math.max(0, Math.round(customRefundAmountToman))
+        );
       } else if (cancelledByRole === 'BUSINESS_OWNER') {
         // اگر خودِ صاحب کسب‌وکار نوبت را لغو کند، ۱۰۰٪ بیعانه بدون هیچ کسری به کیف پول مشتری برمی‌گردد
         refundedAmount = baseDepositPaid;
       } else {
         refundedAmount = baseDepositPaid;
       }
+      penaltyForSalon = Math.max(0, baseDepositPaid - refundedAmount);
 
       if (refundedAmount > 0) {
         const rawAptPhone = (
@@ -5302,7 +5324,23 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               ...a,
               status,
               refundedToWalletToman:
-                refundedAmount > 0 ? refundedAmount : a.refundedToWalletToman,
+                status === AppointmentStatus.Cancelled
+                  ? refundedAmount > 0
+                    ? refundedAmount
+                    : a.refundedToWalletToman
+                  : a.refundedToWalletToman,
+              cancellationPenaltyToman:
+                status === AppointmentStatus.Cancelled
+                  ? penaltyForSalon
+                  : a.cancellationPenaltyToman,
+              cancelledByRole:
+                status === AppointmentStatus.Cancelled
+                  ? cancelledByRole || a.cancelledByRole
+                  : a.cancelledByRole,
+              cancelledAtJalali:
+                status === AppointmentStatus.Cancelled
+                  ? cancelDateJalali
+                  : a.cancelledAtJalali,
             }
           : a
       );
@@ -5358,7 +5396,23 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       const notifyToken = getSavedSessionToken();
       if (dataMode === 'real') {
         void realApiClient
-          .updateAppointmentStatus(id, status)
+          .updateAppointmentStatus(
+            id,
+            status,
+            undefined,
+            status === AppointmentStatus.Cancelled
+              ? {
+                  depositPaidToman:
+                    cancelledDepositPaid > 0
+                      ? cancelledDepositPaid
+                      : targetApt?.depositPaidToman,
+                  refundedToWalletToman: refundedAmount,
+                  cancellationPenaltyToman: penaltyForSalon,
+                  cancelledByRole: cancelledByRole || 'CUSTOMER',
+                  cancelledAtJalali: cancelDateJalali,
+                }
+              : undefined
+          )
           .then(() => {
             showToast(
               status === AppointmentStatus.Cancelled && refundedAmount > 0
@@ -8041,43 +8095,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       // ignore
     }
 
-    const formatTimestampToJalali = (ms: number): string => {
-      try {
-        const fmt = new Intl.DateTimeFormat('en-US-u-ca-persian', {
-          timeZone: 'Asia/Tehran',
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-        });
-        const parts = Object.fromEntries(
-          fmt.formatToParts(new Date(ms)).map((p) => [p.type, p.value])
-        );
-        return toPersianDigits(`${parts.year}/${parts.month}/${parts.day}`);
-      } catch {
-        return getUpcomingJalaliDays(1)[0]?.dateJalali || '۱۴۰۵/۰۸/۲۰';
-      }
-    };
-
     let joinDatesChanged = false;
-    const isFakeOrInvalidJalali = (val?: string): boolean => {
-      if (!val) return true;
-      const eng = toEnglishDigitsClient(String(val)).trim();
-      if (
-        !eng.includes('/') ||
-        eng === 'امروز' ||
-        eng === 'ثبت‌شده' ||
-        eng === 'فعال' ||
-        eng.startsWith('1405/08/05') ||
-        eng.startsWith('1405/08/01') ||
-        eng.startsWith('1405/07/') ||
-        eng.startsWith('1405/') ||
-        eng.startsWith('202')
-      ) {
-        return true;
-      }
-      return false;
-    };
-
     const resolveUserJoinedJalali = (
       cleanPhone: string,
       rawCandidate?: string,
@@ -8085,30 +8103,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       indexSeed = 0
     ): string => {
       void indexSeed;
-      if (rawCandidate && !isFakeOrInvalidJalali(rawCandidate)) {
-        const normalized = toPersianDigits(rawCandidate.trim());
-        if (savedJoinDates[cleanPhone] !== normalized) {
-          savedJoinDates[cleanPhone] = normalized;
-          joinDatesChanged = true;
-        }
-        return normalized;
-      }
-      if (
-        savedJoinDates[cleanPhone] &&
-        !isFakeOrInvalidJalali(savedJoinDates[cleanPhone])
-      ) {
-        return savedJoinDates[cleanPhone];
-      }
-      if (timestampMs && timestampMs > 1700000000000) {
-        const formatted = formatTimestampToJalali(timestampMs);
-        savedJoinDates[cleanPhone] = formatted;
+      const { resolvedJalali, shouldUpdateCache } = resolveAccurateJoinedJalali({
+        serverOrPrimaryCandidate: rawCandidate,
+        cachedCandidate: savedJoinDates[cleanPhone],
+        fallbackTimestampMs: timestampMs,
+      });
+      if (shouldUpdateCache && savedJoinDates[cleanPhone] !== resolvedJalali) {
+        savedJoinDates[cleanPhone] = resolvedJalali;
         joinDatesChanged = true;
-        return formatted;
       }
-      const todayFormatted = formatTimestampToJalali(Date.now());
-      savedJoinDates[cleanPhone] = todayFormatted;
-      joinDatesChanged = true;
-      return todayFormatted;
+      return resolvedJalali;
     };
 
     // ۰. نقشه نام‌های واقعی مشتریان از نوبت‌ها و باشگاه مشتریان برای جلوگیری از نمایش «کاربر BeautyHub / beutyhub» یا «کاربر تایم تو»
