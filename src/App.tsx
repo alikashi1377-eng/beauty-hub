@@ -20,212 +20,260 @@ import {
 import { AppLayout } from './layouts/AppLayout';
 import { HomePage } from './pages/public/HomePage';
 import { NotFoundState } from './components/ui/StateViews';
+import { isChunkLoadError, lazyWithRetry } from './utils/lazyWithRetry';
 
-const SearchPage = React.lazy(() =>
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; isChunkError: boolean }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, isChunkError: false };
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      isChunkError: isChunkLoadError(error),
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          dir="rtl"
+          className="min-h-screen flex items-center justify-center bg-[#F8FAFC] p-4"
+        >
+          <div className="max-w-md w-full rounded-3xl bg-white border border-[#E6E0F5] p-6 text-center space-y-4 shadow-sm">
+            <h1 className="text-base font-black text-[#1E1433]">
+              {this.state.isChunkError
+                ? 'نسخه جدیدی از صفحه آماده شده است'
+                : 'خطا در بارگذاری صفحه'}
+            </h1>
+            <p className="text-xs text-[#6E5C8A] leading-relaxed">
+              لطفاً صفحه را مجدداً بارگذاری کنید تا آخرین نسخه بدون خطا نمایش داده شود.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-full bg-[#0057FF] hover:bg-[#0046CC] text-white text-xs font-extrabold cursor-pointer transition-colors"
+            >
+              بارگذاری مجدد صفحه
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const SearchPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.SearchPage,
   }))
 );
-const CategoriesPage = React.lazy(() =>
+const CategoriesPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.CategoriesPage,
   }))
 );
-const PricingPage = React.lazy(() =>
+const PricingPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.PricingPage,
   }))
 );
-const AboutPage = React.lazy(() =>
+const AboutPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.AboutPage,
   }))
 );
-const HelpPage = React.lazy(() =>
+const HelpPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.HelpPage,
   }))
 );
 
-const BusinessPublicProfileView = React.lazy(() =>
+const BusinessPublicProfileView = lazyWithRetry(() =>
   import('./pages/public/BusinessPublicPages').then((m) => ({
     default: m.BusinessPublicProfileView,
   }))
 );
-const BookingConfirmPage = React.lazy(() =>
+const BookingConfirmPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.BookingConfirmPage,
   }))
 );
-const BookingResultPage = React.lazy(() =>
+const BookingResultPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.BookingResultPage,
   }))
 );
-const BookingStepPage = React.lazy(() =>
+const BookingStepPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.BookingStepPage,
   }))
 );
-const CustomerAppointmentsPage = React.lazy(() =>
+const CustomerAppointmentsPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.CustomerAppointmentsPage,
   }))
 );
-const CustomerFavoritesPage = React.lazy(() =>
+const CustomerFavoritesPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.CustomerFavoritesPage,
   }))
 );
-const CustomerLoginPage = React.lazy(() =>
+const CustomerLoginPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.CustomerLoginPage,
   }))
 );
-const CustomerOverviewPage = React.lazy(() =>
+const CustomerOverviewPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.CustomerOverviewPage,
   }))
 );
-const CustomerProfilePage = React.lazy(() =>
+const CustomerProfilePage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.CustomerProfilePage,
   }))
 );
 
-const BusinessRegisterPage = React.lazy(() =>
+const BusinessRegisterPage = lazyWithRetry(() =>
   import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
     default: m.BusinessRegisterPage,
   }))
 );
-const BusinessOnboardingStepPage = React.lazy(() =>
+const BusinessOnboardingStepPage = lazyWithRetry(() =>
   import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
     default: m.BusinessOnboardingStepPage,
   }))
 );
-const BusinessPreviewStepPage = React.lazy(() =>
+const BusinessPreviewStepPage = lazyWithRetry(() =>
   import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
     default: m.BusinessPreviewStepPage,
   }))
 );
-const BusinessVerificationStepPage = React.lazy(() =>
+const BusinessVerificationStepPage = lazyWithRetry(() =>
   import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
     default: m.BusinessVerificationStepPage,
   }))
 );
-const BusinessReadyStepPage = React.lazy(() =>
+const BusinessReadyStepPage = lazyWithRetry(() =>
   import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
     default: m.BusinessReadyStepPage,
   }))
 );
 
-const BusinessDashboardPage = React.lazy(() =>
+const BusinessDashboardPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessDashboardPage,
   }))
 );
-const BusinessCalendarPage = React.lazy(() =>
+const BusinessCalendarPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessCalendarPage,
   }))
 );
-const BusinessAppointmentsPage = React.lazy(() =>
+const BusinessAppointmentsPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessAppointmentsPage,
   }))
 );
-const BusinessServicesPage = React.lazy(() =>
+const BusinessServicesPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessServicesPage,
   }))
 );
-const BusinessStaffPage = React.lazy(() =>
+const BusinessStaffPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessStaffPage,
   }))
 );
-const BusinessCustomersPage = React.lazy(() =>
+const BusinessCustomersPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessCustomersPage,
   }))
 );
-const BusinessGalleryPage = React.lazy(() =>
+const BusinessGalleryPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessGalleryPage,
   }))
 );
-const BusinessProfileEditPage = React.lazy(() =>
+const BusinessProfileEditPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessProfileEditPage,
   }))
 );
-const BusinessWorkingHoursPage = React.lazy(() =>
+const BusinessWorkingHoursPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessWorkingHoursPage,
   }))
 );
-const BusinessMarketingPage = React.lazy(() =>
+const BusinessMarketingPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessMarketingPage,
   }))
 );
-const BusinessAnalyticsPage = React.lazy(() =>
+const BusinessAnalyticsPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessAnalyticsPage,
   }))
 );
-const BusinessSubscriptionPage = React.lazy(() =>
+const BusinessSubscriptionPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessSubscriptionPage,
   }))
 );
-const BusinessSettingsPage = React.lazy(() =>
+const BusinessSettingsPage = lazyWithRetry(() =>
   import('./pages/business-panel/BusinessPanelPages').then((m) => ({
     default: m.BusinessSettingsPage,
   }))
 );
 
-const AdminDashboardPage = React.lazy(() =>
+const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminDashboardPage,
   }))
 );
-const AdminBusinessesPage = React.lazy(() =>
+const AdminBusinessesPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminBusinessesPage,
   }))
 );
-const AdminUsersPage = React.lazy(() =>
+const AdminUsersPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminUsersPage,
   }))
 );
-const AdminCategoriesPage = React.lazy(() =>
+const AdminCategoriesPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminCategoriesPage,
   }))
 );
-const AdminSubscriptionsPage = React.lazy(() =>
+const AdminSubscriptionsPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminSubscriptionsPage,
   }))
 );
-const AdminPaymentsPage = React.lazy(() =>
+const AdminPaymentsPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminPaymentsPage,
   }))
 );
-const AdminReportsPage = React.lazy(() =>
+const AdminReportsPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminReportsPage,
   }))
 );
-const AdminSupportPage = React.lazy(() =>
+const AdminSupportPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminSupportPage,
   }))
 );
-const AdminSettingsPage = React.lazy(() =>
+const AdminSettingsPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
     default: m.AdminSettingsPage,
   }))
@@ -305,9 +353,10 @@ const RequirePlatformAdmin: React.FC<{ children: React.ReactNode }> = ({
 
 export default function App() {
   return (
-    <PrototypeDataProvider>
-      <BrowserRouter>
-        <AppLayout>
+    <AppErrorBoundary>
+      <PrototypeDataProvider>
+        <BrowserRouter>
+          <AppLayout>
           <React.Suspense
             fallback={
               <div className="py-12 text-center text-xs font-bold text-[#64748B]">
@@ -479,8 +528,9 @@ export default function App() {
               <Route path="*" element={<NotFoundRouteWrapper />} />
             </Routes>
           </React.Suspense>
-        </AppLayout>
-      </BrowserRouter>
-    </PrototypeDataProvider>
+          </AppLayout>
+        </BrowserRouter>
+      </PrototypeDataProvider>
+    </AppErrorBoundary>
   );
 }

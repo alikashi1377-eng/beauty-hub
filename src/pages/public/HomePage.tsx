@@ -159,6 +159,13 @@ export const HomePage: React.FC = () => {
         sp.specialties.some((s) => s.includes('ناخن') || s.includes('مژه'))
       );
     }
+    if (proSpecialtyFilter === 'massage') {
+      return (
+        sp.roleTitle.includes('ماساژ') ||
+        sp.roleTitle.includes('اسپا') ||
+        sp.specialties.some((s) => s.includes('ماساژ') || s.includes('اسپا'))
+      );
+    }
     if (proSpecialtyFilter === 'men') {
       return (
         sp.roleTitle.includes('مردانه') ||
@@ -673,6 +680,7 @@ export const HomePage: React.FC = () => {
             {[
               { id: 'ALL', label: 'همه متخصصان' },
               { id: 'laser', label: 'لیزر موهای زائد' },
+              { id: 'massage', label: 'ماساژ و اسپا' },
               { id: 'hair', label: 'مو و رنگ' },
               { id: 'skin', label: 'پوست و میکاپ' },
               { id: 'nails', label: 'ناخن و مژه' },

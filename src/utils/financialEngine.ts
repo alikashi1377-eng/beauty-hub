@@ -573,6 +573,7 @@ export function resolveAppointmentFinancialBreakdown(params: {
     | 'platformCommissionToman'
     | 'customerGatewayAndTaxFeeToman'
     | 'salonNetDepositCreditedToman'
+    | 'bookingSource'
   >;
   business?: Pick<
     BusinessItem,
@@ -595,9 +596,10 @@ export function resolveAppointmentFinancialBreakdown(params: {
     rawPrice > 0 ? rawPrice : fallbackServicePrice > 0 ? fallbackServicePrice : 0;
 
   const isDepositDisabled = params.business?.depositEnabled === false;
+  const isManualBooking = params.appointment.bookingSource === 'MANUAL';
   const savedDeposit = Math.max(0, Number(params.appointment.depositPaidToman) || 0);
 
-  if (isDepositDisabled && savedDeposit <= 0) {
+  if ((isDepositDisabled || isManualBooking) && savedDeposit <= 0) {
     const standardZero = calculateBookingFinancialBreakdown({
       totalServicePriceToman: effectiveServicePrice,
       depositPercent: 0,

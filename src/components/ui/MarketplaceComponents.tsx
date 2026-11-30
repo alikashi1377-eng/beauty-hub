@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   Calendar,
   SlidersHorizontal,
+  User,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -55,12 +56,14 @@ export const Avatar: React.FC<{
   tone?: 'violet' | 'rose' | 'slate' | 'emerald';
   imageUrl?: string;
   showPhoto?: boolean;
+  fallbackIcon?: 'initials' | 'user';
 }> = ({
   name,
   size = 'md',
   tone = 'violet',
   imageUrl,
   showPhoto = true,
+  fallbackIcon = 'initials',
 }) => {
   const [imgErr, setImgErr] = useState(false);
   const parts = name.trim().split(' ');
@@ -76,10 +79,17 @@ export const Avatar: React.FC<{
     xl: 'w-20 h-20 text-lg',
   };
 
+  const iconSizeMap = {
+    sm: 'w-4 h-4',
+    md: 'w-5 h-5',
+    lg: 'w-7 h-7',
+    xl: 'w-9 h-9',
+  };
+
   const toneMap = {
     violet: 'bg-[#EDE9FE] text-[#7C3AED] border-[#DDD6FE]',
     rose: 'bg-[#F3EEFF] text-[#8B5CF6] border-[#E6E0F5]',
-    slate: 'bg-[#FAF8FF] text-[#1E1B2E] border-[#E6E0F5]',
+    slate: 'bg-[#F1F5F9] text-[#64748B] border-[#CBD5E1]',
     emerald: 'bg-[#ECFDF5] text-[#10B981] border-[#A7F3D0]',
   };
 
@@ -107,7 +117,11 @@ export const Avatar: React.FC<{
       className={`rounded-full border font-bold inline-flex items-center justify-center shrink-0 select-none ${sizeMap[size]} ${toneMap[tone]}`}
       aria-hidden="true"
     >
-      {initials}
+      {fallbackIcon === 'user' ? (
+        <User className={iconSizeMap[size]} />
+      ) : (
+        initials
+      )}
     </div>
   );
 };

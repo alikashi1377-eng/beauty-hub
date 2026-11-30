@@ -132,21 +132,33 @@ export const SearchPage: React.FC = () => {
     if (categoryFilter === 'ALL') return null;
     const ids = new Set<string>();
     const isLaserCat = categoryFilter === 'laser-hair-removal';
+    const isMassageCat = categoryFilter === 'massage-spa';
     services.forEach((s) => {
       if (
         s.categorySlug === categoryFilter ||
         (isLaserCat &&
-          (s.title.includes('لیزر') || (s.category || '').includes('لیزر')))
+          (s.title.includes('لیزر') || (s.category || '').includes('لیزر'))) ||
+        (isMassageCat &&
+          (s.title.includes('ماساژ') ||
+            s.title.includes('اسپا') ||
+            (s.category || '').includes('ماساژ')))
       ) {
         ids.add(s.businessId);
       }
     });
     specialists.forEach((sp) => {
       if (
-        isLaserCat &&
-        (sp.roleTitle.includes('لیزر') ||
-          sp.fullName.includes('لیزر') ||
-          sp.specialties.some((item) => item.includes('لیزر')))
+        (isLaserCat &&
+          (sp.roleTitle.includes('لیزر') ||
+            sp.fullName.includes('لیزر') ||
+            sp.specialties.some((item) => item.includes('لیزر')))) ||
+        (isMassageCat &&
+          (sp.roleTitle.includes('ماساژ') ||
+            sp.roleTitle.includes('اسپا') ||
+            sp.fullName.includes('ماساژ') ||
+            sp.specialties.some(
+              (item) => item.includes('ماساژ') || item.includes('اسپا')
+            )))
       ) {
         ids.add(sp.businessId);
       }
@@ -176,14 +188,22 @@ export const SearchPage: React.FC = () => {
   }).filter((b) => {
     if (categoryFilter === 'ALL') return true;
     const isLaserCat = categoryFilter === 'laser-hair-removal';
+    const isMassageCat = categoryFilter === 'massage-spa';
     const hasLaserKeyword =
       isLaserCat &&
       ((b.name || '').includes('لیزر') ||
         (b.typeLabel || '').includes('لیزر') ||
         (b.shortDescription || '').includes('لیزر'));
+    const hasMassageKeyword =
+      isMassageCat &&
+      ((b.name || '').includes('ماساژ') ||
+        (b.name || '').includes('اسپا') ||
+        (b.typeLabel || '').includes('ماساژ') ||
+        (b.shortDescription || '').includes('ماساژ'));
     return (
       b.categorySlug === categoryFilter ||
       hasLaserKeyword ||
+      hasMassageKeyword ||
       Boolean(businessIdsMatchingSelectedCategory?.has(b.id))
     );
   });
@@ -202,6 +222,7 @@ export const SearchPage: React.FC = () => {
   const matchedSpecialistsInSearch = React.useMemo(() => {
     if (!normalizedQ && categoryFilter === 'ALL') return [];
     const isLaserCat = categoryFilter === 'laser-hair-removal';
+    const isMassageCat = categoryFilter === 'massage-spa';
     return specialists.filter((sp) => {
       if (sp.isActive === false || !publicReadyBusinessIds.has(sp.businessId)) {
         return false;
@@ -218,6 +239,17 @@ export const SearchPage: React.FC = () => {
           sp.roleTitle.includes('لیزر') ||
           sp.fullName.includes('لیزر') ||
           sp.specialties.some((s) => s.includes('لیزر')) ||
+          Boolean(businessIdsMatchingSelectedCategory?.has(sp.businessId))
+        );
+      }
+      if (isMassageCat) {
+        return (
+          sp.roleTitle.includes('ماساژ') ||
+          sp.roleTitle.includes('اسپا') ||
+          sp.fullName.includes('ماساژ') ||
+          sp.specialties.some(
+            (s) => s.includes('ماساژ') || s.includes('اسپا')
+          ) ||
           Boolean(businessIdsMatchingSelectedCategory?.has(sp.businessId))
         );
       }

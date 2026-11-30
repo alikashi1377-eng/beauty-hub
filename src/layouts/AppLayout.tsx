@@ -23,6 +23,7 @@ import {
   toPersianDigits,
 } from '../utils/formatters';
 import { shouldShowAiStudioPreviewBar } from '../utils/appointmentSync';
+import { resolveOnboardingGateState } from '../utils/panelBusinessLogic';
 import { AppointmentStatus } from '../types';
 import {
   BusinessOnboardingWizardWorkspace,
@@ -31,17 +32,11 @@ import {
   isBusinessOnboardingRouteAllowed,
 } from '../components/business/BusinessProfileCompletionWidget';
 
-const BusinessSidebar = React.lazy(() =>
-  import('../components/navigation/BusinessSidebar').then((m) => ({
-    default: m.BusinessSidebar,
-  }))
-);
-const AdminSidebar = React.lazy(() =>
-  import('../components/navigation/AdminSidebar').then((m) => ({
-    default: m.AdminSidebar,
-  }))
-);
-const TimetoAuthModal = React.lazy(() =>
+import { BusinessSidebar } from '../components/navigation/BusinessSidebar';
+import { AdminSidebar } from '../components/navigation/AdminSidebar';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const TimetoAuthModal = lazyWithRetry(() =>
   import('../components/auth/TimetoAuthModal').then((m) => ({
     default: m.TimetoAuthModal,
   }))
@@ -87,6 +82,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     isAuthModalOpen,
   } = usePrototypeData();
 
+  const [pendingNotifAction, setPendingNotifAction] = useState<{
+    appointmentId: string;
+    customerName: string;
+    nextStatus: AppointmentStatus;
+  } | null>(null);
+
   const businessProfileCompletion = React.useMemo(
     () =>
       computeBusinessProfileCompletion({
@@ -98,6 +99,37 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       }),
     [currentBusiness, services, specialists, gallery, plans]
   );
+
+  // کش وضعیت تکمیل پروفایل هر کسب‌وکار برای جلوگیری از پرش ۱ تا ۲ ثانیه‌ای به Onboarding هنگام رفرش صفحه
+  const readinessCacheKey = currentBusiness?.id
+    ? `timeto_biz_ready_v1_${currentBusiness.id}`
+    : '';
+  const wasCachedReady = React.useMemo(() => {
+    if (!readinessCacheKey || typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(readinessCacheKey) === '1';
+    } catch {
+      return false;
+    }
+  }, [readinessCacheKey]);
+
+  React.useEffect(() => {
+    if (!readinessCacheKey || typeof window === 'undefined') return;
+    if (businessProfileCompletion.isReadyForPublicShowcase) {
+      try {
+        window.localStorage.setItem(readinessCacheKey, '1');
+      } catch {
+        // ignore
+      }
+    }
+  }, [readinessCacheKey, businessProfileCompletion.isReadyForPublicShowcase]);
+
+  const onboardingGateState = resolveOnboardingGateState({
+    isLoadingInitialData,
+    isReadyForPublicShowcase: businessProfileCompletion.isReadyForPublicShowcase,
+    wasCachedReady,
+    hasServicesLoaded: services.length > 0,
+  });
 
   const isBusinessPanel = pathname === '/app' || pathname.startsWith('/app/');
   const isAdminPanel = pathname === '/admin' || pathname.startsWith('/admin/');
@@ -456,8 +488,20 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
               }
               className="flex-1 w-full px-3.5 pt-2.5 pb-32 sm:px-6 sm:pt-5 sm:pb-36 lg:px-8 lg:pt-7 lg:pb-12 min-w-0"
             >
-              {!businessProfileCompletion.isReadyForPublicShowcase &&
+              {onboardingGateState === 'loading' &&
               !isBusinessOnboardingRouteAllowed(pathname) ? (
+                <div className="space-y-4 py-2 animate-pulse" aria-label="در حال بارگذاری پیشخوان">
+                  <div className="h-24 rounded-3xl bg-white/80 border border-[#CBD5E1]" />
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
+                    <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
+                    <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
+                    <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
+                  </div>
+                  <div className="h-56 rounded-3xl bg-white/80 border border-[#CBD5E1]" />
+                </div>
+              ) : onboardingGateState === 'onboarding' &&
+                !isBusinessOnboardingRouteAllowed(pathname) ? (
                 <BusinessOnboardingWizardWorkspace
                   summary={businessProfileCompletion}
                   businessName={currentBusiness?.name}
@@ -468,7 +512,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
               ) : (
                 <>
                   {pathname !== '/app' &&
-                  businessProfileCompletion.totalPercent < 100 ? (
+                  businessProfileCompletion.totalPercent < 100 &&
+                  !isLoadingInitialData ? (
                     <div className="mb-3">
                       <BusinessProfileCompletionBanner
                         summary={businessProfileCompletion}
@@ -580,112 +625,163 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
       <Modal
         isOpen={notificationsOpen}
-        onClose={() => setNotificationsOpen(false)}
-        title="اعلان‌های مدیریت پلتفرم و درخواست‌های نوبت"
+        onClose={() => {
+          setPendingNotifAction(null);
+          setNotificationsOpen(false);
+        }}
+        title="اعلان‌ها و درخواست‌های جدید"
         footer={
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => setNotificationsOpen(false)}
+            onClick={() => {
+              setPendingNotifAction(null);
+              setNotificationsOpen(false);
+            }}
           >
             بستن
           </Button>
         }
       >
-        <div className="space-y-3 text-xs">
-          {relevantAdminNotices.length > 0 ? (
-            <div className="space-y-2 pb-2 border-b border-[#E2E8F0]">
-              <p className="font-extrabold text-[#0057FF]">
-                پیام‌ها و اطلاعیه‌های مدیر پلتفرم تایم‌تو:
-              </p>
-              {relevantAdminNotices.map((notice) => {
-                const isRead = notice.readByBusinessIds.includes(currentBizId);
-                return (
-                  <div
-                    key={notice.id}
-                    className={`p-3.5 rounded-2xl border space-y-2 ${
-                      isRead
-                        ? 'bg-[#F8FAFC] border-[#CBD5E1]'
-                        : 'bg-[#EFF6FF] border-[#0057FF]'
-                    }`}
+        <div className="space-y-4 text-xs">
+          {/* بخش ۱: پیام‌های خوانده‌نشده مدیریت و سیستم (بلافاصله پس از کلیک روی «خواندم» حذف می‌شوند) */}
+          {unreadAdminNotices.length > 0 ? (
+            <div className="space-y-2.5 pb-3 border-b border-[#E2E8F0]">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-extrabold text-[#0057FF]">
+                  پیام‌های جدید ({toPersianDigits(unreadAdminNotices.length)})
+                </p>
+                {unreadAdminNotices.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unreadAdminNotices.forEach((n) =>
+                        markPlatformBusinessNoticeRead(n.id, currentBizId)
+                      );
+                    }}
+                    className="text-[11px] font-bold text-[#64748B] hover:text-[#0057FF] cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-extrabold text-[#061138]">
-                        📢 {notice.title}
-                      </span>
-                      <span className="text-[10px] text-[#64748B]">
-                        {notice.createdAtJalali}
-                      </span>
-                    </div>
-                    <p className="text-[#334155] leading-relaxed">
-                      {notice.message}
-                    </p>
-                    <div className="flex justify-end">
-                      {!isRead ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            markPlatformBusinessNoticeRead(
-                              notice.id,
-                              currentBizId
-                            )
-                          }
-                          className="px-3 py-1 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white font-extrabold text-[11px] cursor-pointer"
-                        >
-                          ✓ متوجه شدم (خواندم)
-                        </button>
-                      ) : (
-                        <span className="text-[10px] font-bold text-[#059669]">
-                          ✓ خوانده شده
-                        </span>
-                      )}
-                    </div>
+                    علامت‌گذاری همه به‌عنوان خوانده‌شده
+                  </button>
+                ) : null}
+              </div>
+              {unreadAdminNotices.map((notice) => (
+                <div
+                  key={notice.id}
+                  className="p-3.5 rounded-2xl border bg-[#EFF6FF] border-[#93C5FD] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-[#061138]">
+                      {notice.title}
+                    </span>
+                    <span className="text-[10px] text-[#64748B] shrink-0">
+                      {notice.createdAtJalali}
+                    </span>
                   </div>
-                );
-              })}
+                  <p className="text-[#334155] leading-relaxed">
+                    {notice.message}
+                  </p>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        markPlatformBusinessNoticeRead(notice.id, currentBizId)
+                      }
+                      className="px-3.5 py-1.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white font-extrabold text-[11px] cursor-pointer transition-colors"
+                    >
+                      ✓ خواندم
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           ) : null}
 
-          {businessAppointments.length === 0 &&
-          relevantAdminNotices.length === 0 ? (
-            <p className="text-[#334155] py-3 text-center">
-              اعلان یا نوبت جدیدی برای کسب‌وکار شما ثبت نشده است.
-            </p>
-          ) : (
-            businessAppointments.slice(0, 6).map((apt) => (
-              <div
-                key={apt.id}
-                className={`p-3.5 rounded-2xl border space-y-2 ${
-                  apt.status === AppointmentStatus.Pending
-                    ? 'bg-[#FFFBEB] border-[#F59E0B]'
-                    : 'bg-[#F3F6FC] border-[#CBD5E1]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-extrabold text-[#061138]">
-                    {apt.customerName} — {apt.serviceTitle}
-                  </p>
-                  <span
-                    dir="ltr"
-                    className="text-[11px] font-mono font-bold text-[#0057FF]"
-                  >
-                    {apt.customerPhoneMasked}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[#334155] leading-relaxed">
-                    تاریخ {apt.dateJalali} ساعت {apt.timeSlot} · متخصص:{' '}
-                    {apt.specialistName}
-                  </p>
-                  {apt.status === AppointmentStatus.Pending ? (
+          {/* بخش ۲: نوبت‌های در انتظار تایید و اخیر */}
+          {pendingNotifAction ? (
+            <div className="p-3.5 rounded-2xl bg-[#FEF2F2] border border-[#FCA5A5] space-y-2.5">
+              <p className="font-extrabold text-[#991B1B]">
+                {pendingNotifAction.nextStatus === AppointmentStatus.Cancelled
+                  ? `آیا از لغو نوبت «${pendingNotifAction.customerName}» و عودت کامل بیعانه به کیف پول مشتری مطمئن هستید؟`
+                  : `آیا از تایید نهایی نوبت «${pendingNotifAction.customerName}» مطمئن هستید؟`}
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateAppointmentStatus(
+                      pendingNotifAction.appointmentId,
+                      pendingNotifAction.nextStatus,
+                      pendingNotifAction.nextStatus === AppointmentStatus.Cancelled
+                        ? 'BUSINESS_OWNER'
+                        : undefined
+                    );
+                    setPendingNotifAction(null);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-full text-white font-extrabold text-[11px] cursor-pointer ${
+                    pendingNotifAction.nextStatus === AppointmentStatus.Cancelled
+                      ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                      : 'bg-[#10B981] hover:bg-[#059669]'
+                  }`}
+                >
+                  بله، اعمال شود
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingNotifAction(null)}
+                  className="px-3 py-1.5 rounded-full bg-white border border-[#CBD5E1] text-[#334155] font-bold text-[11px] cursor-pointer"
+                >
+                  انصراف
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {pendingBusinessAppointments.length === 0 &&
+          unreadAdminNotices.length === 0 ? (
+            <div className="py-6 text-center space-y-1">
+              <p className="font-extrabold text-[#061138]">
+                همه اعلان‌ها بررسی شده‌اند ✓
+              </p>
+              <p className="text-[11px] text-[#64748B]">
+                در حال حاضر پیام خوانده‌نشده یا نوبت در انتظار تاییدی ندارید.
+              </p>
+            </div>
+          ) : pendingBusinessAppointments.length > 0 ? (
+            <div className="space-y-2">
+              <p className="font-extrabold text-[#061138]">
+                نوبت‌های در انتظار تایید ({toPersianDigits(pendingBusinessAppointments.length)})
+              </p>
+              {pendingBusinessAppointments.slice(0, 6).map((apt) => (
+                <div
+                  key={apt.id}
+                  className="p-3.5 rounded-2xl border bg-[#FFFBEB] border-[#F59E0B] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-extrabold text-[#061138]">
+                      {apt.customerName} — {apt.serviceTitle}
+                    </p>
+                    <span
+                      dir="ltr"
+                      className="text-[11px] font-mono font-bold text-[#0057FF]"
+                    >
+                      {apt.customerPhone || apt.customerPhoneMasked}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[#334155] leading-relaxed">
+                      تاریخ {apt.dateJalali} ساعت {apt.timeSlot} · متخصص:{' '}
+                      {apt.specialistName}
+                    </p>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() =>
-                          updateAppointmentStatus(
-                            apt.id,
-                            AppointmentStatus.Confirmed
-                          )
+                          setPendingNotifAction({
+                            appointmentId: apt.id,
+                            customerName: apt.customerName,
+                            nextStatus: AppointmentStatus.Confirmed,
+                          })
                         }
                         className="px-3 py-1 rounded-full bg-[#10B981] hover:bg-[#059669] text-white font-extrabold text-[11px] cursor-pointer"
                       >
@@ -694,25 +790,22 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                       <button
                         type="button"
                         onClick={() =>
-                          updateAppointmentStatus(
-                            apt.id,
-                            AppointmentStatus.Cancelled
-                          )
+                          setPendingNotifAction({
+                            appointmentId: apt.id,
+                            customerName: apt.customerName,
+                            nextStatus: AppointmentStatus.Cancelled,
+                          })
                         }
                         className="px-2.5 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] cursor-pointer"
                       >
                         لغو
                       </button>
                     </div>
-                  ) : (
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0] text-[10px] font-extrabold">
-                      تاییدشده ✓
-                    </span>
-                  )}
+                  </div>
                 </div>
-              </div>
-            ))
-          )}
+              ))}
+            </div>
+          ) : null}
         </div>
       </Modal>
     </div>

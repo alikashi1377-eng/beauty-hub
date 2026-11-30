@@ -81,8 +81,10 @@ import {
   normalizeDepositPercent,
   resolveAppointmentFinancialBreakdown,
   resolveBusinessCommissionMeta,
+  TIMETO_MONTHLY_PACKAGES,
   validateServiceAntiFraud,
 } from '../utils/financialEngine';
+import { calculateCancellationRefundForAppointment } from '../utils/panelBusinessLogic';
 import {
   AccountRoleChoice,
   AuthFlowScreen,
@@ -95,12 +97,68 @@ import {
 } from '../components/auth/timetoAuthFlow';
 import { saveVisitorRole } from '../components/home/timetoHomeData';
 import { resolveCurrentUserBusiness } from '../utils/businessResolution';
+import {
+  computeAppointmentReminderSchedule,
+  findDueAppointmentReminders,
+  findSlotConflict,
+} from '../utils/manualBookingEngine';
 
 let uniqueIdCounter = 0;
 function makeUniqueId(prefix: string): string {
   uniqueIdCounter += 1;
   const rand = Math.random().toString(36).slice(2, 7);
   return `${prefix}-${Date.now()}-${uniqueIdCounter}-${rand}`;
+}
+
+const READ_BUSINESS_NOTICES_STORAGE_KEY = 'timeto_read_business_notices_v1';
+
+function getLocalReadNoticeMap(): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(READ_BUSINESS_NOTICES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, string[]>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordLocalReadNotice(noticeId: string, businessId: string): void {
+  try {
+    const map = getLocalReadNoticeMap();
+    const prev = Array.isArray(map[noticeId]) ? map[noticeId] : [];
+    if (!prev.includes(businessId)) {
+      map[noticeId] = [...prev, businessId];
+      window.localStorage.setItem(
+        READ_BUSINESS_NOTICES_STORAGE_KEY,
+        JSON.stringify(map)
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function applyLocalReadNotices(
+  list: PlatformBusinessNoticeItem[]
+): PlatformBusinessNoticeItem[] {
+  const map = getLocalReadNoticeMap();
+  return list.map((n) => {
+    const localIds = Array.isArray(map[n.id]) ? map[n.id] : [];
+    const existing = Array.isArray(n.readByBusinessIds) ? n.readByBusinessIds : [];
+    if (localIds.length === 0) {
+      return {
+        ...n,
+        readByBusinessIds: existing,
+      };
+    }
+    return {
+      ...n,
+      readByBusinessIds: Array.from(new Set([...existing, ...localIds])),
+    };
+  });
 }
 
 export interface AuthModalOpenOptions {
@@ -238,6 +296,25 @@ interface PrototypeDataContextValue {
     cancelledByRole?: 'CUSTOMER' | 'BUSINESS_OWNER',
     customRefundAmountToman?: number
   ) => void;
+  createManualAppointment: (input: {
+    businessId?: string;
+    customerName: string;
+    customerPhone: string;
+    serviceId?: string;
+    serviceTitle: string;
+    specialistId?: string;
+    specialistName?: string;
+    dateJalali: string;
+    timeSlot: string;
+    durationMinutes: number;
+    priceToman: number;
+    inPersonDepositToman?: number;
+    notes?: string;
+    autoReminderEnabled: boolean;
+    reminderOffsetsHours?: number[];
+    sendConfirmationSmsNow?: boolean;
+  }) => Promise<{ ok: boolean; appointment?: AppointmentItem; error?: string }>;
+  sendSingleAppointmentReminder: (appointmentId: string) => Promise<boolean>;
   customerWalletBalanceToman: number;
   customerWalletTransactions: CustomerWalletTransactionItem[];
   topUpCustomerWallet: (
@@ -2114,7 +2191,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             for (const n of resolvedNotices || []) {
               if (n && n.id) byId.set(n.id, n);
             }
-            const merged = Array.from(byId.values());
+            const merged = applyLocalReadNotices(Array.from(byId.values()));
             try {
               window.localStorage.setItem(
                 'timeto_platform_business_notices_v1',
@@ -2275,7 +2352,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               for (const n of syncRes.platformBusinessNotices || []) {
                 if (n && n.id) byId.set(n.id, n);
               }
-              return Array.from(byId.values());
+              return applyLocalReadNotices(Array.from(byId.values()));
             });
           }
           setLastSyncedAtIso(new Date().toISOString());
@@ -2528,7 +2605,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           for (const n of syncRes.platformBusinessNotices || []) {
             if (n && n.id) byId.set(n.id, n);
           }
-          return Array.from(byId.values());
+          return applyLocalReadNotices(Array.from(byId.values()));
         });
       }
       setLastSyncedAtIso(new Date().toISOString());
@@ -2546,6 +2623,166 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
   useEffect(() => {
     void refreshRealData();
+  }, []);
+
+  // تایید خودکار بازگشت از درگاه زیبال برای خرید بسته‌های پیامک، اشتراک و تبلیغات کسب‌وکار
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const zibalOrder = params.get('zibal_order');
+    const isBookingReturn = params.get('zibal_booking') === '1';
+    if (!zibalOrder || isBookingReturn) return;
+
+    const trackId = params.get('trackId') || '';
+    const successParam = params.get('success');
+    const cleanUrl = () => {
+      try {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete('zibal_order');
+        nextUrl.searchParams.delete('trackId');
+        nextUrl.searchParams.delete('success');
+        nextUrl.searchParams.delete('status');
+        nextUrl.searchParams.delete('orderId');
+        window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+      } catch {
+        // ignore
+      }
+    };
+
+    if (successParam === '0') {
+      cleanUrl();
+      try {
+        window.localStorage.removeItem('timeto_pending_business_zibal_order_v1');
+      } catch {
+        // ignore
+      }
+      showToast('پرداخت در درگاه زیبال لغو شد و مبلغی کسر نگردید.', 'warning');
+      return;
+    }
+
+    let pendingLocal: {
+      orderId?: string;
+      trackId?: string;
+      businessId?: string;
+      businessName?: string;
+      amountToman?: number;
+      purpose?: 'sms_pack' | 'subscription_plan' | 'ad_package';
+      orderPayload?: Record<string, unknown>;
+    } | null = null;
+    try {
+      const raw = window.localStorage.getItem('timeto_pending_business_zibal_order_v1');
+      if (raw) pendingLocal = JSON.parse(raw);
+    } catch {
+      pendingLocal = null;
+    }
+
+    const effectiveTrackId = trackId || pendingLocal?.trackId || '';
+    if (!effectiveTrackId) {
+      cleanUrl();
+      return;
+    }
+
+    void (async () => {
+      try {
+        const verifyRes = await fetch('/api/v1/payments/zibal/verify', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trackId: effectiveTrackId,
+            orderId: zibalOrder,
+          }),
+        });
+        const verifyData = (await verifyRes.json().catch(() => null)) as {
+          ok?: boolean;
+          verified?: boolean;
+          businessOrderFulfilled?: boolean;
+          refNumber?: string;
+          orderMeta?: {
+            purpose?: string;
+            businessId?: string;
+            businessName?: string;
+            amountToman?: number;
+            orderPayload?: Record<string, unknown>;
+          } | null;
+          message?: string;
+        } | null;
+
+        cleanUrl();
+        try {
+          window.localStorage.removeItem('timeto_pending_business_zibal_order_v1');
+        } catch {
+          // ignore
+        }
+
+        if (verifyData?.verified) {
+          const meta = verifyData.orderMeta || pendingLocal;
+          const payload =
+            (meta && 'orderPayload' in meta && meta.orderPayload) ||
+            pendingLocal?.orderPayload ||
+            {};
+          const targetBizId =
+            meta?.businessId || pendingLocal?.businessId || currentBusiness?.id || '';
+          const targetBizName =
+            meta?.businessName || pendingLocal?.businessName || currentBusiness?.name || '';
+          const purpose = meta?.purpose || pendingLocal?.purpose;
+
+          if (verifyData.businessOrderFulfilled) {
+            await refreshRealData();
+            showToast(
+              `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId}) و سرویس شما فوراً فعال گردید ✓`
+            );
+          } else if (targetBizId && purpose) {
+            const itemType: PaymentOrderItem['itemType'] =
+              purpose === 'sms_pack'
+                ? 'SMS_PACK'
+                : purpose === 'subscription_plan'
+                  ? 'PLAN'
+                  : 'AD_PACKAGE';
+            submitPaymentOrder(
+              {
+                businessId: targetBizId,
+                businessName: targetBizName || 'کسب‌وکار تایم تو',
+                itemType,
+                itemId: String(payload.itemId || payload.targetPlanId || zibalOrder),
+                itemTitle: String(payload.packageTitle || 'سفارش سرویس تایم تو'),
+                amountToman: Number(meta?.amountToman || pendingLocal?.amountToman || 0),
+                paymentMethod: 'ZIBAL',
+                trackingCode: verifyData.refNumber || effectiveTrackId,
+                requestedSmsCount:
+                  typeof payload.smsCount === 'number'
+                    ? payload.smsCount
+                    : Number(payload.smsCount) || undefined,
+                requestedPlacement:
+                  typeof payload.adPlacement === 'string'
+                    ? (payload.adPlacement as SponsoredPlacementSlot)
+                    : undefined,
+                requestedDurationDays:
+                  typeof payload.durationDays === 'number'
+                    ? payload.durationDays
+                    : Number(payload.durationDays) || undefined,
+                requestedLabel:
+                  typeof payload.requestedLabel === 'string'
+                    ? payload.requestedLabel
+                    : undefined,
+              },
+              true
+            );
+            await refreshRealData();
+          } else {
+            await refreshRealData();
+            showToast('پرداخت شما تایید و سرویس فعال شد ✓');
+          }
+        } else {
+          showToast(
+            verifyData?.message || 'تراکنش توسط درگاه زیبال تایید نشد.',
+            'warning'
+          );
+        }
+      } catch {
+        cleanUrl();
+      }
+    })();
   }, []);
 
   useEffect(() => {
@@ -3765,17 +4002,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const applyApprovedOrderEffect = (order: PaymentOrderItem) => {
+    const targetBiz = businesses.find((b) => b.id === order.businessId);
+    const todayJalali = getUpcomingJalaliDays(1)[0]?.dateJalali || 'امروز';
+    let noticeTitle = `سفارش «${order.itemTitle}» فعال شد`;
+    let noticeMessage = `تراکنش شما تایید شد و سرویس «${order.itemTitle}» برای کسب‌وکار شما فعال گردید.`;
+
     if (order.itemType === 'PLAN') {
       setActivePlanId(order.itemId);
       const foundPlan = plans.find((p) => p.id === order.itemId);
+      const pkgSpec =
+        TIMETO_MONTHLY_PACKAGES.find((p) => p.id === order.itemId) ||
+        TIMETO_MONTHLY_PACKAGES.find((p) => order.itemTitle.includes(p.name));
+      const bonusSms = pkgSpec?.freeMarketingSmsMonthly ?? 0;
       updateBusinessProfile(order.businessId, {
-        subscriptionPlan: foundPlan?.name || order.itemTitle,
+        subscriptionPlan: foundPlan?.name || pkgSpec?.name || order.itemTitle,
         subscriptionStatus: SubscriptionStatus.Active,
+        ...(bonusSms > 0
+          ? { extraSmsBalance: (targetBiz?.extraSmsBalance ?? 0) + bonusSms }
+          : {}),
       });
+      noticeTitle = `اشتراک «${pkgSpec?.name || foundPlan?.name || order.itemTitle}» فعال شد`;
+      noticeMessage = `پکیج اشتراک شما با موفقیت فعال شد${bonusSms > 0 ? ` و ${bonusSms.toLocaleString('fa-IR')} پیامک هدیه ماهانه به حساب شما اضافه گردید` : ''}.`;
     } else if (order.itemType === 'AD_PACKAGE') {
-      const duration = order.requestedDurationDays || 30;
+      const duration = order.requestedDurationDays || 14;
       const placement = order.requestedPlacement || 'SEARCH_TOP';
-      const targetBiz = businesses.find((b) => b.id === order.businessId);
       updateBusinessProfile(order.businessId, {
         isSponsored: true,
         featured: true,
@@ -3795,13 +4045,40 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             ? 'بنر ویژه صفحه اول'
             : 'پیشنهاد ویژه رزرو آنلاین'),
       });
+      noticeTitle = `بسته تبلیغاتی «${order.itemTitle}» فعال شد`;
+      noticeMessage = `نمایش ویژه کسب‌وکار شما به مدت ${duration.toLocaleString('fa-IR')} روز فعال شد.`;
     } else if (order.itemType === 'SMS_PACK') {
-      const targetBiz = businesses.find((b) => b.id === order.businessId);
-      const addedSms = order.requestedSmsCount || 200;
+      const addedSms = order.requestedSmsCount || 50;
+      const nextBalance = (targetBiz?.extraSmsBalance ?? 0) + addedSms;
       updateBusinessProfile(order.businessId, {
-        extraSmsBalance: (targetBiz?.extraSmsBalance ?? 0) + addedSms,
+        extraSmsBalance: nextBalance,
       });
+      noticeTitle = `بسته ${addedSms.toLocaleString('fa-IR')} پیامکی فعال شد`;
+      noticeMessage = `مقدار ${addedSms.toLocaleString('fa-IR')} پیامک به پنل بازاریابی شما اضافه شد. موجودی جدید: ${nextBalance.toLocaleString('fa-IR')} پیامک.`;
     }
+
+    const activationNotice: PlatformBusinessNoticeItem = {
+      id: `ntc-act-${order.id}`,
+      targetBusinessId: order.businessId,
+      targetBusinessName: order.businessName,
+      title: noticeTitle,
+      message: noticeMessage,
+      createdAtJalali: todayJalali,
+      readByBusinessIds: [],
+    };
+    setPlatformBusinessNotices((prev) => {
+      if (prev.some((n) => n.id === activationNotice.id)) return prev;
+      const next = [activationNotice, ...prev];
+      try {
+        window.localStorage.setItem(
+          'timeto_platform_business_notices_v1',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
   const submitPaymentOrder = (
@@ -4476,13 +4753,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     businessId?: string
   ) => {
     const resolvedBizId = businessId || currentBusiness?.id || 'biz-owner-zero';
+    recordLocalReadNotice(noticeId, resolvedBizId);
     setPlatformBusinessNotices((prev) => {
       const next = prev.map((n) => {
         if (n.id !== noticeId) return n;
-        if (n.readByBusinessIds.includes(resolvedBizId)) return n;
+        const existing = Array.isArray(n.readByBusinessIds)
+          ? n.readByBusinessIds
+          : [];
+        if (existing.includes(resolvedBizId)) return n;
         return {
           ...n,
-          readByBusinessIds: [...n.readByBusinessIds, resolvedBizId],
+          readByBusinessIds: [...existing, resolvedBizId],
         };
       });
       try {
@@ -4494,9 +4775,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         // ignore
       }
       if (dataMode === 'real') {
-        void realApiClient
-          .savePlatformSharedState({ platformBusinessNotices: next })
-          .catch(() => {});
+        const token = getSavedSessionToken();
+        void fetch('/api/v1/business/notices/read', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            noticeId,
+            businessId: resolvedBizId,
+          }),
+        }).catch(() => {});
       }
       return next;
     });
@@ -5226,18 +5517,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           : Math.round((targetApt.priceToman || 300000) * (depositPct / 100));
       cancelledDepositPaid = baseDepositPaid;
 
-      if (typeof customRefundAmountToman === 'number') {
-        refundedAmount = Math.min(
-          baseDepositPaid,
-          Math.max(0, Math.round(customRefundAmountToman))
-        );
-      } else if (cancelledByRole === 'BUSINESS_OWNER') {
-        // اگر خودِ صاحب کسب‌وکار نوبت را لغو کند، ۱۰۰٪ بیعانه بدون هیچ کسری به کیف پول مشتری برمی‌گردد
-        refundedAmount = baseDepositPaid;
-      } else {
-        refundedAmount = baseDepositPaid;
-      }
-      penaltyForSalon = Math.max(0, baseDepositPaid - refundedAmount);
+      const refundCalc = calculateCancellationRefundForAppointment({
+        depositPaidToman: baseDepositPaid,
+        cancelledByRole: cancelledByRole || 'CUSTOMER',
+        customRefundAmountToman,
+        isLateCustomerCancel: false,
+        lateCancellationPenaltyPercent:
+          targetBiz?.lateCancellationPenaltyPercent ?? 50,
+      });
+      refundedAmount = refundCalc.refundToCustomerWalletToman;
+      penaltyForSalon = refundCalc.salonPenaltyCreditToman;
 
       if (refundedAmount > 0) {
         const rawAptPhone = (
@@ -5718,6 +6007,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const upcoming = appointments.filter(
       (a) =>
         (!targetBizId || a.businessId === targetBizId) &&
+        a.autoReminderEnabled !== false &&
         (a.status === AppointmentStatus.Confirmed ||
           a.status === AppointmentStatus.Pending)
     );
@@ -5731,7 +6021,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     const itemsPayload = upcoming.map((a) => ({
-      phone: a.customerPhoneMasked,
+      phone: a.customerPhone || a.customerPhoneMasked,
       customerName: a.customerName,
       businessName: a.businessName,
       dateJalali: a.dateJalali,
@@ -5751,15 +6041,35 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     }
 
+    const sentNowMs = Date.now();
+    const upcomingIds = new Set(upcoming.map((a) => a.id));
+    setAppointments((prev) => {
+      const next = prev.map((a) =>
+        upcomingIds.has(a.id)
+          ? {
+              ...a,
+              reminder24hSentAtMs: a.reminder24hSentAtMs ?? sentNowMs,
+              reminderStatus: (a.reminder3hSentAtMs
+                ? 'SENT_ALL'
+                : 'SENT_24H') as AppointmentItem['reminderStatus'],
+            }
+          : a
+      );
+      persistSavedAppointments(next);
+      return next;
+    });
+
     const newLog: SmsMessageLogItem = {
-      id: `sms-rem-${Date.now()}`,
+      id: `sms-rem-${sentNowMs}`,
       businessId: targetBizId || 'biz-1',
       businessName:
         currentBusiness?.name || upcoming[0]?.businessName || 'سالن زیبایی',
       recipientsCount: upcoming.length,
-      recipientPhones: upcoming.map((a) => a.customerPhoneMasked),
-      messageText: `یادآوری خودکار نوبت فردا/امروز (پترن خدماتی ملی‌پیامک) برای ${upcoming.length} مراجع`,
-      templateTitle: 'یادآور خودکار پیش از نوبت (۳ و ۲۴ ساعت قبل)',
+      recipientPhones: upcoming.map(
+        (a) => a.customerPhone || a.customerPhoneMasked
+      ),
+      messageText: `یادآوری خودکار نوبت (پترن خدماتی ملی‌پیامک) برای ${upcoming.length} مراجع`,
+      templateTitle: 'یادآور خودکار پیش از نوبت (۲۴ و ۳ ساعت قبل)',
       createdAtJalali: 'امروز',
       status: 'SENT',
     };
@@ -5779,6 +6089,452 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     );
     return upcoming.length;
   };
+
+  const sendSingleAppointmentReminder = async (
+    appointmentId: string
+  ): Promise<boolean> => {
+    const target = appointments.find((a) => a.id === appointmentId);
+    if (!target) {
+      showToast('نوبت موردنظر یافت نشد.', 'warning');
+      return false;
+    }
+    const cleanPhone = normalizeIranMobile(
+      target.customerPhone || target.customerPhoneMasked || ''
+    );
+    if (!/^09\d{9}$/.test(cleanPhone)) {
+      showToast(
+        'شماره موبایل معتبر برای ارسال پیامک یادآور این مشتری ثبت نشده است.',
+        'warning'
+      );
+      return false;
+    }
+
+    if (dataMode === 'real') {
+      try {
+        await fetch('/api/v1/appointments/send-reminders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            items: [
+              {
+                phone: cleanPhone,
+                customerName: target.customerName,
+                businessName: target.businessName,
+                dateJalali: target.dateJalali,
+                timeSlot: target.timeSlot,
+              },
+            ],
+          }),
+        });
+      } catch {
+        // ادامه ثبت در گزارش
+      }
+    }
+
+    const sentNowMs = Date.now();
+    setAppointments((prev) => {
+      const next = prev.map((a) =>
+        a.id === appointmentId
+          ? {
+              ...a,
+              reminder24hSentAtMs: a.reminder24hSentAtMs ?? sentNowMs,
+              reminderStatus: (a.reminder3hSentAtMs
+                ? 'SENT_ALL'
+                : 'SENT_24H') as AppointmentItem['reminderStatus'],
+            }
+          : a
+      );
+      persistSavedAppointments(next);
+      return next;
+    });
+
+    const newLog: SmsMessageLogItem = {
+      id: `sms-rem-one-${sentNowMs}`,
+      businessId: target.businessId,
+      businessName: target.businessName,
+      recipientsCount: 1,
+      recipientPhones: [cleanPhone],
+      messageText: `${target.customerName} عزیز، یادآوری نوبت «${target.serviceTitle}» در ${target.businessName} برای تاریخ ${toPersianDigits(target.dateJalali)} ساعت ${toPersianDigits(target.timeSlot)}.`,
+      templateTitle: 'یادآور مستقیم نوبت از تقویم سالن',
+      createdAtJalali: 'امروز - اکنون',
+      status: 'SENT',
+    };
+    setSmsLogs((prev) => {
+      const next = [newLog, ...prev];
+      try {
+        window.localStorage.setItem('timeto_sms_logs_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    showToast(`پیامک یادآور نوبت برای «${target.customerName}» ارسال شد ✓`);
+    return true;
+  };
+
+  const createManualAppointment: PrototypeDataContextValue['createManualAppointment'] =
+    async (input) => {
+      const biz =
+        businesses.find((b) => b.id === (input.businessId || currentBusiness?.id)) ??
+        currentBusiness;
+      if (!biz) {
+        const error = 'اطلاعات کسب‌وکار فعال یافت نشد.';
+        showToast(error, 'danger');
+        return { ok: false, error };
+      }
+
+      const cleanName = input.customerName.trim();
+      if (cleanName.length < 2) {
+        const error = 'لطفاً نام و نام خانوادگی مشتری را وارد کنید.';
+        showToast(error, 'warning');
+        return { ok: false, error };
+      }
+
+      const cleanPhone = normalizeIranMobile(input.customerPhone || '');
+      const hasValidPhone = /^09\d{9}$/.test(cleanPhone);
+      if ((input.autoReminderEnabled || input.sendConfirmationSmsNow) && !hasValidPhone) {
+        const error =
+          'برای فعال‌سازی پیامک یادآور خودکار یا تایید، وارد کردن شماره موبایل معتبر ۱۱ رقمی (۰۹...) الزامی است.';
+        showToast(error, 'warning');
+        return { ok: false, error };
+      }
+
+      const dateJalali = toPersianDigits(String(input.dateJalali || '').trim());
+      const timeSlot = toPersianDigits(String(input.timeSlot || '').trim());
+      const durationMinutes = Math.max(15, Math.round(Number(input.durationMinutes) || 45));
+      const priceToman = Math.max(0, Math.round(Number(input.priceToman) || 0));
+
+      if (!dateJalali || !timeSlot) {
+        const error = 'لطفاً تاریخ و ساعت دقیق نوبت را انتخاب کنید.';
+        showToast(error, 'warning');
+        return { ok: false, error };
+      }
+
+      const bizSpecs = mergedSpecialists.filter((sp) => sp.businessId === biz.id);
+      const selectedSpec =
+        bizSpecs.find((sp) => sp.id === input.specialistId) ??
+        bizSpecs.find(
+          (sp) =>
+            input.specialistName &&
+            sp.fullName.trim() === input.specialistName.trim()
+        ) ??
+        bizSpecs[0];
+
+      const resolvedSpecialistId =
+        selectedSpec?.id || input.specialistId || `spec-ind-${biz.id}`;
+      const resolvedSpecialistName =
+        selectedSpec?.fullName ||
+        input.specialistName ||
+        biz.ownerName ||
+        biz.name;
+
+      // قفل ضدتداخل دقیق: هیچ نوبت دستی یا آنلاینی نباید با نوبت فعال دیگری هم‌پوشانی داشته باشد
+      const conflict = findSlotConflict({
+        appointments,
+        businessId: biz.id,
+        businessSlug: biz.slug,
+        businessName: biz.name,
+        dateJalali,
+        timeSlot,
+        durationMinutes,
+        specialistId: resolvedSpecialistId,
+        specialistName: resolvedSpecialistName,
+        totalSpecialistsCount: Math.max(1, bizSpecs.length),
+      });
+
+      if (conflict.hasConflict) {
+        const conflictCustomer =
+          conflict.conflictingAppointment?.customerName || 'مشتری دیگر';
+        const error = `تداخل زمانی! این بازه با نوبت «${conflictCustomer}» (${conflict.conflictRangeLabel || timeSlot}) هم‌پوشانی دارد. لطفاً ساعت آزاد دیگری انتخاب کنید.`;
+        showToast(error, 'danger');
+        return { ok: false, error };
+      }
+
+      const reminderOffsets =
+        input.reminderOffsetsHours && input.reminderOffsetsHours.length > 0
+          ? input.reminderOffsetsHours
+          : [24, 3];
+      const reminderSchedule = computeAppointmentReminderSchedule({
+        dateJalali,
+        timeSlot,
+        autoReminderEnabled: input.autoReminderEnabled && hasValidPhone,
+        reminderOffsetsHours: reminderOffsets,
+      });
+
+      const refCode = `MN-${Math.floor(500000 + Math.random() * 499000)}`;
+      const manualDeposit = Math.max(
+        0,
+        Math.round(Number(input.inPersonDepositToman) || 0)
+      );
+      const nowMs = Date.now();
+
+      const newApt: AppointmentItem = {
+        id: `apt-manual-${nowMs}`,
+        referenceCode: refCode,
+        businessId: biz.id,
+        businessSlug: biz.slug,
+        businessName: biz.name,
+        customerName: cleanName,
+        customerPhone: hasValidPhone ? cleanPhone : undefined,
+        customerPhoneMasked: hasValidPhone ? cleanPhone : 'ثبت حضوری',
+        serviceId: input.serviceId || `srv-manual-${nowMs}`,
+        serviceTitle: input.serviceTitle.trim() || 'خدمات زیبایی',
+        specialistId: resolvedSpecialistId,
+        specialistName: resolvedSpecialistName,
+        dateJalali,
+        timeSlot,
+        durationMinutes,
+        priceToman,
+        depositPaidToman: manualDeposit,
+        platformCommissionToman: 0,
+        customerGatewayAndTaxFeeToman: 0,
+        salonNetDepositCreditedToman: 0,
+        createdAtMs: nowMs,
+        status: AppointmentStatus.Confirmed,
+        notes: input.notes?.trim() || undefined,
+        bookingSource: 'MANUAL',
+        autoReminderEnabled: input.autoReminderEnabled && hasValidPhone,
+        reminderOffsetsHours: reminderOffsets,
+        scheduledReminderAtMs: reminderSchedule.nextReminderAtMs ?? undefined,
+        reminderStatus: reminderSchedule.status,
+      };
+
+      // همگام‌سازی اختیاری با سرور در حالت واقعی (در صورت نبود اتصال یا سالن محلی، ثبت محلی همچنان برقرار و قفل تقویم کامل است)
+      let persistedApt = newApt;
+      if (dataMode === 'real' && hasValidPhone && !biz.isSampleShowcase) {
+        try {
+          const res = await realApiClient.createAppointment({
+            businessSlug: biz.slug,
+            businessId: biz.id,
+            businessName: biz.name,
+            ownerPhone: biz.ownerPhone || biz.phoneDisplay,
+            serviceId: newApt.serviceId,
+            serviceTitle: newApt.serviceTitle,
+            priceToman: newApt.priceToman,
+            durationMinutes: newApt.durationMinutes,
+            allowAutoCreateService: true,
+            specialistId: resolvedSpecialistId,
+            dateJalali,
+            timeSlot,
+            customerName: cleanName,
+            customerPhone: cleanPhone,
+            customerNotes: newApt.notes,
+            depositPaidToman: manualDeposit,
+          });
+          if (res?.item?.id) {
+            persistedApt = {
+              ...newApt,
+              id: res.item.id,
+              referenceCode: res.item.referenceCode || newApt.referenceCode,
+            };
+            void realApiClient
+              .updateAppointmentStatus(res.item.id, AppointmentStatus.Confirmed)
+              .catch(() => undefined);
+          }
+        } catch {
+          // ادامه ثبت محلی بدون اختلال برای سالن‌دار
+        }
+      }
+
+      setAppointments((prev) => {
+        const next = [
+          persistedApt,
+          ...prev.filter((a) => a.id !== persistedApt.id),
+        ];
+        persistSavedAppointments(next);
+        return next;
+      });
+
+      // ثبت یا بروزرسانی خودکار پرونده مشتری در باشگاه مشتریان همین سالن
+      setCustomers((prev) => {
+        const existingIdx = prev.findIndex(
+          (c) =>
+            c.businessId === biz.id &&
+            ((hasValidPhone &&
+              (c.phone === cleanPhone || c.phoneMasked === cleanPhone)) ||
+              c.fullName.trim() === cleanName)
+        );
+        if (existingIdx >= 0) {
+          const existing = prev[existingIdx];
+          const updated: CustomerRecord = {
+            ...existing,
+            businessId: biz.id,
+            phone: hasValidPhone ? cleanPhone : existing.phone,
+            phoneMasked: hasValidPhone ? cleanPhone : existing.phoneMasked,
+            totalVisits: (existing.totalVisits || 0) + 1,
+            lastVisitJalali: dateJalali,
+            favoriteService: persistedApt.serviceTitle,
+            totalSpentToman:
+              (existing.totalSpentToman || 0) + (persistedApt.priceToman || 0),
+          };
+          const copy = [...prev];
+          copy[existingIdx] = updated;
+          return copy;
+        }
+        const newCustomer: CustomerRecord = {
+          id: `cust-manual-${nowMs}`,
+          businessId: biz.id,
+          fullName: cleanName,
+          phone: hasValidPhone ? cleanPhone : undefined,
+          phoneMasked: hasValidPhone ? cleanPhone : 'ثبت حضوری',
+          city: biz.city || 'اصفهان',
+          notes: input.notes?.trim() || 'نوبت دستی ثبت‌شده در سالن',
+          totalVisits: 1,
+          lastVisitJalali: dateJalali,
+          favoriteService: persistedApt.serviceTitle,
+          totalSpentToman: persistedApt.priceToman || 0,
+          sourceLabel: 'MANUAL',
+        };
+        return [newCustomer, ...prev];
+      });
+
+      // ارسال پیامک تایید فوری در صورت انتخاب سالن‌دار
+      if (input.sendConfirmationSmsNow && hasValidPhone) {
+        const confirmText = `${cleanName} عزیز، نوبت «${persistedApt.serviceTitle}» شما در ${biz.name} برای تاریخ ${dateJalali} ساعت ${timeSlot} ثبت و قطعی شد. پیش از نوبت نیز پیامک یادآور خودکار برایتان ارسال می‌شود.`;
+        const confirmLog: SmsMessageLogItem = {
+          id: `sms-manual-confirm-${nowMs}`,
+          businessId: biz.id,
+          businessName: biz.name,
+          recipientsCount: 1,
+          recipientPhones: [cleanPhone],
+          messageText: confirmText,
+          templateTitle: 'تایید ثبت نوبت دستی (حضوری / جلسه بعدی)',
+          createdAtJalali: 'امروز - اکنون',
+          status: 'SENT',
+        };
+        setSmsLogs((prev) => {
+          const next = [confirmLog, ...prev];
+          try {
+            window.localStorage.setItem('timeto_sms_logs_v1', JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        if (dataMode === 'real') {
+          void fetch('/api/v1/appointments/notify-status', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+              status: AppointmentStatus.Confirmed,
+              customerPhone: cleanPhone,
+              customerName: cleanName,
+              businessName: biz.name,
+              dateJalali,
+              timeSlot,
+            }),
+          }).catch(() => undefined);
+        }
+      }
+
+      showToast(
+        persistedApt.autoReminderEnabled
+          ? `نوبت دستی «${cleanName}» برای ${dateJalali} ساعت ${timeSlot} ثبت شد، این بازه در تقویم قفل گردید و یادآور خودکار زمان‌بندی شد ✓`
+          : `نوبت دستی «${cleanName}» برای ${dateJalali} ساعت ${timeSlot} ثبت و در تقویم قفل شد ✓`
+      );
+      return { ok: true, appointment: persistedApt };
+    };
+
+  // موتور خودکار بررسی و ارسال پیامک یادآور نوبت‌های سررسیدشده (۲۴ ساعت و ۳ ساعت مانده به موعد، حتی نوبت‌های ثبت‌شده برای هفته‌ها بعد)
+  const appointmentsRefForReminders = React.useRef<AppointmentItem[]>(appointments);
+  appointmentsRefForReminders.current = appointments;
+
+  useEffect(() => {
+    const runDueRemindersCheck = () => {
+      const currentList = appointmentsRefForReminders.current;
+      const nowMs = Date.now();
+      const dueItems = findDueAppointmentReminders(currentList, nowMs);
+      if (dueItems.length === 0) return;
+
+      const stageById = new Map(dueItems.map((d) => [d.appointment.id, d.stage]));
+
+      setAppointments((prev) => {
+        let changed = false;
+        const next = prev.map((apt) => {
+          const stage = stageById.get(apt.id);
+          if (!stage) return apt;
+          changed = true;
+          const updated: AppointmentItem = {
+            ...apt,
+            reminder24hSentAtMs:
+              stage === '24H' ? nowMs : apt.reminder24hSentAtMs,
+            reminder3hSentAtMs:
+              stage === '3H' ? nowMs : apt.reminder3hSentAtMs,
+          };
+          const sched = computeAppointmentReminderSchedule({
+            dateJalali: updated.dateJalali,
+            timeSlot: updated.timeSlot,
+            autoReminderEnabled: updated.autoReminderEnabled,
+            reminderOffsetsHours: updated.reminderOffsetsHours,
+            reminder24hSentAtMs: updated.reminder24hSentAtMs,
+            reminder3hSentAtMs: updated.reminder3hSentAtMs,
+            nowMs,
+          });
+          return {
+            ...updated,
+            scheduledReminderAtMs: sched.nextReminderAtMs ?? undefined,
+            reminderStatus: sched.status,
+          };
+        });
+        if (changed) {
+          persistSavedAppointments(next);
+        }
+        return changed ? next : prev;
+      });
+
+      const newLogs: SmsMessageLogItem[] = dueItems.map((d, idx) => ({
+        id: `sms-auto-rem-${nowMs}-${idx}`,
+        businessId: d.appointment.businessId,
+        businessName: d.appointment.businessName,
+        recipientsCount: 1,
+        recipientPhones: [d.phone],
+        messageText: d.messageText,
+        templateTitle:
+          d.stage === '3H'
+            ? 'یادآور خودکار ۳ ساعت قبل از نوبت'
+            : 'یادآور خودکار ۲۴ ساعت قبل از نوبت',
+        createdAtJalali: 'ارسال خودکار سامانه',
+        status: 'SENT',
+      }));
+
+      setSmsLogs((prev) => {
+        const next = [...newLogs, ...prev];
+        try {
+          window.localStorage.setItem('timeto_sms_logs_v1', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+
+      if (dataMode === 'real') {
+        void fetch('/api/v1/appointments/send-reminders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            items: dueItems.map((d) => ({
+              phone: d.phone,
+              customerName: d.appointment.customerName,
+              businessName: d.appointment.businessName,
+              dateJalali: d.appointment.dateJalali,
+              timeSlot: d.appointment.timeSlot,
+            })),
+          }),
+        }).catch(() => undefined);
+      }
+    };
+
+    const initialTimer = window.setTimeout(runDueRemindersCheck, 2500);
+    const intervalId = window.setInterval(runDueRemindersCheck, 60_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [dataMode]);
 
   const requestWalletSettlement = (
     businessId?: string
@@ -7643,6 +8399,33 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const initialBookingStatus = isAutoConfirmEnabled
       ? AppointmentStatus.Confirmed
       : AppointmentStatus.Pending;
+    const onlineConflict = findSlotConflict({
+      appointments,
+      businessId: resolvedBizId,
+      businessSlug: resolvedBizSlug,
+      businessName: resolvedBizName,
+      dateJalali: effectiveDraft.dateJalali,
+      timeSlot: effectiveDraft.timeSlot,
+      durationMinutes: summary.totalDurationMinutes || 60,
+      specialistId:
+        spc?.id || effectiveDraft.specialistId || `spec-ind-${resolvedBizId}`,
+      specialistName: resolvedSpecialistName,
+      totalSpecialistsCount: Math.max(1, bizSpecs.length),
+    });
+    if (onlineConflict.hasConflict) {
+      const msg =
+        'این ساعت هم‌اکنون توسط نوبت دیگری (حضوری یا آنلاین) رزرو شده است. لطفاً ساعت آزاد دیگری انتخاب کنید.';
+      showToast(msg, 'danger');
+      throw new Error(msg);
+    }
+
+    const onlineReminderSchedule = computeAppointmentReminderSchedule({
+      dateJalali: effectiveDraft.dateJalali,
+      timeSlot: effectiveDraft.timeSlot,
+      autoReminderEnabled: Boolean(cleanBookedPhone),
+      reminderOffsetsHours: [24, 3],
+    });
+
     const optimisticApt: AppointmentItem = {
       id: `apt-${Date.now()}`,
       referenceCode: refCode,
@@ -7674,6 +8457,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       createdAtMs: Date.now(),
       status: initialBookingStatus,
       notes: effectiveDraft.customerNotes || undefined,
+      bookingSource: 'ONLINE',
+      autoReminderEnabled: Boolean(cleanBookedPhone),
+      reminderOffsetsHours: [24, 3],
+      scheduledReminderAtMs: onlineReminderSchedule.nextReminderAtMs ?? undefined,
+      reminderStatus: onlineReminderSchedule.status,
     };
 
     const recordMyBookedAptTokens = (...tokens: Array<string | undefined>) => {
@@ -8579,6 +9367,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           updateSpecialist,
           appointments,
           updateAppointmentStatus,
+          createManualAppointment,
+          sendSingleAppointmentReminder,
           customerWalletBalanceToman,
           customerWalletTransactions,
           topUpCustomerWallet,

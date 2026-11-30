@@ -131,12 +131,16 @@ export function usePWAInstall() {
   };
 
   const confirmInstalled = () => {
+    setIsInstalled(true);
     setIsBannerDismissed(true);
+    setJustInstalled(true);
     try {
+      window.localStorage.setItem(REAL_INSTALLED_STORAGE_KEY, '1');
       window.sessionStorage.setItem(BANNER_DISMISS_STORAGE_KEY, '1');
     } catch {
       // ignore
     }
+    window.dispatchEvent(new Event('timeto-pwa-installed-success'));
   };
 
   const dismissJustInstalled = () => {
@@ -146,24 +150,48 @@ export function usePWAInstall() {
   const install = async (): Promise<
     'accepted' | 'dismissed' | 'manual_guide'
   > => {
-    if (!deferredPrompt) {
+    const activePrompt =
+      deferredPrompt ||
+      (
+        window as unknown as {
+          __deferredPwaPrompt?: BeforeInstallPromptEvent | null;
+        }
+      ).__deferredPwaPrompt ||
+      null;
+
+    if (!activePrompt) {
       return 'manual_guide';
     }
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setIsBannerDismissed(true);
-      setJustInstalled(true);
-      setDeferredPrompt(null);
-      try {
-        window.localStorage.setItem(REAL_INSTALLED_STORAGE_KEY, '1');
-      } catch {
-        // ignore
+
+    // Clear reference immediately because beforeinstallprompt can only be invoked once
+    setDeferredPrompt(null);
+    (
+      window as unknown as {
+        __deferredPwaPrompt?: BeforeInstallPromptEvent | null;
       }
-      return 'accepted';
+    ).__deferredPwaPrompt = null;
+
+    try {
+      await activePrompt.prompt();
+      const choice = await activePrompt.userChoice;
+      if (choice?.outcome === 'accepted') {
+        setIsInstalled(true);
+        setIsBannerDismissed(true);
+        setJustInstalled(true);
+        try {
+          window.localStorage.setItem(REAL_INSTALLED_STORAGE_KEY, '1');
+          window.sessionStorage.setItem(BANNER_DISMISS_STORAGE_KEY, '1');
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(new Event('timeto-pwa-installed-success'));
+        return 'accepted';
+      }
+      return 'dismissed';
+    } catch {
+      // If browser blocks or rejects native prompt (e.g. iframe or already consumed), fall back to manual guide cleanly
+      return 'manual_guide';
     }
-    return 'dismissed';
   };
 
   return {

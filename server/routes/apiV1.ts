@@ -36,6 +36,7 @@ import {
   deleteGalleryItemInDb,
   deleteReviewInDb,
   ensureAppointmentFromNotifyBookingInDb,
+  fulfillVerifiedZibalBusinessOrderInDb,
   getAdminOverviewPayloadInDb,
   getAppointmentPaymentMetaMapInDb,
   getBootstrapPayload,
@@ -45,6 +46,7 @@ import {
   getCustomerWalletTransactionsInDb,
   getSharedPlatformState,
   getZibalOrdersFromDb,
+  markBusinessNoticeReadInDb,
   onboardBusinessInDb,
   recordCustomerWalletTransactionInDb,
   replyToReviewInDb,
@@ -3735,7 +3737,12 @@ export function createApiV1Router(
   interface ZibalStoredOrder {
     orderId: string;
     trackId: string;
-    purpose: 'booking' | 'wallet_topup';
+    purpose:
+      | 'booking'
+      | 'wallet_topup'
+      | 'sms_pack'
+      | 'subscription_plan'
+      | 'ad_package';
     businessId: string;
     businessSlug: string;
     businessName: string;
@@ -3743,6 +3750,7 @@ export function createApiV1Router(
     customerPhone: string;
     customerName: string;
     bookingDraft?: Record<string, unknown>;
+    orderPayload?: Record<string, unknown>;
     createdAt: string;
     verifiedAt?: string;
     refNumber?: string;
@@ -3896,6 +3904,37 @@ export function createApiV1Router(
     return true;
   };
 
+  const persistVerifiedZibalBusinessOrder = async (
+    storedOrder: ZibalStoredOrder,
+    refNumStr: string,
+    trackId: string
+  ): Promise<{ fulfilled: boolean; alreadyFulfilled: boolean }> => {
+    if (
+      storedOrder.purpose !== 'sms_pack' &&
+      storedOrder.purpose !== 'subscription_plan' &&
+      storedOrder.purpose !== 'ad_package'
+    ) {
+      return { fulfilled: false, alreadyFulfilled: false };
+    }
+    const dbPool = resolveActivePoolForZibal();
+    if (!dbPool) return { fulfilled: false, alreadyFulfilled: false };
+    const result = await fulfillVerifiedZibalBusinessOrderInDb(dbPool, {
+      orderId: storedOrder.orderId,
+      trackId,
+      refNumber: refNumStr,
+      purpose: storedOrder.purpose,
+      businessId: storedOrder.businessId,
+      businessSlug: storedOrder.businessSlug,
+      businessName: storedOrder.businessName,
+      amountToman: storedOrder.amountToman,
+      orderPayload: storedOrder.orderPayload,
+    });
+    return {
+      fulfilled: result.fulfilled,
+      alreadyFulfilled: result.alreadyFulfilled,
+    };
+  };
+
   router.post('/payments/zibal/request', async (req: Request, res: Response) => {
     try {
       // مرچنت پرداخت همیشه فقط از پیکربندی امن سرور خوانده می‌شود و هرگز از درخواست کلاینت پذیرفته نمی‌شود
@@ -3987,11 +4026,18 @@ export function createApiV1Router(
 
       if (data?.result === 100 && data?.trackId) {
         const trackIdStr = String(data.trackId);
+        const requestedPurpose = String(req.body?.purpose || '').trim();
+        const resolvedPurpose: ZibalStoredOrder['purpose'] =
+          requestedPurpose === 'wallet_topup' ||
+          requestedPurpose === 'sms_pack' ||
+          requestedPurpose === 'subscription_plan' ||
+          requestedPurpose === 'ad_package'
+            ? requestedPurpose
+            : 'booking';
         const orderMeta: ZibalStoredOrder = {
           orderId,
           trackId: trackIdStr,
-          purpose:
-            req.body?.purpose === 'wallet_topup' ? 'wallet_topup' : 'booking',
+          purpose: resolvedPurpose,
           businessId: String(req.body?.businessId || '').trim(),
           businessSlug: String(req.body?.businessSlug || '').trim(),
           businessName: String(req.body?.businessName || '').trim(),
@@ -4001,6 +4047,10 @@ export function createApiV1Router(
           bookingDraft:
             req.body?.bookingDraft && typeof req.body.bookingDraft === 'object'
               ? (req.body.bookingDraft as Record<string, unknown>)
+              : undefined,
+          orderPayload:
+            req.body?.orderPayload && typeof req.body.orderPayload === 'object'
+              ? (req.body.orderPayload as Record<string, unknown>)
               : undefined,
           createdAt: new Date().toISOString(),
         };
@@ -4073,10 +4123,11 @@ export function createApiV1Router(
       const storedOrder = await findZibalOrderByTrackOrOrder(trackId, orderId);
       const dbPool = resolveActivePoolForZibal();
 
-      // اگر قبلاً این تراکنش در سرور تایید شده است، از شارژ مجدد جلوگیری شود اما اطمینان حاصل کنیم نوبت در DB همگام است
+      // اگر قبلاً این تراکنش در سرور تایید شده است، از شارژ مجدد جلوگیری شود اما اطمینان حاصل کنیم نوبت یا سرویس کسب‌وکار در DB همگام است
       if (storedOrder?.verifiedAt) {
         const existingRef = storedOrder.refNumber || trackId;
         let syncedBookingInDb = false;
+        let businessOrderFulfilled = false;
         if (storedOrder.purpose === 'booking' && dbPool) {
           syncedBookingInDb = await persistVerifiedZibalBooking(
             storedOrder,
@@ -4085,12 +4136,24 @@ export function createApiV1Router(
           )
             .then(() => true)
             .catch(() => false);
+        } else if (
+          storedOrder.purpose === 'sms_pack' ||
+          storedOrder.purpose === 'subscription_plan' ||
+          storedOrder.purpose === 'ad_package'
+        ) {
+          const resBiz = await persistVerifiedZibalBusinessOrder(
+            storedOrder,
+            existingRef,
+            trackId
+          ).catch(() => ({ fulfilled: false, alreadyFulfilled: false }));
+          businessOrderFulfilled = resBiz.fulfilled;
         }
         res.status(200).json({
           ok: true,
           verified: true,
           alreadyVerified: true,
           bookingSyncedOnServer: syncedBookingInDb,
+          businessOrderFulfilled,
           refNumber: existingRef,
           trackId,
           orderMeta: storedOrder,
@@ -4142,6 +4205,7 @@ export function createApiV1Router(
       const verified = data?.result === 100 || data?.result === 201;
       const refNumStr = data?.refNumber ? String(data.refNumber) : trackId;
       let bookingSyncedOnServer = false;
+      let businessOrderFulfilled = false;
       if (verified && storedOrder) {
         storedOrder.verifiedAt = new Date().toISOString();
         storedOrder.refNumber = refNumStr;
@@ -4166,6 +4230,17 @@ export function createApiV1Router(
           )
             .then(() => Boolean(dbPool))
             .catch(() => false);
+        } else if (
+          storedOrder.purpose === 'sms_pack' ||
+          storedOrder.purpose === 'subscription_plan' ||
+          storedOrder.purpose === 'ad_package'
+        ) {
+          const resBiz = await persistVerifiedZibalBusinessOrder(
+            storedOrder,
+            refNumStr,
+            trackId
+          ).catch(() => ({ fulfilled: false, alreadyFulfilled: false }));
+          businessOrderFulfilled = resBiz.fulfilled;
         }
       }
 
@@ -4174,6 +4249,7 @@ export function createApiV1Router(
         verified,
         alreadyVerified: false,
         bookingSyncedOnServer,
+        businessOrderFulfilled,
         refNumber: refNumStr,
         trackId,
         orderMeta: storedOrder ?? null,
@@ -4285,6 +4361,16 @@ export function createApiV1Router(
               await persistVerifiedZibalBooking(order, refNumStr, order.trackId).catch(
                 () => false
               );
+            } else if (
+              order.purpose === 'sms_pack' ||
+              order.purpose === 'subscription_plan' ||
+              order.purpose === 'ad_package'
+            ) {
+              await persistVerifiedZibalBusinessOrder(
+                order,
+                refNumStr,
+                order.trackId
+              ).catch(() => ({ fulfilled: false, alreadyFulfilled: false }));
             }
             recoveredOrders.push(order);
           }
@@ -4299,6 +4385,35 @@ export function createApiV1Router(
           recoveredCount: recoveredOrders.length,
           recoveredOrders,
         });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/business/notices/read',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const noticeId = String(req.body?.noticeId || '').trim();
+        const businessId =
+          typeof req.body?.businessId === 'string'
+            ? req.body.businessId.trim()
+            : undefined;
+        if (!noticeId) {
+          res.status(400).json({ ok: false, message: 'شناسه اعلان الزامی است.' });
+          return;
+        }
+        const result = await markBusinessNoticeReadInDb(
+          pool,
+          req.authUser!,
+          noticeId,
+          businessId
+        );
+        res.status(200).json({ ok: true, updated: result.updated });
       } catch (err) {
         handleRealModeRouteError(res, err);
       }

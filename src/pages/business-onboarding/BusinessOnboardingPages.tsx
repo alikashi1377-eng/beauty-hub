@@ -360,19 +360,29 @@ export const BusinessRegisterPage: React.FC = () => {
                       desc: 'کیت ۱-کلیکی پکیج‌ها و نواحی لیزر خانم‌ها و آقایان',
                     },
                     {
+                      id: 'MASSAGE',
+                      type: BusinessType.WomenSalon,
+                      categorySlug: 'massage-spa',
+                      label: 'مرکز ماساژ و اسپا',
+                      desc: 'ماساژ ریلکسیشن، درمانی، اسپا و مراقبت بدن',
+                    },
+                    {
                       id: 'SPEC',
                       type: BusinessType.IndependentSpecialist,
                       categorySlug: 'skin-facial',
                       label: 'متخصص مستقل زیبایی',
-                      desc: 'فیشیالیست، ناخن‌کار یا میکاپ‌آرتیست',
+                      desc: 'فیشیالیست، ناخن‌کار، ماساژور یا میکاپ‌آرتیست',
                     },
                   ].map((opt) => {
                     const isSelected =
                       opt.id === 'LASER'
                         ? onboardingDraft.categorySlug === 'laser-hair-removal'
-                        : onboardingDraft.categorySlug !==
-                            'laser-hair-removal' &&
-                          onboardingDraft.businessType === opt.type;
+                        : opt.id === 'MASSAGE'
+                          ? onboardingDraft.categorySlug === 'massage-spa'
+                          : onboardingDraft.categorySlug !==
+                              'laser-hair-removal' &&
+                            onboardingDraft.categorySlug !== 'massage-spa' &&
+                            onboardingDraft.businessType === opt.type;
                     return (
                       <button
                         key={opt.id}

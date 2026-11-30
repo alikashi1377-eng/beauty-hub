@@ -21,6 +21,10 @@ import {
   ValidatedWalletTxInput,
 } from '../services/customerWalletLedger';
 import {
+  computeNextBusinessMetaForOrder,
+  BusinessOrderPurpose,
+} from '../../src/utils/panelBusinessLogic';
+import {
   AdminUserRecord,
   AppointmentItem,
   AppointmentStatus,
@@ -640,7 +644,18 @@ async function ensureRegisteredOwnerBusinessesInDb(
   try {
     await ensureExtendedMetaTables(client);
 
-    // بارگذاری نقشه دسته‌بندی‌ها برای تشخیص دقیق دسته هر سالن/متخصص (به‌ویژه لیزر موهای زائد)
+    // اطمینان از وجود دسته‌بندی «ماساژ و مراقبت بدن» در دیتابیس
+    try {
+      await client.query(`
+        INSERT INTO categories (slug, title, subtitle, target_audience, icon_name)
+        VALUES ('massage-spa', 'ماساژ و مراقبت بدن', 'ماساژ ریلکسی، درمانی، سوئدی، سنگ داغ و اسپا', 'مراکز ماساژ و اسپا', 'Sparkles')
+        ON CONFLICT (slug) DO NOTHING
+      `);
+    } catch {
+      // ignore in minimal mock DBs
+    }
+
+    // بارگذاری نقشه دسته‌بندی‌ها برای تشخیص دقیق دسته هر سالن/متخصص (به‌ویژه لیزر و ماساژ)
     const allCatsRes = await client.query(
       `SELECT id, slug FROM categories`
     );
@@ -1865,6 +1880,303 @@ export async function saveSharedPlatformStateInDb(
         ]
       );
     }
+  } finally {
+    client.release();
+  }
+}
+
+export async function markBusinessNoticeReadInDb(
+  pool: Pool,
+  authUser: AuthenticatedUser,
+  noticeId: string,
+  requestedBusinessId?: string
+): Promise<{ updated: boolean }> {
+  const cleanNoticeId = String(noticeId || '').trim();
+  if (!cleanNoticeId) return { updated: false };
+
+  const client = await pool.connect();
+  try {
+    await ensureExtendedMetaTables(client);
+    const shared = await getSharedPlatformState(client);
+    const notices = Array.isArray(shared.platformBusinessNotices)
+      ? shared.platformBusinessNotices
+      : [];
+
+    const allowedBizTokens = new Set<string>();
+    const bizRes = await client.query(
+      `
+      SELECT id::text AS id, COALESCE(legacy_demo_id, '') AS legacy_id, slug
+      FROM businesses
+      WHERE owner_user_id = $1
+         OR id = ANY($2::uuid[])
+      `,
+      [
+        authUser.userId,
+        authUser.businessMemberships
+          .map((m) => m.businessId)
+          .filter((x) => /^[0-9a-f-]{36}$/i.test(x)),
+      ]
+    );
+    for (const r of bizRes.rows) {
+      if (r.id) allowedBizTokens.add(String(r.id));
+      if (r.legacy_id) allowedBizTokens.add(String(r.legacy_id));
+      if (r.slug) allowedBizTokens.add(String(r.slug));
+    }
+    for (const m of authUser.businessMemberships) {
+      if (m.businessId) allowedBizTokens.add(String(m.businessId));
+    }
+    if (requestedBusinessId && (authUser.isPlatformAdmin || allowedBizTokens.has(requestedBusinessId))) {
+      allowedBizTokens.add(requestedBusinessId);
+    }
+
+    const markIds = Array.from(allowedBizTokens);
+    if (markIds.length === 0 && requestedBusinessId) {
+      markIds.push(requestedBusinessId);
+    }
+
+    let updated = false;
+    const nextNotices = notices.map((n) => {
+      const id = String(n?.id || '');
+      const targetBizId = String(n?.targetBusinessId || n?.businessId || '');
+      if (id !== cleanNoticeId) return n;
+      if (
+        !authUser.isPlatformAdmin &&
+        targetBizId &&
+        targetBizId !== 'ALL' &&
+        !allowedBizTokens.has(targetBizId)
+      ) {
+        return n;
+      }
+      const prevReadBy = Array.isArray(n?.readByBusinessIds)
+        ? (n.readByBusinessIds as unknown[]).map((x) => String(x || '')).filter(Boolean)
+        : [];
+      const nextReadSet = new Set<string>(prevReadBy);
+      for (const bid of markIds) {
+        if (bid) nextReadSet.add(bid);
+      }
+      if (targetBizId && targetBizId !== 'ALL') {
+        nextReadSet.add(targetBizId);
+      }
+      updated = true;
+      return {
+        ...n,
+        readByBusinessIds: Array.from(nextReadSet),
+      };
+    });
+
+    if (updated) {
+      await client.query(
+        `
+        INSERT INTO platform_kv_store (key, value_json, updated_at)
+        VALUES ($1, $2::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+        `,
+        [
+          SHARED_PLATFORM_STATE_KEYS.platformBusinessNotices,
+          JSON.stringify(nextNotices),
+        ]
+      );
+    }
+    return { updated };
+  } finally {
+    client.release();
+  }
+}
+
+export async function fulfillVerifiedZibalBusinessOrderInDb(
+  pool: Pool,
+  params: {
+    orderId: string;
+    trackId: string;
+    refNumber: string;
+    purpose: BusinessOrderPurpose;
+    businessId: string;
+    businessSlug?: string;
+    businessName?: string;
+    amountToman: number;
+    orderPayload?: Record<string, unknown>;
+  }
+): Promise<{
+  fulfilled: boolean;
+  alreadyFulfilled: boolean;
+  businessId?: string;
+  notice?: Record<string, unknown> | null;
+}> {
+  const client = await pool.connect();
+  try {
+    await ensureExtendedMetaTables(client);
+
+    const bizLookup = await client.query(
+      `
+      SELECT b.id, COALESCE(b.legacy_demo_id, b.id::text) AS ext_id, b.name, b.slug
+      FROM businesses b
+      WHERE b.id::text = $1
+         OR b.legacy_demo_id = $1
+         OR ($2 <> '' AND b.slug = $2)
+      LIMIT 1
+      `,
+      [String(params.businessId || '').trim(), String(params.businessSlug || '').trim()]
+    );
+
+    if (!bizLookup.rowCount || !bizLookup.rows[0]) {
+      return { fulfilled: false, alreadyFulfilled: false };
+    }
+
+    const dbBizId = String(bizLookup.rows[0].id);
+    const extBizId = String(bizLookup.rows[0].ext_id || dbBizId);
+    const resolvedBizName =
+      params.businessName || String(bizLookup.rows[0].name || 'کسب‌وکار تایم تو');
+
+    const metaRes = await client.query(
+      `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
+      [dbBizId]
+    );
+    const currentExtra =
+      metaRes.rows[0]?.extra_json &&
+      typeof metaRes.rows[0].extra_json === 'object' &&
+      !Array.isArray(metaRes.rows[0].extra_json)
+        ? (metaRes.rows[0].extra_json as Record<string, unknown>)
+        : {};
+
+    const payload = params.orderPayload || {};
+    const computed = computeNextBusinessMetaForOrder(currentExtra, {
+      orderId: params.orderId,
+      businessId: extBizId,
+      businessName: resolvedBizName,
+      purpose: params.purpose,
+      amountToman: params.amountToman,
+      refNumber: params.refNumber,
+      packageTitle:
+        typeof payload.packageTitle === 'string'
+          ? payload.packageTitle
+          : typeof payload.title === 'string'
+            ? payload.title
+            : undefined,
+      smsCount:
+        typeof payload.smsCount === 'number'
+          ? payload.smsCount
+          : Number(payload.smsCount) || undefined,
+      targetPlanId:
+        payload.targetPlanId === 'vip' ||
+        payload.targetPlanId === 'pro' ||
+        payload.targetPlanId === 'basic'
+          ? payload.targetPlanId
+          : undefined,
+      planIncludedSms:
+        typeof payload.planIncludedSms === 'number'
+          ? payload.planIncludedSms
+          : undefined,
+      adPlacement:
+        typeof payload.adPlacement === 'string' ? payload.adPlacement : undefined,
+      durationDays:
+        typeof payload.durationDays === 'number'
+          ? payload.durationDays
+          : Number(payload.durationDays) || undefined,
+      createdAtJalali:
+        typeof payload.createdAtJalali === 'string'
+          ? payload.createdAtJalali
+          : undefined,
+    });
+
+    if (computed.alreadyFulfilled) {
+      return {
+        fulfilled: true,
+        alreadyFulfilled: true,
+        businessId: extBizId,
+        notice: null,
+      };
+    }
+
+    // ۱. ذخیره دائمی اعتبار پیامک / اشتراک / تبلیغات در business_meta_ext
+    await client.query(
+      `
+      INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+      VALUES ($1, $2::jsonb, NOW())
+      ON CONFLICT (business_id) DO UPDATE
+      SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
+          updated_at = NOW()
+      `,
+      [dbBizId, JSON.stringify(computed.nextExtraJson)]
+    );
+
+    if (params.purpose === 'ad_package') {
+      await client.query(
+        `UPDATE businesses SET is_sponsored = TRUE, updated_at = NOW() WHERE id = $1`,
+        [dbBizId]
+      );
+    }
+
+    // ۲. ثبت سفارش تاییدشده در لیست سفارش‌های مالی پلتفرم + ارسال اعلان فعال‌سازی به پنل کسب‌وکار
+    const shared = await getSharedPlatformState(client);
+    const existingOrders = Array.isArray(shared.paymentOrders)
+      ? shared.paymentOrders
+      : [];
+    const existingNotices = Array.isArray(shared.platformBusinessNotices)
+      ? shared.platformBusinessNotices
+      : [];
+
+    const orderTypeMap: Record<BusinessOrderPurpose, string> = {
+      sms_pack: 'SMS_PACK',
+      subscription_plan: 'SUBSCRIPTION',
+      ad_package: 'AD_PACKAGE',
+    };
+    const nextOrderRecord = {
+      id: params.orderId,
+      businessId: extBizId,
+      businessName: resolvedBizName,
+      orderType: orderTypeMap[params.purpose],
+      title:
+        (typeof payload.packageTitle === 'string' && payload.packageTitle) ||
+        (typeof payload.title === 'string' && payload.title) ||
+        'سفارش سرویس تایم تو',
+      amountToman: params.amountToman,
+      paymentMethod: 'GATEWAY',
+      trackingCode: params.refNumber || params.trackId,
+      status: 'APPROVED',
+      createdAtJalali:
+        (typeof payload.createdAtJalali === 'string' && payload.createdAtJalali) ||
+        'هم‌اکنون',
+      smsCount:
+        params.purpose === 'sms_pack'
+          ? Math.max(1, Number(payload.smsCount) || 50)
+          : undefined,
+      targetPlanId:
+        params.purpose === 'subscription_plan' ? payload.targetPlanId : undefined,
+      adPlacement:
+        params.purpose === 'ad_package' ? payload.adPlacement : undefined,
+      durationDays:
+        params.purpose === 'ad_package'
+          ? Math.max(1, Number(payload.durationDays) || 7)
+          : undefined,
+    };
+
+    const dedupedOrders = [
+      nextOrderRecord,
+      ...existingOrders.filter(
+        (o) =>
+          String(o?.id || '') !== params.orderId &&
+          String(o?.trackingCode || '') !== (params.refNumber || params.trackId)
+      ),
+    ].slice(0, 500);
+
+    const nextNotices: Record<string, unknown>[] = computed.notice
+      ? [
+          computed.notice as unknown as Record<string, unknown>,
+          ...existingNotices.filter((n) => String(n?.id || '') !== computed.notice?.id),
+        ].slice(0, 300)
+      : existingNotices;
+
+    await saveSharedPlatformStateInDb(pool, {
+      paymentOrders: dedupedOrders,
+      platformBusinessNotices: nextNotices,
+    });
+
+    return {
+      fulfilled: true,
+      alreadyFulfilled: false,
+      businessId: extBizId,
+      notice: computed.notice as unknown as Record<string, unknown> | null,
+    };
   } finally {
     client.release();
   }
@@ -3569,10 +3881,19 @@ async function resolveCategoryBySlug(
   const isLaser =
     categorySlug === 'laser-hair-removal' ||
     Boolean(categoryLabel && categoryLabel.includes('لیزر'));
-  const effectiveSlug = isLaser ? 'laser-hair-removal' : categorySlug;
+  const isMassage =
+    categorySlug === 'massage-spa' ||
+    Boolean(categoryLabel && categoryLabel.includes('ماساژ'));
+  const effectiveSlug = isLaser
+    ? 'laser-hair-removal'
+    : isMassage
+      ? 'massage-spa'
+      : categorySlug;
   const effectiveLabel = isLaser
     ? categoryLabel || 'لیزر موهای زائد'
-    : categoryLabel;
+    : isMassage
+      ? categoryLabel || 'ماساژ و مراقبت بدن'
+      : categoryLabel;
 
   if (effectiveSlug) {
     const res = await client.query(
@@ -3601,6 +3922,24 @@ async function resolveCategoryBySlug(
           id: String(insertedLaser.rows[0].id),
           slug: String(insertedLaser.rows[0].slug),
           title: effectiveLabel || String(insertedLaser.rows[0].title),
+        };
+      }
+    }
+
+    if (isMassage) {
+      const insertedMassage = await client.query(
+        `
+        INSERT INTO categories (slug, title, subtitle, target_audience, icon_name)
+        VALUES ('massage-spa', 'ماساژ و مراقبت بدن', 'ماساژ ریلکسی، درمانی، سوئدی، سنگ داغ و اسپا', 'مراکز ماساژ و اسپا', 'Sparkles')
+        ON CONFLICT (slug) DO UPDATE SET title = EXCLUDED.title
+        RETURNING id, slug, title
+        `
+      );
+      if (insertedMassage.rowCount && insertedMassage.rows[0]) {
+        return {
+          id: String(insertedMassage.rows[0].id),
+          slug: String(insertedMassage.rows[0].slug),
+          title: effectiveLabel || String(insertedMassage.rows[0].title),
         };
       }
     }

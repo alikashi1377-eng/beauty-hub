@@ -945,7 +945,7 @@ export const BusinessPublicProfileView: React.FC<{
                 key={item.id}
                 type="button"
                 onClick={() => setLightboxPhotoIndex(idx)}
-                className="group relative w-52 sm:w-64 aspect-[4/3] shrink-0 snap-start rounded-2xl overflow-hidden bg-[#F1F5F9] border border-[#E2E8F0] text-right cursor-pointer"
+                className="group relative w-64 sm:w-72 aspect-video shrink-0 snap-start rounded-2xl overflow-hidden bg-[#F1F5F9] border border-[#E2E8F0] text-right cursor-pointer"
               >
                 <img
                   src={item.url}

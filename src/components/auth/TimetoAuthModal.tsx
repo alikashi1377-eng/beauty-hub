@@ -1943,6 +1943,11 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                         categorySlug: 'hair-color',
                       },
                       {
+                        title: 'متخصص ماساژ و مراقبت بدن',
+                        label: 'ماساژ و اسپا',
+                        categorySlug: 'massage-spa',
+                      },
+                      {
                         title: 'استایلیست و پیرایشگر مردانه',
                         label: 'پیرایش و فید مردانه',
                         categorySlug: 'men-grooming',
@@ -2066,6 +2071,11 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                             title: 'عمارت عروس و میکاپ تخصصی',
                             label: 'میکاپ و عروس',
                             categorySlug: 'bridal-makeup',
+                          },
+                          {
+                            title: 'مرکز تخصصی ماساژ و اسپا',
+                            label: 'ماساژ و مراقبت بدن',
+                            categorySlug: 'massage-spa',
                           },
                         ].map((lineItem) => {
                           const activeLine =

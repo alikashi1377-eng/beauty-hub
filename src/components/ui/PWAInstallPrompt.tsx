@@ -61,17 +61,51 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({
 export const PWAProfileInstallRow: React.FC<{
   variant?: 'card' | 'menu-row';
 }> = ({ variant = 'card' }) => {
-  const { isInstalled, install, confirmInstalled } = usePWAInstall();
+  const { isInstalled, justInstalled, install, confirmInstalled } =
+    usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  if (isInstalled) return null;
+  if (isInstalled && variant === 'menu-row') return null;
 
   const handleAction = async () => {
+    setStatusMessage(null);
     const res = await install();
-    if (res === 'manual_guide') {
+    if (res === 'accepted') {
+      setStatusMessage('اپلیکیشن تایم تو با موفقیت روی دستگاه شما نصب شد.');
+    } else if (res === 'manual_guide') {
       setGuideOpen(true);
+    } else if (res === 'dismissed') {
+      setStatusMessage(
+        'نصب لغو شد. هر زمان خواستید دوباره دکمه نصب اپ را بزنید یا از منوی مرورگر نصب کنید.'
+      );
     }
   };
+
+  if (isInstalled) {
+    return (
+      <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-[#10B981] text-white flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold text-[#065F46] truncate">
+              {justInstalled
+                ? 'اپلیکیشن تایم تو با موفقیت نصب شد!'
+                : 'اپلیکیشن تایم تو روی این دستگاه نصب است'}
+            </p>
+            <p className="text-[11px] text-[#047857] truncate">
+              می‌توانید مستقیم از آیکون تایم تو در صفحه اصلی گوشی وارد شوید
+            </p>
+          </div>
+        </div>
+        <span className="px-2.5 py-1 rounded-full bg-white text-[#059669] border border-[#A7F3D0] text-[11px] font-extrabold shrink-0">
+          نصب شده ✓
+        </span>
+      </div>
+    );
+  }
 
   return (
     <>
@@ -97,30 +131,37 @@ export const PWAProfileInstallRow: React.FC<{
           </span>
         </button>
       ) : (
-        <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-gradient-to-l from-[#061138] to-[#0B1E5B] text-white border border-[#00E5FF]/30 shadow-xs">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src={TIMETO_LOGO_IMAGE_PATH}
-              alt="Timeto App"
-              className="w-9 h-9 rounded-xl object-contain bg-[#02081D] border border-[#00E5FF]/35 shrink-0"
-            />
-            <div className="min-w-0">
-              <p className="text-xs font-extrabold text-white truncate">
-                نصب اپلیکیشن تایم تو
-              </p>
-              <p className="text-[11px] text-slate-300 truncate">
-                اجرای سریع و تمام‌صفحه روی گوشی
-              </p>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-gradient-to-l from-[#061138] to-[#0B1E5B] text-white border border-[#00E5FF]/30 shadow-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={TIMETO_LOGO_IMAGE_PATH}
+                alt="Timeto App"
+                className="w-9 h-9 rounded-xl object-contain bg-[#02081D] border border-[#00E5FF]/35 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-white truncate">
+                  نصب اپلیکیشن تایم تو
+                </p>
+                <p className="text-[11px] text-slate-300 truncate">
+                  اجرای سریع و تمام‌صفحه روی گوشی
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => void handleAction()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#00E5FF] hover:bg-[#38BDF8] text-[#061138] text-xs font-extrabold shrink-0 cursor-pointer transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>نصب اپ</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleAction()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#00E5FF] hover:bg-[#38BDF8] text-[#061138] text-xs font-extrabold shrink-0 cursor-pointer transition-colors"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>نصب اپ</span>
-          </button>
+          {statusMessage ? (
+            <p className="text-[11px] font-bold text-[#0F172A] bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl px-3 py-2">
+              {statusMessage}
+            </p>
+          ) : null}
         </div>
       )}
 
@@ -393,13 +434,20 @@ export const PWAInstallGuideModal: React.FC<{
             </div>
           </div>
 
-          <div className="pt-1">
+          <div className="pt-1 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onConfirmInstalled}
+              className="flex-1 py-2.5 px-4 rounded-full bg-[#10B981] hover:bg-[#059669] text-white text-xs font-extrabold cursor-pointer transition-colors"
+            >
+              نصب کردم ✓
+            </button>
             <button
               type="button"
               onClick={onClose}
-              className="w-full py-2.5 px-4 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold cursor-pointer transition-colors"
+              className="px-5 py-2.5 rounded-full bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#061138] text-xs font-extrabold cursor-pointer transition-colors"
             >
-              متوجه شدم
+              بستن
             </button>
           </div>
         </div>

@@ -374,6 +374,13 @@ export interface AppointmentItem {
   inPersonSettled?: boolean;
   inPersonSettledAmountToman?: number;
   inPersonSettledAtJalali?: string;
+  bookingSource?: 'ONLINE' | 'MANUAL';
+  autoReminderEnabled?: boolean;
+  reminderOffsetsHours?: number[];
+  scheduledReminderAtMs?: number;
+  reminder24hSentAtMs?: number;
+  reminder3hSentAtMs?: number;
+  reminderStatus?: 'SCHEDULED' | 'SENT_24H' | 'SENT_ALL' | 'DISABLED';
 }
 
 export interface DailyIncomeLogItem {
