@@ -944,4 +944,107 @@ export function computeBusinessDashboardOverview<
   };
 }
 
+export type BusinessApprovalState = 'APPROVED' | 'PENDING_REVIEW' | 'REJECTED';
+
+export function isValidApprovalStatus(
+  value: unknown
+): value is BusinessApprovalState {
+  return (
+    value === 'APPROVED' ||
+    value === 'PENDING_REVIEW' ||
+    value === 'REJECTED'
+  );
+}
+
+export interface MergeBusinessApprovalStatusInput {
+  baseStatus?: unknown;
+  overrideStatus?: unknown;
+  pendingApprovalStatus?: unknown;
+  authoritativeFromServer: boolean;
+  isForceRejected?: boolean;
+}
+
+/**
+ * تعیین قطعی وضعیت تایید/رد کسب‌وکار هنگام ادغام داده‌های سرور و کش محلی:
+ * ۱. اگر کسب‌وکار در لیست رد دائمی (مثلاً رکورد آزمایشی مسدود) باشد => REJECTED
+ * ۲. اگر تصمیم تازه مدیر کل هنوز در حال ثبت یا همگام‌سازی است (pendingApprovalStatus) => همان وضعیت جدید حفظ می‌شود
+ * ۳. در حالت همگام‌سازی قطعی سرور (authoritativeFromServer) => وضعیت دیتابیس مرجع است (در صورت معتبر بودن)
+ * ۴. در حالت محلی/دمو یا قبل از دریافت سرور => override ثبت‌شده توسط مدیر کل (تایید یا رد) بر وضعیت پایه اولویت کامل دارد
+ */
+export function resolveMergedBusinessApprovalStatus(
+  input: MergeBusinessApprovalStatusInput
+): BusinessApprovalState {
+  if (input.isForceRejected) return 'REJECTED';
+
+  if (isValidApprovalStatus(input.pendingApprovalStatus)) {
+    return input.pendingApprovalStatus;
+  }
+
+  if (input.authoritativeFromServer) {
+    if (isValidApprovalStatus(input.baseStatus)) {
+      return input.baseStatus;
+    }
+    return 'PENDING_REVIEW';
+  }
+
+  if (isValidApprovalStatus(input.overrideStatus)) {
+    return input.overrideStatus;
+  }
+
+  if (isValidApprovalStatus(input.baseStatus)) {
+    return input.baseStatus;
+  }
+
+  return 'PENDING_REVIEW';
+}
+
+export interface BusinessPublicVisibilityInput {
+  id: string;
+  approvalStatus?: unknown;
+  verifiedBadge?: boolean;
+  isSampleShowcase?: boolean;
+  contractAccepted?: boolean;
+  isProfileComplete: boolean;
+  activeServicesCount: number;
+  hasAddress: boolean;
+  isVipPartner?: boolean;
+  isSponsored?: boolean;
+}
+
+/**
+ * تصمیم‌گیری شفاف درباره نمایش یک کسب‌وکار در ویترین عمومی پلتفرم:
+ * - کسب‌وکارهای در انتظار بررسی (PENDING_REVIEW) و رد صلاحیت‌شده (REJECTED) هرگز نمایش داده نمی‌شوند.
+ * - کسب‌وکارهای نمونه نمایشی (biz-1..8) هرگز نمایش داده نمی‌شوند.
+ * - کسب‌وکاری که توسط مدیر کل تایید شده (APPROVED + verifiedBadge) بلافاصله در پلتفرم قابل نمایش است.
+ */
+export function isBusinessPubliclyVisible(
+  input: BusinessPublicVisibilityInput
+): boolean {
+  if (input.approvalStatus !== 'APPROVED') return false;
+  if (input.isSampleShowcase || /^biz-[1-8]$/.test(String(input.id || ''))) {
+    return false;
+  }
+
+  // تایید صریح مدیر کل (تیک احراز تاییدشده) موجب انتشار فوری کسب‌وکار در پلتفرم می‌شود
+  if (input.verifiedBadge === true) {
+    return true;
+  }
+
+  if (input.contractAccepted === false) return false;
+  if (input.isProfileComplete) return true;
+
+  if (
+    input.activeServicesCount >= 1 &&
+    input.hasAddress &&
+    (Boolean(input.contractAccepted) ||
+      Boolean(input.isVipPartner) ||
+      Boolean(input.isSponsored))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+
 

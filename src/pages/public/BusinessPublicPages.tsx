@@ -144,12 +144,15 @@ export const BusinessPublicProfileView: React.FC<{
       ? (businesses.find((b) => b.slug === fallbackSlug) ?? businesses[0])
       : undefined);
 
-  if (!business) {
+  if (
+    !business ||
+    (business.approvalStatus === 'REJECTED' && !authUser?.isPlatformAdmin)
+  ) {
     return (
       <div className="my-8">
         <EmptyState
           title="پروفایل مرکز زیبایی یا متخصص یافت نشد"
-          description="ممکن است این مرکز در سامانه وجود نداشته باشد یا هنوز در صف بررسی و تایید قرار داشته باشد."
+          description="ممکن است این مرکز در سامانه وجود نداشته باشد، غیرفعال شده باشد یا هنوز در صف بررسی و تایید قرار داشته باشد."
         />
       </div>
     );

@@ -541,8 +541,18 @@ export const realApiClient = {
     businessId: string,
     status: ApprovalStatus,
     businessSnapshot?: BusinessItem
-  ): Promise<void> {
-    await requestJson(
+  ): Promise<{
+    ok: boolean;
+    mode?: 'real' | 'mock';
+    status: ApprovalStatus;
+    data?: ApiBootstrapResponse['data'];
+  }> {
+    return requestJson<{
+      ok: boolean;
+      mode?: 'real' | 'mock';
+      status: ApprovalStatus;
+      data?: ApiBootstrapResponse['data'];
+    }>(
       `/api/v1/admin/businesses/${encodeURIComponent(businessId)}/approval`,
       {
         method: 'PATCH',

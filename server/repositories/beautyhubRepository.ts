@@ -940,14 +940,20 @@ async function ensureRegisteredOwnerBusinessesInDb(
         ]
       );
 
-      const isRejectedCandidate =
-        String(item.approvalStatus || '').trim().toUpperCase() === 'REJECTED' ||
+      const isLegacyMahtabRejected =
         explicitSalonName.includes('مهتاب جزینی') ||
         candidateFullName.includes('مهتاب جزینی');
+      const isRejectedCandidate =
+        String(item.approvalStatus || '').trim().toUpperCase() === 'REJECTED' ||
+        isLegacyMahtabRejected;
 
       if (existingBizRes.rowCount && existingBizRes.rows[0]) {
         const existingBizUuid = String(existingBizRes.rows[0].id);
-        if (isRejectedCandidate && existingBizRes.rows[0].approval_status !== 'REJECTED') {
+        // هرگز کسب‌وکار تاییدشده در دیتابیس را به خاطر رجیستری قدیمی به ردشده برنگردان (به‌جز رکورد آزمایشی مسدود)
+        if (
+          isLegacyMahtabRejected &&
+          existingBizRes.rows[0].approval_status !== 'REJECTED'
+        ) {
           await client.query(
             `UPDATE businesses SET approval_status = 'REJECTED', verified_badge = FALSE, updated_at = NOW() WHERE id = $1`,
             [existingBizUuid]
@@ -1531,26 +1537,8 @@ async function ensureRegisteredOwnerBusinessesInDb(
       await syncBusinessStartingPriceFromServices(client, String(aRow.id));
     }
 
-    // کسب‌وکارهای تازه ثبت‌نام‌شده‌ای که هنوز پروفایل و خدمات خود را تکمیل نکرده‌اند و نوبتی ندارند به وضعیت «در انتظار بررسی مدیر (PENDING_REVIEW)» منتقل شوند تا بدون تایید مدیر و تکمیل پروفایل نمایش داده نشوند
-    await client.query(`
-      UPDATE businesses b
-      SET approval_status = 'PENDING_REVIEW',
-          verified = FALSE,
-          updated_at = NOW()
-      WHERE b.approval_status = 'APPROVED'
-        AND b.id NOT LIKE 'biz-%'
-        AND b.name NOT ILIKE '%آیرا%'
-        AND b.name NOT ILIKE '%ایرا%'
-        AND b.name NOT ILIKE '%امیرحسین%'
-        AND b.name NOT ILIKE '%جزینی%'
-        AND b.name NOT ILIKE '%پریسا%'
-        AND NOT EXISTS (
-          SELECT 1 FROM services s WHERE s.business_id = b.id AND s.is_active = TRUE
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM appointments a WHERE a.business_id = b.id AND a.status <> 'CANCELLED'
-        )
-    `);
+    // توجه: هرگز وضعیت approval_status کسب‌وکارهای تاییدشده توسط مدیر کل را به‌صورت خودکار به PENDING_REVIEW برنگردان؛
+    // کسب‌وکارهای تازه ثبت‌نام‌شده در زمان INSERT به‌صورت پیش‌فرض PENDING_REVIEW ایجاد می‌شوند.
 
     // پاکسازی موجودی‌های صوری قدیمی روی کسب‌وکارهایی که هیچ نوبت فعالی در دیتابیس ندارند
     await client.query(`
@@ -5137,7 +5125,7 @@ export async function updateBusinessApprovalInDb(
     await client.query('BEGIN');
     await ensureExtendedMetaTables(client);
 
-    const res = await client.query(
+    let res = await client.query(
       `
       UPDATE businesses
       SET
@@ -5145,18 +5133,70 @@ export async function updateBusinessApprovalInDb(
         verified_badge = ($2 = 'APPROVED'),
         updated_at = NOW()
       WHERE id::text = $1 OR legacy_demo_id = $1 OR slug = $1
-      RETURNING id
+      RETURNING id, legacy_demo_id, slug, phone_display
       `,
       [cleaned, status]
     );
 
+    const snapSlug =
+      snapshot && typeof snapshot.slug === 'string'
+        ? snapshot.slug.trim()
+        : '';
+    const snapPhoneClean = snapshot
+      ? toEnglishDigits(
+          String(snapshot.ownerPhone || snapshot.phoneDisplay || '')
+        ).replace(/\D/g, '')
+      : '';
+    const snapPhonePersian = snapPhoneClean
+      ? toPersianDigitsServer(snapPhoneClean)
+      : '';
+
+    // اگر با شناسه اصلی پیدا نشد، قبل از ساخت رکورد تکراری، رکورد موجود با slug یا شماره مالک را به‌روزرسانی کن
+    if (!res.rowCount && (snapSlug || /^09\d{9}$/.test(snapPhoneClean))) {
+      res = await client.query(
+        `
+        UPDATE businesses b
+        SET
+          approval_status = $1,
+          verified_badge = ($1 = 'APPROVED'),
+          updated_at = NOW()
+        WHERE (
+          ($2 <> '' AND b.slug = $2)
+          OR (
+            $3 <> ''
+            AND (
+              b.phone_display = $3
+              OR b.phone_display = $4
+              OR EXISTS (
+                SELECT 1 FROM users u
+                WHERE u.id = b.owner_user_id AND u.phone = $3
+              )
+            )
+          )
+        )
+        AND COALESCE(b.legacy_demo_id, '') NOT IN ('biz-1','biz-2','biz-3','biz-4','biz-5','biz-6','biz-7','biz-8')
+        RETURNING b.id, b.legacy_demo_id, b.slug, b.phone_display
+        `,
+        [status, snapSlug, snapPhoneClean, snapPhonePersian]
+      );
+    }
+
+    let resolvedBizId = res.rowCount && res.rows[0]?.id ? String(res.rows[0].id) : '';
+    let resolvedLegacyId =
+      res.rowCount && res.rows[0]?.legacy_demo_id
+        ? String(res.rows[0].legacy_demo_id)
+        : '';
+    let resolvedSlug =
+      res.rowCount && res.rows[0]?.slug ? String(res.rows[0].slug) : snapSlug;
+    let resolvedPhoneClean =
+      res.rowCount && res.rows[0]?.phone_display
+        ? toEnglishDigits(String(res.rows[0].phone_display)).replace(/\D/g, '')
+        : snapPhoneClean;
+
     if (!res.rowCount && snapshot && typeof snapshot.name === 'string') {
       const snapName = String(snapshot.name || 'سالن زیبایی').trim();
-      const snapOwnerPhone = toEnglishDigits(
-        String(snapshot.ownerPhone || snapshot.phoneDisplay || '09130000000')
-      ).replace(/\D/g, '');
-      const validPhone = /^09\d{9}$/.test(snapOwnerPhone)
-        ? snapOwnerPhone
+      const validPhone = /^09\d{9}$/.test(snapPhoneClean)
+        ? snapPhoneClean
         : '09130000000';
       const snapOwnerName = String(snapshot.ownerName || snapName).trim();
       const snapCity = String(snapshot.city || 'اصفهان').trim();
@@ -5198,6 +5238,9 @@ export async function updateBusinessApprovalInDb(
         `salon-${validPhone.slice(-4)}`
       );
       const slugVal = `${baseSlug}-${Date.now().toString().slice(-4)}`;
+      const legacyVal = cleaned.startsWith('biz-')
+        ? cleaned
+        : `biz-owner-${validPhone}`;
 
       const createdBiz = await client.query(
         `
@@ -5233,7 +5276,7 @@ export async function updateBusinessApprovalInDb(
         RETURNING id
         `,
         [
-          cleaned.startsWith('biz-') ? cleaned : `biz-owner-${validPhone}`,
+          legacyVal,
           ownerUserId,
           primaryCategoryId,
           slugVal,
@@ -5263,7 +5306,11 @@ export async function updateBusinessApprovalInDb(
           status,
         ]
       );
-      const createdId = String(createdBiz.rows[0].id);
+      resolvedBizId = String(createdBiz.rows[0].id);
+      resolvedLegacyId = legacyVal;
+      resolvedSlug = slugVal;
+      resolvedPhoneClean = validPhone;
+
       await client.query(
         `
         INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
@@ -5273,7 +5320,7 @@ export async function updateBusinessApprovalInDb(
             updated_at = NOW()
         `,
         [
-          createdId,
+          resolvedBizId,
           JSON.stringify({
             ownerName: snapOwnerName,
             ownerPhone: toPersianDigitsServer(validPhone),
@@ -5283,35 +5330,61 @@ export async function updateBusinessApprovalInDb(
                 (isLaser ? 'مرکز لیزر موهای زائد' : 'سالن زیبایی زنانه')
             ),
             slug: slugVal,
+            approvalStatus: status,
+            verifiedBadge: status === 'APPROVED',
+            adminReviewedAtIso: new Date().toISOString(),
             ...(snapshot.avatarUrl ? { avatarUrl: snapshot.avatarUrl } : {}),
+          }),
+        ]
+      );
+    } else if (resolvedBizId) {
+      await client.query(
+        `
+        INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+        VALUES ($1, $2::jsonb, NOW())
+        ON CONFLICT (business_id) DO UPDATE
+        SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
+            updated_at = NOW()
+        `,
+        [
+          resolvedBizId,
+          JSON.stringify({
+            approvalStatus: status,
+            verifiedBadge: status === 'APPROVED',
+            adminReviewedAtIso: new Date().toISOString(),
           }),
         ]
       );
     }
 
-    if (res.rowCount && res.rows[0]?.id && status === 'REJECTED') {
+    if (resolvedBizId && status === 'REJECTED') {
       await client.query(`DELETE FROM appointments WHERE business_id = $1`, [
-        res.rows[0].id,
+        resolvedBizId,
       ]);
     }
 
-    // همچنین در رجیستری حساب‌های ثبت‌شده وضعیت تایید را ذخیره کنیم
+    // همگام‌سازی قطعی وضعیت تایید/رد در رجیستری حساب‌های ثبت‌شده با تمام شناسه‌های ممکن
     const kvRes = await client.query(
       `SELECT value_json FROM platform_kv_store WHERE key = 'registered_accounts_registry' LIMIT 1`
     );
     if (Array.isArray(kvRes.rows[0]?.value_json)) {
       const list = [...(kvRes.rows[0].value_json as Array<Record<string, unknown>>)];
       let changed = false;
-      const snapPhoneClean = snapshot
-        ? toEnglishDigits(String(snapshot.ownerPhone || snapshot.phoneDisplay || '')).replace(/\D/g, '')
-        : '';
+      const matchTokens = new Set(
+        [cleaned, resolvedBizId, resolvedLegacyId, resolvedSlug, snapSlug].filter(
+          Boolean
+        )
+      );
+      const matchPhones = new Set(
+        [snapPhoneClean, resolvedPhoneClean].filter((p) => /^09\d{9}$/.test(p))
+      );
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
         const itemPhoneClean = toEnglishDigits(String(item.phone || '')).replace(/\D/g, '');
         if (
-          String(item.businessId || '') === cleaned ||
-          String(item.slug || '') === cleaned ||
-          (snapPhoneClean && itemPhoneClean === snapPhoneClean)
+          matchTokens.has(String(item.businessId || '')) ||
+          matchTokens.has(String(item.slug || '')) ||
+          (itemPhoneClean && matchPhones.has(itemPhoneClean))
         ) {
           list[i] = { ...item, approvalStatus: status };
           changed = true;
@@ -9382,8 +9455,9 @@ export async function syncRegisteredAccountsInDb(
         ...(acc.categorySlug ? { categorySlug: acc.categorySlug } : {}),
         ...(acc.typeLabel ? { typeLabel: acc.typeLabel } : {}),
         ...(acc.slug ? { slug: acc.slug } : {}),
-        ...(existingRec.approvalStatus === 'REJECTED'
-          ? { approvalStatus: 'REJECTED' }
+        ...(existingRec.approvalStatus === 'APPROVED' ||
+        existingRec.approvalStatus === 'REJECTED'
+          ? { approvalStatus: existingRec.approvalStatus }
           : acc.approvalStatus
             ? { approvalStatus: acc.approvalStatus }
             : {}),

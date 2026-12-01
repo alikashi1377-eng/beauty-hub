@@ -1,4 +1,10 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   DEFAULT_PAYMENT_GATEWAY_CONFIG,
   SAMPLE_AD_PACKAGES,
@@ -86,6 +92,7 @@ import {
 } from '../utils/financialEngine';
 import {
   calculateCancellationRefundForAppointment,
+  resolveMergedBusinessApprovalStatus,
   shouldAllowAuthModalOpen,
 } from '../utils/panelBusinessLogic';
 import {
@@ -694,6 +701,28 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       setFavoriteSpecialistIds([]);
     }
   }, [authUser?.phone]);
+  const pendingApprovalOverridesRef = useRef<
+    Map<string, { status: ApprovalStatus; updatedAtMs: number }>
+  >(new Map());
+
+  const getPendingApprovalOverride = (
+    id?: string,
+    slug?: string
+  ): ApprovalStatus | undefined => {
+    const now = Date.now();
+    const ttlMs = 25000;
+    const keys = [id, slug].filter((k): k is string => Boolean(k && k.trim()));
+    for (const key of keys) {
+      const entry = pendingApprovalOverridesRef.current.get(key);
+      if (!entry) continue;
+      if (now - entry.updatedAtMs <= ttlMs) {
+        return entry.status;
+      }
+      pendingApprovalOverridesRef.current.delete(key);
+    }
+    return undefined;
+  };
+
   const mergeBusinessOverrides = (
     list: BusinessItem[],
     extraRegisteredUsers?: AdminUserRecord[],
@@ -1001,25 +1030,31 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             : todayJalaliStr
           : candidateDateStr;
 
+        const pendingStatus = getPendingApprovalOverride(b.id, b.slug);
+        const resolvedApprovalStatus = resolveMergedBusinessApprovalStatus({
+          baseStatus: b.approvalStatus,
+          overrideStatus: safeOv.approvalStatus,
+          pendingApprovalStatus: pendingStatus,
+          authoritativeFromServer,
+          isForceRejected: isMahtabRejected,
+        });
         const merged: BusinessItem = applyLiveDayCounters({
           ...rawMerged,
           createdAtJalali: fixedCreatedJalali,
           slug: ensureUniqueSlug(rawMerged.slug, b.id),
-          approvalStatus: isMahtabRejected
-            ? 'REJECTED'
-            : b.approvalStatus === 'REJECTED' || safeOv.approvalStatus === 'REJECTED'
-              ? 'REJECTED'
-              : b.approvalStatus === 'APPROVED'
-                ? 'APPROVED'
-                : b.approvalStatus === 'PENDING_REVIEW'
-                  ? 'PENDING_REVIEW'
-                  : 'APPROVED',
+          approvalStatus: resolvedApprovalStatus,
+          verifiedBadge:
+            resolvedApprovalStatus === 'APPROVED'
+              ? true
+              : resolvedApprovalStatus === 'REJECTED'
+                ? false
+                : Boolean(rawMerged.verifiedBadge),
         });
         byIdOrSlug.set(b.id, merged);
       }
 
-      // وقتی لیست سرور از دیتابیس دریافت شده، حافظه محلی را با لیست سرور همگام می‌کنیم تا موبایل و دسکتاپ صددرصد یکسان باشند
-      if (hasServerList) {
+      // فقط وقتی لیست قطعی سرور از دیتابیس دریافت شده، حافظه محلی را با لیست سرور همگام کن
+      if (authoritativeFromServer && hasServerList) {
         try {
           window.localStorage.setItem(
             'timeto_local_onboarded_businesses_v1',
@@ -1033,15 +1068,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           // ignore
         }
       } else {
-        // فقط قبل از دریافت پاسخ سرور، از کش محلی استفاده کن (بدون سالن‌های رد صلاحیت‌شده مثل مهتاب جزینی)
+        // در حالت دمو/محلی یا قبل از دریافت سرور، کسب‌وکارهای ثبت‌شده محلی را با وضعیت تایید/رد دقیق حفظ و ادغام کن
         for (const lb of localOnbList) {
           if (
             !lb ||
             lb.isSampleShowcase ||
             isBlockedTestOrDeletedSalon(lb.name, lb.slug, lb.id) ||
             String(lb.name || '').includes('مهتاب') ||
-            String(lb.ownerName || '').includes('مهتاب') ||
-            lb.approvalStatus === 'REJECTED'
+            String(lb.ownerName || '').includes('مهتاب')
           ) {
             continue;
           }
@@ -1052,29 +1086,39 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               (x.name.trim() === lb.name.trim() && !x.isSampleShowcase)
           );
           if (!alreadyExists) {
-            const rawMergedLb = overrides[lb.id]
-              ? { ...lb, ...overrides[lb.id] }
-              : lb;
+            const lbOverride = (overrides[lb.id] ||
+              overrides[lb.slug] ||
+              {}) as Partial<BusinessItem>;
+            const rawMergedLb = { ...lb, ...lbOverride };
             if (
               isBlockedTestOrDeletedSalon(
                 rawMergedLb.name,
                 rawMergedLb.slug,
                 rawMergedLb.id
-              ) ||
-              rawMergedLb.approvalStatus === 'REJECTED'
+              )
             ) {
               continue;
             }
+            const resolvedLbApproval = resolveMergedBusinessApprovalStatus({
+              baseStatus: lb.approvalStatus,
+              overrideStatus: lbOverride.approvalStatus,
+              pendingApprovalStatus: getPendingApprovalOverride(lb.id, lb.slug),
+              authoritativeFromServer: false,
+              isForceRejected: false,
+            });
             const mergedLb: BusinessItem = applyLiveDayCounters({
               ...rawMergedLb,
               city: rawMergedLb.city || 'اصفهان',
               neighborhood: rawMergedLb.neighborhood || 'چهارباغ بالا',
               rating: Number(rawMergedLb.rating) || 5.0,
               startingPriceToman: Number(rawMergedLb.startingPriceToman) || 0,
-              approvalStatus:
-                rawMergedLb.approvalStatus === 'PENDING_REVIEW'
-                  ? 'PENDING_REVIEW'
-                  : 'APPROVED',
+              approvalStatus: resolvedLbApproval,
+              verifiedBadge:
+                resolvedLbApproval === 'APPROVED'
+                  ? true
+                  : resolvedLbApproval === 'REJECTED'
+                    ? false
+                    : Boolean(rawMergedLb.verifiedBadge),
             });
             byIdOrSlug.set(lb.id, mergedLb);
           }
@@ -4417,6 +4461,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const targetBiz = businesses.find(
       (b) => b.id === businessId || b.slug === businessId
     );
+    const prevApprovalStatus: ApprovalStatus =
+      targetBiz?.approvalStatus ?? 'PENDING_REVIEW';
+    const prevVerifiedBadge = Boolean(targetBiz?.verifiedBadge);
     const updatedTargetBiz: BusinessItem | undefined = targetBiz
       ? {
           ...targetBiz,
@@ -4426,10 +4473,122 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       : undefined;
 
+    const approvalKeys = Array.from(
+      new Set(
+        [businessId, targetBiz?.id, targetBiz?.slug].filter(
+          (k): k is string => Boolean(k && k.trim())
+        )
+      )
+    );
+    const nowMs = Date.now();
+    for (const key of approvalKeys) {
+      pendingApprovalOverridesRef.current.set(key, {
+        status,
+        updatedAtMs: nowMs,
+      });
+    }
+
+    const persistApprovalOverridesLocally = (
+      nextStatus: ApprovalStatus,
+      nextVerified: boolean,
+      bizSnapshot?: BusinessItem
+    ) => {
+      try {
+        const overridesRaw =
+          window.localStorage.getItem('timeto_biz_overrides_v2') || '{}';
+        const overrides = JSON.parse(overridesRaw);
+        for (const key of approvalKeys) {
+          overrides[key] = {
+            ...(overrides[key] || {}),
+            approvalStatus: nextStatus,
+            verifiedBadge: nextVerified,
+          };
+        }
+        window.localStorage.setItem(
+          'timeto_biz_overrides_v2',
+          JSON.stringify(overrides)
+        );
+
+        if (nextStatus === 'APPROVED') {
+          const permRaw =
+            window.localStorage.getItem(
+              'timeto_permanently_deleted_biz_ids_v1'
+            ) || '[]';
+          const permList: string[] = JSON.parse(permRaw);
+          if (permList.some((id) => approvalKeys.includes(id))) {
+            window.localStorage.setItem(
+              'timeto_permanently_deleted_biz_ids_v1',
+              JSON.stringify(permList.filter((id) => !approvalKeys.includes(id)))
+            );
+          }
+        }
+
+        // بروزرسانی رکورد محلی (برای هر دو وضعیت تایید و رد صلاحیت تا در زباله‌دان نیز پس از رفرش باقی بماند)
+        const localOnbRaw =
+          window.localStorage.getItem('timeto_local_onboarded_businesses_v1') ||
+          '[]';
+        const localOnbList: BusinessItem[] = JSON.parse(localOnbRaw);
+        const existingLocalIdx = localOnbList.findIndex(
+          (item) =>
+            item &&
+            (approvalKeys.includes(item.id) || approvalKeys.includes(item.slug))
+        );
+        if (existingLocalIdx >= 0) {
+          localOnbList[existingLocalIdx] = {
+            ...localOnbList[existingLocalIdx],
+            ...(bizSnapshot || {}),
+            approvalStatus: nextStatus,
+            verifiedBadge: nextVerified,
+          };
+          window.localStorage.setItem(
+            'timeto_local_onboarded_businesses_v1',
+            JSON.stringify(localOnbList)
+          );
+        } else if (bizSnapshot && !/^biz-[1-8]$/.test(bizSnapshot.id)) {
+          const nextLocal = [
+            {
+              ...bizSnapshot,
+              approvalStatus: nextStatus,
+              verifiedBadge: nextVerified,
+            },
+            ...localOnbList,
+          ];
+          window.localStorage.setItem(
+            'timeto_local_onboarded_businesses_v1',
+            JSON.stringify(nextLocal)
+          );
+        }
+
+        // همگام‌سازی وضعیت تایید در حساب‌های ذخیره‌شده محلی تا sync بعدی وضعیت قدیمی PENDING_REVIEW ارسال نکند
+        const targetOwnerPhoneClean = toEnglishDigitsClient(
+          String(targetBiz?.ownerPhone || targetBiz?.phoneDisplay || '')
+        ).replace(/\D/g, '');
+        const memAccounts = getSavedMemoryAccounts();
+        for (const acc of Object.values(memAccounts)) {
+          if (!acc) continue;
+          const accPhoneClean = toEnglishDigitsClient(
+            String(acc.phone || '')
+          ).replace(/\D/g, '');
+          if (
+            (acc.businessId && approvalKeys.includes(acc.businessId)) ||
+            (acc.slug && approvalKeys.includes(acc.slug)) ||
+            (targetOwnerPhoneClean && accPhoneClean === targetOwnerPhoneClean)
+          ) {
+            saveMemoryAccount({
+              ...acc,
+              approvalStatus: nextStatus,
+            });
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
+
     // بروزرسانی فوری در وضعیت محلی، لیست سالن‌های ثبت‌شده و Overrides
     setBusinesses((prev) => {
       const next = prev.map((b) =>
-        b.id === businessId || b.slug === businessId
+        approvalKeys.includes(b.id) || approvalKeys.includes(b.slug)
           ? {
               ...b,
               approvalStatus: status,
@@ -4438,92 +4597,21 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             }
           : b
       );
-      try {
-        const overridesRaw =
-          window.localStorage.getItem('timeto_biz_overrides_v2') || '{}';
-        const overrides = JSON.parse(overridesRaw);
-        overrides[businessId] = {
-          ...(overrides[businessId] || {}),
-          approvalStatus: status,
-          verifiedBadge: status === 'APPROVED',
-        };
-        if (updatedTargetBiz?.slug) {
-          overrides[updatedTargetBiz.slug] = {
-            ...(overrides[updatedTargetBiz.slug] || {}),
-            approvalStatus: status,
-            verifiedBadge: status === 'APPROVED',
-          };
-        }
-        window.localStorage.setItem(
-          'timeto_biz_overrides_v2',
-          JSON.stringify(overrides)
-        );
-
-        if (status === 'APPROVED') {
-          // حذف از لیست زباله‌دان دائمی در صورت وجود
-          const permRaw =
-            window.localStorage.getItem(
-              'timeto_permanently_deleted_biz_ids_v1'
-            ) || '[]';
-          const permList: string[] = JSON.parse(permRaw);
-          if (permList.includes(businessId)) {
-            window.localStorage.setItem(
-              'timeto_permanently_deleted_biz_ids_v1',
-              JSON.stringify(permList.filter((id) => id !== businessId))
-            );
-          }
-
-          // ذخیره در لیست کسب‌وکارهای تاییدشده محلی تا پروفایل بلافاصله در کل اپلیکیشن در دسترس باشد
-          if (updatedTargetBiz) {
-            const localOnbRaw =
-              window.localStorage.getItem(
-                'timeto_local_onboarded_businesses_v1'
-              ) || '[]';
-            const localOnbList: BusinessItem[] = JSON.parse(localOnbRaw);
-            const filteredLocal = localOnbList.filter(
-              (item) =>
-                item &&
-                item.id !== updatedTargetBiz.id &&
-                item.slug !== updatedTargetBiz.slug
-            );
-            filteredLocal.unshift(updatedTargetBiz);
-            window.localStorage.setItem(
-              'timeto_local_onboarded_businesses_v1',
-              JSON.stringify(filteredLocal)
-            );
-          }
-        } else if (status === 'REJECTED') {
-          const localOnbRaw =
-            window.localStorage.getItem(
-              'timeto_local_onboarded_businesses_v1'
-            ) || '[]';
-          const localOnbList: BusinessItem[] = JSON.parse(localOnbRaw);
-          const filteredLocal = localOnbList.filter(
-            (item) =>
-              item &&
-              item.id !== businessId &&
-              item.slug !== businessId &&
-              item.id !== targetBiz?.id &&
-              item.slug !== targetBiz?.slug
+      persistApprovalOverridesLocally(
+        status,
+        status === 'APPROVED',
+        updatedTargetBiz
+      );
+      if (status === 'REJECTED') {
+        setAppointments((prevApts) => {
+          const cleanedApts = prevApts.filter(
+            (a) =>
+              !approvalKeys.includes(a.businessId) &&
+              !approvalKeys.includes(a.businessSlug)
           );
-          window.localStorage.setItem(
-            'timeto_local_onboarded_businesses_v1',
-            JSON.stringify(filteredLocal)
-          );
-          setAppointments((prevApts) => {
-            const cleanedApts = prevApts.filter(
-              (a) =>
-                a.businessId !== businessId &&
-                a.businessSlug !== businessId &&
-                a.businessId !== targetBiz?.id &&
-                a.businessSlug !== targetBiz?.slug
-            );
-            persistSavedAppointments(cleanedApts);
-            return cleanedApts;
-          });
-        }
-      } catch {
-        // ignore
+          persistSavedAppointments(cleanedApts);
+          return cleanedApts;
+        });
       }
       return next;
     });
@@ -4531,9 +4619,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     // ثبت فوری شناسه کسب‌وکار در لیست بررسی‌شده‌های مدیر کل تا بلافاصله از صف بررسی خارج شود
     setAdminReviewedBizIds((prev) => {
       const nextSet = new Set(prev);
-      nextSet.add(businessId);
-      if (targetBiz?.id) nextSet.add(targetBiz.id);
-      if (targetBiz?.slug) nextSet.add(targetBiz.slug);
+      for (const key of approvalKeys) nextSet.add(key);
       const nextArr = Array.from(nextSet);
       try {
         window.localStorage.setItem(
@@ -4549,7 +4635,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     // علامت‌گذاری اعلان مربوط به این کسب‌وکار به عنوان خوانده‌شده
     setAdminNotifications((prev) => {
       const next = prev.map((n) =>
-        n.businessId === businessId ? { ...n, isRead: true } : n
+        n.businessId && approvalKeys.includes(n.businessId)
+          ? { ...n, isRead: true }
+          : n
       );
       try {
         window.localStorage.setItem(
@@ -4565,30 +4653,81 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (dataMode === 'real') {
       void realApiClient
         .updateBusinessApproval(businessId, status, updatedTargetBiz ?? targetBiz)
-        .then(() => {
-          setBusinesses((prev) => mergeBusinessOverrides(prev, adminUsers));
+        .then(async () => {
+          // دریافت لیست کامل و قطعی ادمین (شامل تاییدشده، در انتظار و ردشده) از سرور
+          try {
+            const adminRes = await realApiClient.fetchAdminOverview();
+            if (Array.isArray(adminRes?.data?.businesses)) {
+              setBusinesses((prev) => {
+                const serverMerged = mergeBusinessOverrides(
+                  adminRes.data.businesses,
+                  adminRes.data.users,
+                  true
+                );
+                return serverMerged.length > 0 ? serverMerged : prev;
+              });
+            }
+            if (Array.isArray(adminRes?.data?.users)) {
+              setAdminUsers(adminRes.data.users);
+            }
+          } catch {
+            // اگر fetchAdminOverview خطا داد، وضعیت تایید/رد در سرور ثبت شده و در استیت فعلی حفظ می‌شود
+          }
           showToast(
             status === 'APPROVED'
-              ? 'کسب‌وکار با موفقیت تایید شد، از صف بررسی خارج گردید و پروفایل آن در اپلیکیشن منتشر شد.'
-              : 'کسب‌وکار رد شد و از صف بررسی خارج گردید.',
+              ? 'کسب‌وکار با موفقیت تایید شد، از صف بررسی خارج گردید و پروفایل آن در پلتفرم منتشر شد.'
+              : 'کسب‌وکار رد صلاحیت شد و به زباله‌دان منتقل گردید.',
             status === 'APPROVED' ? 'success' : 'warning'
           );
         })
-        .catch(() => {
-          setBusinesses((prev) => mergeBusinessOverrides(prev, adminUsers));
-          showToast(
-            status === 'APPROVED'
-              ? 'کسب‌وکار تایید شد و از صف بررسی خارج گردید.'
-              : 'وضعیت کسب‌وکار به «ردشده» تغییر یافت و از صف خارج شد.',
-            status === 'APPROVED' ? 'success' : 'warning'
+        .catch((err) => {
+          // در صورت خطای واقعی سرور، وضعیت خوش‌بینانه را برگردان و پیام دقیق نمایش بده
+          for (const key of approvalKeys) {
+            pendingApprovalOverridesRef.current.delete(key);
+          }
+          const rollbackBiz: BusinessItem | undefined = targetBiz
+            ? {
+                ...targetBiz,
+                approvalStatus: prevApprovalStatus,
+                verifiedBadge: prevVerifiedBadge,
+              }
+            : undefined;
+          persistApprovalOverridesLocally(
+            prevApprovalStatus,
+            prevVerifiedBadge,
+            rollbackBiz
           );
+          setBusinesses((prev) =>
+            prev.map((b) =>
+              approvalKeys.includes(b.id) || approvalKeys.includes(b.slug)
+                ? {
+                    ...b,
+                    approvalStatus: prevApprovalStatus,
+                    verifiedBadge: prevVerifiedBadge,
+                  }
+                : b
+            )
+          );
+          if (isUnauthorizedSessionError(err)) {
+            showToast(
+              'نشست مدیر کل منقضی شده است؛ لطفاً مجدداً با حساب مدیر کل وارد شوید تا تغییر وضعیت ثبت شود.',
+              'danger'
+            );
+          } else {
+            showToast(
+              err instanceof Error && err.message
+                ? `خطا در ذخیره وضعیت کسب‌وکار روی سرور: ${err.message}`
+                : 'خطا در ثبت تغییر وضعیت کسب‌وکار روی سرور؛ لطفاً دوباره تلاش کنید.',
+              'danger'
+            );
+          }
         });
       return;
     }
 
     showToast(
       status === 'APPROVED'
-        ? 'وضعیت کسب‌وکار به «تاییدشده» تغییر یافت و از صف بررسی خارج شد.'
+        ? 'وضعیت کسب‌وکار به «تاییدشده» تغییر یافت و در پلتفرم منتشر شد.'
         : 'کسب‌وکار رد صلاحیت شد و از صف بررسی به زباله‌دان منتقل گردید.',
       status === 'APPROVED' ? 'success' : 'warning'
     );

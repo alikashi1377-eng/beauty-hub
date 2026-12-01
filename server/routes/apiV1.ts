@@ -2263,12 +2263,27 @@ export function createApiV1Router(
    */
   router.patch(
     '/admin/businesses/:id/approval',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
     async (req: Request, res: Response) => {
-      const { pool } = await resolvePoolOrFail(res);
+      const { mode, pool } = await resolvePoolOrFail(res);
+      const status = req.body?.status as ApprovalStatus;
+      if (!['APPROVED', 'PENDING_REVIEW', 'REJECTED'].includes(status)) {
+        res.status(400).json({
+          ok: false,
+          mode,
+          errorCode: 'INVALID_INPUT_PAYLOAD',
+          message: 'وضعیت تایید ارسال‌شده نامعتبر است.',
+        });
+        return;
+      }
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', status });
+        return;
+      }
       if (!pool) return;
 
       try {
-        const status = req.body?.status as ApprovalStatus;
         const snapshot = req.body?.businessSnapshot as
           | Record<string, unknown>
           | undefined;
@@ -2288,6 +2303,8 @@ export function createApiV1Router(
 
   router.delete(
     '/admin/businesses/:id',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
     async (req: Request, res: Response) => {
       const { mode, pool } = await resolvePoolOrFail(res);
       if (mode === 'mock') {

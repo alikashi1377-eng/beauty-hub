@@ -13,6 +13,8 @@ import {
   buildSalonBookingTargetUrl,
   resolveInitialBookingStep,
   computeBusinessDashboardOverview,
+  resolveMergedBusinessApprovalStatus,
+  isBusinessPubliclyVisible,
 } from './panelBusinessLogic.ts';
 
 describe('Zibal Business Order Fulfillment (computeNextBusinessMetaForOrder)', () => {
@@ -764,6 +766,136 @@ describe('Business Dashboard Overview Aggregation (computeBusinessDashboardOverv
     assert.equal(res.todayRevenueToman, 300000);
   });
 });
+
+describe('Super Admin Business Approval Persistence & Public Visibility', () => {
+  it('applies local APPROVED override over base PENDING_REVIEW without reverting', () => {
+    const resolved = resolveMergedBusinessApprovalStatus({
+      baseStatus: 'PENDING_REVIEW',
+      overrideStatus: 'APPROVED',
+      authoritativeFromServer: false,
+    });
+    assert.equal(resolved, 'APPROVED');
+  });
+
+  it('applies local REJECTED override over base PENDING_REVIEW without reverting', () => {
+    const resolved = resolveMergedBusinessApprovalStatus({
+      baseStatus: 'PENDING_REVIEW',
+      overrideStatus: 'REJECTED',
+      authoritativeFromServer: false,
+    });
+    assert.equal(resolved, 'REJECTED');
+  });
+
+  it('allows restoring a REJECTED business to APPROVED via override', () => {
+    const resolved = resolveMergedBusinessApprovalStatus({
+      baseStatus: 'REJECTED',
+      overrideStatus: 'APPROVED',
+      authoritativeFromServer: false,
+    });
+    assert.equal(resolved, 'APPROVED');
+  });
+
+  it('protects in-flight admin decision against stale PENDING_REVIEW server polls', () => {
+    assert.equal(
+      resolveMergedBusinessApprovalStatus({
+        baseStatus: 'PENDING_REVIEW',
+        pendingApprovalStatus: 'APPROVED',
+        authoritativeFromServer: true,
+      }),
+      'APPROVED'
+    );
+    assert.equal(
+      resolveMergedBusinessApprovalStatus({
+        baseStatus: 'PENDING_REVIEW',
+        pendingApprovalStatus: 'REJECTED',
+        authoritativeFromServer: true,
+      }),
+      'REJECTED'
+    );
+  });
+
+  it('trusts authoritative server status once no in-flight pending override exists', () => {
+    assert.equal(
+      resolveMergedBusinessApprovalStatus({
+        baseStatus: 'APPROVED',
+        overrideStatus: 'PENDING_REVIEW',
+        authoritativeFromServer: true,
+      }),
+      'APPROVED'
+    );
+    assert.equal(
+      resolveMergedBusinessApprovalStatus({
+        baseStatus: 'REJECTED',
+        overrideStatus: 'APPROVED',
+        authoritativeFromServer: true,
+      }),
+      'REJECTED'
+    );
+  });
+
+  it('shows admin-approved businesses in public showcase and hides pending/rejected/sample ones', () => {
+    // Admin explicitly approved newly registered salon -> MUST be visible on platform
+    assert.equal(
+      isBusinessPubliclyVisible({
+        id: 'biz-owner-09139990001',
+        approvalStatus: 'APPROVED',
+        verifiedBadge: true,
+        isSampleShowcase: false,
+        contractAccepted: false,
+        isProfileComplete: false,
+        activeServicesCount: 0,
+        hasAddress: false,
+      }),
+      true
+    );
+
+    // Pending review salon -> MUST stay hidden
+    assert.equal(
+      isBusinessPubliclyVisible({
+        id: 'biz-owner-09139990002',
+        approvalStatus: 'PENDING_REVIEW',
+        verifiedBadge: false,
+        isSampleShowcase: false,
+        contractAccepted: true,
+        isProfileComplete: true,
+        activeServicesCount: 3,
+        hasAddress: true,
+      }),
+      false
+    );
+
+    // Rejected salon -> MUST stay hidden
+    assert.equal(
+      isBusinessPubliclyVisible({
+        id: 'biz-owner-09139990003',
+        approvalStatus: 'REJECTED',
+        verifiedBadge: false,
+        isSampleShowcase: false,
+        contractAccepted: true,
+        isProfileComplete: true,
+        activeServicesCount: 3,
+        hasAddress: true,
+      }),
+      false
+    );
+
+    // Sample showcase biz-1 -> MUST stay hidden even if APPROVED
+    assert.equal(
+      isBusinessPubliclyVisible({
+        id: 'biz-1',
+        approvalStatus: 'APPROVED',
+        verifiedBadge: true,
+        isSampleShowcase: false,
+        contractAccepted: true,
+        isProfileComplete: true,
+        activeServicesCount: 5,
+        hasAddress: true,
+      }),
+      false
+    );
+  });
+});
+
 
 
 

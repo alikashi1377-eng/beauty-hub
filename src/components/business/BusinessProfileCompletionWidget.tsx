@@ -21,6 +21,7 @@ import {
   SubscriptionPlanItem,
 } from '../../types';
 import { toPersianDigits } from '../../utils/formatters';
+import { isBusinessPubliclyVisible } from '../../utils/panelBusinessLogic';
 
 export interface ProfileCompletionStep {
   id:
@@ -259,35 +260,30 @@ export function isBusinessReadyForPublicDisplay(params: {
   specialists?: SpecialistItem[];
 }): boolean {
   const { business, services, specialists = [] } = params;
-  if (business.approvalStatus !== 'APPROVED') return false;
-  if (business.isSampleShowcase || /^biz-[1-8]$/.test(business.id))
-    return false;
-  if (business.contractAccepted === false) return false;
-
   const summary = computeBusinessProfileCompletion({
     business,
     services,
     specialists,
   });
-  if (summary.isReadyForPublicShowcase) return true;
 
   const bizServices = services.filter(
     (s) =>
       (s.businessId === business.id || s.businessId === business.slug) &&
       s.isActive !== false
   );
-  if (
-    bizServices.length >= 1 &&
-    Boolean(business.address?.trim()) &&
-    (Boolean(business.contractAccepted) ||
-      Boolean(business.verifiedBadge) ||
-      Boolean(business.isVipPartner) ||
-      Boolean(business.isSponsored))
-  ) {
-    return true;
-  }
 
-  return false;
+  return isBusinessPubliclyVisible({
+    id: business.id,
+    approvalStatus: business.approvalStatus,
+    verifiedBadge: business.verifiedBadge,
+    isSampleShowcase: business.isSampleShowcase,
+    contractAccepted: business.contractAccepted,
+    isProfileComplete: summary.isReadyForPublicShowcase,
+    activeServicesCount: bizServices.length,
+    hasAddress: Boolean(business.address?.trim()),
+    isVipPartner: business.isVipPartner,
+    isSponsored: business.isSponsored,
+  });
 }
 
 const getStepIcon = (id: ProfileCompletionStep['id']) => {
