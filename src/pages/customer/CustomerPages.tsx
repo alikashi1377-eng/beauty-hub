@@ -64,6 +64,7 @@ import {
   formatAppointmentCancellationPolicySummary,
   resolveInitialBookingStep,
 } from '../../utils/panelBusinessLogic';
+import { BecomeProviderCard } from '../../components/customer/BecomeProviderCard';
 import {
   getMeaningfulServiceDescription,
   makeServiceAddonKey,
@@ -3355,6 +3356,9 @@ export const CustomerOverviewPage: React.FC = () => {
         </div>
       </Card>
 
+      {/* گزینه ثبت سالن زیبایی یا فعالیت به عنوان متخصص مستقل ویژه کاربران عادی */}
+      <BecomeProviderCard />
+
       {/* بخش کیف پول اختصاصی مشتری (شارژ، پرداخت رزرو و ذخیره اعتبار بازگشت بیعانه لغو نوبت) */}
       <Card className="rounded-[28px] p-5 sm:p-6 border border-[#CBD5E1] bg-gradient-to-br from-[#061138] via-[#0B1E5B] to-[#0057FF] text-white space-y-5">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -4446,6 +4450,9 @@ export const CustomerProfilePage: React.FC = () => {
         </div>
 
         <div className="lg:col-span-5 space-y-4">
+          {/* گزینه ثبت سالن زیبایی یا ثبت‌نام به عنوان متخصص مستقل ویژه کاربران عادی */}
+          <BecomeProviderCard compact />
+
           {/* آیتم کوچک نصب اپ در پروفایل (در صورت نصب بودن مخفی است) */}
           <PWAProfileInstallRow variant="card" />
 

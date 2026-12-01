@@ -9,6 +9,7 @@ import {
   calculateCancellationRefundForAppointment,
   formatAppointmentCancellationPolicySummary,
   shouldAllowAuthModalOpen,
+  canCustomerUpgradeToBusiness,
   buildSalonBookingTargetUrl,
   resolveInitialBookingStep,
   computeBusinessDashboardOverview,
@@ -402,6 +403,80 @@ describe('Logged-in Auth Modal Guard (shouldAllowAuthModalOpen)', () => {
         authUser: owner,
         currentBusiness: { isSampleShowcase: false },
         initialScreen: 'LOGIN',
+      }),
+      false
+    );
+  });
+
+  it('keeps an already-open auth/registration modal alive mid-flow when authUser updates during OTP or upgrade', () => {
+    const newlyVerifiedUser = { roles: ['CUSTOMER'] };
+    assert.equal(
+      shouldAllowAuthModalOpen({
+        authUser: newlyVerifiedUser,
+        currentBusiness: null,
+        initialScreen: 'REGISTER_STEP_1_PHONE',
+        isActiveSessionInProgress: true,
+      }),
+      true
+    );
+    const newlyUpgradedOwner = { roles: ['CUSTOMER', 'BUSINESS_OWNER'] };
+    assert.equal(
+      shouldAllowAuthModalOpen({
+        authUser: newlyUpgradedOwner,
+        currentBusiness: { isSampleShowcase: false },
+        initialScreen: 'REGISTER_STEP_4_SALON',
+        isActiveSessionInProgress: true,
+      }),
+      true
+    );
+  });
+
+  it('identifies regular customers eligible to register a salon or independent specialist profile', () => {
+    assert.equal(
+      canCustomerUpgradeToBusiness({
+        authUser: { phone: '09135556677', roles: ['CUSTOMER'] },
+        ownedBusinessId: null,
+        businesses: [
+          { id: 'biz-real-1', isSampleShowcase: false, ownerPhone: '09131112233' },
+        ],
+      }),
+      true
+    );
+    assert.equal(
+      canCustomerUpgradeToBusiness({
+        authUser: { phone: '09131112233', roles: ['CUSTOMER', 'BUSINESS_OWNER'] },
+        ownedBusinessId: 'biz-real-1',
+        businesses: [],
+      }),
+      false
+    );
+    assert.equal(
+      canCustomerUpgradeToBusiness({
+        authUser: { phone: '09131112233', roles: ['CUSTOMER'] },
+        ownedBusinessId: null,
+        businesses: [
+          { id: 'biz-real-1', isSampleShowcase: false, ownerPhone: '۰۹۱۳۱۱۱۲۲۳۳' },
+        ],
+      }),
+      false
+    );
+    assert.equal(
+      canCustomerUpgradeToBusiness({
+        authUser: {
+          phone: '09138201042',
+          roles: ['CUSTOMER', 'PLATFORM_ADMIN'],
+          isPlatformAdmin: true,
+        },
+        ownedBusinessId: null,
+        businesses: [],
+      }),
+      false
+    );
+    assert.equal(
+      canCustomerUpgradeToBusiness({
+        authUser: null,
+        ownedBusinessId: null,
+        businesses: [],
       }),
       false
     );

@@ -167,6 +167,7 @@ function applyLocalReadNotices(
 export interface AuthModalOpenOptions {
   initialScreen?: AuthFlowScreen;
   defaultRole?: AccountRoleChoice;
+  defaultProviderSubType?: 'SALON' | 'SPECIALIST';
   redirectTo?: string;
   promptReason?: string;
 }
@@ -629,6 +630,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     setAuthModalOptions({
       initialScreen: requestedScreen,
       defaultRole: options?.defaultRole ?? 'CUSTOMER',
+      defaultProviderSubType: options?.defaultProviderSubType,
       redirectTo: options?.redirectTo,
       promptReason: options?.promptReason,
     });

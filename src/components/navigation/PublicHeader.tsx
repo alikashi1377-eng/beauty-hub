@@ -8,6 +8,7 @@ import {
   LogOut,
   Settings,
   ShieldCheck,
+  Sparkles,
   Store,
   User,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../ui/TimetoLogo';
 import { PWAProfileInstallRow } from '../ui/PWAInstallPrompt';
 import { toPersianDigits } from '../../utils/formatters';
+import { canCustomerUpgradeToBusiness } from '../../utils/panelBusinessLogic';
 
 export const PublicHeader: React.FC = () => {
   const navigate = useNavigate();
@@ -245,6 +247,55 @@ export const PublicHeader: React.FC = () => {
                     </span>
                     <ChevronLeft className="w-4 h-4" />
                   </Link>
+                ) : canCustomerUpgradeToBusiness({
+                    authUser,
+                    ownedBusinessId,
+                    businesses,
+                  }) ? (
+                  <div className="p-2 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        openAuthModal({
+                          initialScreen: 'REGISTER_STEP_4_SALON',
+                          defaultRole: 'BUSINESS_OWNER',
+                          defaultProviderSubType: 'SALON',
+                          redirectTo: '/app/profile?setup=1',
+                          promptReason:
+                            'تکمیل مشخصات سالن زیبایی و ورود به مراحل تکمیل اطلاعات سالن',
+                        });
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white text-xs font-extrabold transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Store className="w-4 h-4 text-[#00E5FF]" />
+                        <span>ثبت سالن زیبایی (سالن‌دار)</span>
+                      </span>
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        openAuthModal({
+                          initialScreen: 'REGISTER_STEP_4_SALON',
+                          defaultRole: 'BUSINESS_OWNER',
+                          defaultProviderSubType: 'SPECIALIST',
+                          redirectTo: '/app/profile?setup=1',
+                          promptReason:
+                            'تکمیل مشخصات پروفایل متخصص مستقل و ورود به مراحل راه‌اندازی پیشخوان',
+                        });
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white hover:bg-[#DBEAFE]/50 border border-[#BFDBFE] text-[#061138] text-xs font-extrabold transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-[#0057FF]" />
+                        <span>ثبت‌نام به عنوان متخصص مستقل</span>
+                      </span>
+                      <ChevronLeft className="w-3.5 h-3.5 text-[#0057FF]" />
+                    </button>
+                  </div>
                 ) : null}
 
                 <Link

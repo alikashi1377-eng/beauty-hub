@@ -51,6 +51,7 @@ const TIMETO_LOGO_URL = TIMETO_LOGO_IMAGE_PATH;
 export interface TimetoUnifiedAuthCardProps {
   initialScreen?: AuthFlowScreen;
   defaultRole?: AccountRoleChoice;
+  defaultProviderSubType?: 'SALON' | 'SPECIALIST';
   redirectTo?: string;
   promptReason?: string;
   isModal?: boolean;
@@ -62,6 +63,7 @@ export interface TimetoUnifiedAuthCardProps {
 export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
   initialScreen = 'LOGIN',
   defaultRole = 'CUSTOMER',
+  defaultProviderSubType = 'SALON',
   redirectTo,
   promptReason,
   isModal = false,
@@ -152,20 +154,24 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
   };
 
   // فیلدهای گام ۳ (پروفایل: عکس اختیاری فقط برای مشتری عادی + نام + نام خانوادگی)
+  const prefilledNameParts =
+    isAlreadyLoggedInUpgrade &&
+    authUser?.fullName &&
+    !isLegacyPlaceholderName(authUser.fullName)
+      ? authUser.fullName.trim().split(/\s+/)
+      : [];
   const [avatarUrl, setAvatarUrl] = useState<string>('');
   const [firstName, setFirstName] = useState<string>(
-    isAlreadyLoggedInUpgrade &&
-      authUser?.fullName &&
-      !isLegacyPlaceholderName(authUser.fullName)
-      ? authUser.fullName
-      : ''
+    prefilledNameParts[0] || ''
   );
-  const [lastName, setLastName] = useState<string>('');
+  const [lastName, setLastName] = useState<string>(
+    prefilledNameParts.slice(1).join(' ')
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // فیلدهای گام ۴ ویژه سالن‌دار یا متخصص مستقل زیبایی
   const [providerSubType, setProviderSubType] = useState<'SALON' | 'SPECIALIST'>(
-    'SALON'
+    defaultProviderSubType
   );
   const [specialistSpecialty, setSpecialistSpecialty] = useState<{
     title: string;
@@ -176,11 +182,15 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
   });
   const [salonName, setSalonName] = useState<string>('');
   const [salonType, setSalonType] = useState<BusinessType>(
-    BusinessType.WomenSalon
+    defaultProviderSubType === 'SPECIALIST'
+      ? BusinessType.IndependentSpecialist
+      : BusinessType.WomenSalon
   );
   const [isLaserCenterSelected, setIsLaserCenterSelected] =
     useState<boolean>(false);
-  const [salonCity, setSalonCity] = useState<string>('اصفهان');
+  const [salonCity, setSalonCity] = useState<string>(
+    authUser?.defaultCity || 'اصفهان'
+  );
   const [salonNeighborhood, setSalonNeighborhood] = useState<string>('');
 
   // وضعیت خطا و بارگذاری
@@ -281,10 +291,20 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
   }, [isModal, isAlreadyLoggedInUpgrade]);
 
   useEffect(() => {
+    // هرگز هنگام پیشرفت کاربر در مراحل میانی ثبت‌نام یا صفحه خوش‌آمدگویی، مرحله را ریست نکن
+    if (
+      screenRef.current === 'REGISTER_STEP_2_OTP' ||
+      screenRef.current === 'REGISTER_STEP_3_PROFILE' ||
+      screenRef.current === 'WELCOME'
+    ) {
+      return;
+    }
     if (isAlreadyLoggedInUpgrade && authUser) {
       setPhone(authUser.phone || '');
       if (authUser.fullName && !isLegacyPlaceholderName(authUser.fullName)) {
-        setFirstName(authUser.fullName);
+        const parts = authUser.fullName.trim().split(/\s+/);
+        setFirstName(parts[0] || '');
+        setLastName(parts.slice(1).join(' '));
       }
       screenHistoryRef.current = [];
       screenRef.current = 'REGISTER_STEP_4_SALON';
@@ -294,7 +314,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
     screenHistoryRef.current = [];
     screenRef.current = initialScreen;
     setScreen(initialScreen);
-  }, [initialScreen, authUser, defaultRole, isAlreadyLoggedInUpgrade]);
+  }, [initialScreen, defaultRole, isAlreadyLoggedInUpgrade]);
 
   useEffect(() => {
     setRoleChoice(defaultRole);
@@ -459,9 +479,9 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
   };
 
   const finishWithWelcomeRedirect = (targetPath?: string) => {
+    onSuccess?.();
     setScreen('WELCOME');
     window.setTimeout(() => {
-      onSuccess?.();
       onClose?.();
       if (targetPath) {
         navigate(targetPath, { replace: true });
@@ -2337,9 +2357,14 @@ export const TimetoAuthModal: React.FC = () => {
   } = usePrototypeData();
   const pushedHistoryRef = useRef<boolean>(false);
   const closedByAuthSuccessRef = useRef<boolean>(false);
+  const activeSessionRef = useRef<boolean>(false);
   const stepBackHandlerRef = useRef<(() => boolean) | null>(null);
   const closeRef = useRef(closeAuthModal);
   closeRef.current = closeAuthModal;
+
+  if (!isAuthModalOpen) {
+    activeSessionRef.current = false;
+  }
 
   const canRenderModal =
     isAuthModalOpen &&
@@ -2347,7 +2372,12 @@ export const TimetoAuthModal: React.FC = () => {
       authUser,
       currentBusiness,
       initialScreen: authModalOptions.initialScreen || 'LOGIN',
+      isActiveSessionInProgress: activeSessionRef.current,
     });
+
+  if (canRenderModal) {
+    activeSessionRef.current = true;
+  }
 
   useEffect(() => {
     if (isAuthModalOpen && !canRenderModal) {
@@ -2433,6 +2463,7 @@ export const TimetoAuthModal: React.FC = () => {
         isModal
         initialScreen={authModalOptions.initialScreen || 'LOGIN'}
         defaultRole={authModalOptions.defaultRole || 'CUSTOMER'}
+        defaultProviderSubType={authModalOptions.defaultProviderSubType}
         redirectTo={authModalOptions.redirectTo}
         promptReason={authModalOptions.promptReason}
         onSuccess={() => {

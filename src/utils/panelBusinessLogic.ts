@@ -455,14 +455,77 @@ export function formatAppointmentCancellationPolicySummary(
 }
 
 /**
+ * تشخیص اینکه آیا کاربر لاگین‌شده یک مشتری عادی (بدون سالن یا پروفایل متخصص فعال) است
+ * و می‌تواند از داخل پروفایل خود اقدام به ثبت سالن یا فعالیت به عنوان متخصص مستقل کند.
+ */
+export function canCustomerUpgradeToBusiness(params: {
+  authUser:
+    | {
+        phone?: string | null;
+        roles?: string[];
+        isPlatformAdmin?: boolean;
+        businessMemberships?: Array<{ businessId?: string }>;
+      }
+    | null
+    | undefined;
+  ownedBusinessId?: string | null;
+  businesses?: Array<{
+    id: string;
+    isSampleShowcase?: boolean;
+    ownerPhone?: string | null;
+    phoneDisplay?: string | null;
+  }>;
+}): boolean {
+  const { authUser, ownedBusinessId, businesses = [] } = params;
+  if (!authUser) return false;
+
+  const isPlatformAdmin =
+    Boolean(authUser.isPlatformAdmin) &&
+    Boolean(authUser.roles?.includes('PLATFORM_ADMIN'));
+  if (isPlatformAdmin) return false;
+
+  if (
+    Boolean(ownedBusinessId) ||
+    Boolean(authUser.roles?.includes('BUSINESS_OWNER')) ||
+    Boolean(authUser.businessMemberships?.length)
+  ) {
+    return false;
+  }
+
+  const normalizeDigits = (val?: string | null) =>
+    String(val || '')
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/\D/g, '');
+
+  const userPhone = normalizeDigits(authUser.phone);
+  if (userPhone) {
+    const ownsRealBusiness = businesses.some((b) => {
+      if (b.isSampleShowcase || /^biz-[1-8]$/.test(b.id)) return false;
+      const bPhone = normalizeDigits(b.ownerPhone || b.phoneDisplay);
+      return bPhone === userPhone;
+    });
+    if (ownsRealBusiness) return false;
+  }
+
+  return true;
+}
+
+/**
  * گارد جلوگیری از باز شدن مجدد پاپ‌آپ ورود/ثبت‌نام برای کاربرانی که قبلاً وارد شده‌اند
  */
 export function shouldAllowAuthModalOpen(params: {
   authUser: { roles?: string[] } | null | undefined;
   currentBusiness?: { isSampleShowcase?: boolean } | null | undefined;
   initialScreen?: string;
+  isActiveSessionInProgress?: boolean;
 }): boolean {
-  const { authUser, currentBusiness, initialScreen } = params;
+  const {
+    authUser,
+    currentBusiness,
+    initialScreen,
+    isActiveSessionInProgress = false,
+  } = params;
+  if (isActiveSessionInProgress) return true;
   if (!authUser) return true;
 
   // تنها حالت مجاز برای کاربر لاگین‌شده: مشتری عادی که هنوز سالن ندارد و روی ارتقا به ثبت سالن کلیک کرده است
