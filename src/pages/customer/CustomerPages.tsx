@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Link,
   useNavigate,
@@ -32,6 +32,8 @@ import {
   Camera,
   Trash2,
   Upload,
+  Search,
+  X,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -58,6 +60,10 @@ import {
   calculateBookingFinancialBreakdown,
   normalizeDepositPercent,
 } from '../../utils/financialEngine';
+import {
+  formatAppointmentCancellationPolicySummary,
+  resolveInitialBookingStep,
+} from '../../utils/panelBusinessLogic';
 import {
   getMeaningfulServiceDescription,
   makeServiceAddonKey,
@@ -260,16 +266,24 @@ export const CustomerLoginPage: React.FC = () => {
         : 'ROLE_PICKER'
       : 'LOGIN';
 
-  return (
-    <div className="max-w-lg mx-auto my-4 sm:my-8 space-y-4">
-      {authUser ? (
-        <div className="p-4 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] flex flex-wrap items-center justify-between gap-3 text-xs">
+  useEffect(() => {
+    if (!authUser) return;
+    const dest =
+      safeRedirectPath ||
+      (authUser.roles.includes('BUSINESS_OWNER') ? '/app' : '/me');
+    navigate(dest, { replace: true });
+  }, [authUser, safeRedirectPath, navigate]);
+
+  if (authUser) {
+    return (
+      <div className="max-w-lg mx-auto my-6 space-y-4">
+        <div className="p-5 rounded-3xl bg-[#ECFDF5] border border-[#A7F3D0] flex flex-wrap items-center justify-between gap-3 text-xs">
           <div>
             <p className="font-extrabold text-[#061138]">
               واردشده با حساب: {authUser.fullName} ({authUser.phone})
             </p>
             <p className="text-[11px] text-[#059669] mt-0.5">
-              نشست شما فعال است و در مراجعات بعدی خودکار شناسایی می‌شوید.
+              نشست شما فعال است و در حال انتقال به پنل کاربری هستید...
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -279,7 +293,9 @@ export const CustomerLoginPage: React.FC = () => {
               size="sm"
               onClick={() =>
                 navigate(
-                  authUser.roles.includes('BUSINESS_OWNER') ? '/app' : '/me'
+                  safeRedirectPath ||
+                    (authUser.roles.includes('BUSINESS_OWNER') ? '/app' : '/me'),
+                  { replace: true }
                 )
               }
             >
@@ -295,8 +311,12 @@ export const CustomerLoginPage: React.FC = () => {
             </Button>
           </div>
         </div>
-      ) : null}
+      </div>
+    );
+  }
 
+  return (
+    <div className="max-w-lg mx-auto my-4 sm:my-8 space-y-4">
       <div className="rounded-[32px] border border-[#CBD5E1] bg-gradient-to-b from-[#EFF6FF] via-[#F8FAFC] to-white p-5 sm:p-8 shadow-[0_20px_50px_-20px_rgba(6,17,56,0.18)]">
         <TimetoUnifiedAuthCard
           initialScreen={initialScreen}
@@ -347,7 +367,18 @@ export const BookingStepPage: React.FC = () => {
 
   const [serviceCatFilter, setServiceCatFilter] = useState<string>('ALL');
   const [serviceSearchQuery, setServiceSearchQuery] = useState<string>('');
-  const [activeStepIndicator, setActiveStepIndicator] = useState<1 | 2 | 3>(1);
+  const [isStep1SearchOpen, setIsStep1SearchOpen] = useState<boolean>(false);
+  const step1SearchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchParamsKey = searchParams.toString();
+  const [activeStepIndicator, setActiveStepIndicator] = useState<1 | 2 | 3>(() =>
+    resolveInitialBookingStep({
+      stepParam: searchParams.get('step'),
+      hasPreselectedServices: Boolean(
+        searchParams.get('service') || searchParams.get('services')
+      ),
+      specialistsCount: 2,
+    })
+  );
   const [expandedServiceIds, setExpandedServiceIds] = useState<string[]>([]);
 
   const handleToggleServiceDetails = (
@@ -474,11 +505,18 @@ export const BookingStepPage: React.FC = () => {
       dateJalali: validDate,
     });
 
-    if (stepParam === '1' || stepParam === '2' || stepParam === '3') {
-      const targetStep = Number(stepParam) as 1 | 2 | 3;
-      setActiveStepIndicator(targetStep);
-    }
-  }, [business?.slug, bizServices.length, bizSpecialists.length]);
+    const hasPreselectedServices =
+      parsedMultiParam.length > 0 ||
+      Boolean(srvParam && bizServices.some((s) => s.id === srvParam));
+
+    setActiveStepIndicator(
+      resolveInitialBookingStep({
+        stepParam,
+        hasPreselectedServices,
+        specialistsCount: bizSpecialists.length,
+      })
+    );
+  }, [business?.slug, bizServices.length, bizSpecialists.length, searchParamsKey]);
 
   const selectedServicesSummary = computeSelectedServicesSummary(
     bizServices,
@@ -837,30 +875,69 @@ export const BookingStepPage: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <span className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-[#EFF6FF] text-[#0057FF] text-[11px] sm:text-xs font-extrabold tabular-nums shrink-0">
-                {toPersianDigits(selectedServiceIds.length)} انتخاب
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-[#EFF6FF] text-[#0057FF] text-[11px] sm:text-xs font-extrabold tabular-nums">
+                  {toPersianDigits(selectedServiceIds.length)} انتخاب
+                </span>
+                {bizServices.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isStep1SearchOpen) {
+                        setServiceSearchQuery('');
+                        setIsStep1SearchOpen(false);
+                      } else {
+                        setIsStep1SearchOpen(true);
+                        setTimeout(() => {
+                          step1SearchInputRef.current?.focus();
+                        }, 0);
+                      }
+                    }}
+                    aria-label={
+                      isStep1SearchOpen
+                        ? 'بستن جست‌وجوی خدمت'
+                        : 'جست‌وجوی خدمت'
+                    }
+                    aria-expanded={isStep1SearchOpen}
+                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center border transition-colors cursor-pointer ${
+                      isStep1SearchOpen || serviceSearchQuery
+                        ? 'bg-[#0057FF] text-white border-[#0057FF]'
+                        : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:bg-[#EFF6FF] hover:text-[#0057FF]'
+                    }`}
+                  >
+                    {isStep1SearchOpen ? (
+                      <X className="w-3.5 h-3.5" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                ) : null}
+              </div>
             </div>
 
-            {/* نوار جست‌وجو و تب‌های دسته‌بندی مینیمال (بدون پرش در اسکرول) */}
+            {/* نوار جست‌وجوی بازشو و تب‌های دسته‌بندی مینیمال (بدون پرش در اسکرول) */}
             {bizServices.length > 1 ? (
               <div className="space-y-1.5">
-                {bizServices.length > 3 ? (
+                {isStep1SearchOpen ? (
                   <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#64748B] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      ref={step1SearchInputRef}
                       type="text"
                       value={serviceSearchQuery}
                       onChange={(e) => setServiceSearchQuery(e.target.value)}
                       placeholder="جست‌وجوی نام خدمت..."
-                      className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] py-2 pr-3 pl-7 text-xs font-semibold text-[#061138] placeholder:text-xs placeholder:text-[#64748B] focus:border-[#0057FF] focus:bg-white focus:outline-none transition-colors"
+                      aria-label="جست‌وجوی نام خدمت"
+                      className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] py-2 pr-8 pl-8 text-xs font-semibold text-[#061138] placeholder:text-xs placeholder:text-[#64748B] focus:border-[#0057FF] focus:bg-white focus:outline-none transition-colors"
                     />
                     {serviceSearchQuery ? (
                       <button
                         type="button"
                         onClick={() => setServiceSearchQuery('')}
-                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-[#64748B] hover:text-[#061138] cursor-pointer"
+                        aria-label="پاک کردن جست‌وجو"
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#061138] cursor-pointer"
                       >
-                        ✕
+                        <X className="w-3.5 h-3.5" />
                       </button>
                     ) : null}
                   </div>
@@ -1678,8 +1755,10 @@ export const BookingConfirmPage: React.FC = () => {
   const remainingInSalonToman = financialBreakdown.remainingInSalonToman;
   const salonNetDepositCreditedToman =
     financialBreakdown.salonNetDepositCreditedToman;
-  const cancellationDeadlineHours = business?.cancellationDeadlineHours ?? 12;
-  const latePenaltyPercent = business?.lateCancellationPenaltyPercent ?? 50;
+  const cancelPolicySummary = formatAppointmentCancellationPolicySummary(
+    business?.cancellationDeadlineHours,
+    business?.lateCancellationPenaltyPercent
+  );
   const hasEnoughWalletBalance =
     customerWalletBalanceToman >= totalOnlinePayableToman;
 
@@ -2424,22 +2503,14 @@ export const BookingConfirmPage: React.FC = () => {
             </div>
           </div>
 
-          {/* ۴. قانون لغو با لحن آرام و خوانایی بالا */}
-          <div className="flex items-start gap-2 text-[11px] text-slate-300/85 leading-relaxed">
+          {/* ۴. قانون لغو مطابق تنظیمات واقعی سالن */}
+          <div className="flex items-start gap-2 text-[11px] text-slate-300/90 leading-relaxed">
             <ShieldCheck
               className="w-4 h-4 text-slate-400 shrink-0 mt-0.5"
               aria-hidden="true"
             />
-            <p>
-              لغو رایگان تا{' '}
-              <strong className="text-slate-100 font-bold">
-                {toPersianDigits(cancellationDeadlineHours)} ساعت قبل از نوبت
-              </strong>{' '}
-              با بازگشت کامل بیعانه به کیف پول
-              {latePenaltyPercent > 0
-                ? ` (کمتر از آن: ${toPersianDigits(latePenaltyPercent)}٪ جریمه)`
-                : ''}
-              .
+            <p data-testid="booking-summary-cancel-policy">
+              {cancelPolicySummary.summaryText}
             </p>
           </div>
         </Card>
@@ -3851,10 +3922,12 @@ export const CustomerAppointmentsPage: React.FC = () => {
                   b.slug === cancelTarget.businessSlug ||
                   b.name === cancelTarget.businessName
               );
-              const deadlineHours =
-                matchedBiz?.cancellationDeadlineHours ?? 12;
-              const penaltyPercent =
-                matchedBiz?.lateCancellationPenaltyPercent ?? 50;
+              const cancelPolicy = formatAppointmentCancellationPolicySummary(
+                matchedBiz?.cancellationDeadlineHours,
+                matchedBiz?.lateCancellationPenaltyPercent
+              );
+              const deadlineHours = cancelPolicy.deadlineHours;
+              const penaltyPercent = cancelPolicy.latePenaltyPercent;
               const depositPercent = normalizeDepositPercent(
                 matchedBiz?.depositPercent
               );
@@ -3933,7 +4006,7 @@ export const CustomerAppointmentsPage: React.FC = () => {
                             : 'bg-white text-[#061138] border-[#CBD5E1]'
                         }`}
                       >
-                        ⏰ لغو دیرهنگام (کمتر از {toPersianDigits(deadlineHours)} ساعت · کسر {toPersianDigits(penaltyPercent)}٪ جریمه)
+                        ⏰ لغو دیرهنگام ({cancelPolicy.lateCancelShortLabel})
                       </button>
                     </div>
                   </div>

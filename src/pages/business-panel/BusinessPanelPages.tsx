@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
@@ -118,6 +118,7 @@ import {
   ManualAppointmentModal,
   type ManualAppointmentPrefill,
 } from '../../components/business/ManualAppointmentModal';
+import { BusinessDashboardOverview } from '../../components/business/BusinessDashboardOverview';
 import {
   computeAppointmentReminderSchedule,
   normalizeJalaliDateKey,
@@ -391,12 +392,11 @@ const InPersonSettlementModal: React.FC<{
   );
 };
 
-/** ۱. پیشخوان عملیاتی کسب‌وکار (/app) — چیدمان خلوت، اولویت‌بندی‌شده و مجهز به استوری‌های راهنما */
+/** ۱. پیشخوان عملیاتی کسب‌وکار (/app) — چیدمان خلوت، اولویت‌بندی‌شده و بهینه برای حجم بالای نوبت */
 export const BusinessDashboardPage: React.FC = () => {
   const {
     isLoadingInitialData,
     currentBusiness,
-    businesses,
     appointments,
     services,
     specialists,
@@ -407,16 +407,13 @@ export const BusinessDashboardPage: React.FC = () => {
     dailyIncomeLogs,
     updateBusinessProfile,
     updateAppointmentStatus,
+    createManualAppointment,
     settleAppointmentInPerson,
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
   const [settlingApt, setSettlingApt] = useState<AppointmentItem | null>(null);
-  const [dashboardConfirmAction, setDashboardConfirmAction] = useState<{
-    appointmentId: string;
-    customerName: string;
-    nextStatus: AppointmentStatus;
-  } | null>(null);
+  const [manualModalOpen, setManualModalOpen] = useState(false);
 
   const bizServicesList = currentBiz
     ? services.filter((s) => s.businessId === currentBiz.id)
@@ -435,9 +432,11 @@ export const BusinessDashboardPage: React.FC = () => {
           a.businessName === currentBiz.name
       )
     : [];
-  const bizCustomers = currentBiz
+  const bizCustomersList = currentBiz
     ? customers.filter(
-        (c) => !c.businessId || c.businessId === currentBiz.id
+        (c) =>
+          Boolean(c.businessId) &&
+          (c.businessId === currentBiz.id || c.businessId === currentBiz.slug)
       )
     : [];
 
@@ -479,42 +478,20 @@ export const BusinessDashboardPage: React.FC = () => {
     hasServicesLoaded: services.length > 0,
   });
 
-  const [selectedStaffFilter, setSelectedStaffFilter] = useState<string>('ALL');
-
-  const pendingAppointments = bizAppointments.filter(
-    (a) => a.status === AppointmentStatus.Pending
-  );
-  const confirmedAppointments = bizAppointments.filter(
-    (a) => a.status === AppointmentStatus.Confirmed
-  );
-  const activeAppointmentsCount =
-    pendingAppointments.length + confirmedAppointments.length;
-
-  const displayedCustomersCount = bizCustomers.length;
-
-  const bizServicesCount = bizServicesList.filter(
-    (s) => s.isActive !== false
-  ).length;
-  const bizSpecialists = bizSpecialistsList.filter(
+  const activeSpecialists = bizSpecialistsList.filter(
     (sp) => sp.isActive !== false
-  );
-
-  const todayAppointmentsList = bizAppointments.filter(
-    (apt) =>
-      selectedStaffFilter === 'ALL' || apt.specialistName === selectedStaffFilter
   );
 
   if (onboardingGate === 'loading') {
     return (
       <div className="space-y-4 py-2 animate-pulse" aria-label="در حال بارگذاری پیشخوان">
-        <div className="h-24 rounded-3xl bg-white/80 border border-[#CBD5E1]" />
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
-          <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
-          <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
-          <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
+        <div className="h-14 rounded-2xl bg-white/80 border border-[#E2E8F0]" />
+        <div className="grid grid-cols-3 gap-3">
+          <div className="h-24 rounded-2xl bg-white/80 border border-[#E2E8F0]" />
+          <div className="h-24 rounded-2xl bg-white/80 border border-[#E2E8F0]" />
+          <div className="h-24 rounded-2xl bg-white/80 border border-[#E2E8F0]" />
         </div>
-        <div className="h-56 rounded-3xl bg-white/80 border border-[#CBD5E1]" />
+        <div className="h-64 rounded-2xl bg-white/80 border border-[#E2E8F0]" />
       </div>
     );
   }
@@ -529,590 +506,43 @@ export const BusinessDashboardPage: React.FC = () => {
     );
   }
 
-  const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
-    business: currentBiz,
-    appointments: bizAppointments,
-    activePlanId,
-  });
+  const manualModalSpecialists: SpecialistItem[] =
+    activeSpecialists.length > 0
+      ? activeSpecialists
+      : [
+          {
+            id: 'owner-default-col',
+            businessId: currentBiz?.id || 'biz-owner-zero',
+            slug: 'owner-col',
+            fullName: currentBiz?.ownerName || currentBiz?.name || 'مدیر سالن',
+            roleTitle: 'پذیرش اصلی سالن',
+            experienceYears: 1,
+            rating: 5.0,
+            reviewCount: 0,
+            specialties: [],
+            bio: '',
+            isIndependent: false,
+            isActive: true,
+          },
+        ];
 
   return (
-    <div className="space-y-5">
-      {/* ۱. نوار استوری‌های آموزشی و اطلاعیه‌ها (به سبک اینستاگرام با پوستر تصویری و لینک مستقیم به بخش‌ها) */}
-      <BusinessStoriesBar />
-
-      {/* ۱.۵ کارت شمارنده زنده ۱۰ نوبت هدیه شروع یا سقف نوبت پکیج ماهانه (کارمزد ۰٪) */}
-      <div
-        className={`rounded-3xl p-4 sm:p-5 border-2 flex flex-wrap items-center justify-between gap-4 shadow-2xs ${
-          quotaStatus.isQuotaExhausted
-            ? 'bg-[#FEF2F2] border-[#EF4444]'
-            : quotaStatus.isFreeTrial
-              ? 'bg-gradient-to-l from-[#ECFDF5] via-white to-[#EFF6FF] border-[#10B981]/50'
-              : 'bg-gradient-to-l from-[#EFF6FF] via-white to-[#F5F3FF] border-[#0057FF]/40'
-        }`}
-      >
-        <div className="space-y-1.5 flex-1 min-w-[240px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${
-                quotaStatus.isQuotaExhausted
-                  ? 'bg-[#EF4444] text-white'
-                  : quotaStatus.isFreeTrial
-                    ? 'bg-[#10B981] text-white'
-                    : 'bg-[#0057FF] text-white'
-              }`}
-            >
-              {quotaStatus.isFreeTrial
-                ? `🎁 هدیه شروع فعالیت (${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت رایگان)`
-                : `📦 ${quotaStatus.planTitle}`}
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full bg-[#061138] text-[#00E5FF] text-[11px] font-black">
-              کارمزد پلتفرم: ۰٪ (واریز ۱۰۰٪ بیعانه به کیف پول)
-            </span>
-            {quotaStatus.adDiscountPercent > 0 ? (
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black">
-                ★ {toPersianDigits(quotaStatus.adDiscountPercent)}٪ تخفیف خرید بنر و صدر جست‌وجو
-              </span>
-            ) : null}
-            <ClickPopover
-              iconOnly
-              title="قوانین ۱۰ نوبت هدیه، اشتراک ماهانه و تسویه شبا"
-              tone="blue"
-            >
-              <ul className="space-y-1.5 list-disc pr-4">
-                <li>
-                  <strong>۱۰ نوبت هدیه شروع:</strong> در ابتدای فعالیت، ۱۰ نوبت اول بدون نیاز به خرید اشتراک کاملاً رایگان است.
-                </li>
-                <li>
-                  <strong>کارمزد ۰٪ پلتفرم:</strong> تایم‌تو هیچ درصدی از بیعانه یا مبلغ خدمات شما کسر نمی‌کند.
-                </li>
-                <li>
-                  <strong>تسویه خودکار شبا:</strong> ۱۰۰٪ بیعانه‌های پرداختی مشتریان به شماره شبای ثبت‌شده شما تسویه می‌شود و مابقی هزینه را مشتری حضوری در سالن پرداخت می‌کند.
-                </li>
-              </ul>
-            </ClickPopover>
-          </div>
-          <p className="text-xs sm:text-sm font-black text-[#061138] tabular-nums">
-            {quotaStatus.isQuotaExhausted
-              ? quotaStatus.isFreeTrial
-                ? '⚠️ سقف ۱۰ نوبت رایگان هدیه شروع شما به پایان رسیده است! جهت ادامه پذیرش نوبت آنلاین، یکی از ۳ پکیج ماهانه را فعال کنید.'
-                : '⚠️ سقف نوبت ماهانه پکیج فعلی شما تکمیل شده است. جهت ادامه رزرو آنلاین، پکیج خود را ارتقا یا تمدید نمایید.'
-              : quotaStatus.isFreeTrial
-                ? `${toPersianDigits(quotaStatus.remainingBookingsCount)} نوبت از ${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت رایگان شروع باقی‌مانده (${toPersianDigits(quotaStatus.usedBookingsCount)} نوبت استفاده شده)`
-                : `${toPersianDigits(quotaStatus.remainingBookingsCount)} نوبت از سقف ${toPersianDigits(quotaStatus.quotaLimit)} نوبت ماهانه باقی‌مانده (${toPersianDigits(quotaStatus.usedBookingsCount)} نوبت ثبت شده)`}
-          </p>
-          <div className="w-full max-w-md h-2 rounded-full bg-slate-200 overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all ${
-                quotaStatus.isQuotaExhausted
-                  ? 'bg-[#EF4444]'
-                  : quotaStatus.isFreeTrial
-                    ? 'bg-[#10B981]'
-                    : 'bg-[#0057FF]'
-              }`}
-              style={{
-                width: `${Math.min(
-                  100,
-                  Math.round(
-                    (quotaStatus.usedBookingsCount /
-                      Math.max(1, quotaStatus.quotaLimit)) *
-                      100
-                  )
-                )}%`,
-              }}
-            />
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to={
-              quotaStatus.isFreeTrial || quotaStatus.isQuotaExhausted
-                ? '/app/subscription?tab=plans'
-                : '/app/subscription'
-            }
-          >
-            <Button
-              variant={quotaStatus.isQuotaExhausted ? 'danger' : 'primary'}
-              size="sm"
-            >
-              <span>
-                {quotaStatus.isFreeTrial
-                  ? 'مشاهده و خرید پکیج ماهانه ←'
-                  : 'تنظیمات شبا و بیعانه ←'}
-              </span>
-            </Button>
-          </Link>
-        </div>
-      </div>
-
-      {/* بنر روزشمار زنده جایگاه تبلیغاتی ویژه */}
-      {currentBiz &&
-      currentBiz.isSponsored &&
-      currentBiz.sponsoredDaysRemaining &&
-      currentBiz.sponsoredDaysRemaining > 0 ? (
-        <div className="rounded-3xl bg-gradient-to-l from-[#061138] via-[#0B1E5B] to-[#1E1B4B] text-white p-4 sm:p-5 border border-[#0057FF]/40 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full bg-[#00E5FF] text-[#061138] text-[11px] font-black">
-                ⏳ جایگاه تبلیغاتی ویژه فعال
-              </span>
-              <span className="text-xs sm:text-sm font-extrabold text-emerald-300 tabular-nums">
-                ★ تبلیغ ویژه ({currentBiz.sponsoredLabel || 'صدر نتایج'}):{' '}
-                {toPersianDigits(currentBiz.sponsoredDaysRemaining)} روز باقی‌مانده
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-300">
-              سالن شما با اولویت ویژه در نتایج جست‌وجوی شهر نمایش داده می‌شود.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Link to="/app/analytics">
-              <Button variant="secondary" size="sm">
-                <span>ثبت دخل روزانه و مالی</span>
-              </Button>
-            </Link>
-            <Link to="/app/marketing">
-              <Button variant="accent" size="sm">
-                <span>مدیریت جایگاه تبلیغاتی ←</span>
-              </Button>
-            </Link>
-          </div>
-        </div>
-      ) : null}
-
-      {/* ۲. نوار جمع‌وجور درصد تکمیل پروفایل سالن (فقط نمایش موارد باقی‌مانده) */}
-      <BusinessProfileCompletionBanner summary={profileCompletion} />
-
-      {/* ۳. خلاصه وضعیت امروز سالن در یک نگاه (۴ شمارنده ساده، خلوت و کاربردی) */}
-      <section
-        aria-label="خلاصه وضعیت امروز سالن"
-        className="grid grid-cols-2 lg:grid-cols-4 gap-3"
-      >
-        <Link
-          to="/app/appointments"
-          className="rounded-3xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] p-4 flex items-center justify-between gap-3 transition-all shadow-2xs"
-        >
-          <div className="space-y-1">
-            <span className="text-xs font-bold text-[#64748B] block">
-              در انتظار تایید
-            </span>
-            <p className="text-xl sm:text-2xl font-black text-[#061138] tabular-nums">
-              {toPersianDigits(pendingAppointments.length)}{' '}
-              <span className="text-xs font-bold text-[#64748B]">نوبت</span>
-            </p>
-          </div>
-          <span
-            className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-              pendingAppointments.length > 0
-                ? 'bg-[#FEF3C7] text-[#D97706]'
-                : 'bg-[#ECFDF5] text-[#10B981]'
-            }`}
-          >
-            {pendingAppointments.length > 0 ? (
-              <AlertCircle className="w-5 h-5" />
-            ) : (
-              <CheckCircle2 className="w-5 h-5" />
-            )}
-          </span>
-        </Link>
-
-        <Link
-          to="/app/calendar"
-          className="rounded-3xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] p-4 flex items-center justify-between gap-3 transition-all shadow-2xs"
-        >
-          <div className="space-y-1">
-            <span className="text-xs font-bold text-[#64748B] block">
-              نوبت‌های فعال امروز
-            </span>
-            <p className="text-xl sm:text-2xl font-black text-[#061138] tabular-nums">
-              {toPersianDigits(activeAppointmentsCount)}{' '}
-              <span className="text-xs font-bold text-[#64748B]">نوبت</span>
-            </p>
-          </div>
-          <span className="w-10 h-10 rounded-2xl bg-[#E0ECFF] text-[#0057FF] flex items-center justify-center shrink-0">
-            <Calendar className="w-5 h-5" />
-          </span>
-        </Link>
-
-        <Link
-          to="/app/customers"
-          className="rounded-3xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] p-4 flex items-center justify-between gap-3 transition-all shadow-2xs"
-        >
-          <div className="space-y-1">
-            <span className="text-xs font-bold text-[#64748B] block">
-              مشتریان سالن
-            </span>
-            <p className="text-xl sm:text-2xl font-black text-[#061138] tabular-nums">
-              {toPersianDigits(displayedCustomersCount)}{' '}
-              <span className="text-xs font-bold text-[#64748B]">نفر</span>
-            </p>
-          </div>
-          <span className="w-10 h-10 rounded-2xl bg-[#F3E8FF] text-[#7C3AED] flex items-center justify-center shrink-0">
-            <Users className="w-5 h-5" />
-          </span>
-        </Link>
-
-        <Link
-          to="/app/services"
-          className="rounded-3xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] p-4 flex items-center justify-between gap-3 transition-all shadow-2xs"
-        >
-          <div className="space-y-1">
-            <span className="text-xs font-bold text-[#64748B] block">
-              خدمات فعال
-            </span>
-            <p className="text-xl sm:text-2xl font-black text-[#061138] tabular-nums">
-              {toPersianDigits(bizServicesCount)}{' '}
-              <span className="text-xs font-bold text-[#64748B]">خدمت</span>
-            </p>
-          </div>
-          <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] text-[#10B981] flex items-center justify-center shrink-0">
-            <Clock className="w-5 h-5" />
-          </span>
-        </Link>
-      </section>
-
-      {/* ۳.۵ خلاصه باشگاه مشتریان و امتیاز وفاداری مراجعان */}
-      {(() => {
-        const bronzeCount = bizCustomers.filter((c) => (c.totalVisits || 0) <= 2).length;
-        const silverCount = bizCustomers.filter((c) => (c.totalVisits || 0) >= 3 && (c.totalVisits || 0) <= 4).length;
-        const goldCount = bizCustomers.filter((c) => (c.totalVisits || 0) >= 5).length;
-        return (
-          <Card className="rounded-3xl border border-[#DDD6FE] bg-gradient-to-l from-[#FAF8FF] via-white to-[#EFF6FF] p-4 sm:p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded-full bg-[#EDE9FE] text-[#6D28D9] text-[10px] font-black">
-                  🏆 باشگاه مشتریان و امتیاز وفاداری
-                </span>
-                <ClickPopover
-                  iconOnly
-                  title="نحوه محاسبه امتیاز وفاداری و سطح‌بندی مشتریان"
-                  tone="violet"
-                >
-                  <div className="space-y-1.5">
-                    <p>
-                      به‌ازای هر نوبت ثبت‌شده در سالن شما، <strong>۱۵۰ امتیاز وفاداری</strong> به‌صورت خودکار در پنل مشتری ثبت می‌شود:
-                    </p>
-                    <ul className="list-disc pr-4 space-y-1">
-                      <li><strong>🥉 سطح برنزی:</strong> ۱ تا ۲ نوبت مراجعه</li>
-                      <li><strong>🥈 سطح نقره‌ای:</strong> ۳ تا ۴ نوبت مراجعه</li>
-                      <li><strong>🥇 سطح طلایی (VIP):</strong> ۵ نوبت مراجعه و بیشتر</li>
-                    </ul>
-                  </div>
-                </ClickPopover>
-              </div>
-              <p className="text-xs sm:text-sm font-extrabold text-[#061138]">
-                سطح‌بندی مشتریان سالن: 🥉 برنزی ({toPersianDigits(bronzeCount)}) · 🥈 نقره‌ای ({toPersianDigits(silverCount)}) · 🥇 طلایی VIP ({toPersianDigits(goldCount)})
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Link to="/app/customers">
-                <Button variant="outline" size="sm">
-                  مدیریت باشگاه مشتریان
-                </Button>
-              </Link>
-              <Link to="/app/marketing">
-                <Button variant="primary" size="sm">
-                  ارسال پیامک هدیه به وفادارها ←
-                </Button>
-              </Link>
-            </div>
-          </Card>
-        );
-      })()}
-
-      {/* ۴. اولویت اول سالن‌دار: نوبت‌های در انتظار تایید + برنامه نوبت‌های امروز */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* ستون راست (۷ ستون): صف تایید فوری نوبت‌های جدید + سوییچ تایید خودکار و تایمر SLA */}
-        <Card className="lg:col-span-7 rounded-3xl space-y-4 border border-[#CBD5E1]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3.5">
-            <div className="flex items-center gap-2.5">
-              <span className="w-8 h-8 rounded-xl bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0">
-                <AlertCircle className="w-4 h-4" />
-              </span>
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
-                    اولویت ۱: نوبت‌های در انتظار تایید شما
-                  </h2>
-                  <ClickPopover
-                    iconOnly
-                    title="تایید دستی یا خودکار نوبت‌های آنلاین (مهلت SLA)"
-                    tone="amber"
-                  >
-                    <div className="space-y-1.5">
-                      <p>
-                        در حالت پیش‌فرض، هر نوبتی که مشتری رزرو می‌کند ابتدا در وضعیت <strong>«در انتظار تایید سالن»</strong> قرار می‌گیرد تا شما حداکثر ظرف ۳۰ دقیقه آن را تایید کنید و پیامک نهایی برای مشتری ارسال شود.
-                      </p>
-                      <p>
-                        اگر تقویم و ساعات کاری شما همیشه دقیق است، می‌توانید کلید <strong>«تایید خودکار نوبت‌ها»</strong> را روشن کنید تا به محض پرداخت بیعانه، نوبت بدون معطلی تایید شود.
-                      </p>
-                    </div>
-                  </ClickPopover>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {currentBiz ? (
-                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] text-[11px] font-extrabold text-[#061138] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(currentBiz.autoConfirmAppointments)}
-                    onChange={(e) => {
-                      const nextVal = e.target.checked;
-                      updateBusinessProfile(currentBiz.id, {
-                        autoConfirmAppointments: nextVal,
-                      });
-                      showToast(
-                        nextVal
-                          ? 'تایید خودکار نوبت‌های آنلاین پس از پرداخت بیعانه فعال شد ✓'
-                          : 'تایید خودکار غیرفعال شد؛ نوبت‌های جدید ابتدا منتظر تایید دستی شما خواهند ماند.'
-                      );
-                    }}
-                    className="accent-[#0057FF] w-4 h-4 cursor-pointer"
-                  />
-                  <span>تایید خودکار نوبت‌ها</span>
-                </label>
-              ) : null}
-              <Link
-                to="/app/appointments"
-                className="text-xs font-extrabold text-[#0057FF] hover:underline"
-              >
-                لیست کامل رزروها ←
-              </Link>
-            </div>
-          </div>
-
-          {pendingAppointments.length === 0 ? (
-            <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-[#ECFDF5] text-[#10B981] inline-flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <p className="text-xs sm:text-sm font-extrabold text-[#061138]">
-                    همه نوبت‌های ورودی بررسی شده‌اند
-                  </p>
-                  <p className="text-xs text-[#64748B]">
-                    {currentBiz?.autoConfirmAppointments
-                      ? 'تایید خودکار فعال است و نوبت‌های جدید بلافاصله پس از پرداخت بیعانه تایید می‌شوند.'
-                      : 'در حال حاضر نوبت منتظر تاییدی وجود ندارد.'}
-                  </p>
-                </div>
-              </div>
-              <Link to="/app/calendar">
-                <Button variant="outline" size="sm">
-                  مشاهده تقویم
-                </Button>
-              </Link>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#E2E8F0]">
-              {pendingAppointments.slice(0, 5).map((apt) => {
-                const sla = getPendingAppointmentSlaMeta(apt.createdAtMs);
-                return (
-                  <div
-                    key={apt.id}
-                    className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Avatar name={apt.customerName} size="sm" />
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-extrabold text-[#061138]">
-                            {apt.customerName}
-                          </span>
-                          <span
-                            dir="ltr"
-                            className="font-mono text-[11px] font-bold text-[#0057FF] bg-[#E0ECFF] px-2 py-0.5 rounded-md"
-                          >
-                            {apt.customerPhoneMasked}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold tabular-nums ${
-                              sla.isOverdue
-                                ? 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]'
-                                : 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
-                            }`}
-                          >
-                            {sla.label}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#475569] truncate">
-                          <strong className="text-[#061138]">
-                            {apt.serviceTitle}
-                          </strong>{' '}
-                          · متخصص: {apt.specialistName} ·{' '}
-                          <span className="tabular-nums font-bold text-[#0057FF]">
-                            {apt.dateJalali} ساعت {apt.timeSlot}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() =>
-                          setDashboardConfirmAction({
-                            appointmentId: apt.id,
-                            customerName: apt.customerName,
-                            nextStatus: AppointmentStatus.Confirmed,
-                          })
-                        }
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>تایید نوبت</span>
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          setDashboardConfirmAction({
-                            appointmentId: apt.id,
-                            customerName: apt.customerName,
-                            nextStatus: AppointmentStatus.Cancelled,
-                          })
-                        }
-                      >
-                        <X className="w-3.5 h-3.5 text-[#EF4444]" />
-                        <span>لغو</span>
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {dashboardConfirmAction ? (
-                <div className="p-3.5 rounded-2xl bg-[#FEF2F2] border border-[#FCA5A5] flex flex-wrap items-center justify-between gap-2.5 text-xs">
-                  <p className="font-extrabold text-[#991B1B]">
-                    {dashboardConfirmAction.nextStatus ===
-                    AppointmentStatus.Cancelled
-                      ? `آیا از لغو نوبت «${dashboardConfirmAction.customerName}» و عودت بیعانه به کیف پول مشتری مطمئن هستید؟`
-                      : `آیا از تایید نهایی نوبت «${dashboardConfirmAction.customerName}» مطمئن هستید؟`}
-                  </p>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Button
-                      variant={
-                        dashboardConfirmAction.nextStatus ===
-                        AppointmentStatus.Cancelled
-                          ? 'danger'
-                          : 'primary'
-                      }
-                      size="sm"
-                      onClick={() => {
-                        updateAppointmentStatus(
-                          dashboardConfirmAction.appointmentId,
-                          dashboardConfirmAction.nextStatus,
-                          dashboardConfirmAction.nextStatus ===
-                            AppointmentStatus.Cancelled
-                            ? 'BUSINESS_OWNER'
-                            : undefined
-                        );
-                        setDashboardConfirmAction(null);
-                      }}
-                    >
-                      بله، اعمال شود
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setDashboardConfirmAction(null)}
-                    >
-                      انصراف
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          )}
-        </Card>
-
-        {/* ستون چپ (۵ ستون): برنامه نوبت‌های امروز به ترتیب ساعت */}
-        <Card className="lg:col-span-5 rounded-3xl space-y-4 border border-[#CBD5E1]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3.5">
-            <div>
-              <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
-                برنامه نوبت‌های امروز
-              </h2>
-              <p className="text-xs text-[#64748B]">
-                مراجعین امروز به ترتیب ساعت حضور
-              </p>
-            </div>
-
-            <select
-              aria-label="فیلتر متخصص"
-              value={selectedStaffFilter}
-              onChange={(e) => setSelectedStaffFilter(e.target.value)}
-              className="rounded-full border border-[#CBD5E1] bg-[#F3F6FC] px-3 py-1.5 text-xs font-bold text-[#061138] focus:outline-none cursor-pointer"
-            >
-              <option value="ALL">
-                همه متخصصان ({toPersianDigits(bizSpecialists.length)})
-              </option>
-              {bizSpecialists.map((sp) => (
-                <option key={sp.id} value={sp.fullName}>
-                  {sp.fullName}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-3">
-            {todayAppointmentsList.length === 0 ? (
-              <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-dashed border-[#CBD5E1] text-center space-y-1.5">
-                <p className="text-xs font-extrabold text-[#061138]">
-                  هنوز نوبتی برای امروز ثبت نشده است
-                </p>
-                <p className="text-[11px] text-[#64748B]">
-                  با تکمیل خدمات و ساعات کاری، نوبت‌های رزرو شده مشتریان در این بخش نمایش داده می‌شود.
-                </p>
-              </div>
-            ) : (
-              todayAppointmentsList.slice(0, 4).map((apt) => (
-                <div
-                  key={apt.id}
-                  className="p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="px-2.5 py-1.5 rounded-xl bg-[#061138] text-[#00E5FF] text-xs font-black tabular-nums shrink-0">
-                      {apt.timeSlot}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
-                        {apt.serviceTitle}
-                      </p>
-                      <p className="text-[11px] font-medium text-[#475569] truncate">
-                        مراجع: {apt.customerName} · متخصص: {apt.specialistName}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {apt.inPersonSettled ? (
-                      <span className="px-2 py-1 rounded-lg bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0] text-[10px] font-extrabold">
-                        تسویه حضوری ثبت شد ✓
-                      </span>
-                    ) : apt.status !== AppointmentStatus.Cancelled ? (
-                      <button
-                        type="button"
-                        onClick={() => setSettlingApt(apt)}
-                        className="px-2.5 py-1 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-[10px] font-extrabold transition-colors cursor-pointer"
-                      >
-                        + ثبت دریافتی حضوری ✓
-                      </button>
-                    ) : null}
-                    <Link
-                      to="/app/calendar"
-                      className="text-[11px] font-extrabold text-[#0057FF] hover:underline shrink-0"
-                    >
-                      تقویم
-                    </Link>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </Card>
-      </div>
+    <>
+      <BusinessDashboardOverview
+        currentBiz={currentBiz}
+        appointments={appointments}
+        services={services}
+        specialists={specialists}
+        customers={customers}
+        dailyIncomeLogs={dailyIncomeLogs}
+        activePlanId={activePlanId}
+        profileCompletion={profileCompletion}
+        onUpdateBusinessProfile={updateBusinessProfile}
+        onUpdateAppointmentStatus={updateAppointmentStatus}
+        onOpenManualBooking={() => setManualModalOpen(true)}
+        onOpenSettlementModal={(apt) => setSettlingApt(apt)}
+        onShowToast={showToast}
+      />
 
       <InPersonSettlementModal
         appointment={settlingApt}
@@ -1128,209 +558,17 @@ export const BusinessDashboardPage: React.FC = () => {
         }
       />
 
-      {/* نمودار روند درآمد و سهم خدمات در داشبورد (همیشه قابل مشاهده حتی با مقدار صفر) */}
-      {(() => {
-        const inPersonIncomeTotal = currentBiz
-          ? dailyIncomeLogs
-              .filter((log) => log.businessId === currentBiz.id)
-              .reduce((s, l) => s + (l.amountToman || 0), 0)
-          : 0;
-        const onlineDepositsReceived = bizAppointments
-          .filter((a) => a.status !== AppointmentStatus.Cancelled)
-          .reduce((sum, a) => sum + (a.depositPaidToman || 0), 0);
-        const dashboardMonthlyRevenue =
-          onlineDepositsReceived + inPersonIncomeTotal;
-        const breakdownRows =
-          bizServicesList.length > 0
-            ? bizServicesList.slice(0, 4).map((srv: ServiceItem) => {
-                const srvApts = bizAppointments.filter(
-                  (a) =>
-                    a.serviceTitle === srv.title &&
-                    a.status !== AppointmentStatus.Cancelled
-                );
-                const srvRev = srvApts.reduce(
-                  (sum, a) =>
-                    sum +
-                    (a.depositPaidToman || 0) +
-                    (a.inPersonSettled ? a.inPersonSettledAmountToman || 0 : 0),
-                  0
-                );
-                const pct =
-                  dashboardMonthlyRevenue > 0
-                    ? Math.round((srvRev / dashboardMonthlyRevenue) * 100)
-                    : 0;
-                return {
-                  title: srv.title,
-                  rev: srvRev,
-                  pct,
-                };
-              })
-            : [
-                { title: 'خدمت شماره ۱ (نمونه)', rev: 0, pct: 0 },
-                { title: 'خدمت شماره ۲ (نمونه)', rev: 0, pct: 0 },
-                { title: 'خدمت شماره ۳ (نمونه)', rev: 0, pct: 0 },
-              ];
-
-        return (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <Card className="lg:col-span-7 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-xs sm:text-sm font-extrabold text-[#061138]">
-                    روند ۶ ماهه درآمد و نوبت‌های مرکز
-                  </h2>
-                  <p className="text-[11px] text-[#64748B] mt-0.5">
-                    با ثبت هر نوبت جدید، ستون‌های نمودار به‌صورت زنده تکمیل می‌شوند
-                  </p>
-                </div>
-                <Link
-                  to="/app/analytics"
-                  className="text-[11px] font-extrabold text-[#0057FF] hover:underline"
-                >
-                  گزارش کامل ←
-                </Link>
-              </div>
-              <div className="h-36 pt-4 flex items-end justify-between gap-2 border-b border-[#E2E8F0] pb-2">
-                {['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور'].map(
-                  (mName, idx) => {
-                    const isCurrentMonth = idx === 5;
-                    const valM = isCurrentMonth
-                      ? Number((dashboardMonthlyRevenue / 1_000_000).toFixed(1))
-                      : 0;
-                    const barHeightPct =
-                      valM > 0 ? Math.max(14, Math.min(100, valM * 8)) : 6;
-                    return (
-                      <div
-                        key={mName}
-                        className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"
-                      >
-                        <span className="text-[10px] font-bold text-[#64748B] tabular-nums">
-                          {valM > 0 ? `${toPersianDigits(valM)}M` : '۰'}
-                        </span>
-                        <div
-                          className={`w-full max-w-[32px] rounded-t-lg transition-all ${
-                            valM > 0 ? 'bg-[#0057FF]' : 'bg-[#E2E8F0]'
-                          }`}
-                          style={{ height: `${barHeightPct}%` }}
-                        />
-                        <span className="text-[11px] font-semibold text-[#475569]">
-                          {mName}
-                        </span>
-                      </div>
-                    );
-                  }
-                )}
-              </div>
-            </Card>
-
-            <Card className="lg:col-span-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs sm:text-sm font-extrabold text-[#061138]">
-                  سهم خدمات از نوبت‌های ماه
-                </h2>
-                <span className="text-[11px] font-bold text-[#64748B] tabular-nums">
-                  مجموع: {formatPriceToman(dashboardMonthlyRevenue)}
-                </span>
-              </div>
-              <div className="space-y-3 pt-1">
-                {breakdownRows.map((row) => (
-                  <div key={row.title} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-[#061138] truncate max-w-[180px]">
-                        {row.title}
-                      </span>
-                      <span className="tabular-nums text-[11px] text-[#64748B] font-semibold">
-                        {toPersianDigits(row.pct)}٪ ({formatPriceToman(row.rev)})
-                      </span>
-                    </div>
-                    <div className="w-full h-2 rounded-full bg-[#F1F5F9] overflow-hidden">
-                      <div
-                        className="h-full bg-[#0057FF] rounded-full transition-all"
-                        style={{ width: `${Math.max(row.pct, 0)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          </div>
-        );
-      })()}
-
-      {/* ۵. اولویت دوم: میانبرهای کاربردی روزانه سالن‌دار */}
-      <section aria-label="میانبرهای سریع مدیریت سالن" className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs sm:text-sm font-extrabold text-[#475569]">
-            دسترسی سریع به بخش‌های پرکاربرد سالن
-          </h2>
-          <span className="text-[11px] font-medium text-[#64748B]">
-            سایر بخش‌ها و زیرمجموعه‌ها از نوار پایین صفحه در دسترس هستند
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <Link
-            to="/app/customers?add=1"
-            className="p-4 rounded-3xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] flex items-center justify-between gap-3 transition-all shadow-2xs group"
-          >
-            <div className="space-y-1 min-w-0">
-              <p className="text-xs sm:text-sm font-extrabold text-[#061138] group-hover:text-[#0057FF] truncate">
-                + ثبت دستی مشتری حضوری
-              </p>
-              <p className="text-[11px] text-[#64748B] truncate">
-                افزودن تکی یا گروهی مشتریان قدیمی
-              </p>
-            </div>
-            <ChevronLeft className="w-4 h-4 text-[#64748B] group-hover:text-[#0057FF] shrink-0" />
-          </Link>
-
-          <Link
-            to="/app/services"
-            className="p-4 rounded-3xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] flex items-center justify-between gap-3 transition-all shadow-2xs group"
-          >
-            <div className="space-y-1 min-w-0">
-              <p className="text-xs sm:text-sm font-extrabold text-[#061138] group-hover:text-[#0057FF] truncate">
-                مدیریت خدمات و تعرفه‌ها
-              </p>
-              <p className="text-[11px] text-[#64748B] truncate">
-                ویرایش قیمت‌ها و زمان هر خدمت
-              </p>
-            </div>
-            <ChevronLeft className="w-4 h-4 text-[#64748B] group-hover:text-[#0057FF] shrink-0" />
-          </Link>
-
-          <Link
-            to="/app/working-hours"
-            className="p-4 rounded-3xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] flex items-center justify-between gap-3 transition-all shadow-2xs group"
-          >
-            <div className="space-y-1 min-w-0">
-              <p className="text-xs sm:text-sm font-extrabold text-[#061138] group-hover:text-[#0057FF] truncate">
-                روزها و ساعات کاری
-              </p>
-              <p className="text-[11px] text-[#64748B] truncate">
-                تعیین روزهای باز و شیفت پذیرش
-              </p>
-            </div>
-            <ChevronLeft className="w-4 h-4 text-[#64748B] group-hover:text-[#0057FF] shrink-0" />
-          </Link>
-
-          <Link
-            to="/app/profile"
-            className="p-4 rounded-3xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] flex items-center justify-between gap-3 transition-all shadow-2xs group"
-          >
-            <div className="space-y-1 min-w-0">
-              <p className="text-xs sm:text-sm font-extrabold text-[#061138] group-hover:text-[#0057FF] truncate">
-                اطلاعات و آدرس سالن
-              </p>
-              <p className="text-[11px] text-[#64748B] truncate">
-                تصویر پروفایل، نشانی دقیق و مشخصات
-              </p>
-            </div>
-            <ChevronLeft className="w-4 h-4 text-[#64748B] group-hover:text-[#0057FF] shrink-0" />
-          </Link>
-        </div>
-      </section>
-    </div>
+      <ManualAppointmentModal
+        isOpen={manualModalOpen}
+        onClose={() => setManualModalOpen(false)}
+        business={currentBiz}
+        services={bizServicesList}
+        specialists={manualModalSpecialists}
+        customers={bizCustomersList}
+        appointments={bizAppointments}
+        onCreateManualAppointment={createManualAppointment}
+      />
+    </>
   );
 };
 
@@ -5987,6 +5225,7 @@ export const BusinessStaffPage: React.FC = () => {
             <ProfilePhotoUploader
               value={staffAvatarUrl}
               businessName={fullName || currentBiz?.name}
+              shape="round"
               label="عکس پروفایل متخصص (نمایش در مرحله انتخاب متخصص رزرو آنلاین)"
               onChange={(url) => setStaffAvatarUrl(url)}
             />
@@ -8599,6 +7838,12 @@ export const BusinessProfileEditPage: React.FC = () => {
       return;
     }
 
+    try {
+      window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
+    } catch {
+      // ignore
+    }
+
     if (!profileCompletion.isReadyForPublicShowcase) {
       showToast(
         'تبریک! تمام ۵ مرحله راه‌اندازی تکمیل شد ✓ ورود به پیشخوان کامل کسب‌وکار'
@@ -8639,6 +7884,7 @@ export const BusinessProfileEditPage: React.FC = () => {
           <ProfilePhotoUploader
             value={avatarUrl}
             businessName={name || currentBiz.name}
+            shape="round"
             enableCoverBannerOption={true}
             coverValue={coverUrl}
             onCoverChange={(newCover) => {
@@ -8815,8 +8061,16 @@ export const BusinessWorkingHoursPage: React.FC = () => {
       : FALLBACK_DEFAULT_HOURS
   );
   const [isSavingHours, setIsSavingHours] = useState(false);
+  const loadedBizIdRef = useRef<string | null>(currentBiz?.id ?? null);
+  const hasLocalEditsRef = useRef<boolean>(false);
 
   useEffect(() => {
+    const nextBizId = currentBiz?.id ?? null;
+    if (nextBizId !== loadedBizIdRef.current) {
+      loadedBizIdRef.current = nextBizId;
+      hasLocalEditsRef.current = false;
+    }
+    if (hasLocalEditsRef.current) return;
     if (currentBiz?.workingHours && currentBiz.workingHours.length > 0) {
       setHours(currentBiz.workingHours);
     } else {
@@ -8825,6 +8079,7 @@ export const BusinessWorkingHoursPage: React.FC = () => {
   }, [currentBiz?.id, currentBiz?.workingHours, FALLBACK_DEFAULT_HOURS]);
 
   const handleToggleDay = (index: number) => {
+    hasLocalEditsRef.current = true;
     setHours((prev) =>
       prev.map((item, idx) =>
         idx === index ? { ...item, isOpen: !item.isOpen } : item
@@ -8833,6 +8088,7 @@ export const BusinessWorkingHoursPage: React.FC = () => {
   };
 
   const handleToggleBreak = (index: number) => {
+    hasLocalEditsRef.current = true;
     setHours((prev) =>
       prev.map((item, idx) =>
         idx === index
@@ -8853,6 +8109,7 @@ export const BusinessWorkingHoursPage: React.FC = () => {
     field: 'openTime' | 'closeTime' | 'secondOpenTime' | 'secondCloseTime',
     val: string
   ) => {
+    hasLocalEditsRef.current = true;
     setHours((prev) =>
       prev.map((item, idx) =>
         idx === index ? { ...item, [field]: val } : item
@@ -8863,6 +8120,7 @@ export const BusinessWorkingHoursPage: React.FC = () => {
   const handleApplyDayToAllWeek = (sourceIdx: number) => {
     const sourceDay = hours[sourceIdx];
     if (!sourceDay) return;
+    hasLocalEditsRef.current = true;
     setHours((prev) =>
       prev.map((item) => ({
         ...item,
@@ -9102,6 +8360,7 @@ export const BusinessWorkingHoursPage: React.FC = () => {
                 setIsSavingHours(true);
                 try {
                   await updateBusinessWorkingHours(currentBiz.id, hours);
+                  hasLocalEditsRef.current = false;
 
                   const updatedBizSnapshot = {
                     ...currentBiz,
@@ -9121,6 +8380,14 @@ export const BusinessWorkingHoursPage: React.FC = () => {
                     );
                     setTimeout(() => navigate(nextTarget.nextHref), 250);
                   } else {
+                    try {
+                      window.localStorage.setItem(
+                        `timeto_biz_ready_v1_${currentBiz.id}`,
+                        '1'
+                      );
+                    } catch {
+                      // ignore
+                    }
                     showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
                     setTimeout(() => navigate('/app'), 250);
                   }
@@ -12252,6 +11519,12 @@ export const BusinessSubscriptionPage: React.FC = () => {
       return;
     }
 
+    try {
+      window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
+    } catch {
+      // ignore
+    }
+
     showToast(
       'تبریک! راه‌اندازی ۵ مرحله‌ای تکمیل شد ✓ ۱۰ نوبت هدیه شروع (کارمزد ۰٪) و پیشخوان کامل کسب‌وکار شما فعال گردید.'
     );
@@ -12974,7 +12247,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
                       },
                       {
                         value: '100',
-                        label: 'عدم بازگشت بیعانه',
+                        label: 'عدم بازگشت بیعانه (کل بیعانه برای سالن)',
                       },
                     ]}
                   />
@@ -13433,7 +12706,7 @@ export const BusinessSettingsPage: React.FC = () => {
                   {
                     value: '100',
                     label:
-                      'عدم بازگشت بیعانه در کنسلی دقیقه نودی (فقط امکان جابه‌جایی با تماس با سالن)',
+                      'عدم بازگشت بیعانه — کل بیعانه (۱۰۰٪) برای سالن در کنسلی دیرهنگام',
                   },
                 ]}
               />

@@ -282,45 +282,161 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
   onApply,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
-  const [zoom, setZoom] = useState(initialZoom);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const [zoom, setZoom] = useState(Math.max(1, initialZoom));
   const [pan, setPan] = useState(initialPan);
-  const [rotation, setRotation] = useState(initialRotation);
-  const [flipH, setFlipH] = useState(initialFlipH);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(
+    null
+  );
   const [dragging, setDragging] = useState(false);
   const [saving, setSaving] = useState(false);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map()
+  );
   const dragStartRef = useRef<{
     clientX: number;
     clientY: number;
     startX: number;
     startY: number;
   } | null>(null);
+  const pinchStartRef = useRef<{
+    dist: number;
+    startZoom: number;
+  } | null>(null);
+
+  const isWide = aspectRatio > 1.35;
+  const effectiveFrameAspect = isWide ? 16 / 9 : aspectRatio > 1.2 ? 4 / 3 : 1;
+
+  const getCoverBasePercentages = useCallback(
+    (nat: { w: number; h: number } | null) => {
+      if (!nat || nat.w <= 0 || nat.h <= 0) {
+        return { baseWidthPct: 100, baseHeightPct: 100 };
+      }
+      const imgAspect = nat.w / nat.h;
+      if (imgAspect > effectiveFrameAspect) {
+        return {
+          baseWidthPct: (imgAspect / effectiveFrameAspect) * 100,
+          baseHeightPct: 100,
+        };
+      }
+      return {
+        baseWidthPct: 100,
+        baseHeightPct: (effectiveFrameAspect / imgAspect) * 100,
+      };
+    },
+    [effectiveFrameAspect]
+  );
+
+  const clampPan = useCallback(
+    (
+      nextPan: { x: number; y: number },
+      nextZoom: number,
+      nat: { w: number; h: number } | null
+    ) => {
+      const { baseWidthPct, baseHeightPct } = getCoverBasePercentages(nat);
+      const maxPanX = Math.max(0, (baseWidthPct * nextZoom - 100) / 2);
+      const maxPanY = Math.max(0, (baseHeightPct * nextZoom - 100) / 2);
+      return {
+        x: Math.max(-maxPanX, Math.min(maxPanX, nextPan.x)),
+        y: Math.max(-maxPanY, Math.min(maxPanY, nextPan.y)),
+      };
+    },
+    [getCoverBasePercentages]
+  );
 
   useEffect(() => {
-    if (!isOpen) return;
-    setZoom(initialZoom);
+    if (!isOpen || !imageSrc) return;
+    const safeZoom = Math.max(1, initialZoom);
+    setZoom(safeZoom);
     setPan(initialPan);
-    setRotation(initialRotation);
-    setFlipH(initialFlipH);
-  }, [isOpen, imageSrc, initialZoom, initialPan, initialRotation, initialFlipH]);
+    activePointersRef.current.clear();
+    dragStartRef.current = null;
+    pinchStartRef.current = null;
+
+    let cancelled = false;
+    const syncNatural = (w: number, h: number) => {
+      if (cancelled || w <= 0 || h <= 0) return;
+      const nat = { w, h };
+      setNaturalSize(nat);
+      setPan((prev) => clampPan(prev, safeZoom, nat));
+    };
+
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
+      syncNatural(el.naturalWidth, el.naturalHeight);
+    } else {
+      const probe = new Image();
+      probe.onload = () => syncNatural(probe.naturalWidth, probe.naturalHeight);
+      probe.src = imageSrc;
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    imageSrc,
+    initialZoom,
+    initialPan,
+    initialRotation,
+    initialFlipH,
+    clampPan,
+  ]);
+
+  const applyZoomWithClamp = useCallback(
+    (nextZoomRaw: number) => {
+      const nextZoom = Number(Math.max(1, Math.min(3, nextZoomRaw)).toFixed(2));
+      setZoom(nextZoom);
+      setPan((prev) => clampPan(prev, nextZoom, naturalSize));
+    },
+    [clampPan, naturalSize]
+  );
 
   if (!isOpen || !imageSrc) return null;
 
-  const isWide = aspectRatio > 1.35;
+  const { baseWidthPct, baseHeightPct } = getCoverBasePercentages(naturalSize);
+  const clampedPan = clampPan(pan, zoom, naturalSize);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStartRef.current = { dist: Math.max(1, dist), startZoom: zoom };
+      dragStartRef.current = null;
+      setDragging(true);
+      return;
+    }
+
     setDragging(true);
     dragStartRef.current = {
       clientX: e.clientX,
       clientY: e.clientY,
-      startX: pan.x,
-      startY: pan.y,
+      startX: clampedPan.x,
+      startY: clampedPan.y,
     };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging || !dragStartRef.current || !stageRef.current) return;
+    if (!activePointersRef.current.has(e.pointerId) || !stageRef.current) return;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 2 && pinchStartRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const ratio = dist / Math.max(1, pinchStartRef.current.dist);
+      applyZoomWithClamp(pinchStartRef.current.startZoom * ratio);
+      return;
+    }
+
+    if (!dragging || !dragStartRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
     const dx =
       ((e.clientX - dragStartRef.current.clientX) / Math.max(1, rect.width)) *
@@ -328,34 +444,52 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
     const dy =
       ((e.clientY - dragStartRef.current.clientY) / Math.max(1, rect.height)) *
       100;
-    const maxPan = Math.max(40, (zoom - 0.5) * 70);
-    setPan({
-      x: Math.max(-maxPan, Math.min(maxPan, dragStartRef.current.startX + dx)),
-      y: Math.max(-maxPan, Math.min(maxPan, dragStartRef.current.startY + dy)),
-    });
+    setPan(
+      clampPan(
+        {
+          x: dragStartRef.current.startX + dx,
+          y: dragStartRef.current.startY + dy,
+        },
+        zoom,
+        naturalSize
+      )
+    );
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
+    activePointersRef.current.delete(e.pointerId);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
       // ignore
     }
-    setDragging(false);
-    dragStartRef.current = null;
+    if (activePointersRef.current.size < 2) {
+      pinchStartRef.current = null;
+    }
+    if (activePointersRef.current.size === 0) {
+      setDragging(false);
+      dragStartRef.current = null;
+    } else if (activePointersRef.current.size === 1) {
+      const remaining = Array.from(activePointersRef.current.values())[0];
+      dragStartRef.current = {
+        clientX: remaining.x,
+        clientY: remaining.y,
+        startX: clampedPan.x,
+        startY: clampedPan.y,
+      };
+    }
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
     const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    setZoom((prev) => Number(Math.max(0.8, Math.min(3, prev + delta)).toFixed(2)));
+    applyZoomWithClamp(zoom + delta);
   };
 
   const handleConfirm = async () => {
     setSaving(true);
     try {
-      await onApply({ zoom, pan, rotation, flipH });
+      await onApply({ zoom, pan: clampedPan, rotation: 0, flipH: false });
     } finally {
       setSaving(false);
     }
@@ -366,24 +500,27 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={title}
+      data-testid="profile-photo-crop-modal"
       className="fixed inset-0 z-[80] flex items-center justify-center bg-[#02081D]/85 backdrop-blur-md p-3 sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onCancel();
       }}
     >
-      <div className="w-full max-w-lg rounded-3xl bg-[#0B132B] text-white border border-white/15 shadow-2xl overflow-hidden flex flex-col">
-        {/* هدر استودیوی ادیت */}
+      <div className="w-full max-w-md rounded-3xl bg-[#0B132B] text-white border border-white/15 shadow-2xl overflow-hidden flex flex-col">
+        {/* هدر کادر دایره‌ای مشابه اینستاگرام */}
         <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-[#0057FF]/25 text-[#38BDF8] flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-[#0057FF]/25 text-[#38BDF8] flex items-center justify-center shrink-0">
               <Crop className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h3 className="text-xs sm:text-sm font-extrabold text-white truncate">
                 {title}
               </h3>
-              <p className="text-[10px] text-slate-400">
-                تصویر را برای قرارگیری دقیق در کادر بکشید یا بزرگ‌نمایی کنید ({isWide ? 'کادر افقی ۱۶:۹' : 'کادر مربعی ۱:۱'})
+              <p className="text-[11px] text-slate-300 mt-0.5">
+                {isRoundMask && !isWide
+                  ? 'عکس را داخل کادر دایره‌ای جابه‌جا یا بزرگ‌نمایی کنید'
+                  : 'تصویر را در کادر جابه‌جا یا بزرگ‌نمایی کنید'}
               </p>
             </div>
           </div>
@@ -398,8 +535,8 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
           </button>
         </div>
 
-        {/* بوم تعاملی شبیه اینستاگرام */}
-        <div className="p-4 sm:p-5 bg-[#02081D] flex items-center justify-center">
+        {/* بوم تعاملی مشابه اینستاگرام با قاب دایره‌ای */}
+        <div className="px-5 pt-5 pb-3 bg-[#02081D] flex flex-col items-center justify-center gap-3">
           <div
             ref={stageRef}
             onPointerDown={handlePointerDown}
@@ -409,56 +546,72 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
             onWheel={handleWheel}
             style={{
               touchAction: 'none',
-              aspectRatio: isWide ? '16 / 9' : aspectRatio > 1.2 ? '4 / 3' : '1 / 1',
+              aspectRatio: isWide
+                ? '16 / 9'
+                : aspectRatio > 1.2
+                  ? '4 / 3'
+                  : '1 / 1',
             }}
             className={`relative w-full ${
-              isWide ? 'max-w-md' : 'max-w-[300px]'
-            } rounded-2xl overflow-hidden bg-[#0F172A] border-2 border-[#38BDF8]/70 shadow-[0_0_32px_rgba(0,87,255,0.28)] select-none ${
+              isWide ? 'max-w-md rounded-2xl' : 'max-w-[280px] rounded-2xl'
+            } overflow-hidden bg-[#0F172A] shadow-[0_0_32px_rgba(0,87,255,0.22)] select-none ${
               dragging ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           >
             <img
+              ref={imgRef}
               src={imageSrc}
-              alt="پیش‌نمایش ویرایش تصویر"
+              alt="پیش‌نمایش تنظیم عکس"
               draggable={false}
+              onLoad={(e) => {
+                const imgEl = e.currentTarget;
+                if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+                  const nat = { w: imgEl.naturalWidth, h: imgEl.naturalHeight };
+                  setNaturalSize(nat);
+                  setPan((prev) => clampPan(prev, zoom, nat));
+                }
+              }}
               style={{
-                transform: `translate3d(${pan.x}%, ${pan.y}%, 0) scale(${zoom}) rotate(${rotation}deg) scaleX(${flipH ? -1 : 1})`,
+                position: 'absolute',
+                left: `calc(50% + ${clampedPan.x}%)`,
+                top: `calc(50% + ${clampedPan.y}%)`,
+                width: `${baseWidthPct}%`,
+                height: `${baseHeightPct}%`,
+                maxWidth: 'none',
+                maxHeight: 'none',
+                transform: `translate(-50%, -50%) scale(${zoom})`,
                 transformOrigin: 'center center',
               }}
-              className="w-full h-full object-cover pointer-events-none select-none transition-transform duration-75"
+              className="pointer-events-none select-none"
             />
 
-            {/* خطوط شبکه سه‌قسمتی اینستاگرام */}
-            <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
-              {Array.from({ length: 9 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="border border-white/20"
-                />
-              ))}
-            </div>
-
-            {/* راهنمای دایره‌ای برای عکس پروفایل */}
+            {/* در حالت پروفایل دایره‌ای فقط ماسک تمیز دایره‌ای اینستاگرام نمایش داده شود */}
             {isRoundMask && !isWide ? (
               <div
-                className="pointer-events-none absolute inset-0 rounded-full ring-[999px] ring-[#02081D]/55 border-2 border-white/80"
+                data-testid="instagram-circle-mask"
+                className="pointer-events-none absolute inset-0 rounded-full ring-[999px] ring-[#02081D]/70 border-2 border-white/90"
                 aria-hidden="true"
               />
-            ) : null}
-
-            <div className="pointer-events-none absolute bottom-2 right-2 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-xs text-[10px] font-bold text-white/95 inline-flex items-center gap-1">
-              <Move className="w-3 h-3 text-[#38BDF8]" />
-              <span>برای تنظیم کادر بکشید</span>
-            </div>
+            ) : (
+              <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 border border-white/30">
+                {Array.from({ length: 9 }).map((_, idx) => (
+                  <div key={idx} className="border border-white/15" />
+                ))}
+              </div>
+            )}
           </div>
+
+          <p className="text-[11px] font-bold text-slate-300 inline-flex items-center gap-1.5">
+            <Move className="w-3.5 h-3.5 text-[#38BDF8]" />
+            <span>با کشیدن عکس، دقیقاً بخش داخل دایره را انتخاب کنید</span>
+          </p>
         </div>
 
-        {/* ابزار ساده تنظیم کادر و بزرگ‌نمایی (بدون چرخش و قرینه اضافی) */}
+        {/* کنترل ساده بزرگ‌نمایی و ذخیره */}
         <div className="p-4 space-y-3.5 bg-[#0B132B] border-t border-white/10">
-          {/* نوار زوم + بازنشانی کادر */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px] font-bold text-slate-300">
-              <span>بزرگ‌نمایی و تنظیم کادر</span>
+              <span>بزرگ‌نمایی</span>
               <div className="flex items-center gap-2">
                 <span className="tabular-nums text-[#38BDF8]">
                   {Math.round(zoom * 100)}٪
@@ -468,8 +621,6 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
                   onClick={() => {
                     setZoom(1);
                     setPan({ x: 0, y: 0 });
-                    setRotation(0);
-                    setFlipH(false);
                   }}
                   className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
                 >
@@ -481,9 +632,7 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
             <div className="flex items-center gap-2.5" dir="ltr">
               <button
                 type="button"
-                onClick={() =>
-                  setZoom((z) => Number(Math.max(1, z - 0.15).toFixed(2)))
-                }
+                onClick={() => applyZoomWithClamp(zoom - 0.15)}
                 aria-label="کوچک‌نمایی"
                 className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
               >
@@ -492,18 +641,16 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
               <input
                 type="range"
                 min={1}
-                max={2.6}
+                max={3}
                 step={0.05}
                 value={Math.max(1, zoom)}
-                onChange={(e) => setZoom(Number(e.target.value))}
+                onChange={(e) => applyZoomWithClamp(Number(e.target.value))}
                 aria-label="میزان بزرگ‌نمایی تصویر"
                 className="w-full accent-[#38BDF8] h-2 bg-white/15 rounded-lg cursor-pointer"
               />
               <button
                 type="button"
-                onClick={() =>
-                  setZoom((z) => Number(Math.min(2.6, z + 0.15).toFixed(2)))
-                }
+                onClick={() => applyZoomWithClamp(zoom + 0.15)}
                 aria-label="بزرگ‌نمایی"
                 className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
               >
@@ -512,16 +659,16 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
             </div>
           </div>
 
-          {/* دکمه‌های تایید و انصراف */}
           <div className="flex items-center gap-2.5 pt-1">
             <button
               type="button"
               disabled={saving}
               onClick={() => void handleConfirm()}
+              data-testid="confirm-crop-photo-btn"
               className="flex-1 py-2.5 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
             >
               <Check className="w-4 h-4" />
-              <span>{saving ? 'در حال ذخیره...' : 'تایید و ذخیره کادر'}</span>
+              <span>{saving ? 'در حال ذخیره...' : 'تایید و ذخیره عکس'}</span>
             </button>
             <button
               type="button"
@@ -556,8 +703,8 @@ export interface ProfilePhotoUploaderProps {
 export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
   value,
   onChange,
-  label = 'تصویر پروفایل یا لوگوی مرکز زیبایی',
-  hint = 'عکس پس از انتخاب به‌صورت خودکار و با کیفیت بهینه تنظیم می‌شود؛ در صورت نیاز می‌توانید کادر آن را جابه‌جا یا بزرگ‌نمایی کنید.',
+  label = 'عکس پروفایل یا لوگوی مرکز زیبایی',
+  hint = 'هر عکسی با هر ابعادی می‌توانید انتخاب کنید؛ سپس بخش دلخواه را داخل کادر دایره‌ای جابه‌جا و تنظیم کنید.',
   helperText,
   placeholderName,
   businessName,
@@ -567,7 +714,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
   coverValue,
   onCoverChange,
 }) => {
-  const effectiveHint = helperText || hint;
+  const effectiveHint = helperText !== undefined ? helperText : hint;
   const effectivePlaceholder = businessName || placeholderName || 'تایم‌تو';
   const numericAspectRatio =
     typeof aspectRatio === 'number'
@@ -578,29 +725,27 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
           ? 4 / 3
           : 1;
   const isWideMainFrame = numericAspectRatio > 1.35 || shape === 'banner';
-  const isRoundMainFrame = shape === 'round' && !isWideMainFrame;
+  const isRoundMainFrame =
+    (shape === 'round' || enableCoverBannerOption) && !isWideMainFrame;
 
   const inputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
   const lastEmittedMainRef = useRef<string>(value || '');
   const lastEmittedCoverRef = useRef<string>(coverValue || '');
 
-  // نگه داشتن تصویر اصلی آپلودشده جهت ویرایش و چرخش مجدد بدون افت کیفیت
+  // نگه داشتن تصویر اصلی آپلودشده جهت تنظیم مجدد کادر بدون افت کیفیت
   const [sourceImageUrl, setSourceImageUrl] = useState<string>(value || '');
+  const [pendingMainSourceUrl, setPendingMainSourceUrl] = useState<string>('');
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [rotation, setRotation] = useState<number>(0);
-  const [flipH, setFlipH] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [editorTarget, setEditorTarget] = useState<'main' | 'cover' | null>(null);
 
-  // استیت اختصاصی بنر عریض (۱۶:۹) بالای پروفایل
+  // استیت اختصاصی بنر عریض بالای پروفایل
   const [coverSourceUrl, setCoverSourceUrl] = useState<string>(coverValue || '');
   const [coverZoom, setCoverZoom] = useState<number>(1);
   const [coverPan, setCoverPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [coverRotation, setCoverRotation] = useState<number>(0);
-  const [coverFlipH, setCoverFlipH] = useState<boolean>(false);
   const [coverLoading, setCoverLoading] = useState<boolean>(false);
 
   // همگام‌سازی ایمن زمانی که مقدار اولیه از بیرون پاک یا جایگزین شود
@@ -611,15 +756,11 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
       setSourceImageUrl('');
       setZoom(1);
       setPan({ x: 0, y: 0 });
-      setRotation(0);
-      setFlipH(false);
     } else if (incoming !== lastEmittedMainRef.current) {
       lastEmittedMainRef.current = incoming;
       setSourceImageUrl(incoming);
       setZoom(1);
       setPan({ x: 0, y: 0 });
-      setRotation(0);
-      setFlipH(false);
     }
   }, [value]);
 
@@ -630,15 +771,11 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
       setCoverSourceUrl('');
       setCoverZoom(1);
       setCoverPan({ x: 0, y: 0 });
-      setCoverRotation(0);
-      setCoverFlipH(false);
     } else if (incoming !== lastEmittedCoverRef.current) {
       lastEmittedCoverRef.current = incoming;
       setCoverSourceUrl(incoming);
       setCoverZoom(1);
       setCoverPan({ x: 0, y: 0 });
-      setCoverRotation(0);
-      setCoverFlipH(false);
     }
   }, [coverValue]);
 
@@ -652,7 +789,12 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
     ) => {
       if (!src) return;
       try {
-        const outW = numericAspectRatio > 1.35 ? 1280 : numericAspectRatio > 1.15 ? 960 : 720;
+        const outW =
+          numericAspectRatio > 1.35
+            ? 1280
+            : numericAspectRatio > 1.15
+              ? 960
+              : 720;
         const outH = Math.round(outW / Math.max(0.5, numericAspectRatio));
         const resultDataUrl = await renderPositionedPhotoDataUrl(
           src,
@@ -665,7 +807,10 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
           nextFlipH
         );
         lastEmittedMainRef.current = resultDataUrl;
-        const approxKb = Math.max(1, Math.round((resultDataUrl.length * 0.75) / 1024));
+        const approxKb = Math.max(
+          1,
+          Math.round((resultDataUrl.length * 0.75) / 1024)
+        );
         onChange(resultDataUrl, approxKb);
       } catch {
         // در صورت خطای CORS روی تصاویر خارجی، همان آدرس فعلی حفظ شود
@@ -710,12 +855,24 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
     setLoading(true);
     try {
       const optimizedSource = await resizeImageFileToDataUrl(file, 1600, 0.9);
-      setSourceImageUrl(optimizedSource);
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
-      setRotation(0);
-      setFlipH(false);
-      await commitPositionedImage(optimizedSource, 1, { x: 0, y: 0 }, 0, false);
+      if (isRoundMainFrame) {
+        // حالت اینستاگرامی: هر عکسی با هر ابعادی باز می‌شود و کاربر بخش داخل دایره را انتخاب می‌کند
+        setPendingMainSourceUrl(optimizedSource);
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        setEditorTarget('main');
+      } else {
+        setSourceImageUrl(optimizedSource);
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        await commitPositionedImage(
+          optimizedSource,
+          1,
+          { x: 0, y: 0 },
+          0,
+          false
+        );
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'خطا در بارگذاری تصویر انتخابی.'
@@ -726,7 +883,9 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
     }
   };
 
-  const handleCoverFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCoverFileSelect = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
     if (!file || !onCoverChange) return;
     setError('');
@@ -736,8 +895,6 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
       setCoverSourceUrl(optimizedCover);
       setCoverZoom(1);
       setCoverPan({ x: 0, y: 0 });
-      setCoverRotation(0);
-      setCoverFlipH(false);
       await commitPositionedCover(optimizedCover, 1, { x: 0, y: 0 }, 0, false);
     } catch (err) {
       setError(
@@ -775,6 +932,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
             }`}
             onClick={() => {
               if (activePreviewUrl) {
+                setPendingMainSourceUrl('');
                 setEditorTarget('main');
               } else {
                 inputRef.current?.click();
@@ -782,7 +940,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
             }}
             title={
               activePreviewUrl
-                ? 'برای تنظیم کادر و بزرگ‌نمایی کلیک کنید'
+                ? 'برای جابه‌جایی عکس در کادر کلیک کنید'
                 : 'انتخاب تصویر'
             }
           >
@@ -805,10 +963,10 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
               <div className="text-center p-4 text-white">
                 <Camera className="w-7 h-7 mx-auto mb-1.5 text-[#00E5FF]" />
                 <span className="text-xs font-extrabold block">
-                  {isWideMainFrame ? 'انتخاب تصویر عریض (۱۶:۹)' : 'انتخاب عکس'}
+                  {isWideMainFrame ? 'انتخاب تصویر عریض' : 'انتخاب عکس'}
                 </span>
                 <span className="text-[10px] text-slate-300 mt-0.5 block">
-                  آپلود مستقیم و بهینه
+                  هر ابعاد دلخواه
                 </span>
               </div>
             )}
@@ -823,7 +981,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
           <div>
             <p className="text-xs sm:text-sm font-extrabold text-[#061138]">
               {enableCoverBannerOption
-                ? '۱. عکس پروفایل اصلی و آواتار (کادر مربعی ۱:۱)'
+                ? '۱. عکس پروفایل و لوگوی سالن'
                 : label}
             </p>
             {effectiveHint ? (
@@ -866,7 +1024,10 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => setEditorTarget('main')}
+                  onClick={() => {
+                    setPendingMainSourceUrl('');
+                    setEditorTarget('main');
+                  }}
                   className="px-3 py-2 rounded-xl bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] border border-[#BFDBFE] text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Crop className="w-3.5 h-3.5" />
@@ -877,10 +1038,9 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                   onClick={() => {
                     lastEmittedMainRef.current = '';
                     setSourceImageUrl('');
+                    setPendingMainSourceUrl('');
                     setZoom(1);
                     setPan({ x: 0, y: 0 });
-                    setRotation(0);
-                    setFlipH(false);
                     onChange('');
                   }}
                   className="px-3 py-2 rounded-xl bg-white hover:bg-[#FEF2F2] text-[#EF4444] border border-[#FECACA] text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
@@ -898,13 +1058,13 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
         </div>
       </div>
 
-      {/* بخش ۲: آپلود و تنظیم مجزای بنر عریض بالای صفحه پروفایل (نسبت ۱۶:۹) */}
+      {/* بخش ۲: آپلود و تنظیم مجزای بنر عریض بالای صفحه پروفایل (اختیاری) */}
       {enableCoverBannerOption && onCoverChange ? (
         <div className="pt-4 border-t border-[#CBD5E1] space-y-3.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <p className="text-xs sm:text-sm font-extrabold text-[#061138]">
-                ۲. بنر عریض بالای صفحه پروفایل (نسبت ۱۶:۹ — اختیاری)
+                ۲. بنر بالای صفحه پروفایل (اختیاری)
               </p>
               <p className="text-[11px] text-[#64748B] mt-0.5 leading-relaxed">
                 تصویر افقی دلخواه برای هدر بالای صفحه سالن انتخاب کنید؛ در صورت نیاز می‌توانید کادر آن را جابه‌جا کنید.
@@ -930,7 +1090,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                     ? 'در حال پردازش...'
                     : activeCoverPreviewUrl
                       ? 'تغییر بنر'
-                      : 'انتخاب بنر عریض'}
+                      : 'انتخاب بنر'}
                 </span>
               </button>
               {activeCoverPreviewUrl ? (
@@ -950,8 +1110,6 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                       setCoverSourceUrl('');
                       setCoverZoom(1);
                       setCoverPan({ x: 0, y: 0 });
-                      setCoverRotation(0);
-                      setCoverFlipH(false);
                       onCoverChange('');
                     }}
                     className="px-2.5 py-2 rounded-xl bg-white hover:bg-[#FEF2F2] text-[#EF4444] border border-[#FECACA] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
@@ -976,7 +1134,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
               />
               <div className="absolute bottom-2 right-2 px-2.5 py-1 rounded-full bg-[#061138]/80 text-[10px] font-bold text-white inline-flex items-center gap-1">
                 <Crop className="w-3 h-3 text-[#00E5FF]" />
-                <span>کلیک برای تنظیم کادر بنر ۱۶:۹</span>
+                <span>کلیک برای تنظیم کادر بنر</span>
               </div>
             </div>
           ) : null}
@@ -1039,8 +1197,8 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                         </p>
                         <p className="text-[10px] text-[#64748B] truncate">
                           {activeCoverPreviewUrl
-                            ? 'بنر اختصاصی ۱۶:۹ + آواتار ۱:۱'
-                            : 'قاب هوشمند بدون بریدگی چهره'}
+                            ? 'بنر اختصاصی + عکس پروفایل'
+                            : 'نمایش هماهنگ در پروفایل'}
                         </p>
                       </div>
                     </div>
@@ -1073,24 +1231,32 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
         </div>
       ) : null}
 
-      {/* مودال ساده تنظیم کادر (فقط جابه‌جایی و زوم) */}
+      {/* مودال کادر دایره‌ای مشابه اینستاگرام (فقط جابه‌جایی و بزرگ‌نمایی) */}
       <InstagramCropModal
         isOpen={editorTarget === 'main'}
-        imageSrc={sourceImageUrl || activePreviewUrl}
+        imageSrc={pendingMainSourceUrl || sourceImageUrl || activePreviewUrl}
         aspectRatio={numericAspectRatio}
-        isRoundMask={isRoundMainFrame || (!isWideMainFrame && enableCoverBannerOption)}
-        title={isWideMainFrame ? 'تنظیم کادر تصویر (۱۶:۹)' : 'تنظیم کادر تصویر پروفایل'}
+        isRoundMask={isRoundMainFrame}
+        title={
+          isWideMainFrame
+            ? 'تنظیم کادر تصویر'
+            : 'تنظیم عکس پروفایل در کادر دایره‌ای'
+        }
         initialZoom={zoom}
         initialPan={pan}
         initialRotation={0}
         initialFlipH={false}
-        onCancel={() => setEditorTarget(null)}
+        onCancel={() => {
+          setPendingMainSourceUrl('');
+          setEditorTarget(null);
+        }}
         onApply={async (next) => {
+          const baseSrc =
+            pendingMainSourceUrl || sourceImageUrl || activePreviewUrl;
+          setSourceImageUrl(baseSrc);
+          setPendingMainSourceUrl('');
           setZoom(next.zoom);
           setPan(next.pan);
-          setRotation(0);
-          setFlipH(false);
-          const baseSrc = sourceImageUrl || activePreviewUrl;
           await commitPositionedImage(baseSrc, next.zoom, next.pan, 0, false);
           setEditorTarget(null);
         }}
@@ -1101,7 +1267,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
         imageSrc={coverSourceUrl || activeCoverPreviewUrl}
         aspectRatio={16 / 9}
         isRoundMask={false}
-        title="تنظیم کادر بنر عریض (۱۶:۹)"
+        title="تنظیم کادر بنر بالای پروفایل"
         initialZoom={coverZoom}
         initialPan={coverPan}
         initialRotation={0}
@@ -1110,8 +1276,6 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
         onApply={async (next) => {
           setCoverZoom(next.zoom);
           setCoverPan(next.pan);
-          setCoverRotation(0);
-          setCoverFlipH(false);
           const baseSrc = coverSourceUrl || activeCoverPreviewUrl;
           await commitPositionedCover(baseSrc, next.zoom, next.pan, 0, false);
           setEditorTarget(null);

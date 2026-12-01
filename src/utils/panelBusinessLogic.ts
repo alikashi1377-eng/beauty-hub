@@ -393,3 +393,492 @@ export function calculateCancellationRefundForAppointment(
     salonPenaltyCreditToman: 0,
   };
 }
+
+export interface AppointmentCancellationPolicySummary {
+  deadlineHours: number;
+  latePenaltyPercent: number;
+  refundPercentOnLateCancel: number;
+  summaryText: string;
+  lateCancelShortLabel: string;
+}
+
+function toFaNum(val: number): string {
+  return String(val).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)] || d);
+}
+
+/**
+ * قالب‌بندی دقیق و هم‌راستا با تنظیمات واقعی هر سالن برای کارت خلاصه نوبت و مودال لغو
+ */
+export function formatAppointmentCancellationPolicySummary(
+  deadlineHoursRaw?: number | null,
+  latePenaltyPercentRaw?: number | null
+): AppointmentCancellationPolicySummary {
+  const deadlineHours =
+    typeof deadlineHoursRaw === 'number' &&
+    Number.isFinite(deadlineHoursRaw) &&
+    deadlineHoursRaw >= 1
+      ? Math.min(168, Math.round(deadlineHoursRaw))
+      : 24;
+
+  const latePenaltyPercent =
+    typeof latePenaltyPercentRaw === 'number' &&
+    Number.isFinite(latePenaltyPercentRaw)
+      ? Math.min(100, Math.max(0, Math.round(latePenaltyPercentRaw)))
+      : 30;
+
+  const refundPercentOnLateCancel = Math.max(0, 100 - latePenaltyPercent);
+  const faHours = toFaNum(deadlineHours);
+  const faPenalty = toFaNum(latePenaltyPercent);
+  const faRefund = toFaNum(refundPercentOnLateCancel);
+
+  let summaryText: string;
+  let lateCancelShortLabel: string;
+
+  if (latePenaltyPercent >= 100) {
+    summaryText = `لغو رایگان تا ${faHours} ساعت قبل از نوبت با بازگشت کامل بیعانه به کیف پول؛ در صورت لغو دیرتر از این زمان، کل بیعانه (۱۰۰٪) به سالن تعلق می‌گیرد و بازگشت داده نمی‌شود.`;
+    lateCancelShortLabel = `کمتر از ${faHours} ساعت · کل بیعانه (۱۰۰٪) برای سالن`;
+  } else if (latePenaltyPercent <= 0) {
+    summaryText = `لغو رایگان تا ${faHours} ساعت قبل از نوبت (و بدون جریمه دیرکرد) با بازگشت کامل ۱۰۰٪ بیعانه به کیف پول.`;
+    lateCancelShortLabel = `کمتر از ${faHours} ساعت · بدون جریمه (بازگشت ۱۰۰٪)`;
+  } else {
+    summaryText = `لغو رایگان تا ${faHours} ساعت قبل از نوبت با بازگشت کامل بیعانه به کیف پول؛ کمتر از آن: کسر ${faPenalty}٪ خسارت برای سالن و بازگشت ${faRefund}٪ به کیف پول.`;
+    lateCancelShortLabel = `کمتر از ${faHours} ساعت · کسر ${faPenalty}٪ برای سالن`;
+  }
+
+  return {
+    deadlineHours,
+    latePenaltyPercent,
+    refundPercentOnLateCancel,
+    summaryText,
+    lateCancelShortLabel,
+  };
+}
+
+/**
+ * گارد جلوگیری از باز شدن مجدد پاپ‌آپ ورود/ثبت‌نام برای کاربرانی که قبلاً وارد شده‌اند
+ */
+export function shouldAllowAuthModalOpen(params: {
+  authUser: { roles?: string[] } | null | undefined;
+  currentBusiness?: { isSampleShowcase?: boolean } | null | undefined;
+  initialScreen?: string;
+}): boolean {
+  const { authUser, currentBusiness, initialScreen } = params;
+  if (!authUser) return true;
+
+  // تنها حالت مجاز برای کاربر لاگین‌شده: مشتری عادی که هنوز سالن ندارد و روی ارتقا به ثبت سالن کلیک کرده است
+  const isAlreadyBusinessOwner =
+    Boolean(authUser.roles?.includes('BUSINESS_OWNER')) ||
+    Boolean(currentBusiness && !currentBusiness.isSampleShowcase);
+
+  if (initialScreen === 'REGISTER_STEP_4_SALON' && !isAlreadyBusinessOwner) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * ساخت لینک هوشمند ورود به فرآیند رزرو از پروفایل سالن:
+ * اگر کاربر از قبل یک یا چند خدمت انتخاب کرده باشد، مستقیماً تب «انتخاب خدمت» را رد کرده
+ * و بسته به تعداد متخصصان سالن به مرحله متخصص (۲) یا زمان (۳) هدایت می‌شود.
+ */
+export function buildSalonBookingTargetUrl(params: {
+  businessSlug: string;
+  selectedServiceIds: string[];
+  selectedAddonKeys?: string[];
+  specialistsCount: number;
+}): string {
+  const { businessSlug, selectedAddonKeys = [], specialistsCount } = params;
+  const uniqueServiceIds = Array.from(
+    new Set(
+      (params.selectedServiceIds || [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+
+  if (uniqueServiceIds.length === 0) {
+    return `/booking/${businessSlug}`;
+  }
+
+  const query = new URLSearchParams();
+  query.set('service', uniqueServiceIds[0]);
+  query.set('services', uniqueServiceIds.join(','));
+
+  const uniqueAddons = Array.from(
+    new Set(
+      selectedAddonKeys.map((k) => String(k || '').trim()).filter(Boolean)
+    )
+  );
+  if (uniqueAddons.length > 0) {
+    query.set('addons', uniqueAddons.join(','));
+  }
+
+  const targetStep = specialistsCount <= 1 ? '3' : '2';
+  query.set('step', targetStep);
+
+  return `/booking/${businessSlug}?${query.toString()}`;
+}
+
+/**
+ * تعیین گام اولیه هوشمند در صفحه رزرو (/booking/:slug):
+ * - اگر step=1 صراحتاً درخواست شده باشد (مثلاً ویرایش خدمات از صفحه تایید)، گام ۱ نمایش داده می‌شود.
+ * - اگر کاربر با خدمات از پیش انتخاب‌شده وارد شده باشد، گام ۱ رد شده و به گام متخصص (۲) یا زمان (۳) می‌رود.
+ * - اگر سالن ۰ یا ۱ متخصص داشته باشد، گام متخصص (۲) نیز خودکار رد شده و مستقیماً گام زمان (۳) باز می‌شود.
+ */
+export function resolveInitialBookingStep(params: {
+  stepParam?: string | null;
+  hasPreselectedServices: boolean;
+  specialistsCount: number;
+}): 1 | 2 | 3 {
+  const { stepParam, hasPreselectedServices, specialistsCount } = params;
+
+  if (stepParam === '1') return 1;
+  if (stepParam === '3') return 3;
+  if (stepParam === '2') {
+    return specialistsCount <= 1 ? 3 : 2;
+  }
+
+  if (hasPreselectedServices) {
+    return specialistsCount <= 1 ? 3 : 2;
+  }
+
+  return 1;
+}
+
+export interface DashboardBusinessRef {
+  id: string;
+  slug?: string;
+  name?: string;
+}
+
+export interface DashboardAppointmentLike {
+  id: string;
+  businessId: string;
+  businessSlug?: string;
+  businessName?: string;
+  customerName: string;
+  customerPhone?: string;
+  customerPhoneMasked?: string;
+  serviceId?: string;
+  serviceTitle: string;
+  specialistId?: string;
+  specialistName?: string;
+  dateJalali: string;
+  timeSlot: string;
+  durationMinutes?: number;
+  priceToman: number;
+  depositPaidToman?: number;
+  createdAtMs?: number;
+  status: string;
+  inPersonSettled?: boolean;
+  inPersonSettledAmountToman?: number;
+}
+
+export interface DashboardCustomerLike {
+  id: string;
+  businessId?: string;
+  fullName: string;
+  phone?: string;
+  phoneMasked?: string;
+  totalVisits?: number;
+  totalSpentToman?: number;
+}
+
+export interface DashboardIncomeLogLike {
+  id: string;
+  businessId: string;
+  dateJalali: string;
+  amountToman: number;
+  appointmentId?: string;
+}
+
+function normalizeDashboardDigitsToEn(raw?: string | null): string {
+  return String(raw || '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+}
+
+export function normalizeDashboardJalaliDate(raw?: string | null): string {
+  const en = normalizeDashboardDigitsToEn(raw).trim().replace(/-/g, '/');
+  const match = en.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (!match) return en;
+  return `${match[1]}/${match[2].padStart(2, '0')}/${match[3].padStart(2, '0')}`;
+}
+
+export function parseDashboardTimeSlotMinutes(raw?: string | null): number {
+  const en = normalizeDashboardDigitsToEn(raw).trim();
+  const match = en.match(/(\d{1,2}):(\d{2})/);
+  if (!match) return 24 * 60;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 24 * 60;
+  return h * 60 + m;
+}
+
+export interface BusinessDashboardOverviewResult<
+  TApt extends DashboardAppointmentLike = DashboardAppointmentLike,
+> {
+  todayDateKey: string;
+  pendingAppointments: TApt[];
+  pendingCount: number;
+  overduePendingCount: number;
+  todayAppointments: TApt[];
+  todayTotalCount: number;
+  todayPendingCount: number;
+  todayConfirmedCount: number;
+  todayCompletedCount: number;
+  todayCancelledCount: number;
+  upcomingFutureDaysCount: number;
+  customersCount: number;
+  loyaltyCounts: {
+    bronze: number;
+    silver: number;
+    gold: number;
+  };
+  todayRevenueToman: number;
+  totalRevenueToman: number;
+}
+
+/**
+ * محاسبه دقیق و یکپارچه تمامی شاخص‌ها و صف‌های پیشخوان کسب‌وکار:
+ * - تفکیک دقیق نوبت‌های «امروز» بر اساس تاریخ شمسی نرمال‌شده (به ترتیب ساعت حضور)
+ * - مرتب‌سازی نوبت‌های در انتظار تایید بر اساس فوریت SLA (بیش از ۳۰ دقیقه اول) و نزدیک‌ترین زمان
+ * - شمارش دقیق مشتریان سالن با ادغام دستی + رزرو آنلاین (هم‌تراز با صفحه باشگاه مشتریان)
+ * - محاسبه دقیق درآمد امروز و کل بدون شمارش مضاعف
+ */
+export function computeBusinessDashboardOverview<
+  TApt extends DashboardAppointmentLike,
+>(params: {
+  business: DashboardBusinessRef | null | undefined;
+  appointments: TApt[];
+  customers: DashboardCustomerLike[];
+  dailyIncomeLogs: DashboardIncomeLogLike[];
+  todayJalali: string;
+  nowMs?: number;
+}): BusinessDashboardOverviewResult<TApt> {
+  const { business, appointments, customers, dailyIncomeLogs, todayJalali } =
+    params;
+  const nowMs = typeof params.nowMs === 'number' ? params.nowMs : Date.now();
+  const todayDateKey = normalizeDashboardJalaliDate(todayJalali);
+
+  if (!business) {
+    return {
+      todayDateKey,
+      pendingAppointments: [],
+      pendingCount: 0,
+      overduePendingCount: 0,
+      todayAppointments: [],
+      todayTotalCount: 0,
+      todayPendingCount: 0,
+      todayConfirmedCount: 0,
+      todayCompletedCount: 0,
+      todayCancelledCount: 0,
+      upcomingFutureDaysCount: 0,
+      customersCount: 0,
+      loyaltyCounts: { bronze: 0, silver: 0, gold: 0 },
+      todayRevenueToman: 0,
+      totalRevenueToman: 0,
+    };
+  }
+
+  const bizAppointments = appointments.filter(
+    (a) =>
+      a.businessId === business.id ||
+      (business.slug && a.businessSlug === business.slug) ||
+      (business.name && a.businessName === business.name)
+  );
+
+  // ۱. نوبت‌های در انتظار تایید (مرتب‌شده بر اساس فوریت SLA و نزدیک‌ترین تاریخ/ساعت)
+  const SLA_OVERDUE_MS = 30 * 60 * 1000;
+  const pendingAppointments = bizAppointments
+    .filter((a) => a.status === 'PENDING')
+    .sort((a, b) => {
+      const aElapsed =
+        a.createdAtMs && a.createdAtMs > 0 ? nowMs - a.createdAtMs : 15 * 60 * 1000;
+      const bElapsed =
+        b.createdAtMs && b.createdAtMs > 0 ? nowMs - b.createdAtMs : 15 * 60 * 1000;
+      const aOverdue = aElapsed >= SLA_OVERDUE_MS ? 1 : 0;
+      const bOverdue = bElapsed >= SLA_OVERDUE_MS ? 1 : 0;
+      if (aOverdue !== bOverdue) return bOverdue - aOverdue;
+
+      const dateCmp = normalizeDashboardJalaliDate(a.dateJalali).localeCompare(
+        normalizeDashboardJalaliDate(b.dateJalali)
+      );
+      if (dateCmp !== 0) return dateCmp;
+
+      const timeCmp =
+        parseDashboardTimeSlotMinutes(a.timeSlot) -
+        parseDashboardTimeSlotMinutes(b.timeSlot);
+      if (timeCmp !== 0) return timeCmp;
+
+      return bElapsed - aElapsed;
+    });
+
+  const overduePendingCount = pendingAppointments.filter((a) => {
+    const elapsed =
+      a.createdAtMs && a.createdAtMs > 0 ? nowMs - a.createdAtMs : 15 * 60 * 1000;
+    return elapsed >= SLA_OVERDUE_MS;
+  }).length;
+
+  // ۲. نوبت‌های دقیقاً امروز (حذف لغوشده‌ها و مرتب‌سازی صعودی بر اساس ساعت)
+  let todayCancelledCount = 0;
+  let upcomingFutureDaysCount = 0;
+  const todayAppointmentsRaw: TApt[] = [];
+
+  for (const apt of bizAppointments) {
+    const aptDateKey = normalizeDashboardJalaliDate(apt.dateJalali);
+    if (aptDateKey === todayDateKey) {
+      if (apt.status === 'CANCELLED') {
+        todayCancelledCount += 1;
+      } else {
+        todayAppointmentsRaw.push(apt);
+      }
+    } else if (
+      aptDateKey > todayDateKey &&
+      apt.status !== 'CANCELLED' &&
+      apt.status !== 'COMPLETED'
+    ) {
+      upcomingFutureDaysCount += 1;
+    }
+  }
+
+  const todayAppointments = todayAppointmentsRaw.sort((a, b) => {
+    const timeDiff =
+      parseDashboardTimeSlotMinutes(a.timeSlot) -
+      parseDashboardTimeSlotMinutes(b.timeSlot);
+    if (timeDiff !== 0) return timeDiff;
+    return String(a.id).localeCompare(String(b.id));
+  });
+
+  const todayPendingCount = todayAppointments.filter(
+    (a) => a.status === 'PENDING'
+  ).length;
+  const todayCompletedCount = todayAppointments.filter(
+    (a) => a.status === 'COMPLETED' || Boolean(a.inPersonSettled)
+  ).length;
+  const todayConfirmedCount = todayAppointments.filter(
+    (a) => a.status === 'CONFIRMED' && !a.inPersonSettled
+  ).length;
+
+  // ۳. شمارش دقیق و یکپارچه مشتریان سالن (هم‌تراز با صفحه مشتریان)
+  const isJaziniBiz =
+    business.id === 'biz-real-jazini' ||
+    business.slug === 'amirhossein-jazini-barber' ||
+    (business.name || '').includes('جزینی');
+
+  const ownManualCustomers = customers.filter((c) => {
+    if (
+      !isJaziniBiz &&
+      ((c.fullName || '').includes('معید پناهی') ||
+        c.businessId === 'biz-real-jazini')
+    ) {
+      return false;
+    }
+    if (!c.businessId) return false;
+    return c.businessId === business.id || c.businessId === business.slug;
+  });
+
+  const visitsByKey = new Map<string, number>();
+  const manualKeys = new Set<string>();
+  const bookingVisitsByKey = new Map<string, number>();
+
+  for (const c of ownManualCustomers) {
+    const full11 = normalizeIranPhone11(c.phone || '');
+    const hasFull11 = /^09\d{9}$/.test(full11);
+    const key = hasFull11
+      ? `phone:${full11}`
+      : `manual:${(c.fullName || '').trim().toLowerCase()}|${c.id}`;
+    manualKeys.add(key);
+    visitsByKey.set(key, Math.max(0, Number(c.totalVisits) || 0));
+  }
+
+  for (const apt of bizAppointments) {
+    const full11 = normalizeIranPhone11(apt.customerPhone || '');
+    const hasFull11 = /^09\d{9}$/.test(full11);
+    const fallbackDisplay =
+      apt.customerPhone && !apt.customerPhone.includes('*')
+        ? apt.customerPhone.trim()
+        : (apt.customerPhoneMasked || '').trim();
+    const key = hasFull11
+      ? `phone:${full11}`
+      : `name:${(apt.customerName || 'مشتری').trim().toLowerCase()}|${fallbackDisplay}`;
+
+    const isActiveBooking = apt.status !== 'CANCELLED';
+    const nextBookingVisits =
+      (bookingVisitsByKey.get(key) || 0) + (isActiveBooking ? 1 : 0);
+    bookingVisitsByKey.set(key, nextBookingVisits);
+
+    const existingVisits = visitsByKey.get(key);
+    if (existingVisits === undefined) {
+      visitsByKey.set(key, nextBookingVisits);
+    } else if (manualKeys.has(key)) {
+      visitsByKey.set(key, Math.max(existingVisits, nextBookingVisits));
+    } else {
+      visitsByKey.set(key, nextBookingVisits);
+    }
+  }
+
+  let bronze = 0;
+  let silver = 0;
+  let gold = 0;
+  for (const visits of visitsByKey.values()) {
+    if (visits >= 5) gold += 1;
+    else if (visits >= 3) silver += 1;
+    else bronze += 1;
+  }
+
+  // ۴. خلاصه مالی دقیق (امروز + کل) بدون شمارش مضاعف
+  const bizLogs = dailyIncomeLogs.filter((l) => l.businessId === business.id);
+  const loggedAppointmentIds = new Set(
+    bizLogs.map((l) => l.appointmentId).filter(Boolean)
+  );
+
+  const todayLogsTotal = bizLogs
+    .filter((l) => normalizeDashboardJalaliDate(l.dateJalali) === todayDateKey)
+    .reduce((sum, l) => sum + Math.max(0, Number(l.amountToman) || 0), 0);
+
+  const todayAppointmentsRevenue = todayAppointments.reduce((sum, a) => {
+    const deposit = Math.max(0, Number(a.depositPaidToman) || 0);
+    const extraInPerson =
+      a.inPersonSettled && !loggedAppointmentIds.has(a.id)
+        ? Math.max(0, Number(a.inPersonSettledAmountToman) || 0)
+        : 0;
+    return sum + deposit + extraInPerson;
+  }, 0);
+
+  const totalLogsRevenue = bizLogs.reduce(
+    (sum, l) => sum + Math.max(0, Number(l.amountToman) || 0),
+    0
+  );
+  const totalOnlineDepositsAndUnlogged = bizAppointments
+    .filter((a) => a.status !== 'CANCELLED')
+    .reduce((sum, a) => {
+      const deposit = Math.max(0, Number(a.depositPaidToman) || 0);
+      const extraInPerson =
+        a.inPersonSettled && !loggedAppointmentIds.has(a.id)
+          ? Math.max(0, Number(a.inPersonSettledAmountToman) || 0)
+          : 0;
+      return sum + deposit + extraInPerson;
+    }, 0);
+
+  return {
+    todayDateKey,
+    pendingAppointments,
+    pendingCount: pendingAppointments.length,
+    overduePendingCount,
+    todayAppointments,
+    todayTotalCount: todayAppointments.length,
+    todayPendingCount,
+    todayConfirmedCount,
+    todayCompletedCount,
+    todayCancelledCount,
+    upcomingFutureDaysCount,
+    customersCount: visitsByKey.size,
+    loyaltyCounts: { bronze, silver, gold },
+    todayRevenueToman: todayLogsTotal + todayAppointmentsRevenue,
+    totalRevenueToman: totalLogsRevenue + totalOnlineDepositsAndUnlogged,
+  };
+}
+
+

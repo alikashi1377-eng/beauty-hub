@@ -7,6 +7,11 @@ import {
   filterActiveBusinessNotices,
   resolveOnboardingGateState,
   calculateCancellationRefundForAppointment,
+  formatAppointmentCancellationPolicySummary,
+  shouldAllowAuthModalOpen,
+  buildSalonBookingTargetUrl,
+  resolveInitialBookingStep,
+  computeBusinessDashboardOverview,
 } from './panelBusinessLogic.ts';
 
 describe('Zibal Business Order Fulfillment (computeNextBusinessMetaForOrder)', () => {
@@ -297,3 +302,393 @@ describe('Cancellation Deposit Refund Computation', () => {
     assert.equal(res.salonPenaltyCreditToman, 20000);
   });
 });
+
+describe('Appointment Summary Card Cancellation Policy Formatting', () => {
+  it('shows full deposit to salon when lateCancellationPenaltyPercent is 100%', () => {
+    const policy = formatAppointmentCancellationPolicySummary(24, 100);
+    assert.equal(policy.deadlineHours, 24);
+    assert.equal(policy.latePenaltyPercent, 100);
+    assert.equal(policy.refundPercentOnLateCancel, 0);
+    assert.ok(policy.summaryText.includes('کل بیعانه (۱۰۰٪)'));
+    assert.ok(!policy.summaryText.includes('۵۰٪'));
+    assert.ok(policy.lateCancelShortLabel.includes('کل بیعانه (۱۰۰٪)'));
+  });
+
+  it('preserves explicit 0% penalty without falling back to default', () => {
+    const policy = formatAppointmentCancellationPolicySummary(12, 0);
+    assert.equal(policy.deadlineHours, 12);
+    assert.equal(policy.latePenaltyPercent, 0);
+    assert.equal(policy.refundPercentOnLateCancel, 100);
+    assert.ok(policy.summaryText.includes('بدون جریمه'));
+  });
+
+  it('formats partial penalty accurately (e.g. 30% salon / 70% wallet refund)', () => {
+    const policy = formatAppointmentCancellationPolicySummary(6, 30);
+    assert.equal(policy.deadlineHours, 6);
+    assert.equal(policy.latePenaltyPercent, 30);
+    assert.equal(policy.refundPercentOnLateCancel, 70);
+    assert.ok(policy.summaryText.includes('۳۰٪'));
+    assert.ok(policy.summaryText.includes('۷۰٪'));
+  });
+
+  it('uses salon-settings-aligned defaults (24h, 30%) when undefined', () => {
+    const policy = formatAppointmentCancellationPolicySummary(undefined, undefined);
+    assert.equal(policy.deadlineHours, 24);
+    assert.equal(policy.latePenaltyPercent, 30);
+  });
+});
+
+describe('Logged-in Auth Modal Guard (shouldAllowAuthModalOpen)', () => {
+  it('allows opening login/register modal for guest users', () => {
+    assert.equal(
+      shouldAllowAuthModalOpen({ authUser: null, initialScreen: 'LOGIN' }),
+      true
+    );
+    assert.equal(
+      shouldAllowAuthModalOpen({
+        authUser: null,
+        initialScreen: 'REGISTER_STEP_1_PHONE',
+      }),
+      true
+    );
+  });
+
+  it('blocks login and registration popups for already logged-in customers', () => {
+    const customer = { roles: ['CUSTOMER'] };
+    assert.equal(
+      shouldAllowAuthModalOpen({ authUser: customer, initialScreen: 'LOGIN' }),
+      false
+    );
+    assert.equal(
+      shouldAllowAuthModalOpen({
+        authUser: customer,
+        initialScreen: 'REGISTER_STEP_1_PHONE',
+      }),
+      false
+    );
+    assert.equal(
+      shouldAllowAuthModalOpen({
+        authUser: customer,
+        initialScreen: 'ROLE_PICKER',
+      }),
+      false
+    );
+  });
+
+  it('allows logged-in customer WITHOUT a salon to upgrade via REGISTER_STEP_4_SALON only', () => {
+    const customer = { roles: ['CUSTOMER'] };
+    assert.equal(
+      shouldAllowAuthModalOpen({
+        authUser: customer,
+        currentBusiness: null,
+        initialScreen: 'REGISTER_STEP_4_SALON',
+      }),
+      true
+    );
+  });
+
+  it('blocks ALL auth popups including REGISTER_STEP_4_SALON for existing business owners', () => {
+    const owner = { roles: ['CUSTOMER', 'BUSINESS_OWNER'] };
+    assert.equal(
+      shouldAllowAuthModalOpen({
+        authUser: owner,
+        currentBusiness: { isSampleShowcase: false },
+        initialScreen: 'REGISTER_STEP_4_SALON',
+      }),
+      false
+    );
+    assert.equal(
+      shouldAllowAuthModalOpen({
+        authUser: owner,
+        currentBusiness: { isSampleShowcase: false },
+        initialScreen: 'LOGIN',
+      }),
+      false
+    );
+  });
+});
+
+describe('Salon Profile to Booking Step-Skip Handoff', () => {
+  it('links to base booking URL when no services are preselected', () => {
+    assert.equal(
+      buildSalonBookingTargetUrl({
+        businessSlug: 'ayra-laser',
+        selectedServiceIds: [],
+        specialistsCount: 2,
+      }),
+      '/booking/ayra-laser'
+    );
+  });
+
+  it('skips Step 1 and targets Specialist (step=2) when services are selected and salon has multiple specialists', () => {
+    const url = buildSalonBookingTargetUrl({
+      businessSlug: 'ayra-laser',
+      selectedServiceIds: ['srv-1', 'srv-2'],
+      selectedAddonKeys: ['srv-1::addon-1'],
+      specialistsCount: 3,
+    });
+    const parsed = new URL(url, 'http://localhost');
+    assert.equal(parsed.pathname, '/booking/ayra-laser');
+    assert.equal(parsed.searchParams.get('service'), 'srv-1');
+    assert.equal(parsed.searchParams.get('services'), 'srv-1,srv-2');
+    assert.equal(parsed.searchParams.get('addons'), 'srv-1::addon-1');
+    assert.equal(parsed.searchParams.get('step'), '2');
+  });
+
+  it('skips straight to Time (step=3) when services are selected and salon has 0 or 1 specialist', () => {
+    const url = buildSalonBookingTargetUrl({
+      businessSlug: 'barber-solo',
+      selectedServiceIds: ['srv-cut'],
+      specialistsCount: 1,
+    });
+    const parsed = new URL(url, 'http://localhost');
+    assert.equal(parsed.searchParams.get('step'), '3');
+  });
+
+  it('resolves initial booking step automatically past Step 1 when preselected services exist even without explicit step param', () => {
+    assert.equal(
+      resolveInitialBookingStep({
+        stepParam: null,
+        hasPreselectedServices: true,
+        specialistsCount: 2,
+      }),
+      2
+    );
+    assert.equal(
+      resolveInitialBookingStep({
+        stepParam: null,
+        hasPreselectedServices: true,
+        specialistsCount: 1,
+      }),
+      3
+    );
+    assert.equal(
+      resolveInitialBookingStep({
+        stepParam: '1',
+        hasPreselectedServices: true,
+        specialistsCount: 2,
+      }),
+      1
+    );
+    assert.equal(
+      resolveInitialBookingStep({
+        stepParam: null,
+        hasPreselectedServices: false,
+        specialistsCount: 2,
+      }),
+      1
+    );
+  });
+});
+
+describe('Business Dashboard Overview Aggregation (computeBusinessDashboardOverview)', () => {
+  it('filters strictly today non-cancelled appointments chronologically and separates future bookings', () => {
+    const nowMs = Date.now();
+    const res = computeBusinessDashboardOverview({
+      business: { id: 'biz-1', slug: 'salon-one', name: 'سالن یک' },
+      todayJalali: '۱۴۰۵/۰۹/۱۱',
+      nowMs,
+      customers: [],
+      dailyIncomeLogs: [],
+      appointments: [
+        {
+          id: 'apt-late',
+          businessId: 'biz-1',
+          customerName: 'سارا',
+          customerPhone: '09131110001',
+          serviceTitle: 'رنگ مو',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۶:۳۰',
+          priceToman: 500000,
+          depositPaidToman: 100000,
+          status: 'CONFIRMED',
+        },
+        {
+          id: 'apt-early',
+          businessId: 'biz-1',
+          customerName: 'مریم',
+          customerPhone: '09131110002',
+          serviceTitle: 'کوتاهی',
+          dateJalali: '1405/9/11',
+          timeSlot: '09:30',
+          priceToman: 300000,
+          depositPaidToman: 60000,
+          status: 'COMPLETED',
+          inPersonSettled: true,
+          inPersonSettledAmountToman: 240000,
+        },
+        {
+          id: 'apt-cancel-today',
+          businessId: 'biz-1',
+          customerName: 'نگار',
+          customerPhone: '09131110003',
+          serviceTitle: 'مانیکور',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۲:۰۰',
+          priceToman: 200000,
+          status: 'CANCELLED',
+        },
+        {
+          id: 'apt-tomorrow',
+          businessId: 'biz-1',
+          customerName: 'زهرا',
+          customerPhone: '09131110004',
+          serviceTitle: 'فیشال',
+          dateJalali: '۱۴۰۵/۰۹/۱۲',
+          timeSlot: '۱۱:۰۰',
+          priceToman: 400000,
+          depositPaidToman: 80000,
+          status: 'CONFIRMED',
+        },
+        {
+          id: 'apt-other-salon',
+          businessId: 'biz-other',
+          customerName: 'مشتری سالن دیگر',
+          customerPhone: '09139999999',
+          serviceTitle: 'کوتاهی',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۰:۰۰',
+          priceToman: 200000,
+          status: 'CONFIRMED',
+        },
+      ],
+    });
+
+    assert.equal(res.todayTotalCount, 2);
+    assert.deepEqual(
+      res.todayAppointments.map((a) => a.id),
+      ['apt-early', 'apt-late']
+    );
+    assert.equal(res.todayCancelledCount, 1);
+    assert.equal(res.todayConfirmedCount, 1);
+    assert.equal(res.todayCompletedCount, 1);
+    assert.equal(res.upcomingFutureDaysCount, 1);
+    // Today revenue = 100k deposit + 60k deposit + 240k unlogged in-person = 400k
+    assert.equal(res.todayRevenueToman, 400000);
+    // Total revenue adds tomorrow's 80k deposit = 480k
+    assert.equal(res.totalRevenueToman, 480000);
+  });
+
+  it('sorts pending approvals with overdue SLA (+30m) first, then earliest slot, and handles >10 volume accurately', () => {
+    const nowMs = 1_760_000_000_000;
+    const appointments = Array.from({ length: 14 }, (_, idx) => ({
+      id: `apt-bulk-${idx + 1}`,
+      businessId: 'biz-1',
+      customerName: `مراجع ${idx + 1}`,
+      customerPhone: `091300000${String(idx + 10).slice(-2)}`,
+      serviceTitle: 'اصلاح و استایل',
+      dateJalali: '۱۴۰۵/۰۹/۱۱',
+      timeSlot: `${String(9 + Math.floor(idx / 2)).padStart(2, '0')}:${idx % 2 === 0 ? '00' : '30'}`,
+      priceToman: 250000,
+      status: idx < 11 ? 'PENDING' : 'CONFIRMED',
+      createdAtMs:
+        idx === 5 || idx === 9
+          ? nowMs - 45 * 60 * 1000 // overdue SLA
+          : nowMs - 10 * 60 * 1000,
+    }));
+
+    const res = computeBusinessDashboardOverview({
+      business: { id: 'biz-1', slug: 'salon-one', name: 'سالن یک' },
+      todayJalali: '۱۴۰۵/۰۹/۱۱',
+      nowMs,
+      customers: [],
+      dailyIncomeLogs: [],
+      appointments,
+    });
+
+    assert.equal(res.todayTotalCount, 14);
+    assert.equal(res.pendingCount, 11);
+    assert.equal(res.overduePendingCount, 2);
+    // The 2 overdue SLA items must bubble to top of pending queue
+    assert.deepEqual(
+      res.pendingAppointments.slice(0, 2).map((a) => a.id),
+      ['apt-bulk-6', 'apt-bulk-10']
+    );
+  });
+
+  it('deduplicates manual + online customers accurately and ignores foreign/unowned customer rows', () => {
+    const res = computeBusinessDashboardOverview({
+      business: { id: 'biz-1', slug: 'salon-one', name: 'سالن یک' },
+      todayJalali: '۱۴۰۵/۰۹/۱۱',
+      dailyIncomeLogs: [
+        {
+          id: 'log-1',
+          businessId: 'biz-1',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          amountToman: 240000,
+          appointmentId: 'apt-logged',
+        },
+      ],
+      customers: [
+        // Valid manual customer (5 visits -> gold)
+        {
+          id: 'c-1',
+          businessId: 'biz-1',
+          fullName: 'نیلوفر احمدی',
+          phone: '۰۹۱۳۱۲۳۴۵۶۷',
+          totalVisits: 5,
+        },
+        // Valid manual customer (3 visits -> silver)
+        {
+          id: 'c-2',
+          businessId: 'biz-1',
+          fullName: 'الهام نوری',
+          phone: '09137654321',
+          totalVisits: 3,
+        },
+        // Unowned / leaked sample customer without businessId (MUST be excluded)
+        {
+          id: 'c-leak-1',
+          fullName: 'مشتری بدون سالن',
+          phone: '09120000000',
+          totalVisits: 2,
+        },
+        // Foreign salon customer (MUST be excluded)
+        {
+          id: 'c-leak-2',
+          businessId: 'biz-other',
+          fullName: 'مشتری سالن دیگر',
+          phone: '09121111111',
+          totalVisits: 1,
+        },
+      ],
+      appointments: [
+        // Same phone as نیلوفر احمدی -> must deduplicate, NOT double count!
+        {
+          id: 'apt-logged',
+          businessId: 'biz-1',
+          customerName: 'نیلوفر احمدی',
+          customerPhone: '09131234567',
+          serviceTitle: 'رنگ مو',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۰:۰۰',
+          priceToman: 300000,
+          depositPaidToman: 60000,
+          status: 'COMPLETED',
+          inPersonSettled: true,
+          inPersonSettledAmountToman: 240000,
+        },
+        // Brand-new online customer (1 visit -> bronze)
+        {
+          id: 'apt-new',
+          businessId: 'biz-1',
+          customerName: 'مهسا شریفی',
+          customerPhone: '09138889900',
+          serviceTitle: 'کوتاهی',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۱:۰۰',
+          priceToman: 200000,
+          status: 'CONFIRMED',
+        },
+      ],
+    });
+
+    assert.equal(res.customersCount, 3);
+    assert.deepEqual(res.loyaltyCounts, { bronze: 1, silver: 1, gold: 1 });
+    // Ensure apt-logged's 240k inPersonSettledAmountToman is NOT double-counted with log-1
+    assert.equal(res.todayRevenueToman, 300000);
+  });
+});
+
+
+

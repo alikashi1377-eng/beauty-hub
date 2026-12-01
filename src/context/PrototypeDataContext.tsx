@@ -84,7 +84,10 @@ import {
   TIMETO_MONTHLY_PACKAGES,
   validateServiceAntiFraud,
 } from '../utils/financialEngine';
-import { calculateCancellationRefundForAppointment } from '../utils/panelBusinessLogic';
+import {
+  calculateCancellationRefundForAppointment,
+  shouldAllowAuthModalOpen,
+} from '../utils/panelBusinessLogic';
 import {
   AccountRoleChoice,
   AuthFlowScreen,
@@ -612,8 +615,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
   const openAuthModal = (options?: AuthModalOpenOptions) => {
+    const requestedScreen = options?.initialScreen ?? 'LOGIN';
+    if (
+      !shouldAllowAuthModalOpen({
+        authUser,
+        currentBusiness,
+        initialScreen: requestedScreen,
+      })
+    ) {
+      setIsAuthModalOpen(false);
+      return;
+    }
     setAuthModalOptions({
-      initialScreen: options?.initialScreen ?? 'LOGIN',
+      initialScreen: requestedScreen,
       defaultRole: options?.defaultRole ?? 'CUSTOMER',
       redirectTo: options?.redirectTo,
       promptReason: options?.promptReason,
@@ -704,6 +718,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         ? null
         : window.localStorage.getItem('timeto_biz_overrides_v2');
       const overrides = overridesRaw ? JSON.parse(overridesRaw) : {};
+      const stickyWhRaw = window.localStorage.getItem('timeto_biz_wh_saved_v1');
+      const stickyWhMap: Record<
+        string,
+        { workingHours: WorkingHourItem[]; savedAt?: number }
+      > = stickyWhRaw ? JSON.parse(stickyWhRaw) : {};
       const localOnbRaw = authoritativeFromServer
         ? null
         : window.localStorage.getItem('timeto_local_onboarded_businesses_v1');
@@ -839,9 +858,55 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           String(b.ownerName || '').includes('مهتاب جزینی') ||
           String(b.name || '').includes('مهتاب');
 
+        const stickyWhEntry =
+          stickyWhMap[b.id] || stickyWhMap[b.slug] || undefined;
+        const hasStickyWorkingHours = Boolean(
+          stickyWhEntry &&
+            Array.isArray(stickyWhEntry.workingHours) &&
+            stickyWhEntry.workingHours.length > 0
+        );
+        const serverHasWorkingHours =
+          Boolean(b.workingHoursConfigured) &&
+          Array.isArray(b.workingHours) &&
+          b.workingHours.length > 0;
+
+        const mergedWorkingHours =
+          Array.isArray(safeOv.workingHours) && safeOv.workingHours.length > 0
+            ? safeOv.workingHours
+            : !serverHasWorkingHours && hasStickyWorkingHours
+              ? stickyWhEntry!.workingHours
+              : b.workingHours;
+
+        const mergedWorkingHoursConfigured =
+          typeof safeOv.workingHoursConfigured === 'boolean'
+            ? safeOv.workingHoursConfigured
+            : serverHasWorkingHours
+              ? true
+              : hasStickyWorkingHours
+                ? true
+                : b.workingHoursConfigured;
+
         const rawMerged: BusinessItem = {
           ...b,
           ...safeOv,
+          workingHours: mergedWorkingHours,
+          workingHoursConfigured: mergedWorkingHoursConfigured,
+          cancellationDeadlineHours:
+            typeof safeOv.cancellationDeadlineHours === 'number' &&
+            Number.isFinite(safeOv.cancellationDeadlineHours)
+              ? safeOv.cancellationDeadlineHours
+              : typeof b.cancellationDeadlineHours === 'number' &&
+                  Number.isFinite(b.cancellationDeadlineHours)
+                ? b.cancellationDeadlineHours
+                : undefined,
+          lateCancellationPenaltyPercent:
+            typeof safeOv.lateCancellationPenaltyPercent === 'number' &&
+            Number.isFinite(safeOv.lateCancellationPenaltyPercent)
+              ? safeOv.lateCancellationPenaltyPercent
+              : typeof b.lateCancellationPenaltyPercent === 'number' &&
+                  Number.isFinite(b.lateCancellationPenaltyPercent)
+                ? b.lateCancellationPenaltyPercent
+                : undefined,
           name: safeOv.name || b.name || 'سالن زیبایی',
           city: safeOv.city || b.city || 'اصفهان',
           neighborhood: safeOv.neighborhood || b.neighborhood || 'چهارباغ بالا',
@@ -4234,20 +4299,75 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       });
     };
 
+    const matchedBiz =
+      businesses.find((b) => b.id === businessId || b.slug === businessId) ||
+      (currentBusiness &&
+      (currentBusiness.id === businessId || currentBusiness.slug === businessId)
+        ? currentBusiness
+        : null);
+    const bizKeys = Array.from(
+      new Set(
+        [businessId, matchedBiz?.id, matchedBiz?.slug].filter(
+          (k): k is string => Boolean(k && String(k).trim())
+        )
+      )
+    );
+
     const persistHoursOverride = (savedHours: WorkingHourItem[]) => {
       try {
         const overridesRaw =
           window.localStorage.getItem('timeto_biz_overrides_v2') || '{}';
         const overrides = JSON.parse(overridesRaw);
-        overrides[businessId] = {
-          ...(overrides[businessId] || {}),
-          workingHours: savedHours,
-          workingHoursConfigured: true,
-        };
+        for (const k of bizKeys) {
+          overrides[k] = {
+            ...(overrides[k] || {}),
+            workingHours: savedHours,
+            workingHoursConfigured: true,
+          };
+        }
         window.localStorage.setItem(
           'timeto_biz_overrides_v2',
           JSON.stringify(overrides)
         );
+
+        const stickyWhRaw =
+          window.localStorage.getItem('timeto_biz_wh_saved_v1') || '{}';
+        const stickyWhMap = JSON.parse(stickyWhRaw);
+        for (const k of bizKeys) {
+          stickyWhMap[k] = {
+            workingHours: savedHours,
+            savedAt: Date.now(),
+          };
+        }
+        window.localStorage.setItem(
+          'timeto_biz_wh_saved_v1',
+          JSON.stringify(stickyWhMap)
+        );
+
+        const localOnbRaw =
+          window.localStorage.getItem('timeto_local_onboarded_businesses_v1') ||
+          '[]';
+        const localOnbList: BusinessItem[] = JSON.parse(localOnbRaw);
+        if (
+          localOnbList.some(
+            (lb) => bizKeys.includes(lb.id) || bizKeys.includes(lb.slug)
+          )
+        ) {
+          window.localStorage.setItem(
+            'timeto_local_onboarded_businesses_v1',
+            JSON.stringify(
+              localOnbList.map((lb) =>
+                bizKeys.includes(lb.id) || bizKeys.includes(lb.slug)
+                  ? {
+                      ...lb,
+                      workingHours: savedHours,
+                      workingHoursConfigured: true,
+                    }
+                  : lb
+              )
+            )
+          );
+        }
       } catch {
         // ignore
       }

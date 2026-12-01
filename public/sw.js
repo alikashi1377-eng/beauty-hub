@@ -1,11 +1,13 @@
-const CACHE_NAME = 'timeto-pwa-v5';
+const CACHE_NAME = 'timeto-pwa-v6';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
-  '/manifest.webmanifest',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/apple-touch-icon.png',
+  '/manifest.webmanifest?v=6',
+  '/pwa-192x192.png?v=6',
+  '/pwa-512x512.png?v=6',
+  '/pwa-maskable-192x192.png?v=6',
+  '/pwa-maskable-512x512.png?v=6',
+  '/apple-touch-icon.png?v=6',
 ];
 
 self.addEventListener('install', (event) => {

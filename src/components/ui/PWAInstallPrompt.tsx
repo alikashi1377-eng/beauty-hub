@@ -8,7 +8,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
-import { TIMETO_LOGO_IMAGE_PATH } from './TimetoLogo';
+const PWA_INSTALL_ICON_SRC = '/pwa-512x512.png?v=6';
 
 /**
  * دکمه نصب اپلیکیشن
@@ -117,9 +117,9 @@ export const PWAProfileInstallRow: React.FC<{
         >
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src={TIMETO_LOGO_IMAGE_PATH}
+              src={PWA_INSTALL_ICON_SRC}
               alt="آیکون اپ تایم تو"
-              className="w-7 h-7 rounded-lg object-contain bg-[#02081D] shrink-0"
+              className="w-7 h-7 rounded-lg object-cover bg-[#010414] shrink-0"
             />
             <span className="text-xs font-extrabold text-[#061138] truncate">
               نصب وب‌اپلیکیشن
@@ -135,9 +135,9 @@ export const PWAProfileInstallRow: React.FC<{
           <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-gradient-to-l from-[#061138] to-[#0B1E5B] text-white border border-[#00E5FF]/30 shadow-xs">
             <div className="flex items-center gap-2.5 min-w-0">
               <img
-                src={TIMETO_LOGO_IMAGE_PATH}
+                src={PWA_INSTALL_ICON_SRC}
                 alt="Timeto App"
-                className="w-9 h-9 rounded-xl object-contain bg-[#02081D] border border-[#00E5FF]/35 shrink-0"
+                className="w-9 h-9 rounded-xl object-cover bg-[#010414] border border-[#00E5FF]/35 shrink-0"
               />
               <div className="min-w-0">
                 <p className="text-xs font-extrabold text-white truncate">
@@ -273,9 +273,9 @@ export const PWAMobileInstallBanner: React.FC = () => {
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <img
-            src={TIMETO_LOGO_IMAGE_PATH}
+            src={PWA_INSTALL_ICON_SRC}
             alt="Timeto"
-            className="w-9 h-9 rounded-xl object-contain bg-[#02081D] border border-[#00E5FF]/40 shrink-0"
+            className="w-9 h-9 rounded-xl object-cover bg-[#010414] border border-[#00E5FF]/40 shrink-0"
           />
           <p className="text-xs font-extrabold text-white truncate">
             نصب اپلیکیشن تایم تو
@@ -340,9 +340,9 @@ export const PWAInstallGuideModal: React.FC<{
             <X className="w-4 h-4" />
           </button>
           <img
-            src={TIMETO_LOGO_IMAGE_PATH}
+            src={PWA_INSTALL_ICON_SRC}
             alt="Timeto Mobile App Icon"
-            className="w-16 h-16 rounded-2xl object-contain bg-[#030B26] border border-[#00E5FF]/40 shadow-[0_0_28px_rgba(0,212,255,0.35)]"
+            className="w-16 h-16 rounded-2xl object-cover bg-[#010414] border border-[#00E5FF]/40 shadow-[0_0_28px_rgba(0,212,255,0.35)]"
           />
           <div className="text-white space-y-1">
             <span className="text-[11px] font-bold text-[#00E5FF] inline-flex items-center gap-1">

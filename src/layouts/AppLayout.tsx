@@ -15,7 +15,6 @@ import { Modal } from '../components/ui/Modal';
 import { Button } from '../components/ui/Button';
 import { ToastBanner } from '../components/ui/MarketplaceComponents';
 import { PWAMobileInstallBanner } from '../components/ui/PWAInstallPrompt';
-import { TIMETO_BRAND_LOGO_URL } from '../components/ui/TimetoLogo';
 import { usePrototypeData } from '../context/PrototypeDataContext';
 import { useScrollToTop } from '../hooks/useScrollToTop';
 import {
@@ -153,15 +152,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     { to: '/me/profile', label: 'اطلاعات کاربری' },
   ];
 
-  // تب‌های اصلی نوار چسبان پایین موبایل برای کاربران عادی (سوایپ افقی چپ و راست)
-  const publicPrimaryMobileRoutes = [
-    '/',
-    '/search',
-    '/categories',
-    '/me/appointments',
-    '/me',
-  ];
-
   // لیست صفحه‌های قابل جابه‌جایی با سوایپ چپ و راست در پنل کسب‌وکار (/app/*)
   const activeBusinessGroup = BUSINESS_PRIMARY_NAV_GROUPS.find((grp) =>
     grp.matchPaths.includes(pathname)
@@ -226,12 +216,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
   const publicSwipeRouteList = isCustomerAccountArea
     ? customerTabs.map((t) => t.to)
-    : publicPrimaryMobileRoutes;
-  const activePublicSwipeRoute = isCustomerAccountArea
-    ? pathname
-    : publicPrimaryMobileRoutes.includes(pathname)
-      ? pathname
-      : '';
+    : [];
+  const activePublicSwipeRoute = isCustomerAccountArea ? pathname : '';
 
   const businessAppointments = currentBusiness
     ? appointments.filter(
@@ -386,46 +372,26 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
       {isBusinessPanel ? (
         <div className="flex-1 flex flex-col w-full min-h-screen">
-          {/* هدر یکپارچه و خلوت پیشخوان کسب‌وکار (در موبایل در بالای صفحه ثابت و غیرچسبان؛ در دسکتاپ چسبان) */}
+          {/* هدر یکپارچه و خلوت پیشخوان کسب‌وکار: پروفایل سمت راست و اعلان‌ها سمت چپ */}
           <header className="bg-white/95 backdrop-blur-md border-b border-[#CBD5E1] px-4 sm:px-6 lg:px-10 py-3 relative md:sticky md:top-0 z-20">
             <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-3">
-              <Link
-                to="/app"
-                className="flex items-center gap-2.5 min-w-0 group"
+              {/* منوی پروفایل و خروج در سمت راست برای دسترسی راحت‌تر کاربران راست‌دست */}
+              <BusinessAvatarProfileMenu />
+
+              {/* دکمه اعلان‌ها در سمت چپ */}
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen(true)}
+                aria-label="اعلان‌های پنل کسب‌وکار"
+                className="px-3 py-2 rounded-full border border-[#CBD5E1] text-[#334155] hover:bg-[#E0ECFF] hover:text-[#0057FF] cursor-pointer relative inline-flex items-center gap-1.5 transition-colors shrink-0"
               >
-                <img
-                  src={TIMETO_BRAND_LOGO_URL}
-                  alt="تایم تو"
-                  className="w-9 h-9 rounded-2xl object-contain bg-[#041136] p-0.5 border border-[#CBD5E1] shrink-0 shadow-2xs"
-                />
-                <div className="min-w-0">
-                  <span className="text-xs sm:text-sm font-black text-[#061138] truncate block group-hover:text-[#0057FF] transition-colors">
-                    {currentBusiness?.name ?? 'سالن زیبایی من'}
+                <Bell className="w-4 h-4" />
+                {pendingCount > 0 ? (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-black tabular-nums animate-pulse">
+                    {toPersianDigits(pendingCount)} اعلان جدید
                   </span>
-                  <span className="text-[11px] font-semibold text-[#64748B] truncate block">
-                    {currentRouteMeta?.title ?? 'پیشخوان مدیریت کسب‌وکار'}
-                  </span>
-                </div>
-              </Link>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setNotificationsOpen(true)}
-                  aria-label="اعلان‌های پنل کسب‌وکار"
-                  className="px-3 py-2 rounded-full border border-[#CBD5E1] text-[#334155] hover:bg-[#E0ECFF] hover:text-[#0057FF] cursor-pointer relative inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <Bell className="w-4 h-4" />
-                  {pendingCount > 0 ? (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-black tabular-nums animate-pulse">
-                      {toPersianDigits(pendingCount)} اعلان جدید
-                    </span>
-                  ) : null}
-                </button>
-
-                {/* منوی پروفایل و خروج یکپارچه در آیکون آواتار */}
-                <BusinessAvatarProfileMenu />
-              </div>
+                ) : null}
+              </button>
             </div>
           </header>
 

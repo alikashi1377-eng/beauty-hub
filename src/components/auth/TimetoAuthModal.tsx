@@ -44,6 +44,7 @@ import {
 } from './timetoAuthFlow';
 
 import { TIMETO_LOGO_IMAGE_PATH } from '../ui/TimetoLogo';
+import { shouldAllowAuthModalOpen } from '../../utils/panelBusinessLogic';
 
 const TIMETO_LOGO_URL = TIMETO_LOGO_IMAGE_PATH;
 
@@ -2327,16 +2328,37 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
 };
 
 export const TimetoAuthModal: React.FC = () => {
-  const { isAuthModalOpen, authModalOptions, closeAuthModal } =
-    usePrototypeData();
+  const {
+    authUser,
+    currentBusiness,
+    isAuthModalOpen,
+    authModalOptions,
+    closeAuthModal,
+  } = usePrototypeData();
   const pushedHistoryRef = useRef<boolean>(false);
+  const closedByAuthSuccessRef = useRef<boolean>(false);
   const stepBackHandlerRef = useRef<(() => boolean) | null>(null);
   const closeRef = useRef(closeAuthModal);
   closeRef.current = closeAuthModal;
 
+  const canRenderModal =
+    isAuthModalOpen &&
+    shouldAllowAuthModalOpen({
+      authUser,
+      currentBusiness,
+      initialScreen: authModalOptions.initialScreen || 'LOGIN',
+    });
+
   useEffect(() => {
-    if (!isAuthModalOpen || typeof window === 'undefined') {
+    if (isAuthModalOpen && !canRenderModal) {
+      closeRef.current();
+    }
+  }, [isAuthModalOpen, canRenderModal]);
+
+  useEffect(() => {
+    if (!canRenderModal || typeof window === 'undefined') {
       if (
+        !closedByAuthSuccessRef.current &&
         pushedHistoryRef.current &&
         typeof window !== 'undefined' &&
         window.history.state?.timetoOverlay === 'auth-modal'
@@ -2349,10 +2371,12 @@ export const TimetoAuthModal: React.FC = () => {
         }
       } else {
         pushedHistoryRef.current = false;
+        closedByAuthSuccessRef.current = false;
       }
       return;
     }
 
+    closedByAuthSuccessRef.current = false;
     try {
       window.history.pushState({ timetoOverlay: 'auth-modal' }, '');
       pushedHistoryRef.current = true;
@@ -2389,9 +2413,9 @@ export const TimetoAuthModal: React.FC = () => {
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isAuthModalOpen]);
+  }, [canRenderModal]);
 
-  if (!isAuthModalOpen) return null;
+  if (!canRenderModal) return null;
 
   return (
     <div
@@ -2411,6 +2435,10 @@ export const TimetoAuthModal: React.FC = () => {
         defaultRole={authModalOptions.defaultRole || 'CUSTOMER'}
         redirectTo={authModalOptions.redirectTo}
         promptReason={authModalOptions.promptReason}
+        onSuccess={() => {
+          closedByAuthSuccessRef.current = true;
+          pushedHistoryRef.current = false;
+        }}
         onClose={closeAuthModal}
         stepBackHandlerRef={stepBackHandlerRef}
       />

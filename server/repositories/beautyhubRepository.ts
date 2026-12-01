@@ -2568,66 +2568,133 @@ function mergeBusinessRowWithExtra(
   const extraWorkingHoursRaw = Array.isArray(extra.workingHours)
     ? (extra.workingHours as Array<Record<string, unknown>>)
     : [];
-  const mergedWorkingHours: WorkingHourItem[] = (base.workingHours || []).map(
-    (wh) => {
-      const matchedExtra = extraWorkingHoursRaw.find(
-        (ew) =>
-          ew &&
-          typeof ew === 'object' &&
-          String(ew.dayName || '').trim() === wh.dayName.trim()
-      );
-      if (matchedExtra) {
-        const hasBreak = Boolean(matchedExtra.hasBreak);
-        return {
-          ...wh,
-          isOpen:
-            matchedExtra.isOpen !== undefined
-              ? Boolean(matchedExtra.isOpen)
-              : wh.isOpen,
-          openTime:
-            typeof matchedExtra.openTime === 'string' &&
-            matchedExtra.openTime.trim()
-              ? matchedExtra.openTime.trim()
-              : wh.openTime,
-          closeTime:
-            typeof matchedExtra.closeTime === 'string' &&
-            matchedExtra.closeTime.trim()
-              ? matchedExtra.closeTime.trim()
-              : wh.closeTime,
-          hasBreak,
-          secondOpenTime:
-            typeof matchedExtra.secondOpenTime === 'string' &&
-            matchedExtra.secondOpenTime.trim()
-              ? matchedExtra.secondOpenTime.trim()
-              : hasBreak
-                ? '۱۶:۰۰'
-                : undefined,
-          secondCloseTime:
-            typeof matchedExtra.secondCloseTime === 'string' &&
-            matchedExtra.secondCloseTime.trim()
-              ? matchedExtra.secondCloseTime.trim()
-              : hasBreak
-                ? '۲۱:۰۰'
-                : undefined,
-        };
+  const baseWorkingHours = Array.isArray(base.workingHours)
+    ? base.workingHours
+    : [];
+  const mergedWorkingHours: WorkingHourItem[] =
+    baseWorkingHours.length > 0
+      ? baseWorkingHours.map((wh) => {
+          const matchedExtra = extraWorkingHoursRaw.find(
+            (ew) =>
+              ew &&
+              typeof ew === 'object' &&
+              String(ew.dayName || '').trim() === wh.dayName.trim()
+          );
+          if (matchedExtra) {
+            const hasBreak = Boolean(matchedExtra.hasBreak);
+            return {
+              ...wh,
+              isOpen:
+                matchedExtra.isOpen !== undefined
+                  ? Boolean(matchedExtra.isOpen)
+                  : wh.isOpen,
+              openTime:
+                typeof matchedExtra.openTime === 'string' &&
+                matchedExtra.openTime.trim()
+                  ? matchedExtra.openTime.trim()
+                  : wh.openTime,
+              closeTime:
+                typeof matchedExtra.closeTime === 'string' &&
+                matchedExtra.closeTime.trim()
+                  ? matchedExtra.closeTime.trim()
+                  : wh.closeTime,
+              hasBreak,
+              secondOpenTime:
+                typeof matchedExtra.secondOpenTime === 'string' &&
+                matchedExtra.secondOpenTime.trim()
+                  ? matchedExtra.secondOpenTime.trim()
+                  : hasBreak
+                    ? '۱۶:۰۰'
+                    : undefined,
+              secondCloseTime:
+                typeof matchedExtra.secondCloseTime === 'string' &&
+                matchedExtra.secondCloseTime.trim()
+                  ? matchedExtra.secondCloseTime.trim()
+                  : hasBreak
+                    ? '۲۱:۰۰'
+                    : undefined,
+            };
+          }
+          const closeMins = parseTimeLabelToMinutes(wh.closeTime);
+          if (
+            wh.isOpen &&
+            closeMins !== null &&
+            closeMins >= 11 * 60 + 30 &&
+            closeMins <= 14 * 60 + 30
+          ) {
+            return {
+              ...wh,
+              hasBreak: true,
+              secondOpenTime: wh.secondOpenTime || '۱۶:۰۰',
+              secondCloseTime: wh.secondCloseTime || '۲۱:۰۰',
+            };
+          }
+          return wh;
+        })
+      : extraWorkingHoursRaw
+          .filter(
+            (ew): ew is Record<string, unknown> =>
+              Boolean(ew) &&
+              typeof ew === 'object' &&
+              typeof ew.dayName === 'string' &&
+              ew.dayName.trim().length > 0
+          )
+          .map((ew) => {
+            const hasBreak = Boolean(ew.hasBreak);
+            return {
+              dayName: String(ew.dayName).trim(),
+              isOpen: ew.isOpen !== undefined ? Boolean(ew.isOpen) : true,
+              openTime:
+                typeof ew.openTime === 'string' && ew.openTime.trim()
+                  ? ew.openTime.trim()
+                  : '۱۰:۰۰',
+              closeTime:
+                typeof ew.closeTime === 'string' && ew.closeTime.trim()
+                  ? ew.closeTime.trim()
+                  : '۲۰:۰۰',
+              hasBreak,
+              secondOpenTime:
+                typeof ew.secondOpenTime === 'string' &&
+                ew.secondOpenTime.trim()
+                  ? ew.secondOpenTime.trim()
+                  : hasBreak
+                    ? '۱۶:۰۰'
+                    : undefined,
+              secondCloseTime:
+                typeof ew.secondCloseTime === 'string' &&
+                ew.secondCloseTime.trim()
+                  ? ew.secondCloseTime.trim()
+                  : hasBreak
+                    ? '۲۱:۰۰'
+                    : undefined,
+            };
+          });
+
+  const resolvedCancellationDeadlineHours = (() => {
+    if (
+      extra.cancellationDeadlineHours !== undefined &&
+      extra.cancellationDeadlineHours !== null
+    ) {
+      const parsed = Math.round(Number(extra.cancellationDeadlineHours));
+      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 168) {
+        return parsed;
       }
-      const closeMins = parseTimeLabelToMinutes(wh.closeTime);
-      if (
-        wh.isOpen &&
-        closeMins !== null &&
-        closeMins >= 11 * 60 + 30 &&
-        closeMins <= 14 * 60 + 30
-      ) {
-        return {
-          ...wh,
-          hasBreak: true,
-          secondOpenTime: wh.secondOpenTime || '۱۶:۰۰',
-          secondCloseTime: wh.secondCloseTime || '۲۱:۰۰',
-        };
-      }
-      return wh;
     }
-  );
+    return base.cancellationDeadlineHours;
+  })();
+
+  const resolvedLateCancellationPenaltyPercent = (() => {
+    if (
+      extra.lateCancellationPenaltyPercent !== undefined &&
+      extra.lateCancellationPenaltyPercent !== null
+    ) {
+      const parsed = Math.round(Number(extra.lateCancellationPenaltyPercent));
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) {
+        return parsed;
+      }
+    }
+    return base.lateCancellationPenaltyPercent;
+  })();
 
   return {
     ...base,
@@ -2635,7 +2702,11 @@ function mergeBusinessRowWithExtra(
     workingHoursConfigured:
       extra.workingHoursConfigured !== undefined
         ? Boolean(extra.workingHoursConfigured)
-        : base.workingHoursConfigured,
+        : extraWorkingHoursRaw.length > 0
+          ? true
+          : base.workingHoursConfigured,
+    cancellationDeadlineHours: resolvedCancellationDeadlineHours,
+    lateCancellationPenaltyPercent: resolvedLateCancellationPenaltyPercent,
     typeLabel: effectiveTypeLabel,
     categorySlug: effectiveCategorySlug,
     targetGender:
@@ -4822,6 +4893,46 @@ export async function updateBusinessProfileInDb(
       extPatch.categorySlug = 'laser-hair-removal';
     }
 
+    if (Array.isArray(patch.workingHours) && patch.workingHours.length > 0) {
+      extPatch.workingHoursConfigured = true;
+      const whList = patch.workingHours as WorkingHourItem[];
+      for (let idx = 0; idx < Math.min(7, whList.length); idx++) {
+        const item = whList[idx];
+        if (!item || typeof item.dayName !== 'string') continue;
+        const { openTimeSql, closeTimeSql } = normalizeWorkingTimePair(
+          item.openTime,
+          item.closeTime
+        );
+        try {
+          await client.query(
+            `
+            INSERT INTO business_working_hours (
+              business_id, day_of_week, day_name, is_open, open_time, close_time
+            )
+            VALUES ($1, $2, $3, $4, $5::time, $6::time)
+            ON CONFLICT (business_id, day_of_week) DO UPDATE
+            SET
+              day_name = EXCLUDED.day_name,
+              is_open = EXCLUDED.is_open,
+              open_time = EXCLUDED.open_time,
+              close_time = EXCLUDED.close_time,
+              updated_at = NOW()
+            `,
+            [
+              biz.id,
+              idx,
+              item.dayName,
+              Boolean(item.isOpen),
+              openTimeSql,
+              closeTimeSql,
+            ]
+          );
+        } catch {
+          // ignore if table is unavailable in stripped unit tests
+        }
+      }
+    }
+
     if (Object.keys(extPatch).length > 0) {
       await client.query(
         `
@@ -4890,9 +5001,9 @@ export async function updateBusinessWorkingHoursInDb(
 ): Promise<WorkingHourItem[]> {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
     await ensureExtendedMetaTables(client);
     await ensureRegisteredOwnerBusinessesInDb(client);
+    await client.query('BEGIN');
     let biz: {
       id: string;
       externalId: string;
@@ -4971,7 +5082,7 @@ export async function updateBusinessWorkingHoursInDb(
     }
 
     try {
-      await ensureExtendedMetaTables(client);
+      await client.query('SAVEPOINT sp_wh_meta');
       await client.query(
         `
         INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
@@ -4988,8 +5099,13 @@ export async function updateBusinessWorkingHoursInDb(
           }),
         ]
       );
+      await client.query('RELEASE SAVEPOINT sp_wh_meta');
     } catch {
-      // ignore if business_meta_ext is not mocked in unit test
+      try {
+        await client.query('ROLLBACK TO SAVEPOINT sp_wh_meta');
+      } catch {
+        // ignore if savepoints are not mocked in unit tests
+      }
     }
 
     await client.query('COMMIT');
@@ -6681,7 +6797,9 @@ export async function onboardBusinessInDb(
       [newBizId]
     );
 
-    // ذخیره متادیتای تکمیلی کسب‌وکار (تصویر پروفایل، شماره مالک، روزهای آزمایشی، سهمیه پیامک)
+    // ذخیره متادیتای تکمیلی کسب‌وکار (تصویر پروفایل، شماره مالک، روزهای آزمایشی، سهمیه پیامک، ساعات کاری ثبت‌شده)
+    const hasCustomWorkingHours =
+      Array.isArray(draft.workingHours) && draft.workingHours.length > 0;
     const extraMeta = {
       ownerName: ownerNameClean,
       ownerPhone: toPersianDigitsServer(normalizedPhone),
@@ -6690,6 +6808,12 @@ export async function onboardBusinessInDb(
       extraSmsBalance: 0,
       smsSentCount: 0,
       isSampleShowcase: false,
+      ...(hasCustomWorkingHours
+        ? {
+            workingHours: draft.workingHours,
+            workingHoursConfigured: true,
+          }
+        : {}),
     };
     await client.query(
       `

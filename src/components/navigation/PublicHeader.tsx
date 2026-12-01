@@ -96,94 +96,11 @@ export const PublicHeader: React.FC = () => {
   return (
     <header className="bg-[#061138] text-white border-b border-[#1E293B] relative md:sticky md:top-0 z-30 shadow-[0_4px_20px_-6px_rgba(6,17,56,0.45)]">
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 lg:px-12 xl:px-16 py-2.5 sm:py-3">
-        {/* برند و هویت بصری Timeto */}
-        <div className="flex items-center gap-3 sm:gap-5 min-w-0">
-          <Link to="/" className="inline-flex items-center shrink-0">
-            <TimetoLogo size="md" theme="dark" />
-          </Link>
-
-          {/* ناوبری اصلی دسکتاپ */}
-          <nav
-            aria-label="ناوبری اصلی عمومی"
-            className="hidden lg:flex items-center gap-1.5 text-xs sm:text-sm font-semibold"
-          >
-            {navItems.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={(e) => {
-                  if (item.requiresAuth && !authUser) {
-                    e.preventDefault();
-                    openAuthModal({
-                      initialScreen: 'LOGIN',
-                      defaultRole: 'CUSTOMER',
-                      redirectTo: item.to,
-                      promptReason:
-                        'برای مشاهده نوبت‌های خود، وارد شوید یا ثبت‌نام کنید',
-                    });
-                  }
-                }}
-                className={({ isActive }) =>
-                  `px-3.5 py-2 rounded-full transition-all whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-[#0057FF] text-white font-extrabold shadow-[0_4px_14px_rgba(0,87,255,0.45)]'
-                      : 'text-slate-200 hover:bg-white/10 hover:text-white'
-                  }`
-                }
-              >
-                {item.label}
-              </NavLink>
-            ))}
-          </nav>
-        </div>
-
-        {/* بخش کاربری و آواتار پروفایل (بدون منوی همبرگری در موبایل چون منوی چسبان پایین وجود دارد) */}
+        {/* بخش پروفایل کاربری در سمت راست برای دسترسی راحت‌تر کاربران راست‌دست */}
         <div
           ref={menuContainerRef}
           className="relative flex items-center gap-1.5 sm:gap-2 shrink-0"
         >
-          {isPlatformAdmin ? (
-            <Link
-              to="/admin"
-              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold text-[#061138] bg-[#00E5FF] rounded-full hover:opacity-95 transition-all whitespace-nowrap shrink-0"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>پنل مدیریت کلان</span>
-              {unreadAdminCount > 0 ? (
-                <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold tabular-nums">
-                  {toPersianDigits(unreadAdminCount)}
-                </span>
-              ) : null}
-            </Link>
-          ) : null}
-
-          {isBusinessOwner ? (
-            <Link
-              to="/app"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-extrabold text-[#061138] bg-[#00E5FF] rounded-full hover:opacity-95 transition-all whitespace-nowrap shrink-0 shadow-[0_6px_16px_-4px_rgba(0,229,255,0.4)]"
-            >
-              <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
-              <span>ورود به پیشخوان</span>
-            </Link>
-          ) : !isPlatformAdmin && !isLoggedInCustomerOnly ? (
-            <button
-              type="button"
-              onClick={() =>
-                openAuthModal({
-                  initialScreen: authUser
-                    ? 'REGISTER_STEP_4_SALON'
-                    : 'ROLE_PICKER',
-                  defaultRole: 'BUSINESS_OWNER',
-                  redirectTo: '/app',
-                })
-              }
-              className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-extrabold text-white bg-gradient-to-r from-[#0057FF] to-[#00A3FF] rounded-full hover:opacity-95 transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-[0_4px_12px_-3px_rgba(0,87,255,0.5)]"
-            >
-              <Store className="w-3.5 h-3.5 shrink-0" />
-              <span>ثبت سالن</span>
-            </button>
-          ) : null}
-
           {/* دکمه یکپارچه پروفایل کاربری (موبایل و دسکتاپ) */}
           {authUser ? (
             <button
@@ -203,7 +120,7 @@ export const PublicHeader: React.FC = () => {
                   </span>
                 ) : null}
               </span>
-              <span className="text-xs font-extrabold text-white max-w-[105px] truncate">
+              <span className="text-xs font-extrabold text-white max-w-[120px] truncate">
                 {authUser.fullName || 'حساب من'}
               </span>
             </button>
@@ -229,12 +146,46 @@ export const PublicHeader: React.FC = () => {
             </button>
           )}
 
-          {/* پاپ‌اور اطلاعات حساب کاربری، دسترسی سریع، نصب اپ و خروج */}
+          {isPlatformAdmin ? (
+            <Link
+              to="/admin"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold text-[#061138] bg-[#00E5FF] rounded-full hover:opacity-95 transition-all whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>پنل مدیریت کلان</span>
+              {unreadAdminCount > 0 ? (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold tabular-nums">
+                  {toPersianDigits(unreadAdminCount)}
+                </span>
+              ) : null}
+            </Link>
+          ) : null}
+
+          {!isBusinessOwner && !isPlatformAdmin && !isLoggedInCustomerOnly ? (
+            <button
+              type="button"
+              onClick={() =>
+                openAuthModal({
+                  initialScreen: authUser
+                    ? 'REGISTER_STEP_4_SALON'
+                    : 'ROLE_PICKER',
+                  defaultRole: 'BUSINESS_OWNER',
+                  redirectTo: '/app',
+                })
+              }
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-extrabold text-white bg-gradient-to-r from-[#0057FF] to-[#00A3FF] rounded-full hover:opacity-95 transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-[0_4px_12px_-3px_rgba(0,87,255,0.5)]"
+            >
+              <Store className="w-3.5 h-3.5 shrink-0" />
+              <span>ثبت سالن</span>
+            </button>
+          ) : null}
+
+          {/* پاپ‌اور اطلاعات حساب کاربری، ورود به پیشخوان، دسترسی سریع، نصب اپ و خروج */}
           {authUser && profileMenuOpen ? (
             <div
               role="dialog"
               aria-label="منوی حساب کاربری"
-              className="absolute left-0 top-[calc(100%+10px)] w-72 sm:w-80 rounded-3xl bg-white text-[#061138] border border-[#CBD5E1] shadow-[0_24px_60px_-15px_rgba(6,17,56,0.38)] p-3.5 z-50 space-y-2.5"
+              className="absolute right-0 top-[calc(100%+10px)] w-72 sm:w-80 max-w-[calc(100vw-1.5rem)] rounded-3xl bg-white text-[#061138] border border-[#CBD5E1] shadow-[0_24px_60px_-15px_rgba(6,17,56,0.38)] p-3.5 z-50 space-y-2.5"
             >
               {/* مشخصات فرد واردشده */}
               <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center gap-3">
@@ -286,11 +237,11 @@ export const PublicHeader: React.FC = () => {
                   <Link
                     to="/app"
                     onClick={() => setProfileMenuOpen(false)}
-                    className="flex items-center justify-between px-3 py-2.5 rounded-2xl bg-[#EFF6FF] text-[#0057FF] hover:bg-[#DBEAFE] text-xs font-extrabold transition-colors"
+                    className="flex items-center justify-between px-3 py-2.5 rounded-2xl bg-gradient-to-l from-[#0057FF] to-[#00A3FF] text-white hover:opacity-95 text-xs font-extrabold transition-all shadow-[0_6px_16px_-4px_rgba(0,87,255,0.45)]"
                   >
                     <span className="inline-flex items-center gap-2">
-                      <LayoutDashboard className="w-4 h-4" />
-                      <span>پیشخوان مدیریت سالن من</span>
+                      <LayoutDashboard className="w-4 h-4 text-[#00E5FF]" />
+                      <span>ورود به پیشخوان مدیریت سالن</span>
                     </span>
                     <ChevronLeft className="w-4 h-4" />
                   </Link>
@@ -374,6 +325,45 @@ export const PublicHeader: React.FC = () => {
             </div>
           ) : null}
         </div>
+
+        {/* ناوبری اصلی دسکتاپ */}
+        <nav
+          aria-label="ناوبری اصلی عمومی"
+          className="hidden lg:flex items-center gap-1.5 text-xs sm:text-sm font-semibold"
+        >
+          {navItems.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              onClick={(e) => {
+                if (item.requiresAuth && !authUser) {
+                  e.preventDefault();
+                  openAuthModal({
+                    initialScreen: 'LOGIN',
+                    defaultRole: 'CUSTOMER',
+                    redirectTo: item.to,
+                    promptReason:
+                      'برای مشاهده نوبت‌های خود، وارد شوید یا ثبت‌نام کنید',
+                  });
+                }
+              }}
+              className={({ isActive }) =>
+                `px-3.5 py-2 rounded-full transition-all whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-[#0057FF] text-white font-extrabold shadow-[0_4px_14px_rgba(0,87,255,0.45)]'
+                    : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                }`
+              }
+            >
+              {item.label}
+            </NavLink>
+          ))}
+        </nav>
+
+        {/* برند و لوگوی Timeto در سمت چپ */}
+        <Link to="/" className="inline-flex items-center shrink-0">
+          <TimetoLogo size="md" theme="dark" />
+        </Link>
       </div>
     </header>
   );

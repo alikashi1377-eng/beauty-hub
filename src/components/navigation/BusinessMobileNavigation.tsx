@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -7,8 +8,10 @@ import {
   Check,
   ChevronDown,
   ClipboardList,
+  Copy,
   CreditCard,
   ExternalLink,
+  HelpCircle,
   Home,
   Image,
   LayoutDashboard,
@@ -21,10 +24,15 @@ import {
   UserCircle2,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { computeBusinessProfileCompletion } from '../business/BusinessProfileCompletionWidget';
 import { toPersianDigits } from '../../utils/formatters';
+import {
+  FREE_TRIAL_BOOKING_QUOTA,
+  resolveBusinessSubscriptionQuotaStatus,
+} from '../../utils/financialEngine';
 import { AppointmentStatus } from '../../types';
 
 export interface BusinessSubTabItem {
@@ -183,29 +191,108 @@ export function resolveActiveBusinessGroup(
 export const BusinessAvatarProfileMenu: React.FC = () => {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [isRendered, setIsRendered] = useState(false);
+  const [animPhase, setAnimPhase] = useState<'entering' | 'open' | 'closing'>(
+    'entering'
+  );
+  const [copiedLink, setCopiedLink] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const { authUser, currentBusiness, logoutUser } = usePrototypeData();
+  const {
+    authUser,
+    currentBusiness,
+    appointments,
+    activePlanId,
+    logoutUser,
+    showToast,
+  } = usePrototypeData();
 
   const biz = currentBusiness;
   const salonName = biz?.name || 'کسب‌وکار شما';
   const ownerName = authUser?.fullName || biz?.ownerName || 'مدیر کسب‌وکار';
   const avatarUrl = biz?.avatarUrl;
   const businessSlug = biz?.slug || '';
-  const planName = biz?.subscriptionPlan || 'شروع رایگان (پایه)';
+  const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: biz,
+    appointments,
+    activePlanId,
+  });
+  const remainingPercent = Math.min(
+    100,
+    Math.max(
+      0,
+      Math.round(
+        (quotaStatus.remainingBookingsCount /
+          Math.max(1, quotaStatus.quotaLimit)) *
+          100
+      )
+    )
+  );
+
+  const openMenu = () => {
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setOpen(true);
+    setIsRendered(true);
+    setAnimPhase('entering');
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        setAnimPhase('open');
+      });
+    });
+  };
+
+  const closeMenu = () => {
+    if (!open && !isRendered) return;
+    setOpen(false);
+    setAnimPhase('closing');
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      setIsRendered(false);
+      closeTimerRef.current = null;
+    }, 190);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setOpen(false);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeMenu();
       }
     };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
   }, [open]);
 
+  const handleCopyBookingLink = async () => {
+    if (!businessSlug || typeof window === 'undefined') return;
+    const url = `${window.location.origin}/salon/${businessSlug}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      }
+    } catch {
+      // ignore clipboard restrictions
+    }
+    setCopiedLink(true);
+    showToast('لینک صفحه رزرو سالن کپی شد؛ می‌توانید در بیو اینستاگرام یا واتساپ بگذارید ✓');
+    window.setTimeout(() => setCopiedLink(false), 2000);
+  };
+
   const handleLogoutAccount = () => {
-    setOpen(false);
+    closeMenu();
     logoutUser();
     navigate('/');
   };
@@ -214,7 +301,7 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
     <div ref={menuRef} className="relative">
       <button
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => (open ? closeMenu() : openMenu())}
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label="منوی حساب و پروفایل سالن"
@@ -231,102 +318,223 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
             {salonName.slice(0, 1)}
           </span>
         )}
-        <div className="hidden sm:block text-right max-w-[130px]">
-          <p className="text-[11px] font-extrabold text-[#061138] truncate leading-tight">
-            {ownerName}
-          </p>
-          <p className="text-[10px] font-semibold text-[#64748B] truncate leading-tight">
-            پروفایل و خروج
-          </p>
-        </div>
+        <span className="text-xs font-extrabold text-[#061138] truncate max-w-[130px] sm:max-w-[160px]">
+          {ownerName}
+        </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-[#334155] transition-transform ${
+          className={`w-3.5 h-3.5 text-[#334155] transition-transform shrink-0 ${
             open ? 'rotate-180' : ''
           }`}
         />
       </button>
 
-      {open ? (
-        <div
-          role="menu"
-          aria-label="گزینه‌های پروفایل سالن‌دار"
-          className="absolute left-0 mt-2 w-64 rounded-3xl bg-white border border-[#CBD5E1] shadow-[0_20px_50px_-12px_rgba(6,17,56,0.28)] p-2.5 z-50 space-y-1.5 text-right"
-        >
-          {/* خلاصه اطلاعات سالن و پلن فعال */}
-          <div className="p-3 rounded-2xl bg-[#F3F6FC] border border-[#E2E8F0] space-y-1">
-            <p className="text-xs font-black text-[#061138] truncate">
-              {salonName}
-            </p>
-            <p className="text-[11px] font-medium text-[#475569] truncate">
-              مدیر: {ownerName}
-            </p>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#059669] text-[10px] font-extrabold">
-              <Sparkles className="w-3 h-3" />
-              <span>پنل نرم‌افزاری رایگان همیشگی ✓</span>
-            </span>
-          </div>
-
-          <div className="py-1 space-y-1">
-            <Link
-              to={`/salon/${businessSlug}`}
-              onClick={() => setOpen(false)}
-              className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
+      {isRendered && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              data-testid="business-profile-backdrop"
+              className={`fixed inset-0 z-50 flex items-start justify-start pt-[60px] sm:pt-[64px] px-3 sm:px-5 pb-4 bg-[#1E1B2E]/55 backdrop-blur-xs overflow-y-auto transition-opacity duration-200 ${
+                animPhase === 'open' ? 'opacity-100' : 'opacity-0'
+              }`}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  closeMenu();
+                }
+              }}
             >
-              <span className="flex items-center gap-2">
-                <ExternalLink className="w-4 h-4 text-[#0057FF]" />
-                <span>مشاهده ویترین آنلاین سالن</span>
-              </span>
-            </Link>
+              <div
+                role="menu"
+                aria-label="گزینه‌های پروفایل سالن‌دار"
+                data-testid="business-profile-drawer"
+                className={`w-full max-w-[332px] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-3xl bg-white border border-[#E6E0F5] shadow-[0_24px_60px_-15px_rgba(30,27,46,0.34)] p-3.5 space-y-2.5 text-right origin-top-right transition-all duration-200 ease-out ${
+                  animPhase === 'open'
+                    ? 'translate-x-0 translate-y-0 opacity-100 scale-100'
+                    : animPhase === 'closing'
+                      ? '-translate-x-8 translate-y-0 opacity-0 scale-98'
+                      : 'translate-x-4 -translate-y-2 opacity-0 scale-95'
+                }`}
+              >
+                {/* هدر نام سالن (راست) و دکمه بستن (چپ) */}
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl bg-[#FAF8FF] border border-[#E6E0F5]">
+                  <p className="text-xs sm:text-sm font-black text-[#061138] truncate">
+                    {salonName}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={closeMenu}
+                    aria-label="بستن منوی پروفایل"
+                    className="w-7 h-7 rounded-full hover:bg-[#EDE9FE] text-[#475569] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
 
-            <Link
-              to="/app/profile"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
-            >
-              <Store className="w-4 h-4 text-[#0057FF]" />
-              <span>ویرایش اطلاعات سالن</span>
-            </Link>
+                {/* بخش اطلاعات پلن فعلی شما */}
+                <div
+                  className={`p-3 rounded-2xl border space-y-2 ${
+                    quotaStatus.isQuotaExhausted
+                      ? 'bg-[#FEF2F2] border-[#FCA5A5]'
+                      : quotaStatus.isFreeTrial
+                        ? 'bg-[#F0FDF4] border-[#BBF7D0]'
+                        : 'bg-[#EFF6FF] border-[#BFDBFE]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-extrabold text-[#475569]">
+                      پلن فعلی شما
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black ${
+                        quotaStatus.isQuotaExhausted
+                          ? 'bg-[#EF4444] text-white'
+                          : quotaStatus.isFreeTrial
+                            ? 'bg-[#10B981] text-white'
+                            : 'bg-[#0057FF] text-white'
+                      }`}
+                    >
+                      <Sparkles className="w-2.5 h-2.5" />
+                      <span>
+                        {quotaStatus.isFreeTrial
+                          ? `هدیه شروع (${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت)`
+                          : quotaStatus.planTitle}
+                      </span>
+                    </span>
+                  </div>
 
-            <Link
-              to="/app/subscription"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
-            >
-              <CreditCard className="w-4 h-4 text-[#0057FF]" />
-              <span>شبا، بیعانه و تسویه</span>
-            </Link>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-[#061138] tabular-nums">
+                      <span>نوبت‌های باقی‌مانده</span>
+                      <span
+                        className={
+                          quotaStatus.isQuotaExhausted
+                            ? 'text-[#DC2626] font-black'
+                            : 'font-black'
+                        }
+                      >
+                        {toPersianDigits(quotaStatus.remainingBookingsCount)} از{' '}
+                        {toPersianDigits(quotaStatus.quotaLimit)}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-white/80 border border-slate-200/70 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          quotaStatus.isQuotaExhausted
+                            ? 'bg-[#EF4444]'
+                            : quotaStatus.isFreeTrial
+                              ? 'bg-[#10B981]'
+                              : 'bg-[#0057FF]'
+                        }`}
+                        style={{ width: `${remainingPercent}%` }}
+                      />
+                    </div>
+                  </div>
 
-            <Link
-              to="/app/settings"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
-            >
-              <Settings className="w-4 h-4 text-[#475569]" />
-              <span>تنظیمات و قوانین رزرو</span>
-            </Link>
-          </div>
+                  {quotaStatus.adDiscountPercent > 0 ? (
+                    <p className="text-[10px] font-bold text-amber-700">
+                      ★ {toPersianDigits(quotaStatus.adDiscountPercent)}٪ تخفیف خرید بنر و صدر جست‌وجو
+                    </p>
+                  ) : null}
 
-          <div className="pt-1.5 border-t border-[#E2E8F0] space-y-1">
-            <Link
-              to="/"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-extrabold text-[#0057FF] bg-[#F3F6FC] hover:bg-[#E0ECFF] transition-colors"
-            >
-              <Home className="w-4 h-4" />
-              <span>بازگشت به صفحه اصلی سایت (مشتریان)</span>
-            </Link>
+                  <Link
+                    to="/app/subscription?tab=plans"
+                    onClick={closeMenu}
+                    className={`w-full inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-extrabold transition-colors ${
+                      quotaStatus.isQuotaExhausted
+                        ? 'bg-[#EF4444] hover:bg-[#DC2626] text-white'
+                        : 'bg-[#061138] hover:bg-[#0B1E5B] text-[#00E5FF]'
+                    }`}
+                  >
+                    <span>
+                      {quotaStatus.isFreeTrial || quotaStatus.isQuotaExhausted
+                        ? 'مشاهده و خرید پکیج ماهانه ←'
+                        : 'مدیریت یا ارتقا پکیج ماهانه ←'}
+                    </span>
+                  </Link>
+                </div>
 
-            <button
-              type="button"
-              onClick={handleLogoutAccount}
-              className="w-full flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-extrabold text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>خروج از حساب کاربری</span>
-            </button>
-          </div>
-        </div>
-      ) : null}
+                {/* لینک‌های کاربردی ویترین، تنظیمات و پشتیبانی (بدون تکرار تب‌های پایین صفحه) */}
+                <div className="py-0.5 space-y-1">
+                  {businessSlug ? (
+                    <button
+                      type="button"
+                      onClick={handleCopyBookingLink}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        {copiedLink ? (
+                          <Check className="w-4 h-4 text-[#059669]" />
+                        ) : (
+                          <Copy className="w-4 h-4 text-[#0057FF]" />
+                        )}
+                        <span>
+                          {copiedLink
+                            ? 'لینک رزرو سالن کپی شد ✓'
+                            : 'کپی لینک رزرو سالن'}
+                        </span>
+                      </span>
+                    </button>
+                  ) : null}
+
+                  <Link
+                    to={`/salon/${businessSlug}`}
+                    onClick={closeMenu}
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4 text-[#0057FF]" />
+                    <span>مشاهده ویترین آنلاین سالن</span>
+                  </Link>
+
+                  <Link
+                    to="/app/profile"
+                    onClick={closeMenu}
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
+                  >
+                    <Store className="w-4 h-4 text-[#0057FF]" />
+                    <span>ویرایش اطلاعات سالن</span>
+                  </Link>
+
+                  <Link
+                    to="/app/settings"
+                    onClick={closeMenu}
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
+                  >
+                    <Settings className="w-4 h-4 text-[#475569]" />
+                    <span>تنظیمات و قوانین رزرو</span>
+                  </Link>
+
+                  <Link
+                    to="/help"
+                    onClick={closeMenu}
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
+                  >
+                    <HelpCircle className="w-4 h-4 text-[#475569]" />
+                    <span>راهنما و پشتیبانی</span>
+                  </Link>
+                </div>
+
+                <div className="pt-1.5 border-t border-[#E2E8F0] space-y-1">
+                  <Link
+                    to="/"
+                    onClick={closeMenu}
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-extrabold text-[#0057FF] bg-[#F3F6FC] hover:bg-[#E0ECFF] transition-colors"
+                  >
+                    <Home className="w-4 h-4" />
+                    <span>بازگشت به صفحه اصلی سایت</span>
+                  </Link>
+
+                  <button
+                    type="button"
+                    onClick={handleLogoutAccount}
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-extrabold text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>خروج از حساب کاربری</span>
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 };

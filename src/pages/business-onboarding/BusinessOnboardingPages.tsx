@@ -259,27 +259,33 @@ export const BusinessRegisterPage: React.FC = () => {
       Boolean(authUser?.roles.includes('BUSINESS_OWNER')) ||
       Boolean(currentBusiness && !currentBusiness.isSampleShowcase);
 
-    return (
-      <div className="max-w-lg mx-auto my-4 sm:my-8 space-y-4">
-        {isAlreadyBusinessOwner ? (
-          <div className="rounded-3xl border-2 border-[#0057FF] bg-[#EFF6FF] p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-xs">
+    if (isAlreadyBusinessOwner) {
+      return (
+        <div className="max-w-lg mx-auto my-6 sm:my-10 space-y-4">
+          <div className="rounded-3xl border-2 border-[#0057FF] bg-[#EFF6FF] p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-xs">
             <div className="space-y-1 text-center sm:text-right">
               <p className="text-sm font-black text-[#061138]">
                 پیشخوان کسب‌وکار شما فعال است
               </p>
-              <p className="text-xs font-semibold text-[#334155]">
-                بدون نیاز به ثبت‌نام مجدد، همین حالا وارد پنل مدیریت سالن یا پروفایل تخصصی خود شوید.
+              <p className="text-xs font-semibold text-[#334155] leading-relaxed">
+                شما قبلاً ثبت‌نام کسب‌وکار خود را انجام داده‌اید؛ بدون نیاز به ثبت‌نام مجدد، همین حالا وارد پنل مدیریت سالن شوید.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => navigate('/app')}
+              onClick={() => navigate('/app', { replace: true })}
               className="shrink-0 w-full sm:w-auto rounded-2xl bg-[#0057FF] px-5 py-3 text-xs font-black text-white shadow-sm hover:bg-[#0046CC] cursor-pointer"
             >
               ورود به پیشخوان من ←
             </button>
           </div>
-        ) : authUser ? (
+        </div>
+      );
+    }
+
+    return (
+      <div className="max-w-lg mx-auto my-4 sm:my-8 space-y-4">
+        {authUser ? (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs font-bold text-emerald-900 leading-relaxed">
             شما با شماره <span dir="ltr" className="font-mono font-black">{authUser.phone}</span> وارد شده‌اید؛ نیازی به ثبت‌نام مجدد شماره موبایل نیست. فقط مشخصات سالن یا تخصص خود را در فرم زیر ثبت کنید تا پیشخوان مدیریت شما بلافاصله فعال شود.
           </div>

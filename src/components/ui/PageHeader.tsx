@@ -1,4 +1,5 @@
 import React from 'react';
+import { useLocation } from 'react-router-dom';
 import { BreadcrumbItem } from './Breadcrumbs';
 
 export interface PageHeaderProps {
@@ -14,6 +15,26 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   title,
   actions,
 }) => {
+  const { pathname } = useLocation();
+  const isTabbedPanelPage =
+    pathname === '/app' ||
+    pathname.startsWith('/app/') ||
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/') ||
+    pathname === '/me' ||
+    pathname.startsWith('/me/');
+
+  if (isTabbedPanelPage) {
+    if (!actions) {
+      return null;
+    }
+    return (
+      <div className="mb-3 sm:mb-4 flex flex-wrap items-center justify-start gap-1.5 sm:gap-2 max-w-full min-w-0">
+        {actions}
+      </div>
+    );
+  }
+
   return (
     <div className="pb-2 sm:pb-3 mb-2.5 sm:mb-4 border-b border-[#E2E8F0]">
       <div className="flex flex-wrap items-center justify-between gap-2">

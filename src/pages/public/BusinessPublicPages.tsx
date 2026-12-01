@@ -24,6 +24,8 @@ import {
   Flag,
   MessageSquareReply,
   AlertTriangle,
+  Search,
+  X,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import {
@@ -41,6 +43,7 @@ import {
   resolveSelectedAddonsForServices,
 } from '../../utils/servicePresentation';
 import { resolveDisplayBusinessDescription } from '../../utils/appointmentSync';
+import { buildSalonBookingTargetUrl } from '../../utils/panelBusinessLogic';
 import { validateReviewContent } from '../../utils/reviewModeration';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -95,6 +98,9 @@ export const BusinessPublicProfileView: React.FC<{
   const [selectedServiceCategory, setSelectedServiceCategory] =
     useState<string>('ALL');
   const [publicServiceQuery, setPublicServiceQuery] = useState<string>('');
+  const [isServiceSearchOpen, setIsServiceSearchOpen] =
+    useState<boolean>(false);
+  const serviceSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [showAllPublicServices, setShowAllPublicServices] =
     useState<boolean>(false);
   const [selectedProfileServiceIds, setSelectedProfileServiceIds] = useState<
@@ -217,6 +223,18 @@ export const BusinessPublicProfileView: React.FC<{
   const bizSpecialists = specialists.filter(
     (sp) => sp.businessId === business.id && sp.isActive !== false
   );
+  const profileBookingHref = buildSalonBookingTargetUrl({
+    businessSlug: business.slug,
+    selectedServiceIds: selectedProfileServiceIds,
+    selectedAddonKeys: selectedProfileAddonKeys,
+    specialistsCount: bizSpecialists.length,
+  });
+  const nextStepActionLabel =
+    selectedProfileServiceIds.length > 0
+      ? bizSpecialists.length <= 1
+        ? 'ادامه و انتخاب زمان'
+        : 'ادامه و انتخاب متخصص'
+      : 'رزرو آنلاین نوبت';
   const bizReviews = reviews.filter((r) => r.businessId === business.id);
   const visibleBizReviews = bizReviews.slice(0, visibleReviewsCount);
   const remainingReviewsCount = Math.max(
@@ -667,14 +685,14 @@ export const BusinessPublicProfileView: React.FC<{
                   </button>
                 ) : (
                   <Link
-                    to={`/booking/${business.slug}`}
+                    to={profileBookingHref}
                     onClick={(e) =>
-                      handleRequireAuthForBooking(e, `/booking/${business.slug}`)
+                      handleRequireAuthForBooking(e, profileBookingHref)
                     }
                     className="px-6 py-2.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-[0_8px_20px_-6px_rgba(0,87,255,0.45)] transition-colors"
                   >
                     <Calendar className="w-4 h-4" />
-                    <span>رزرو آنلاین نوبت</span>
+                    <span>{nextStepActionLabel}</span>
                   </Link>
                 )}
               </div>
@@ -836,27 +854,27 @@ export const BusinessPublicProfileView: React.FC<{
                       ) : null}
 
                       <div className="pt-2 flex items-center gap-2">
-                        <Link
-                          to={`/booking/${business.slug}${
-                            activeStory.linkedServiceId
-                              ? `?service=${activeStory.linkedServiceId}`
-                              : ''
-                          }`}
-                          onClick={(e) => {
-                            setActiveStoryIndex(null);
-                            handleRequireAuthForBooking(
-                              e,
-                              `/booking/${business.slug}${
-                                activeStory.linkedServiceId
-                                  ? `?service=${activeStory.linkedServiceId}`
-                                  : ''
-                              }`
-                            );
-                          }}
-                          className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-white text-xs sm:text-sm font-extrabold text-center shadow-lg"
-                        >
-                          {activeStory.ctaLabel || 'رزرو آنلاین این پیشنهاد ←'}
-                        </Link>
+                        {(() => {
+                          const storyBookingUrl = activeStory.linkedServiceId
+                            ? buildSalonBookingTargetUrl({
+                                businessSlug: business.slug,
+                                selectedServiceIds: [activeStory.linkedServiceId],
+                                specialistsCount: bizSpecialists.length,
+                              })
+                            : `/booking/${business.slug}`;
+                          return (
+                            <Link
+                              to={storyBookingUrl}
+                              onClick={(e) => {
+                                setActiveStoryIndex(null);
+                                handleRequireAuthForBooking(e, storyBookingUrl);
+                              }}
+                              className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-white text-xs sm:text-sm font-extrabold text-center shadow-lg"
+                            >
+                              {activeStory.ctaLabel || 'رزرو آنلاین این پیشنهاد ←'}
+                            </Link>
+                          );
+                        })()}
                         {salonStories.length > 1 ? (
                           <button
                             type="button"
@@ -1013,32 +1031,86 @@ export const BusinessPublicProfileView: React.FC<{
             <Card className="rounded-3xl space-y-3.5">
               {/* هدر راهنمای سریع انتخاب تک یا چند خدمت + فیلتر دسته‌بندی و پرطرفدارها */}
               <div className="space-y-2.5 pb-3 border-b border-[#E6E0F5]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1E1B2E]">
-                    <Scissors className="w-3.5 h-3.5 text-[#8B5CF6]" />
-                    <span>فهرست خدمات و تعرفه‌ها</span>
-                    <span className="text-[11px] font-normal text-[#6B6480]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1E1B2E] min-w-0">
+                    <Scissors className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" />
+                    <span className="truncate">فهرست خدمات و تعرفه‌ها</span>
+                    <span className="hidden sm:inline text-[11px] font-normal text-[#6B6480] shrink-0">
                       (امکان انتخاب هم‌زمان چند خدمت)
                     </span>
                   </div>
-                  {selectedProfileServiceIds.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedProfileServiceIds([])}
-                      className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
-                    >
-                      پاک کردن انتخاب ({toPersianDigits(selectedProfileServiceIds.length)})
-                    </button>
-                  ) : null}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {selectedProfileServiceIds.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedProfileServiceIds([]);
+                          setSelectedProfileAddonKeys([]);
+                        }}
+                        className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        پاک کردن ({toPersianDigits(selectedProfileServiceIds.length)})
+                      </button>
+                    ) : null}
+
+                    {bizServices.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isServiceSearchOpen) {
+                            setPublicServiceQuery('');
+                            setIsServiceSearchOpen(false);
+                          } else {
+                            setIsServiceSearchOpen(true);
+                            setTimeout(() => {
+                              serviceSearchInputRef.current?.focus();
+                            }, 0);
+                          }
+                        }}
+                        aria-label={
+                          isServiceSearchOpen
+                            ? 'بستن جست‌وجوی خدمت'
+                            : 'جست‌وجوی خدمت'
+                        }
+                        aria-expanded={isServiceSearchOpen}
+                        className={`w-8 h-8 rounded-full inline-flex items-center justify-center border transition-colors cursor-pointer ${
+                          isServiceSearchOpen || publicServiceQuery
+                            ? 'bg-[#8B5CF6] text-white border-[#8B5CF6]'
+                            : 'bg-[#FAF8FF] text-[#6B6480] border-[#E6E0F5] hover:bg-[#EDE9FE] hover:text-[#1E1B2E]'
+                        }`}
+                      >
+                        {isServiceSearchOpen ? (
+                          <X className="w-3.5 h-3.5" />
+                        ) : (
+                          <Search className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
 
-                {bizServices.length > 3 ? (
+                {isServiceSearchOpen ? (
                   <div className="relative">
-                    <Input
+                    <Search className="w-3.5 h-3.5 text-[#6B6480] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      ref={serviceSearchInputRef}
+                      type="text"
                       value={publicServiceQuery}
                       onChange={(e) => setPublicServiceQuery(e.target.value)}
-                      placeholder="جست‌وجوی سریع خدمت (مثلاً اصلاح، فیشیال، فول‌بادی...)"
+                      placeholder="جست‌وجوی نام خدمت..."
+                      aria-label="جست‌وجوی نام خدمت"
+                      className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] py-2 pr-8 pl-8 text-xs font-semibold text-[#1E1B2E] placeholder:text-[#6B6480] focus:border-[#8B5CF6] focus:bg-white focus:outline-none transition-colors"
                     />
+                    {publicServiceQuery ? (
+                      <button
+                        type="button"
+                        onClick={() => setPublicServiceQuery('')}
+                        aria-label="پاک کردن متن جست‌وجو"
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#6B6480] hover:text-[#1E1B2E] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -1110,19 +1182,34 @@ export const BusinessPublicProfileView: React.FC<{
                     {(showAllPublicServices
                       ? filteredServices
                       : filteredServices.slice(0, 8)
-                    ).map((srv) => (
-                      <ServiceCard
-                        key={srv.id}
-                        service={srv}
-                        actionLabel="رزرو"
-                        isPopularBadge={popularServiceIdSet.has(srv.id)}
-                        isSelected={selectedProfileServiceIds.includes(srv.id)}
-                        onToggleSelect={(s) => handleToggleProfileService(s.id)}
-                        selectedAddonKeys={selectedProfileAddonKeys}
-                        onToggleAddon={handleToggleProfileAddon}
-                        bookingHref={`/booking/${business.slug}?service=${srv.id}`}
-                      />
-                    ))}
+                    ).map((srv) => {
+                      const isCardSelected = selectedProfileServiceIds.includes(
+                        srv.id
+                      );
+                      const cardBookingHref = buildSalonBookingTargetUrl({
+                        businessSlug: business.slug,
+                        selectedServiceIds: isCardSelected
+                          ? selectedProfileServiceIds
+                          : [srv.id],
+                        selectedAddonKeys: isCardSelected
+                          ? selectedProfileAddonKeys
+                          : [],
+                        specialistsCount: bizSpecialists.length,
+                      });
+                      return (
+                        <ServiceCard
+                          key={srv.id}
+                          service={srv}
+                          actionLabel="رزرو"
+                          isPopularBadge={popularServiceIdSet.has(srv.id)}
+                          isSelected={isCardSelected}
+                          onToggleSelect={(s) => handleToggleProfileService(s.id)}
+                          selectedAddonKeys={selectedProfileAddonKeys}
+                          onToggleAddon={handleToggleProfileAddon}
+                          bookingHref={cardBookingHref}
+                        />
+                      );
+                    })}
                   </div>
 
                   {filteredServices.length > 8 ? (
@@ -1157,16 +1244,13 @@ export const BusinessPublicProfileView: React.FC<{
                         </strong>
                       </div>
                       <Link
-                        to={`/booking/${business.slug}?service=${encodeURIComponent(selectedProfileServiceIds[0])}&services=${encodeURIComponent(selectedProfileServiceIds.join(','))}${selectedProfileAddonKeys.length > 0 ? `&addons=${encodeURIComponent(selectedProfileAddonKeys.join(','))}` : ''}&step=${bizSpecialists.length <= 1 ? '3' : '2'}`}
+                        to={profileBookingHref}
                         onClick={(e) =>
-                          handleRequireAuthForBooking(
-                            e,
-                            `/booking/${business.slug}?service=${encodeURIComponent(selectedProfileServiceIds[0])}&services=${encodeURIComponent(selectedProfileServiceIds.join(','))}${selectedProfileAddonKeys.length > 0 ? `&addons=${encodeURIComponent(selectedProfileAddonKeys.join(','))}` : ''}&step=${bizSpecialists.length <= 1 ? '3' : '2'}`
-                          )
+                          handleRequireAuthForBooking(e, profileBookingHref)
                         }
                         className="px-4 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors"
                       >
-                        <span>ادامه و انتخاب زمان</span>
+                        <span>{nextStepActionLabel}</span>
                         <ArrowLeft className="w-3.5 h-3.5" />
                       </Link>
                     </div>
@@ -1843,14 +1927,18 @@ export const BusinessPublicProfileView: React.FC<{
               </div>
             ) : (
               <Link
-                to={`/booking/${business.slug}`}
+                to={profileBookingHref}
                 onClick={(e) =>
-                  handleRequireAuthForBooking(e, `/booking/${business.slug}`)
+                  handleRequireAuthForBooking(e, profileBookingHref)
                 }
                 className="block"
               >
                 <Button variant="accent" size="lg" fullWidth>
-                  <span>انتخاب خدمت و ساعت مراجعه</span>
+                  <span>
+                    {selectedProfileServiceIds.length > 0
+                      ? `${nextStepActionLabel} (${toPersianDigits(selectedProfileServiceIds.length)} خدمت)`
+                      : 'انتخاب خدمت و ساعت مراجعه'}
+                  </span>
                   <ArrowLeft className="w-4 h-4" />
                 </Button>
               </Link>
@@ -2123,14 +2211,30 @@ export const BusinessPublicProfileView: React.FC<{
       {/* نوار چسبان پایین موبایل برای رزرو سریع */}
       <div className="lg:hidden fixed bottom-16 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E2E8F0] px-4 py-3 flex items-center justify-between gap-3 shadow-[0_-4px_20px_-4px_rgba(6,17,56,0.10)]">
         <div className="min-w-0">
-          <p className="text-xs font-extrabold text-[#061138] truncate">
-            {business.name}
-          </p>
-          <p className="text-[11px] text-[#475569] tabular-nums">
-            {bizServices.length > 0
-              ? `${toPersianDigits(bizServices.length)} خدمت فعال · رزرو آنی`
-              : 'رزرو آنلاین ۲۴ ساعته'}
-          </p>
+          {selectedProfileServiceIds.length > 0 ? (
+            <>
+              <p className="text-xs font-extrabold text-[#061138] truncate tabular-nums">
+                {toPersianDigits(selectedProfileServiceIds.length)} خدمت انتخاب‌شده
+                {selectedProfileAddons.length > 0
+                  ? ` + ${toPersianDigits(selectedProfileAddons.length)} جانبی`
+                  : ''}
+              </p>
+              <p className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                {formatCompactPriceToman(selectedProfileServicesTotal)}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-xs font-extrabold text-[#061138] truncate">
+                {business.name}
+              </p>
+              <p className="text-[11px] text-[#475569] tabular-nums">
+                {bizServices.length > 0
+                  ? `${toPersianDigits(bizServices.length)} خدمت فعال · رزرو آنی`
+                  : 'رزرو آنلاین ۲۴ ساعته'}
+              </p>
+            </>
+          )}
         </div>
         {business.isSampleShowcase ? (
           <span className="px-4 py-2 rounded-full bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B] text-xs font-extrabold shrink-0">
@@ -2138,13 +2242,13 @@ export const BusinessPublicProfileView: React.FC<{
           </span>
         ) : (
           <Link
-            to={`/booking/${business.slug}`}
+            to={profileBookingHref}
             onClick={(e) =>
-              handleRequireAuthForBooking(e, `/booking/${business.slug}`)
+              handleRequireAuthForBooking(e, profileBookingHref)
             }
-            className="px-6 py-2.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-2 shrink-0 shadow-[0_8px_20px_-6px_rgba(0,87,255,0.45)]"
+            className="px-5 py-2.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-2 shrink-0 shadow-[0_8px_20px_-6px_rgba(0,87,255,0.45)]"
           >
-            <span>رزرو آنلاین نوبت</span>
+            <span>{nextStepActionLabel}</span>
             <ArrowLeft className="w-4 h-4" />
           </Link>
         )}
