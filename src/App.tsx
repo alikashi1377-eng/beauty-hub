@@ -244,37 +244,37 @@ const AdminBusinessesPage = lazyWithRetry(() =>
   }))
 );
 const AdminUsersPage = lazyWithRetry(() =>
-  import('./pages/admin/AdminPages').then((m) => ({
+  import('./pages/admin/AdminUsersCategoriesSupportPages').then((m) => ({
     default: m.AdminUsersPage,
   }))
 );
 const AdminCategoriesPage = lazyWithRetry(() =>
-  import('./pages/admin/AdminPages').then((m) => ({
+  import('./pages/admin/AdminUsersCategoriesSupportPages').then((m) => ({
     default: m.AdminCategoriesPage,
   }))
 );
 const AdminSubscriptionsPage = lazyWithRetry(() =>
-  import('./pages/admin/AdminPages').then((m) => ({
+  import('./pages/admin/AdminFinanceGrowthSettingsPages').then((m) => ({
     default: m.AdminSubscriptionsPage,
   }))
 );
 const AdminPaymentsPage = lazyWithRetry(() =>
-  import('./pages/admin/AdminPages').then((m) => ({
+  import('./pages/admin/AdminFinanceGrowthSettingsPages').then((m) => ({
     default: m.AdminPaymentsPage,
   }))
 );
 const AdminReportsPage = lazyWithRetry(() =>
-  import('./pages/admin/AdminPages').then((m) => ({
+  import('./pages/admin/AdminFinanceGrowthSettingsPages').then((m) => ({
     default: m.AdminReportsPage,
   }))
 );
 const AdminSupportPage = lazyWithRetry(() =>
-  import('./pages/admin/AdminPages').then((m) => ({
+  import('./pages/admin/AdminUsersCategoriesSupportPages').then((m) => ({
     default: m.AdminSupportPage,
   }))
 );
 const AdminSettingsPage = lazyWithRetry(() =>
-  import('./pages/admin/AdminPages').then((m) => ({
+  import('./pages/admin/AdminFinanceGrowthSettingsPages').then((m) => ({
     default: m.AdminSettingsPage,
   }))
 );

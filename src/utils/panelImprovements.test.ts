@@ -19,6 +19,15 @@ import {
   buildAdminExecutiveMetrics,
   rankAdminDossiersByMetric,
   filterAndSortAdminBookings,
+  buildAdminBusinessesOverview,
+  filterAndSortAdminBusinesses,
+  resolveAdminBusinessGrantDecision,
+  buildAdminNavBadges,
+  resolveAdminMobileActiveNav,
+  filterAdminUsers,
+  filterAndSortAdminSupportTickets,
+  buildAdminReportsBreakdown,
+  serializeAdminReportsCsv,
 } from './panelBusinessLogic.ts';
 
 describe('Zibal Business Order Fulfillment (computeNextBusinessMetaForOrder)', () => {
@@ -1072,6 +1081,314 @@ describe('Super Admin Executive Overview (buildAdminExecutiveMetrics, ranking & 
     assert.equal(englishQueryMatch[0].apt.id, 'a-new');
   });
 });
+
+describe('Super Admin Businesses Directory & Grant Actions', () => {
+  const sampleRows = [
+    {
+      business: {
+        id: 'biz-sample',
+        name: 'سالن نمونه',
+        city: 'اصفهان',
+        approvalStatus: 'APPROVED',
+        isSampleShowcase: true,
+      },
+      bookingsCount: 20,
+      netPayableToman: 0,
+      isQuotaExhausted: false,
+    },
+    {
+      business: {
+        id: 'biz-approved-std',
+        slug: 'niloufar',
+        name: 'سالن نیلوفر',
+        city: 'اصفهان',
+        neighborhood: 'مرداویج',
+        ownerName: 'نیلوفر رضایی',
+        ownerPhone: '09131112233',
+        approvalStatus: 'APPROVED',
+        isVipPartner: false,
+        isSponsored: true,
+        sponsoredDaysRemaining: 10,
+        bankShebaNumber: 'IR120000000000000000000001',
+      },
+      bookingsCount: 4,
+      netPayableToman: 320000,
+      isQuotaExhausted: false,
+    },
+    {
+      business: {
+        id: 'biz-approved-vip',
+        slug: 'ayra',
+        name: 'مرکز لیزر آیرا',
+        city: 'اصفهان',
+        neighborhood: 'چهارباغ بالا',
+        ownerName: 'سارا محمدی',
+        ownerPhone: '09138201042',
+        approvalStatus: 'APPROVED',
+        isVipPartner: true,
+        isSponsored: false,
+        sponsoredDaysRemaining: 0,
+        bankShebaNumber: '',
+        bankCardNumber: '',
+      },
+      bookingsCount: 2,
+      netPayableToman: 624000,
+      isQuotaExhausted: true,
+    },
+    {
+      business: {
+        id: 'biz-pending',
+        slug: 'roya',
+        name: 'کلینیک پوست رویا',
+        city: 'شیراز',
+        neighborhood: 'معالی‌آباد',
+        ownerName: 'رویا کریمی',
+        ownerPhone: '09171234567',
+        approvalStatus: 'PENDING_REVIEW',
+        isVipPartner: false,
+        bankShebaNumber: '',
+      },
+      bookingsCount: 0,
+      netPayableToman: 0,
+      isQuotaExhausted: false,
+    },
+    {
+      business: {
+        id: 'biz-rejected',
+        slug: 'trash-salon',
+        name: 'سالن ردشده',
+        city: 'تهران',
+        approvalStatus: 'REJECTED',
+        isVipPartner: true,
+      },
+      bookingsCount: 1,
+      netPayableToman: 0,
+      isQuotaExhausted: false,
+    },
+  ];
+
+  it('computes exact directory KPI counts excluding sample showcases and separating trash from active', () => {
+    const overview = buildAdminBusinessesOverview(sampleRows);
+    assert.equal(overview.totalRealCount, 4);
+    assert.equal(overview.activeDirectoryCount, 3);
+    assert.equal(overview.approvedCount, 2);
+    assert.equal(overview.pendingCount, 1);
+    assert.equal(overview.rejectedCount, 1);
+    assert.equal(overview.vipCount, 1);
+    assert.equal(overview.missingBankCount, 2);
+    assert.equal(overview.quotaExhaustedCount, 1);
+    assert.equal(overview.sponsoredActiveCount, 1);
+  });
+
+  it('filters by status/missing-bank/trash, normalizes Persian digits in search, and sorts PENDING first then VIP', () => {
+    const allActive = filterAndSortAdminBusinesses(sampleRows, {
+      statusFilter: 'ALL',
+      query: '',
+    });
+    assert.deepEqual(
+      allActive.map((r) => r.business.id),
+      ['biz-pending', 'biz-approved-vip', 'biz-approved-std']
+    );
+
+    const persianPhone = filterAndSortAdminBusinesses(sampleRows, {
+      statusFilter: 'ALL',
+      query: '۰۹۱۳۸۲۰۱۰۴۲',
+    });
+    assert.deepEqual(
+      persianPhone.map((r) => r.business.id),
+      ['biz-approved-vip']
+    );
+
+    const missingBank = filterAndSortAdminBusinesses(sampleRows, {
+      statusFilter: 'MISSING_BANK',
+    });
+    assert.deepEqual(
+      missingBank.map((r) => r.business.id),
+      ['biz-pending', 'biz-approved-vip']
+    );
+
+    const trashOnly = filterAndSortAdminBusinesses(sampleRows, {
+      statusFilter: 'REJECTED',
+    });
+    assert.deepEqual(
+      trashOnly.map((r) => r.business.id),
+      ['biz-rejected']
+    );
+  });
+
+  it('never marks a normal PLAN or SPONSORED_AD grant as VIP and strictly honors sendNotice toggle', () => {
+    const basicPlan = resolveAdminBusinessGrantDecision({
+      grantType: 'PLAN',
+      planId: 'plan-independent',
+      durationDays: 30,
+      sendNotice: false,
+    });
+    assert.equal(basicPlan.isVipGrant, false);
+    assert.equal(basicPlan.applyPlan, true);
+    assert.equal(basicPlan.applySponsoredAd, false);
+    assert.equal(basicPlan.resolvedPlanId, 'plan-independent');
+    assert.equal(basicPlan.shouldSendNotice, false);
+
+    const bannerOnly = resolveAdminBusinessGrantDecision({
+      grantType: 'SPONSORED_AD',
+      durationDays: 14,
+      sendNotice: true,
+    });
+    assert.equal(bannerOnly.isVipGrant, false);
+    assert.equal(bannerOnly.applyPlan, false);
+    assert.equal(bannerOnly.applySponsoredAd, true);
+    assert.equal(bannerOnly.shouldSendNotice, true);
+
+    const vipGrant = resolveAdminBusinessGrantDecision({
+      grantType: 'VIP_AMBASSADOR',
+      durationDays: 30,
+    });
+    assert.equal(vipGrant.isVipGrant, true);
+    assert.equal(vipGrant.resolvedPlanId, 'plan-vip-brand');
+    assert.equal(vipGrant.applyPlan, true);
+    assert.equal(vipGrant.applySponsoredAd, true);
+  });
+});
+
+describe('Super Admin Navigation Badges, Tab Filters & Reports Serialization', () => {
+  it('computes accurate sidebar & mobile nav badges excluding sample showcases and sample orders', () => {
+    const badges = buildAdminNavBadges({
+      businesses: [
+        { id: 'biz-1', isSampleShowcase: false, approvalStatus: 'PENDING_REVIEW' },
+        { id: 'biz-real-1', isSampleShowcase: false, approvalStatus: 'PENDING_REVIEW' },
+        { id: 'biz-real-2', isSampleShowcase: false, approvalStatus: 'APPROVED' },
+      ],
+      adminNotifications: [{ isRead: false }, { isRead: true }],
+      supportTickets: [
+        { status: 'OPEN' },
+        { status: 'IN_PROGRESS' },
+        { status: 'ANSWERED' },
+      ],
+      reviews: [{ isReportedBySalon: true }, { isReportedBySalon: false }],
+      paymentOrders: [
+        { businessId: 'biz-2', status: 'PENDING' },
+        { businessId: 'biz-real-1', businessName: 'سالن آیرا', status: 'PENDING' },
+        { businessId: 'biz-real-2', businessName: 'سالن جزینی', status: 'APPROVED' },
+      ],
+      settlementRequests: [{ status: 'PENDING' }, { status: 'PAID' }],
+    });
+
+    assert.equal(badges.pendingBusinessesCount, 1);
+    assert.equal(badges.unreadNotificationsCount, 1);
+    assert.equal(badges.openSupportTicketsCount, 2);
+    assert.equal(badges.reportedReviewsCount, 1);
+    assert.equal(badges.pendingFinanceCount, 2);
+    assert.equal(badges.totalUrgentCount, 1 + 2 + 2 + 1);
+  });
+
+  it('resolves mobile bottom nav active item across all admin routes', () => {
+    assert.equal(resolveAdminMobileActiveNav('/admin'), 'dashboard');
+    assert.equal(resolveAdminMobileActiveNav('/admin/businesses'), 'businesses');
+    assert.equal(resolveAdminMobileActiveNav('/admin/payments'), 'payments');
+    assert.equal(resolveAdminMobileActiveNav('/admin/support'), 'support');
+    assert.equal(resolveAdminMobileActiveNav('/admin/users'), 'more');
+    assert.equal(resolveAdminMobileActiveNav('/admin/subscriptions'), 'more');
+    assert.equal(resolveAdminMobileActiveNav('/admin/reports'), 'more');
+    assert.equal(resolveAdminMobileActiveNav('/admin/settings'), 'more');
+  });
+
+  it('filters users and support tickets using normalized Persian/English digits and prioritizes open tickets', () => {
+    const users = filterAdminUsers(
+      [
+        {
+          name: 'علی کاشی',
+          phone: '09138201042',
+          city: 'اصفهان',
+          roleType: 'BUSINESS_OWNER',
+          matchedBusiness: { name: 'مرکز لیزر آیرا' },
+        },
+        {
+          name: 'مریم رضایی',
+          phone: '09121112233',
+          city: 'تهران',
+          roleType: 'CUSTOMER',
+        },
+      ],
+      { tab: 'BUSINESS_OWNERS', query: '۰۹۱۳۸۲۰۱۰۴۲' }
+    );
+    assert.equal(users.length, 1);
+    assert.equal(users[0].name, 'علی کاشی');
+
+    const tickets = filterAndSortAdminSupportTickets(
+      [
+        {
+          id: 't-ans',
+          status: 'ANSWERED',
+          senderRole: 'CUSTOMER',
+          senderName: 'سارا',
+          senderPhone: '09131110000',
+          subject: 'سوال نوبت',
+        },
+        {
+          id: 't-open',
+          status: 'OPEN',
+          senderRole: 'BUSINESS_OWNER',
+          senderName: 'امیرحسین',
+          senderPhone: '09138201042',
+          businessName: 'آرایشگاه جزینی',
+          subject: 'تسویه شبا',
+        },
+      ],
+      { statusFilter: 'ALL', roleFilter: 'ALL', query: '۰۹۱۳' }
+    );
+    assert.deepEqual(
+      tickets.map((t) => t.id),
+      ['t-open', 't-ans']
+    );
+  });
+
+  it('aggregates analytical reports breakdown and escapes CSV cells safely', () => {
+    const report = buildAdminReportsBreakdown({
+      businesses: [
+        { city: 'اصفهان', neighborhood: 'مرداویج', type: 'BEAUTY_SALON' },
+        { city: 'اصفهان', neighborhood: 'مرداویج', type: 'INDEPENDENT_SPECIALIST' },
+        { city: 'تهران', neighborhood: 'جردن', type: 'BEAUTY_SALON' },
+      ],
+      dossiers: [
+        {
+          bookings: [
+            { status: 'COMPLETED', priceToman: 500_000 },
+            { status: 'CONFIRMED', priceToman: 300_000 },
+          ],
+          cancelledBookings: [{ status: 'CANCELLED', priceToman: 200_000 }],
+          totalServiceToman: 800_000,
+          bookingsCount: 2,
+        },
+      ],
+    });
+
+    assert.equal(report.salonsCount, 2);
+    assert.equal(report.independentSpecialistsCount, 1);
+    assert.equal(report.cityBreakdown[0].label, 'اصفهان — مرداویج');
+    assert.equal(report.cityBreakdown[0].pct, 67);
+    assert.equal(report.statusCounts.total, 3);
+    assert.equal(report.completionRatePercent, 67);
+    assert.equal(report.cancellationRatePercent, 33);
+    assert.equal(report.averageBookingValueToman, 400_000);
+
+    const csv = serializeAdminReportsCsv([
+      {
+        businessName: '=سالن "آیرا"',
+        city: 'اصفهان',
+        bookingsCount: 2,
+        cancelledCount: 1,
+        totalServiceToman: 800_000,
+        totalDepositToman: 240_000,
+        alreadySettledToman: 0,
+        netPayableToman: 240_000,
+      },
+    ]);
+    assert.ok(csv.startsWith('\uFEFFBusinessName,City,'));
+    assert.ok(csv.includes(`"'=سالن ""آیرا"""`));
+  });
+});
+
+
 
 
 

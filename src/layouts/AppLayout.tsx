@@ -497,9 +497,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           <BusinessStickyBottomNav />
         </div>
       ) : isAdminPanel && isAuthorizedPlatformAdmin ? (
-        <div className="flex-1 flex flex-col lg:flex-row max-w-[1360px] w-full mx-auto lg:px-6">
+        <div className="flex-1 flex flex-col lg:flex-row w-full min-h-screen bg-[#F4F7FB]">
           <AdminSidebar />
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 min-w-0">{children}</main>
+          <div className="flex-1 flex flex-col min-w-0">
+            <main className="flex-1 w-full max-w-[1220px] mx-auto px-3.5 pt-4 pb-24 sm:px-6 sm:pt-5 lg:px-8 lg:py-7 min-w-0">
+              {children}
+            </main>
+          </div>
         </div>
       ) : (
         <>

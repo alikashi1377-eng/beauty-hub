@@ -92,6 +92,7 @@ import {
 } from '../utils/financialEngine';
 import {
   calculateCancellationRefundForAppointment,
+  resolveAdminBusinessGrantDecision,
   resolveMergedBusinessApprovalStatus,
   shouldAllowAuthModalOpen,
 } from '../utils/panelBusinessLogic';
@@ -259,7 +260,8 @@ interface PrototypeDataContextValue {
   currentBusiness: BusinessItem | null;
   updateBusinessProfile: (
     businessId: string,
-    patch: Partial<BusinessItem>
+    patch: Partial<BusinessItem>,
+    options?: { silentToast?: boolean }
   ) => void;
   updateBusinessWorkingHours: (
     businessId: string,
@@ -273,6 +275,7 @@ interface PrototypeDataContextValue {
     planId?: string;
     durationDays: number;
     isTrialGift?: boolean;
+    sendNotice?: boolean;
     sponsoredPlacement?: SponsoredPlacementSlot;
     sponsoredLabel?: string;
     bonusSmsCount?: number;
@@ -3933,8 +3936,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateBusinessProfile = (
     businessId: string,
-    patch: Partial<BusinessItem>
+    patch: Partial<BusinessItem>,
+    options?: { silentToast?: boolean }
   ) => {
+    const existingBizInState = businesses.find((b) => b.id === businessId);
     const persistLocalBusinessPatch = () => {
       try {
         const overridesRaw =
@@ -3943,12 +3948,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         const existingEntry = { ...(overrides[businessId] || {}) };
         delete existingEntry.walletBalanceToman;
         const { walletBalanceToman: _ignoredWallet, ...safePatch } = patch;
-        const existingStatus = existingEntry.approvalStatus;
+        const preservedStatus =
+          patch.approvalStatus ??
+          existingBizInState?.approvalStatus ??
+          existingEntry.approvalStatus;
         overrides[businessId] = {
           ...existingEntry,
           ...safePatch,
-          approvalStatus:
-            patch.approvalStatus ?? existingStatus ?? 'APPROVED',
+          ...(preservedStatus ? { approvalStatus: preservedStatus } : {}),
         };
         window.localStorage.setItem(
           'timeto_biz_overrides_v2',
@@ -3969,7 +3976,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                       ...lb,
                       ...patch,
                       approvalStatus:
-                        patch.approvalStatus ?? lb.approvalStatus ?? 'APPROVED',
+                        patch.approvalStatus ??
+                        lb.approvalStatus ??
+                        existingBizInState?.approvalStatus ??
+                        'PENDING_REVIEW',
                     }
                   : lb
               )
@@ -3997,7 +4007,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               ...b,
               ...patch,
               approvalStatus:
-                patch.approvalStatus ?? b.approvalStatus ?? 'APPROVED',
+                patch.approvalStatus ?? b.approvalStatus ?? 'PENDING_REVIEW',
             }
           : b
       );
@@ -4034,15 +4044,21 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       void realApiClient
         .updateBusinessProfile(businessId, patch)
         .then(() => {
-          showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار ذخیره شد.');
+          if (!options?.silentToast) {
+            showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار ذخیره شد.');
+          }
         })
         .catch(() => {
-          showToast('تغییرات موقعیت نقشه و مشخصات کسب‌وکار اعمال شد.');
+          if (!options?.silentToast) {
+            showToast('تغییرات موقعیت نقشه و مشخصات کسب‌وکار اعمال شد.');
+          }
         });
       return;
     }
 
-    showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار بروزرسانی شد.');
+    if (!options?.silentToast) {
+      showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار بروزرسانی شد.');
+    }
   };
 
   const updatePlan = (planId: string, patch: Partial<SubscriptionPlanItem>) => {
@@ -4739,6 +4755,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     planId?: string;
     durationDays: number;
     isTrialGift?: boolean;
+    sendNotice?: boolean;
     sponsoredPlacement?: SponsoredPlacementSlot;
     sponsoredLabel?: string;
     bonusSmsCount?: number;
@@ -4746,7 +4763,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     vipCommissionPercent?: number;
   }) => {
     const targetBiz = businesses.find((b) => b.id === input.businessId);
-    const days = Math.max(1, Math.min(365, Number(input.durationDays) || 30));
+    const decision = resolveAdminBusinessGrantDecision({
+      grantType: input.grantType,
+      planId: input.planId,
+      isVipPartner: input.isVipPartner,
+      sendNotice: input.sendNotice,
+      durationDays: input.durationDays,
+    });
+    const days = decision.sanitizedDurationDays;
     const expiresAtMs = Date.now() + days * 24 * 60 * 60 * 1000;
     const expiresJalali = (() => {
       try {
@@ -4765,7 +4789,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const patch: Partial<BusinessItem> = {};
     const grantedSummaryParts: string[] = [];
 
-    if (input.grantType === 'VIP_AMBASSADOR' || input.isVipPartner) {
+    if (decision.isVipGrant) {
       const vipRate =
         typeof input.vipCommissionPercent === 'number' &&
         input.vipCommissionPercent >= 0
@@ -4774,42 +4798,50 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       patch.isVipPartner = true;
       patch.verifiedBadge = true;
       patch.vipCommissionPercent = vipRate;
-      patch.subscriptionPlan = '👑 سفیر برند و سالن منتخب تایم‌تو (VIP)';
-      patch.subscriptionStatus = SubscriptionStatus.Active;
+      patch.subscriptionPlan =
+        TIMETO_MONTHLY_PACKAGES[2]?.name || 'پکیج سالن و کلینیک VIP';
+      patch.subscriptionStatus = input.isTrialGift
+        ? SubscriptionStatus.Trial
+        : SubscriptionStatus.Active;
       patch.trialDaysRemaining = days;
       patch.planExpiresAtMs = expiresAtMs;
-      patch.isSponsored = true;
-      patch.featured = true;
-      patch.sponsoredPlacement = input.sponsoredPlacement || 'HERO_SPOTLIGHT';
-      patch.sponsoredOrder = 1;
-      patch.sponsoredDaysRemaining = days;
-      patch.sponsoredExpiresAtMs = expiresAtMs;
-      patch.sponsoredExpiresJalali = expiresJalali;
-      patch.sponsoredLabel =
-        input.sponsoredLabel?.trim() || '👑 سالن منتخب تایم‌تو (سفیر برند)';
+      if (decision.applySponsoredAd) {
+        patch.isSponsored = true;
+        patch.featured = true;
+        patch.sponsoredPlacement = input.sponsoredPlacement || 'HERO_SPOTLIGHT';
+        patch.sponsoredOrder = 1;
+        patch.sponsoredDaysRemaining = days;
+        patch.sponsoredExpiresAtMs = expiresAtMs;
+        patch.sponsoredExpiresJalali = expiresJalali;
+        patch.sponsoredLabel =
+          input.sponsoredLabel?.trim() || 'سالن منتخب تایم‌تو (سفیر برند)';
+      }
       grantedSummaryParts.push(
-        `بسته ویژه «👑 سفیر برند / سالن منتخب تایم‌تو» با کارمزد اختصاصی ${toPersianDigits(vipRate)}٪${vipRate === 0 ? ' (معافیت کامل کارمزد)' : ''}`
+        `بسته سفیر برند VIP (${input.isTrialGift ? 'هدیه مدیریتی' : 'فعال'})`
       );
-      grantedSummaryParts.push('جایگاه اول ویترین هیرو و نشان تایید طلایی');
+      if (decision.applySponsoredAd) {
+        grantedSummaryParts.push('جایگاه ویژه ویترین');
+      }
     } else {
-      if (input.grantType === 'PLAN' || input.grantType === 'BOTH') {
+      if (decision.applyPlan) {
+        const matchedMonthlyPkg = TIMETO_MONTHLY_PACKAGES.find(
+          (p) => p.id === decision.resolvedPlanId
+        );
         const foundPlan =
-          plans.find((p) => p.id === input.planId) ??
-          plans.find((p) => p.id === 'plan-professional') ??
-          plans[1] ??
-          plans[0];
-        patch.subscriptionPlan = foundPlan?.name || 'حرفه‌ای (پرفروش)';
+          plans.find((p) => p.id === decision.resolvedPlanId) ?? undefined;
+        patch.subscriptionPlan =
+          matchedMonthlyPkg?.name || foundPlan?.name || 'پکیج حرفه‌ای (پرفروش)';
         patch.subscriptionStatus = input.isTrialGift
           ? SubscriptionStatus.Trial
           : SubscriptionStatus.Active;
         patch.trialDaysRemaining = days;
         patch.planExpiresAtMs = expiresAtMs;
         grantedSummaryParts.push(
-          `پلن «${patch.subscriptionPlan}» (${input.isTrialGift ? 'تست هدیه' : 'فعال'})`
+          `پلن «${patch.subscriptionPlan}» (${input.isTrialGift ? 'هدیه / تست' : 'فعال'})`
         );
       }
 
-      if (input.grantType === 'SPONSORED_AD' || input.grantType === 'BOTH') {
+      if (decision.applySponsoredAd) {
         const placement = input.sponsoredPlacement || 'SEARCH_TOP';
         patch.isSponsored = true;
         patch.featured = true;
@@ -4821,10 +4853,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         patch.sponsoredLabel =
           input.sponsoredLabel?.trim() ||
           (input.isTrialGift
-            ? '★ پیشنهاد ویژه (تست هدیه مدیریت)'
-            : '★ پیشنهاد ویژه رزرو آنلاین');
+            ? 'پیشنهاد ویژه (هدیه مدیریت)'
+            : 'پیشنهاد ویژه رزرو آنلاین');
         grantedSummaryParts.push(
-          `جایگاه تبلیغاتی ویژه (${
+          `جایگاه تبلیغاتی (${
             placement === 'HERO_SPOTLIGHT'
               ? 'ویترین اول هیرو'
               : placement === 'HOME_BANNER'
@@ -4833,42 +4865,32 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           })`
         );
       }
-
-      if (
-        typeof input.vipCommissionPercent === 'number' &&
-        input.vipCommissionPercent >= 0
-      ) {
-        patch.vipCommissionPercent = input.vipCommissionPercent;
-        patch.isVipPartner = true;
-        grantedSummaryParts.push(
-          `تعرفه کارمزد اختصاصی ${toPersianDigits(input.vipCommissionPercent)}٪`
-        );
-      }
     }
 
     if (input.bonusSmsCount && input.bonusSmsCount > 0) {
       patch.extraSmsBalance =
         (targetBiz?.extraSmsBalance ?? 0) + Number(input.bonusSmsCount);
       grantedSummaryParts.push(
-        `${toPersianDigits(input.bonusSmsCount)} پیامک هدیه باشگاه مشتریان`
+        `${toPersianDigits(input.bonusSmsCount)} پیامک هدیه`
       );
     }
 
-    updateBusinessProfile(input.businessId, patch);
+    updateBusinessProfile(input.businessId, patch, { silentToast: true });
 
-    sendPlatformBusinessNotice({
-      targetBusinessId: input.businessId,
-      targetBusinessName: targetBiz?.name || 'کسب‌وکار شما',
-      title:
-        input.grantType === 'VIP_AMBASSADOR' || input.isVipPartner
-          ? `👑 تبریک! سالن شما به عنوان «سفیر برند و سالن منتخب تایم‌تو (VIP)» برگزیده شد`
+    if (decision.shouldSendNotice) {
+      sendPlatformBusinessNotice({
+        targetBusinessId: input.businessId,
+        targetBusinessName: targetBiz?.name || 'کسب‌وکار شما',
+        title: decision.isVipGrant
+          ? 'فعال‌سازی جایگاه سفیر برند VIP تایم‌تو'
           : input.isTrialGift
-            ? `🎁 فعال‌سازی تست هدیه ${toPersianDigits(days)} روزه توسط مدیریت تایم‌تو`
-            : `✅ فعال‌سازی اشتراک و جایگاه ویژه (${toPersianDigits(days)} روزه)`,
-      message: `${grantedSummaryParts.join(' + ')} به مدت ${toPersianDigits(
-        days
-      )} روز (تا تاریخ ${expiresJalali}) برای کسب‌وکار شما فعال گردید. روزشمار اعتبار در بالای پنل شما قابل مشاهده است.`,
-    });
+            ? `فعال‌سازی اشتراک هدیه ${toPersianDigits(days)} روزه توسط مدیریت تایم‌تو`
+            : `فعال‌سازی اشتراک و خدمات ویژه (${toPersianDigits(days)} روزه)`,
+        message: `${grantedSummaryParts.join(' + ')} به مدت ${toPersianDigits(
+          days
+        )} روز (تا تاریخ ${expiresJalali}) برای کسب‌وکار شما فعال گردید.`,
+      });
+    }
 
     showToast(
       `${grantedSummaryParts.join(' و ')} به مدت ${toPersianDigits(
@@ -4938,21 +4960,42 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     if (dataMode === 'real') {
-      const token =
-        typeof window !== 'undefined'
-          ? window.localStorage.getItem('beautyhub_session_token')
-          : null;
+      const token = getSavedSessionToken();
       void fetch(`/api/v1/admin/businesses/${encodeURIComponent(businessId)}`, {
         method: 'DELETE',
         credentials: 'include',
         headers: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            const payload = (await res.json().catch(() => null)) as {
+              message?: string;
+            } | null;
+            showToast(
+              payload?.message ||
+                'خطا در حذف دائمی کسب‌وکار از سرور؛ لطفاً مجدداً بررسی کنید.',
+              'danger'
+            );
+            return;
+          }
+          showToast(
+            `کسب‌وکار «${targetBiz?.name || businessId}» به طور دائمی از سامانه حذف شد.`,
+            'danger'
+          );
+        })
+        .catch(() => {
+          showToast(
+            'خطا در برقراری ارتباط با سرور برای حذف دائمی کسب‌وکار.',
+            'danger'
+          );
+        });
+      return;
     }
 
     showToast(
-      `کسب‌وکار «${targetBiz?.name || businessId}» برای همیشه از زباله‌دان و تمام دستگاه‌ها حذف شد.`,
+      `کسب‌وکار «${targetBiz?.name || businessId}» برای همیشه از زباله‌دان حذف شد.`,
       'danger'
     );
   };

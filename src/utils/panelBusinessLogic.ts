@@ -1284,6 +1284,606 @@ export function filterAndSortAdminBookings<TRow extends AdminLiveBookingRowLike>
   });
 }
 
+export type AdminBusinessDirectoryFilter =
+  | 'ALL'
+  | 'PENDING_REVIEW'
+  | 'APPROVED'
+  | 'VIP'
+  | 'MISSING_BANK'
+  | 'REJECTED';
+
+export interface AdminBusinessDirectoryRowLike {
+  business: {
+    id: string;
+    slug?: string;
+    name: string;
+    city?: string;
+    neighborhood?: string;
+    ownerName?: string;
+    ownerPhone?: string;
+    phoneDisplay?: string;
+    approvalStatus?: string;
+    isSampleShowcase?: boolean;
+    isVipPartner?: boolean;
+    isSponsored?: boolean;
+    sponsoredDaysRemaining?: number;
+    bankShebaNumber?: string;
+    bankCardNumber?: string;
+    subscriptionPlan?: string;
+  };
+  bookingsCount: number;
+  netPayableToman: number;
+  isQuotaExhausted: boolean;
+}
+
+export interface AdminBusinessesOverviewMetrics {
+  totalRealCount: number;
+  activeDirectoryCount: number;
+  approvedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+  vipCount: number;
+  missingBankCount: number;
+  quotaExhaustedCount: number;
+  sponsoredActiveCount: number;
+}
+
+/**
+ * شمارش دقیق و یکپارچه وضعیت کسب‌وکارهای واقعی در صفحه «بررسی کسب‌وکارها و پیام‌ها»
+ * هم‌تراز با داشبورد مدیریت کلان (بدون شمارش نمونه‌های نمایشی و با تفکیک دقیق تاییدشده، در انتظار بررسی و زباله‌دان)
+ */
+export function buildAdminBusinessesOverview<
+  TRow extends AdminBusinessDirectoryRowLike,
+>(rows: TRow[]): AdminBusinessesOverviewMetrics {
+  const realRows = (rows || []).filter((r) => !r.business.isSampleShowcase);
+  const nonRejected = realRows.filter(
+    (r) => r.business.approvalStatus !== 'REJECTED'
+  );
+  const approvedCount = realRows.filter(
+    (r) => r.business.approvalStatus === 'APPROVED'
+  ).length;
+  const pendingCount = realRows.filter(
+    (r) => r.business.approvalStatus === 'PENDING_REVIEW'
+  ).length;
+  const rejectedCount = realRows.filter(
+    (r) => r.business.approvalStatus === 'REJECTED'
+  ).length;
+  const vipCount = nonRejected.filter((r) =>
+    Boolean(r.business.isVipPartner)
+  ).length;
+  const missingBankCount = nonRejected.filter(
+    (r) =>
+      !String(r.business.bankShebaNumber || '').trim() &&
+      !String(r.business.bankCardNumber || '').trim()
+  ).length;
+  const quotaExhaustedCount = nonRejected.filter((r) =>
+    Boolean(r.isQuotaExhausted)
+  ).length;
+  const sponsoredActiveCount = nonRejected.filter(
+    (r) =>
+      Boolean(r.business.isSponsored) &&
+      Number(r.business.sponsoredDaysRemaining || 0) > 0
+  ).length;
+
+  return {
+    totalRealCount: realRows.length,
+    activeDirectoryCount: nonRejected.length,
+    approvedCount,
+    pendingCount,
+    rejectedCount,
+    vipCount,
+    missingBankCount,
+    quotaExhaustedCount,
+    sponsoredActiveCount,
+  };
+}
+
+/**
+ * فیلتر و مرتب‌سازی هوشمند فهرست کسب‌وکارهای واقعی برای مدیر کل:
+ * - جست‌وجوی نرمال‌شده روی ارقام فارسی/عربی/انگلیسی، نام سالن، مالک، موبایل، شهر، محله، شبا و اشتراک
+ * - اولویت نمایش: ابتدا «در انتظار بررسی»، سپس سفیران VIP، سپس بیشترین نوبت فعال، سپس الفبای فارسی
+ */
+export function filterAndSortAdminBusinesses<
+  TRow extends AdminBusinessDirectoryRowLike,
+>(
+  rows: TRow[],
+  params: {
+    statusFilter?: AdminBusinessDirectoryFilter;
+    query?: string;
+  }
+): TRow[] {
+  const filter = params.statusFilter || 'ALL';
+  const normQuery = normalizeAdminSearchText(params.query);
+
+  const filtered = (rows || []).filter((row) => {
+    const b = row.business;
+    if (b.isSampleShowcase) return false;
+
+    const hasBank =
+      Boolean(String(b.bankShebaNumber || '').trim()) ||
+      Boolean(String(b.bankCardNumber || '').trim());
+
+    let matchesStatus = true;
+    if (filter === 'ALL') {
+      matchesStatus = b.approvalStatus !== 'REJECTED';
+    } else if (filter === 'VIP') {
+      matchesStatus =
+        b.approvalStatus !== 'REJECTED' && Boolean(b.isVipPartner);
+    } else if (filter === 'MISSING_BANK') {
+      matchesStatus = b.approvalStatus !== 'REJECTED' && !hasBank;
+    } else {
+      matchesStatus = b.approvalStatus === filter;
+    }
+
+    if (!matchesStatus) return false;
+    if (!normQuery) return true;
+
+    const haystack = normalizeAdminSearchText(
+      [
+        b.name,
+        b.slug,
+        b.city,
+        b.neighborhood,
+        b.ownerName,
+        b.ownerPhone,
+        b.phoneDisplay,
+        b.bankShebaNumber,
+        b.subscriptionPlan,
+      ].join(' ')
+    );
+    return haystack.includes(normQuery);
+  });
+
+  const statusRank = (status?: string): number => {
+    if (status === 'PENDING_REVIEW') return 0;
+    if (status === 'APPROVED') return 1;
+    return 2;
+  };
+
+  return [...filtered].sort((a, b) => {
+    const rankDiff =
+      statusRank(a.business.approvalStatus) -
+      statusRank(b.business.approvalStatus);
+    if (rankDiff !== 0) return rankDiff;
+
+    const vipDiff =
+      Number(Boolean(b.business.isVipPartner)) -
+      Number(Boolean(a.business.isVipPartner));
+    if (vipDiff !== 0) return vipDiff;
+
+    const bookingDiff = (b.bookingsCount || 0) - (a.bookingsCount || 0);
+    if (bookingDiff !== 0) return bookingDiff;
+
+    return String(a.business.name || '').localeCompare(
+      String(b.business.name || ''),
+      'fa'
+    );
+  });
+}
+
+export interface AdminBusinessGrantDecisionInput {
+  grantType: 'PLAN' | 'SPONSORED_AD' | 'BOTH' | 'VIP_AMBASSADOR';
+  planId?: string;
+  isVipPartner?: boolean;
+  sendNotice?: boolean;
+  durationDays?: number;
+}
+
+export interface AdminBusinessGrantDecision {
+  isVipGrant: boolean;
+  applyPlan: boolean;
+  applySponsoredAd: boolean;
+  resolvedPlanId: 'plan-independent' | 'plan-professional' | 'plan-vip-brand';
+  shouldSendNotice: boolean;
+  sanitizedDurationDays: number;
+}
+
+/**
+ * تصمیم‌گیری دقیق برای فعال‌سازی اشتراک / تبلیغ / سفیر VIP توسط مدیر کل:
+ * - از VIP شدن ناخواسته کسب‌وکارها هنگام فعال‌سازی پکیج عادی یا بنر تبلیغاتی جلوگیری می‌کند.
+ * - تیک ارسال اعلان به پیشخوان سالن‌دار را به شکل واقعی اعمال می‌کند.
+ */
+export function resolveAdminBusinessGrantDecision(
+  input: AdminBusinessGrantDecisionInput
+): AdminBusinessGrantDecision {
+  const applyPlan =
+    input.grantType === 'PLAN' ||
+    input.grantType === 'BOTH' ||
+    input.grantType === 'VIP_AMBASSADOR';
+  const applySponsoredAd =
+    input.grantType === 'SPONSORED_AD' ||
+    input.grantType === 'BOTH' ||
+    input.grantType === 'VIP_AMBASSADOR';
+
+  const normalizedPlanId:
+    | 'plan-independent'
+    | 'plan-professional'
+    | 'plan-vip-brand' =
+    input.grantType === 'VIP_AMBASSADOR'
+      ? 'plan-vip-brand'
+      : input.planId === 'plan-independent' ||
+          input.planId === 'plan-professional' ||
+          input.planId === 'plan-vip-brand'
+        ? input.planId
+        : 'plan-professional';
+
+  const isVipGrant =
+    input.grantType === 'VIP_AMBASSADOR' ||
+    input.isVipPartner === true ||
+    (applyPlan && normalizedPlanId === 'plan-vip-brand');
+
+  const sanitizedDurationDays = Math.max(
+    1,
+    Math.min(365, Math.round(Number(input.durationDays) || (input.grantType === 'SPONSORED_AD' ? 14 : 30)))
+  );
+
+  return {
+    isVipGrant,
+    applyPlan,
+    applySponsoredAd,
+    resolvedPlanId: normalizedPlanId,
+    shouldSendNotice: input.sendNotice !== false,
+    sanitizedDurationDays,
+  };
+}
+
+export interface AdminNavBadgesResult {
+  unreadNotificationsCount: number;
+  pendingBusinessesCount: number;
+  openSupportTicketsCount: number;
+  reportedReviewsCount: number;
+  pendingFinanceCount: number;
+  moreDrawerAlertCount: number;
+  totalUrgentCount: number;
+}
+
+/**
+ * شمارش یکپارچه نشانگرهای زنده سایدبار دسکتاپ، نوار پایین موبایل و منوی همبرگری مدیریت کلان
+ * (با حذف کامل سالن‌ها و سفارش‌های نمایشی نمونه برای تطابق ۱۰۰٪ با داشبورد)
+ */
+export function buildAdminNavBadges(params: {
+  businesses: Array<{
+    id: string;
+    slug?: string;
+    isSampleShowcase?: boolean;
+    approvalStatus?: string;
+  }>;
+  adminNotifications: Array<{ isRead?: boolean }>;
+  supportTickets: Array<{ status?: string }>;
+  reviews?: Array<{ isReportedBySalon?: boolean }>;
+  paymentOrders?: Array<{
+    businessId?: string;
+    businessName?: string;
+    status?: string;
+  }>;
+  settlementRequests?: Array<{ status?: string }>;
+}): AdminNavBadgesResult {
+  const isRealBiz = (b: {
+    id: string;
+    slug?: string;
+    isSampleShowcase?: boolean;
+  }) =>
+    !b.isSampleShowcase &&
+    !/^biz-[1-8]$/.test(String(b.id || '')) &&
+    b.slug !== 'royal-golzar';
+
+  const pendingBusinessesCount = (params.businesses || []).filter(
+    (b) => isRealBiz(b) && b.approvalStatus === 'PENDING_REVIEW'
+  ).length;
+
+  const unreadNotificationsCount = (params.adminNotifications || []).filter(
+    (n) => !n.isRead
+  ).length;
+
+  const openSupportTicketsCount = (params.supportTickets || []).filter(
+    (t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS'
+  ).length;
+
+  const reportedReviewsCount = (params.reviews || []).filter((r) =>
+    Boolean(r.isReportedBySalon)
+  ).length;
+
+  const pendingOrdersCount = (params.paymentOrders || []).filter((o) => {
+    if (o.status !== 'PENDING') return false;
+    if (/^biz-[1-8]$/.test(String(o.businessId || ''))) return false;
+    if (String(o.businessName || '').includes('مهتاب')) return false;
+    return true;
+  }).length;
+
+  const pendingSettlementsCount = (params.settlementRequests || []).filter(
+    (s) => s.status === 'PENDING'
+  ).length;
+
+  const pendingFinanceCount = pendingOrdersCount + pendingSettlementsCount;
+  const moreDrawerAlertCount = reportedReviewsCount;
+  const totalUrgentCount =
+    pendingBusinessesCount +
+    openSupportTicketsCount +
+    pendingFinanceCount +
+    reportedReviewsCount;
+
+  return {
+    unreadNotificationsCount,
+    pendingBusinessesCount,
+    openSupportTicketsCount,
+    reportedReviewsCount,
+    pendingFinanceCount,
+    moreDrawerAlertCount,
+    totalUrgentCount,
+  };
+}
+
+export type AdminMobileNavKey =
+  | 'dashboard'
+  | 'businesses'
+  | 'payments'
+  | 'support'
+  | 'more';
+
+/**
+ * تشخیص تب فعال نوار پایین موبایل پنل مدیریت کلان
+ */
+export function resolveAdminMobileActiveNav(
+  pathname: string
+): AdminMobileNavKey {
+  const clean = String(pathname || '/admin').replace(/\/+$/, '') || '/admin';
+  if (clean === '/admin') return 'dashboard';
+  if (clean === '/admin/businesses') return 'businesses';
+  if (clean === '/admin/payments') return 'payments';
+  if (clean === '/admin/support') return 'support';
+  return 'more';
+}
+
+export interface AdminUserRowLike {
+  name: string;
+  phone: string;
+  city?: string;
+  neighborhood?: string;
+  roleType: 'CUSTOMER' | 'BUSINESS_OWNER';
+  matchedBusiness?: { name?: string } | null;
+}
+
+/**
+ * فیلتر کاربران سامانه با جست‌وجوی نرمال‌شده (ارقام فارسی/انگلیسی و ی/ک)
+ */
+export function filterAdminUsers<TUser extends AdminUserRowLike>(
+  users: TUser[],
+  params: {
+    tab: 'CUSTOMERS' | 'BUSINESS_OWNERS' | 'ALL';
+    query?: string;
+  }
+): TUser[] {
+  const normQuery = normalizeAdminSearchText(params.query);
+  return (users || []).filter((u) => {
+    if (params.tab === 'CUSTOMERS' && u.roleType !== 'CUSTOMER') return false;
+    if (params.tab === 'BUSINESS_OWNERS' && u.roleType !== 'BUSINESS_OWNER') {
+      return false;
+    }
+    if (!normQuery) return true;
+    const hay = normalizeAdminSearchText(
+      [
+        u.name,
+        u.phone,
+        u.city,
+        u.neighborhood,
+        u.matchedBusiness?.name,
+      ].join(' ')
+    );
+    return hay.includes(normQuery);
+  });
+}
+
+export interface AdminSupportTicketLike {
+  id: string;
+  status: string;
+  senderRole: string;
+  senderName?: string;
+  senderPhone?: string;
+  businessName?: string;
+  subject?: string;
+  message?: string;
+}
+
+/**
+ * فیلتر و مرتب‌سازی تیکت‌های پشتیبانی (تیکت‌های باز / در حال بررسی همیشه بالاتر نمایش داده می‌شوند)
+ */
+export function filterAndSortAdminSupportTickets<
+  TTicket extends AdminSupportTicketLike,
+>(
+  tickets: TTicket[],
+  params: {
+    statusFilter: 'ALL' | 'OPEN' | 'ANSWERED';
+    roleFilter: 'ALL' | 'CUSTOMER' | 'BUSINESS_OWNER';
+    query?: string;
+  }
+): TTicket[] {
+  const normQuery = normalizeAdminSearchText(params.query);
+  const filtered = (tickets || []).filter((t) => {
+    const isOpen = t.status === 'OPEN' || t.status === 'IN_PROGRESS';
+    if (params.statusFilter === 'OPEN' && !isOpen) return false;
+    if (params.statusFilter === 'ANSWERED' && isOpen) return false;
+    if (params.roleFilter !== 'ALL' && t.senderRole !== params.roleFilter) {
+      return false;
+    }
+    if (!normQuery) return true;
+    const hay = normalizeAdminSearchText(
+      [
+        t.subject,
+        t.message,
+        t.senderName,
+        t.senderPhone,
+        t.businessName,
+      ].join(' ')
+    );
+    return hay.includes(normQuery);
+  });
+
+  return [...filtered].sort((a, b) => {
+    const aOpen = a.status === 'OPEN' || a.status === 'IN_PROGRESS' ? 0 : 1;
+    const bOpen = b.status === 'OPEN' || b.status === 'IN_PROGRESS' ? 0 : 1;
+    return aOpen - bOpen;
+  });
+}
+
+export interface AdminReportsBreakdownResult {
+  cityBreakdown: Array<{
+    label: string;
+    count: number;
+    pct: number;
+  }>;
+  salonsCount: number;
+  independentSpecialistsCount: number;
+  statusCounts: {
+    pending: number;
+    confirmed: number;
+    completed: number;
+    cancelled: number;
+    noShow: number;
+    total: number;
+  };
+  completionRatePercent: number;
+  cancellationRatePercent: number;
+  averageBookingValueToman: number;
+}
+
+/**
+ * محاسبه دقیق توزیع جغرافیایی، نرخ تکمیل و آمار وضعیت نوبت‌ها برای صفحه گزارش‌های تحلیلی کلان
+ */
+export function buildAdminReportsBreakdown(params: {
+  businesses: Array<{
+    city?: string;
+    neighborhood?: string;
+    type?: string;
+  }>;
+  dossiers: Array<{
+    bookings: Array<{ status?: string; priceToman?: number }>;
+    cancelledBookings: Array<{ status?: string; priceToman?: number }>;
+    totalServiceToman: number;
+    bookingsCount: number;
+  }>;
+}): AdminReportsBreakdownResult {
+  const businesses = params.businesses || [];
+  const locationMap = new Map<string, number>();
+  let salonsCount = 0;
+  let independentSpecialistsCount = 0;
+
+  for (const b of businesses) {
+    const city = String(b.city || 'نامشخص').trim();
+    const hood = String(b.neighborhood || 'مرکز شهر').trim();
+    const key = `${city} — ${hood}`;
+    locationMap.set(key, (locationMap.get(key) || 0) + 1);
+    if (b.type === 'INDEPENDENT_SPECIALIST') {
+      independentSpecialistsCount += 1;
+    } else {
+      salonsCount += 1;
+    }
+  }
+
+  const totalBiz = businesses.length;
+  const cityBreakdown = Array.from(locationMap.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'fa'))
+    .map(([label, count]) => ({
+      label,
+      count,
+      pct: totalBiz > 0 ? Math.round((count / totalBiz) * 100) : 0,
+    }));
+
+  let pending = 0;
+  let confirmed = 0;
+  let completed = 0;
+  let cancelled = 0;
+  let noShow = 0;
+  let totalServiceToman = 0;
+  let activeBookingsCount = 0;
+
+  for (const d of params.dossiers || []) {
+    totalServiceToman += Math.max(0, Number(d.totalServiceToman) || 0);
+    activeBookingsCount += Math.max(0, Number(d.bookingsCount) || 0);
+    for (const apt of [...(d.bookings || []), ...(d.cancelledBookings || [])]) {
+      const st = String(apt.status || '');
+      if (st === 'PENDING') pending += 1;
+      else if (st === 'CONFIRMED') confirmed += 1;
+      else if (st === 'COMPLETED') completed += 1;
+      else if (st === 'CANCELLED') cancelled += 1;
+      else if (st === 'NO_SHOW') noShow += 1;
+    }
+  }
+
+  const totalAll = pending + confirmed + completed + cancelled + noShow;
+  const completionRatePercent =
+    totalAll > 0 ? Math.round(((completed + confirmed) / totalAll) * 100) : 0;
+  const cancellationRatePercent =
+    totalAll > 0 ? Math.round((cancelled / totalAll) * 100) : 0;
+  const averageBookingValueToman =
+    activeBookingsCount > 0
+      ? Math.round(totalServiceToman / activeBookingsCount)
+      : 0;
+
+  return {
+    cityBreakdown,
+    salonsCount,
+    independentSpecialistsCount,
+    statusCounts: {
+      pending,
+      confirmed,
+      completed,
+      cancelled,
+      noShow,
+      total: totalAll,
+    },
+    completionRatePercent,
+    cancellationRatePercent,
+    averageBookingValueToman,
+  };
+}
+
+/**
+ * تولید خروجی CSV امن (با BOM فارسی برای اکسل) از عملکرد مالی کسب‌وکارها
+ */
+export function serializeAdminReportsCsv(
+  rows: Array<{
+    businessName: string;
+    city: string;
+    bookingsCount: number;
+    cancelledCount: number;
+    totalServiceToman: number;
+    totalDepositToman: number;
+    alreadySettledToman: number;
+    netPayableToman: number;
+  }>
+): string {
+  const escapeCell = (raw: string | number) => {
+    const str = String(raw ?? '');
+    const safe = /^[=+\-@]/.test(str) ? `'${str}` : str;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
+  const header = [
+    'BusinessName',
+    'City',
+    'ActiveBookings',
+    'CancelledBookings',
+    'ServiceVolumeToman',
+    'DepositsCollectedToman',
+    'AlreadySettledToman',
+    'NetPayableToman',
+  ].join(',');
+  const lines = (rows || []).map((r) =>
+    [
+      escapeCell(r.businessName),
+      escapeCell(r.city),
+      r.bookingsCount,
+      r.cancelledCount,
+      r.totalServiceToman,
+      r.totalDepositToman,
+      r.alreadySettledToman,
+      r.netPayableToman,
+    ].join(',')
+  );
+  return `\uFEFF${header}\n${lines.join('\n')}`;
+}
+
+
+
 
 
 

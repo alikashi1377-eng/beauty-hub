@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   ShieldCheck,
   Building2,
@@ -12,218 +13,489 @@ import {
   Settings,
   Menu,
   X,
+  ExternalLink,
+  LogOut,
 } from 'lucide-react';
 
 import { TimetoLogo } from '../ui/TimetoLogo';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { toPersianDigits } from '../../utils/formatters';
+import {
+  buildAdminNavBadges,
+  resolveAdminMobileActiveNav,
+} from '../../utils/panelBusinessLogic';
 
 export type AdminNavCategory =
-  | 'مدیریت سالن‌ها و کاربران'
-  | 'اشتراک‌ها، تبلیغات و مالی'
-  | 'پشتیبانی و تنظیمات';
+  | 'عملیات روزانه'
+  | 'مالی و رشد'
+  | 'پیکربندی سامانه';
 
 export interface AdminNavItem {
   to: string;
   label: string;
+  shortLabel: string;
   category: AdminNavCategory;
   end?: boolean;
   icon: React.ReactNode;
+  badgeKey?:
+    | 'unreadNotificationsCount'
+    | 'pendingBusinessesCount'
+    | 'openSupportTicketsCount'
+    | 'reportedReviewsCount'
+    | 'pendingFinanceCount';
 }
 
 export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
   {
     to: '/admin',
-    label: 'داشبورد و تاییدها',
-    category: 'مدیریت سالن‌ها و کاربران',
+    label: 'نمای کلی و عملیات',
+    shortLabel: 'نمای کلی',
+    category: 'عملیات روزانه',
     end: true,
-    icon: <ShieldCheck className="w-4 h-4" />,
+    icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+    badgeKey: 'unreadNotificationsCount',
   },
   {
     to: '/admin/businesses',
-    label: 'بررسی کسب‌وکارها و پیام‌ها',
-    category: 'مدیریت سالن‌ها و کاربران',
-    icon: <Building2 className="w-4 h-4" />,
+    label: 'کسب‌وکارها و پیام‌ها',
+    shortLabel: 'کسب‌وکارها',
+    category: 'عملیات روزانه',
+    icon: <Building2 className="w-4 h-4 shrink-0" />,
+    badgeKey: 'pendingBusinessesCount',
+  },
+  {
+    to: '/admin/support',
+    label: 'پشتیبانی و تیکت‌ها',
+    shortLabel: 'پشتیبانی',
+    category: 'عملیات روزانه',
+    icon: <MessageSquare className="w-4 h-4 shrink-0" />,
+    badgeKey: 'openSupportTicketsCount',
   },
   {
     to: '/admin/users',
-    label: 'کاربران سامانه',
-    category: 'مدیریت سالن‌ها و کاربران',
-    icon: <Users className="w-4 h-4" />,
-  },
-  {
-    to: '/admin/categories',
-    label: 'دسته‌بندی خدمات',
-    category: 'مدیریت سالن‌ها و کاربران',
-    icon: <FolderTree className="w-4 h-4" />,
-  },
-  {
-    to: '/admin/subscriptions',
-    label: 'اشتراک‌های ماهانه و تبلیغات',
-    category: 'اشتراک‌ها، تبلیغات و مالی',
-    icon: <Crown className="w-4 h-4" />,
+    label: 'کاربران و دیدگاه‌ها',
+    shortLabel: 'کاربران',
+    category: 'عملیات روزانه',
+    icon: <Users className="w-4 h-4 shrink-0" />,
+    badgeKey: 'reportedReviewsCount',
   },
   {
     to: '/admin/payments',
-    label: 'تسویه شبا، تراکنش‌ها و درگاه',
-    category: 'اشتراک‌ها، تبلیغات و مالی',
-    icon: <Receipt className="w-4 h-4" />,
+    label: 'مالی و تسویه شبا',
+    shortLabel: 'مالی و تسویه',
+    category: 'مالی و رشد',
+    icon: <Receipt className="w-4 h-4 shrink-0" />,
+    badgeKey: 'pendingFinanceCount',
+  },
+  {
+    to: '/admin/subscriptions',
+    label: 'اشتراک‌ها و تبلیغات',
+    shortLabel: 'اشتراک‌ها',
+    category: 'مالی و رشد',
+    icon: <Crown className="w-4 h-4 shrink-0" />,
   },
   {
     to: '/admin/reports',
     label: 'گزارش‌های تحلیلی',
-    category: 'اشتراک‌ها، تبلیغات و مالی',
-    icon: <PieChart className="w-4 h-4" />,
+    shortLabel: 'گزارش‌ها',
+    category: 'مالی و رشد',
+    icon: <PieChart className="w-4 h-4 shrink-0" />,
   },
   {
-    to: '/admin/support',
-    label: 'تیکت‌ها و پشتیبانی',
-    category: 'پشتیبانی و تنظیمات',
-    icon: <MessageSquare className="w-4 h-4" />,
+    to: '/admin/categories',
+    label: 'دسته‌بندی خدمات',
+    shortLabel: 'دسته‌بندی‌ها',
+    category: 'پیکربندی سامانه',
+    icon: <FolderTree className="w-4 h-4 shrink-0" />,
   },
   {
     to: '/admin/settings',
-    label: 'تنظیمات پلتفرم',
-    category: 'پشتیبانی و تنظیمات',
-    icon: <Settings className="w-4 h-4" />,
+    label: 'تنظیمات و پیامک',
+    shortLabel: 'تنظیمات',
+    category: 'پیکربندی سامانه',
+    icon: <Settings className="w-4 h-4 shrink-0" />,
   },
 ];
 
 const ADMIN_NAV_CATEGORIES: AdminNavCategory[] = [
-  'مدیریت سالن‌ها و کاربران',
-  'اشتراک‌ها، تبلیغات و مالی',
-  'پشتیبانی و تنظیمات',
+  'عملیات روزانه',
+  'مالی و رشد',
+  'پیکربندی سامانه',
 ];
 
 export const AdminSidebar: React.FC = () => {
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const { adminNotifications, supportTickets } = usePrototypeData();
-  const unreadCount = adminNotifications.filter((n) => !n.isRead).length;
-  const openTicketsCount = supportTickets.filter((t) => t.status === 'OPEN').length;
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
 
-  return (
-    <>
-      <div className="lg:hidden bg-[#061138] text-white px-4 py-3 flex items-center justify-between border-b border-[#1E293B]">
-        <TimetoLogo size="sm" theme="dark" subtitle="مدیریت پلتفرم" />
-        <button
-          type="button"
-          onClick={() => setMobileOpen((p) => !p)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#0057FF] text-xs font-bold cursor-pointer"
-          aria-expanded={mobileOpen}
-        >
-          {mobileOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-          <span>منوی مدیریت</span>
-          {unreadCount + openTicketsCount > 0 ? (
-            <span className="px-1.5 py-0.2 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold tabular-nums">
-              {toPersianDigits(unreadCount + openTicketsCount)}
-            </span>
-          ) : null}
-        </button>
-      </div>
+  const {
+    authUser,
+    logoutUser,
+    businesses,
+    adminNotifications,
+    supportTickets,
+    reviews,
+    paymentOrders,
+    settlementRequests,
+    adminNotificationSettings,
+  } = usePrototypeData();
 
-      {mobileOpen ? (
-        <div className="lg:hidden bg-[#061138] text-slate-200 px-4 py-3 space-y-3 border-b border-[#1E293B]">
-          {ADMIN_NAV_CATEGORIES.map((category) => (
-            <div key={category} className="space-y-1.5">
-              <p className="text-[10px] font-extrabold text-[#00E5FF] px-1">
-                {category}
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {ADMIN_NAV_ITEMS.filter((i) => i.category === category).map((item) => (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.end}
-                    onClick={() => setMobileOpen(false)}
-                    className={({ isActive }) =>
-                      `flex items-center justify-between gap-2 p-2.5 rounded-2xl text-xs ${
-                        isActive
-                          ? 'bg-[#0057FF] text-white font-bold shadow-[0_4px_12px_rgba(0,87,255,0.4)]'
-                          : 'bg-white/10 text-slate-200'
-                      }`
-                    }
-                  >
-                    <span className="inline-flex items-center gap-2 min-w-0">
-                      {item.icon}
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.to === '/admin' && unreadCount > 0 ? (
-                      <span className="px-1.5 py-0.2 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold tabular-nums shrink-0">
-                        {toPersianDigits(unreadCount)}
-                      </span>
-                    ) : null}
-                    {item.to === '/admin/support' && openTicketsCount > 0 ? (
-                      <span className="px-1.5 py-0.2 rounded-full bg-[#F59E0B] text-[#061138] text-[10px] font-extrabold tabular-nums shrink-0">
-                        {toPersianDigits(openTicketsCount)}
-                      </span>
-                    ) : null}
-                  </NavLink>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : null}
+  const badges = buildAdminNavBadges({
+    businesses,
+    adminNotifications,
+    supportTickets,
+    reviews,
+    paymentOrders,
+    settlementRequests,
+  });
 
-      <aside
-        aria-label="منوی پنل مدیریت پلتفرم"
-        className="hidden lg:flex lg:flex-col w-[276px] shrink-0 bg-[#061138] text-white border-l border-[#1E293B] min-h-screen"
-      >
-        <div className="p-5 border-b border-[#1E293B] space-y-2">
-          <TimetoLogo size="md" theme="dark" subtitle="پنل مدیریت کلان پلتفرم" />
-          <p className="text-xs font-normal text-slate-300 pt-1">
-            مدیریت یکپارچه سالن‌ها، سفیر برند VIP و تسویه شبا
+  const activeMobileKey = resolveAdminMobileActiveNav(location.pathname);
+  const activeRouteItem =
+    ADMIN_NAV_ITEMS.find((item) =>
+      item.end
+        ? location.pathname === item.to
+        : location.pathname.startsWith(item.to)
+    ) || ADMIN_NAV_ITEMS[0];
+
+  const adminName =
+    adminNotificationSettings.adminDisplayName ||
+    authUser?.fullName ||
+    'مدیر کل پلتفرم';
+  const adminPhone =
+    authUser?.phone || adminNotificationSettings.adminPhone || '09138201042';
+
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [drawerOpen]);
+
+  const handleLogout = () => {
+    setDrawerOpen(false);
+    logoutUser();
+    navigate('/');
+  };
+
+  const getBadgeToneClass = (
+    key: AdminNavItem['badgeKey'],
+    isActive: boolean
+  ) => {
+    if (isActive) return 'bg-white/20 text-white';
+    if (key === 'pendingBusinessesCount' || key === 'openSupportTicketsCount') {
+      return 'bg-amber-400/20 text-amber-300';
+    }
+    if (key === 'reportedReviewsCount') {
+      return 'bg-rose-500/25 text-rose-200';
+    }
+    return 'bg-[#0057FF]/30 text-[#7DD3FC]';
+  };
+
+  const renderGroupedNav = (onSelect?: () => void) => (
+    <nav
+      aria-label="بخش‌های پنل مدیریت کلان"
+      className="flex-1 lg:flex-none overflow-y-auto px-3 py-3 space-y-3.5"
+    >
+      {ADMIN_NAV_CATEGORIES.map((category) => (
+        <div key={category} className="space-y-0.5">
+          <p className="px-3 pb-1 text-[11px] font-bold text-slate-400">
+            {category}
           </p>
-          <Link
-            to="/"
-            className="mt-2 inline-block text-xs font-bold text-[#00E5FF] hover:text-white transition-colors"
-          >
-            ← بازگشت به وب‌سایت عمومی
-          </Link>
-        </div>
-
-        <nav className="flex-1 p-3.5 space-y-4">
-          {ADMIN_NAV_CATEGORIES.map((category) => (
-            <div key={category} className="space-y-1">
-              <p className="px-3 text-[10px] font-extrabold text-[#94A3B8] tracking-tight">
-                {category}
-              </p>
-              {ADMIN_NAV_ITEMS.filter((i) => i.category === category).map((item) => (
+          {ADMIN_NAV_ITEMS.filter((i) => i.category === category).map(
+            (item) => {
+              const badgeCount = item.badgeKey ? badges[item.badgeKey] : 0;
+              return (
                 <NavLink
                   key={item.to}
                   to={item.to}
                   end={item.end}
+                  onClick={onSelect}
                   className={({ isActive }) =>
-                    `flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl text-xs font-bold transition-colors ${
+                    `flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
                       isActive
-                        ? 'bg-[#0057FF] text-white shadow-[0_6px_16px_-4px_rgba(0,87,255,0.45)]'
-                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                        ? 'bg-[#0057FF] text-white font-bold'
+                        : 'text-slate-300 hover:bg-white/[0.07] hover:text-white'
                     }`
                   }
                 >
-                  <span className="inline-flex items-center gap-2.5">
-                    {item.icon}
-                    <span>{item.label}</span>
-                  </span>
-                  {item.to === '/admin' && unreadCount > 0 ? (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold tabular-nums">
-                      {toPersianDigits(unreadCount)}
-                    </span>
-                  ) : null}
-                  {item.to === '/admin/support' && openTicketsCount > 0 ? (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#F59E0B] text-[#061138] text-[10px] font-extrabold tabular-nums">
-                      {toPersianDigits(openTicketsCount)}
-                    </span>
-                  ) : null}
+                  {({ isActive }) => (
+                    <>
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        {item.icon}
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {badgeCount > 0 ? (
+                        <span
+                          className={`min-w-[20px] h-5 px-1.5 rounded-md text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 ${getBadgeToneClass(
+                            item.badgeKey,
+                            isActive
+                          )}`}
+                        >
+                          {toPersianDigits(badgeCount)}
+                        </span>
+                      ) : null}
+                    </>
+                  )}
                 </NavLink>
-              ))}
-            </div>
-          ))}
-        </nav>
-
-        <div className="p-4 border-t border-[#1E293B] text-[11px] text-slate-400 leading-relaxed">
-          پنل مدیریت Timeto (تایم تو)
+              );
+            }
+          )}
         </div>
+      ))}
+    </nav>
+  );
+
+  const renderSidebarFooter = (onSelect?: () => void) => (
+    <div className="p-3.5 border-t border-white/10 space-y-2.5 shrink-0">
+      <div className="px-2 space-y-0.5">
+        <p className="text-xs font-bold text-white truncate">{adminName}</p>
+        <p
+          dir="ltr"
+          className="text-[11px] font-mono text-slate-400 text-right tabular-nums"
+        >
+          {adminPhone}
+        </p>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Link
+          to="/"
+          onClick={onSelect}
+          className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap"
+        >
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+          <span>وب‌سایت</span>
+        </Link>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5 shrink-0" />
+          <span>خروج</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const urgentSummaryParts: string[] = [];
+  if (badges.pendingBusinessesCount > 0) {
+    urgentSummaryParts.push(
+      `${toPersianDigits(badges.pendingBusinessesCount)} سالن در انتظار`
+    );
+  }
+  if (badges.openSupportTicketsCount > 0) {
+    urgentSummaryParts.push(
+      `${toPersianDigits(badges.openSupportTicketsCount)} تیکت باز`
+    );
+  }
+  if (badges.pendingFinanceCount > 0) {
+    urgentSummaryParts.push(
+      `${toPersianDigits(badges.pendingFinanceCount)} مورد مالی`
+    );
+  }
+
+  return (
+    <>
+      {/* هدر فشرده موبایل و تبلت (غیرچسبان برای حفظ فضای مطالعه و رعایت سقف ۱۵٪ چسبان) */}
+      <header className="lg:hidden bg-[#061138] text-white h-[54px] px-3.5 flex items-center justify-between gap-3 border-b border-white/10">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Link to="/admin" className="shrink-0">
+            <TimetoLogo size="sm" theme="dark" />
+          </Link>
+          <span aria-hidden="true" className="text-slate-600 text-xs">
+            /
+          </span>
+          <span className="text-xs font-bold text-slate-200 truncate">
+            {activeRouteItem.shortLabel}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setDrawerOpen((prev) => !prev)}
+          aria-expanded={drawerOpen}
+          aria-label="باز کردن منوی مدیریت"
+          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          {drawerOpen ? (
+            <X className="w-4 h-4 shrink-0" />
+          ) : (
+            <Menu className="w-4 h-4 shrink-0" />
+          )}
+          <span>منو</span>
+          {badges.totalUrgentCount > 0 ? (
+            <span className="min-w-[18px] h-[18px] px-1 rounded-md bg-amber-400 text-[#061138] text-[10px] font-black inline-flex items-center justify-center tabular-nums">
+              {toPersianDigits(badges.totalUrgentCount)}
+            </span>
+          ) : null}
+        </button>
+      </header>
+
+      {/* کشوی همبرگری کشویی سمت راست (موبایل و تبلت) */}
+      {drawerOpen && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              data-testid="admin-mobile-drawer-backdrop"
+              className="fixed inset-0 z-50 lg:hidden flex justify-start bg-[#061138]/60 backdrop-blur-xs"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setDrawerOpen(false);
+              }}
+            >
+              <aside
+                role="dialog"
+                aria-modal="true"
+                aria-label="منوی کشویی مدیریت کلان"
+                data-testid="admin-mobile-drawer"
+                className="w-[292px] max-w-[85vw] h-full bg-[#061138] text-white border-l border-white/10 shadow-2xl flex flex-col"
+              >
+                <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+                  <TimetoLogo
+                    size="sm"
+                    theme="dark"
+                    subtitle="مدیریت کلان سامانه"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDrawerOpen(false)}
+                    aria-label="بستن منوی مدیریت"
+                    className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {urgentSummaryParts.length > 0 ? (
+                  <div className="px-4 py-2.5 bg-amber-400/10 border-b border-white/10 text-[11px] font-semibold text-amber-200 tabular-nums">
+                    {urgentSummaryParts.join(' · ')}
+                  </div>
+                ) : null}
+
+                {renderGroupedNav(() => setDrawerOpen(false))}
+                {renderSidebarFooter(() => setDrawerOpen(false))}
+              </aside>
+            </div>,
+            document.body
+          )
+        : null}
+
+      {/* نوار چسبان پایین صفحه در موبایل و تبلت (دسترسی ۱-لمسی به ۴ بخش اصلی + منوی کامل) */}
+      <nav
+        aria-label="ناوبری پایین پنل مدیریت"
+        data-testid="admin-mobile-bottom-nav"
+        className="fixed bottom-0 inset-x-0 z-30 lg:hidden bg-[#061138]/96 backdrop-blur-lg border-t border-white/10 px-1.5 pt-1.5 pb-[max(0.35rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="max-w-lg mx-auto grid grid-cols-5 gap-1">
+          {[
+            {
+              key: 'dashboard' as const,
+              to: '/admin',
+              label: 'پیشخوان',
+              icon: <ShieldCheck className="w-4 h-4" />,
+              badge: 0,
+            },
+            {
+              key: 'businesses' as const,
+              to: '/admin/businesses',
+              label: 'کسب‌وکارها',
+              icon: <Building2 className="w-4 h-4" />,
+              badge: badges.pendingBusinessesCount,
+            },
+            {
+              key: 'payments' as const,
+              to: '/admin/payments',
+              label: 'مالی',
+              icon: <Receipt className="w-4 h-4" />,
+              badge: badges.pendingFinanceCount,
+            },
+            {
+              key: 'support' as const,
+              to: '/admin/support',
+              label: 'پشتیبانی',
+              icon: <MessageSquare className="w-4 h-4" />,
+              badge: badges.openSupportTicketsCount,
+            },
+          ].map((item) => {
+            const isActive = activeMobileKey === item.key && !drawerOpen;
+            return (
+              <Link
+                key={item.key}
+                to={item.to}
+                aria-current={isActive ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[46px] px-1 py-1 rounded-xl transition-colors ${
+                  isActive
+                    ? 'bg-[#0057FF] text-white'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <span className="relative inline-flex items-center justify-center">
+                  {item.icon}
+                  {item.badge > 0 ? (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-amber-400 text-[#061138] text-[9px] font-black inline-flex items-center justify-center tabular-nums">
+                      {toPersianDigits(item.badge)}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="text-[10px] font-bold truncate max-w-full whitespace-nowrap">
+                  {item.label}
+                </span>
+              </Link>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setDrawerOpen((prev) => !prev)}
+            aria-expanded={drawerOpen}
+            aria-label="سایر بخش‌های مدیریت"
+            className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[46px] px-1 py-1 rounded-xl transition-colors cursor-pointer ${
+              drawerOpen || activeMobileKey === 'more'
+                ? 'bg-[#0057FF] text-white'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <span className="relative inline-flex items-center justify-center">
+              {drawerOpen ? (
+                <X className="w-4 h-4" />
+              ) : (
+                <Menu className="w-4 h-4" />
+              )}
+              {badges.moreDrawerAlertCount > 0 ? (
+                <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-black inline-flex items-center justify-center tabular-nums">
+                  {toPersianDigits(badges.moreDrawerAlertCount)}
+                </span>
+              ) : null}
+            </span>
+            <span className="text-[10px] font-bold whitespace-nowrap">
+              بیشتر
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      {/* سایدبار حرفه‌ای چسبان سمت راست ویژه دسکتاپ */}
+      <aside
+        aria-label="منوی پنل مدیریت پلتفرم"
+        data-testid="admin-desktop-sidebar"
+        className="hidden lg:flex lg:flex-col w-[264px] shrink-0 bg-[#061138] text-white border-l border-slate-800/80 lg:sticky lg:top-0 lg:h-screen"
+      >
+        <div className="px-5 py-4 border-b border-white/10 shrink-0">
+          <Link to="/admin" className="block">
+            <TimetoLogo
+              size="sm"
+              theme="dark"
+              subtitle="مدیریت کلان سامانه"
+            />
+          </Link>
+        </div>
+
+        {renderGroupedNav()}
+        {renderSidebarFooter()}
       </aside>
     </>
   );
