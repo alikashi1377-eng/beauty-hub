@@ -1046,5 +1046,244 @@ export function isBusinessPubliclyVisible(
   return false;
 }
 
+export type AdminExecutiveTab =
+  | 'approval'
+  | 'financial'
+  | 'bookings'
+  | 'analytics';
+
+export type AdminAnalyticsMetric =
+  | 'bookings'
+  | 'volume'
+  | 'deposits'
+  | 'payable';
+
+/**
+ * نرمال‌سازی متن و ارقام فارسی/عربی/انگلیسی برای جست‌وجوی دقیق در پنل مدیریت کلان
+ */
+export function normalizeAdminSearchText(value?: string | null): string {
+  return String(value || '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export interface AdminExecutiveDossierInput<TBiz = Record<string, unknown>> {
+  business: TBiz & {
+    id: string;
+    approvalStatus?: string;
+    bankShebaNumber?: string;
+    bankCardNumber?: string;
+    createdAtJalali?: string;
+  };
+  bookingsCount: number;
+  cancelledBookingsCount: number;
+  totalServiceToman: number;
+  totalDepositCollectedToman: number;
+  netPayableToman: number;
+  isQuotaExhausted: boolean;
+}
+
+export interface AdminExecutiveMetricsResult<TBiz> {
+  pendingApprovalBusinesses: Array<
+    TBiz & {
+      id: string;
+      approvalStatus?: string;
+      bankShebaNumber?: string;
+      bankCardNumber?: string;
+      createdAtJalali?: string;
+    }
+  >;
+  totalBusinessesCount: number;
+  approvedBusinessesCount: number;
+  pendingBusinessesCount: number;
+  payableBusinessesCount: number;
+  missingBankPayableCount: number;
+  quotaExhaustedBusinessesCount: number;
+  openSupportTicketsCount: number;
+  pendingOrdersCount: number;
+  unreadNotificationsCount: number;
+  urgentActionCount: number;
+  recommendedTab: AdminExecutiveTab;
+}
+
+/**
+ * تجمیع دقیق و یکپارچه شاخص‌های مدیریتی و رادار اقدامات فوری در داشبورد مدیریت کلان:
+ * - صف تایید کسب‌وکارها صرفاً شامل موارد PENDING_REVIEW است و ۱۰۰٪ با شمارنده بالای صفحه تراز می‌شود.
+ * - تیکت‌های باز پشتیبانی، سفارش‌های تاییدنشده و سالن‌های دارای مانده تسویه شبا بدون دوباره‌شماری شمارش می‌شوند.
+ */
+export function buildAdminExecutiveMetrics<TBiz>(params: {
+  dossiers: AdminExecutiveDossierInput<TBiz>[];
+  supportTickets?: Array<{ id?: string; status?: string }>;
+  pendingOrdersCount?: number;
+  unreadNotificationsCount?: number;
+}): AdminExecutiveMetricsResult<TBiz> {
+  const dossiers = params.dossiers || [];
+  const pendingApprovalBusinesses = dossiers
+    .filter((d) => d.business.approvalStatus === 'PENDING_REVIEW')
+    .map((d) => d.business);
+
+  const approvedBusinessesCount = dossiers.filter(
+    (d) => d.business.approvalStatus === 'APPROVED'
+  ).length;
+  const pendingBusinessesCount = pendingApprovalBusinesses.length;
+  const payableBusinessesCount = dossiers.filter(
+    (d) => d.netPayableToman > 0
+  ).length;
+  const missingBankPayableCount = dossiers.filter(
+    (d) =>
+      d.netPayableToman > 0 &&
+      !String(d.business.bankShebaNumber || '').trim() &&
+      !String(d.business.bankCardNumber || '').trim()
+  ).length;
+  const quotaExhaustedBusinessesCount = dossiers.filter(
+    (d) => d.isQuotaExhausted
+  ).length;
+
+  const openSupportTicketsCount = (params.supportTickets || []).filter(
+    (t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS'
+  ).length;
+  const pendingOrdersCount = Math.max(0, Number(params.pendingOrdersCount) || 0);
+  const unreadNotificationsCount = Math.max(
+    0,
+    Number(params.unreadNotificationsCount) || 0
+  );
+
+  const urgentActionCount =
+    pendingBusinessesCount +
+    pendingOrdersCount +
+    openSupportTicketsCount +
+    payableBusinessesCount;
+
+  const recommendedTab: AdminExecutiveTab =
+    pendingBusinessesCount > 0 ? 'approval' : 'financial';
+
+  return {
+    pendingApprovalBusinesses,
+    totalBusinessesCount: dossiers.length,
+    approvedBusinessesCount,
+    pendingBusinessesCount,
+    payableBusinessesCount,
+    missingBankPayableCount,
+    quotaExhaustedBusinessesCount,
+    openSupportTicketsCount,
+    pendingOrdersCount,
+    unreadNotificationsCount,
+    urgentActionCount,
+    recommendedTab,
+  };
+}
+
+/**
+ * رتبه‌بندی پویا کسب‌وکارها بر اساس شاخص انتخابی نمودار عملکرد (تعداد رزرو، حجم خدمات، بیعانه یا مانده شبا)
+ */
+export function rankAdminDossiersByMetric<
+  TDossier extends {
+    business: { id: string; name?: string };
+    bookingsCount: number;
+    totalServiceToman: number;
+    totalDepositCollectedToman: number;
+    netPayableToman: number;
+  },
+>(
+  dossiers: TDossier[],
+  metric: AdminAnalyticsMetric,
+  limit = 8
+): Array<{ dossier: TDossier; value: number; barPercent: number }> {
+  const getValue = (d: TDossier): number => {
+    if (metric === 'bookings') return Math.max(0, d.bookingsCount);
+    if (metric === 'volume') return Math.max(0, d.totalServiceToman);
+    if (metric === 'deposits') return Math.max(0, d.totalDepositCollectedToman);
+    return Math.max(0, d.netPayableToman);
+  };
+
+  const sorted = [...(dossiers || [])].sort((a, b) => {
+    const diff = getValue(b) - getValue(a);
+    if (diff !== 0) return diff;
+    return (
+      b.bookingsCount - a.bookingsCount ||
+      b.totalServiceToman - a.totalServiceToman ||
+      String(a.business.name || '').localeCompare(String(b.business.name || ''), 'fa')
+    );
+  });
+
+  const top = sorted.slice(0, Math.max(1, limit));
+  const maxVal = Math.max(1, ...top.map(getValue));
+
+  return top.map((dossier) => {
+    const value = getValue(dossier);
+    const barPercent =
+      value > 0 ? Math.max(4, Math.min(100, Math.round((value / maxVal) * 100))) : 0;
+    return { dossier, value, barPercent };
+  });
+}
+
+export interface AdminLiveBookingRowLike {
+  apt: {
+    id: string;
+    status: string;
+    customerName?: string;
+    customerPhone?: string;
+    referenceCode?: string;
+    serviceTitle?: string;
+    specialistName?: string;
+    dateJalali?: string;
+    timeSlot?: string;
+    createdAtMs?: number;
+  };
+  biz: {
+    name?: string;
+    city?: string;
+  };
+}
+
+/**
+ * فیلتر و مرتب‌سازی نزولی (جدیدترین اول) دفتر زنده نوبت‌های سامانه با پشتیبانی از ارقام فارسی و انگلیسی
+ */
+export function filterAndSortAdminBookings<TRow extends AdminLiveBookingRowLike>(
+  rows: TRow[],
+  params: { query?: string; status?: string }
+): TRow[] {
+  const normQuery = normalizeAdminSearchText(params.query);
+  const statusFilter = params.status || 'ALL';
+
+  const filtered = (rows || []).filter(({ apt, biz }) => {
+    if (statusFilter !== 'ALL' && apt.status !== statusFilter) {
+      return false;
+    }
+    if (!normQuery) return true;
+    const haystack = normalizeAdminSearchText(
+      [
+        apt.customerName,
+        apt.customerPhone,
+        apt.referenceCode,
+        biz.name,
+        biz.city,
+        apt.serviceTitle,
+        apt.specialistName,
+        apt.dateJalali,
+      ].join(' ')
+    );
+    return haystack.includes(normQuery);
+  });
+
+  return [...filtered].sort((a, b) => {
+    const timeDiff = (b.apt.createdAtMs || 0) - (a.apt.createdAtMs || 0);
+    if (timeDiff !== 0) return timeDiff;
+    const dateCmp = normalizeAdminSearchText(b.apt.dateJalali).localeCompare(
+      normalizeAdminSearchText(a.apt.dateJalali)
+    );
+    if (dateCmp !== 0) return dateCmp;
+    return normalizeAdminSearchText(b.apt.timeSlot).localeCompare(
+      normalizeAdminSearchText(a.apt.timeSlot)
+    );
+  });
+}
+
+
 
 

@@ -15,6 +15,10 @@ import {
   computeBusinessDashboardOverview,
   resolveMergedBusinessApprovalStatus,
   isBusinessPubliclyVisible,
+  normalizeAdminSearchText,
+  buildAdminExecutiveMetrics,
+  rankAdminDossiersByMetric,
+  filterAndSortAdminBookings,
 } from './panelBusinessLogic.ts';
 
 describe('Zibal Business Order Fulfillment (computeNextBusinessMetaForOrder)', () => {
@@ -895,6 +899,180 @@ describe('Super Admin Business Approval Persistence & Public Visibility', () => 
     );
   });
 });
+
+describe('Super Admin Executive Overview (buildAdminExecutiveMetrics, ranking & search)', () => {
+  it('reconciles approval queue strictly to PENDING_REVIEW and counts open tickets, payable & missing-bank salons accurately', () => {
+    const metrics = buildAdminExecutiveMetrics({
+      dossiers: [
+        {
+          business: {
+            id: 'biz-a',
+            approvalStatus: 'APPROVED',
+            bankShebaNumber: 'IR123456789012345678901234',
+          },
+          bookingsCount: 12,
+          cancelledBookingsCount: 1,
+          totalServiceToman: 4_800_000,
+          totalDepositCollectedToman: 1_200_000,
+          netPayableToman: 900_000,
+          isQuotaExhausted: true,
+        },
+        {
+          business: {
+            id: 'biz-b',
+            approvalStatus: 'APPROVED',
+            bankShebaNumber: '',
+            bankCardNumber: '',
+          },
+          bookingsCount: 4,
+          cancelledBookingsCount: 0,
+          totalServiceToman: 1_500_000,
+          totalDepositCollectedToman: 450_000,
+          netPayableToman: 450_000,
+          isQuotaExhausted: false,
+        },
+        {
+          business: {
+            id: 'biz-c',
+            approvalStatus: 'PENDING_REVIEW',
+          },
+          bookingsCount: 0,
+          cancelledBookingsCount: 0,
+          totalServiceToman: 0,
+          totalDepositCollectedToman: 0,
+          netPayableToman: 0,
+          isQuotaExhausted: false,
+        },
+      ],
+      supportTickets: [
+        { id: 't1', status: 'OPEN' },
+        { id: 't2', status: 'IN_PROGRESS' },
+        { id: 't3', status: 'CLOSED' },
+      ],
+      pendingOrdersCount: 2,
+      unreadNotificationsCount: 3,
+    });
+
+    assert.equal(metrics.totalBusinessesCount, 3);
+    assert.equal(metrics.approvedBusinessesCount, 2);
+    assert.equal(metrics.pendingBusinessesCount, 1);
+    assert.deepEqual(
+      metrics.pendingApprovalBusinesses.map((b) => b.id),
+      ['biz-c']
+    );
+    assert.equal(metrics.payableBusinessesCount, 2);
+    assert.equal(metrics.missingBankPayableCount, 1);
+    assert.equal(metrics.quotaExhaustedBusinessesCount, 1);
+    assert.equal(metrics.openSupportTicketsCount, 2);
+    assert.equal(metrics.urgentActionCount, 1 + 2 + 2 + 2);
+    assert.equal(metrics.recommendedTab, 'approval');
+  });
+
+  it('defaults recommendedTab to financial when no businesses are pending review', () => {
+    const metrics = buildAdminExecutiveMetrics({
+      dossiers: [
+        {
+          business: { id: 'biz-ok', approvalStatus: 'APPROVED' },
+          bookingsCount: 3,
+          cancelledBookingsCount: 0,
+          totalServiceToman: 900_000,
+          totalDepositCollectedToman: 270_000,
+          netPayableToman: 270_000,
+          isQuotaExhausted: false,
+        },
+      ],
+    });
+    assert.equal(metrics.pendingBusinessesCount, 0);
+    assert.equal(metrics.recommendedTab, 'financial');
+  });
+
+  it('re-ranks chart dossiers dynamically per selected metric (bookings vs volume vs deposits vs payable)', () => {
+    const dossiers = [
+      {
+        business: { id: 'b1', name: 'سالن الف' },
+        bookingsCount: 20,
+        totalServiceToman: 2_000_000,
+        totalDepositCollectedToman: 400_000,
+        netPayableToman: 100_000,
+      },
+      {
+        business: { id: 'b2', name: 'سالن ب' },
+        bookingsCount: 5,
+        totalServiceToman: 10_000_000,
+        totalDepositCollectedToman: 3_000_000,
+        netPayableToman: 2_500_000,
+      },
+    ];
+
+    const byBookings = rankAdminDossiersByMetric(dossiers, 'bookings');
+    assert.equal(byBookings[0].dossier.business.id, 'b1');
+    assert.equal(byBookings[0].barPercent, 100);
+    assert.equal(byBookings[1].barPercent, 25);
+
+    const byVolume = rankAdminDossiersByMetric(dossiers, 'volume');
+    assert.equal(byVolume[0].dossier.business.id, 'b2');
+
+    const byPayable = rankAdminDossiersByMetric(dossiers, 'payable');
+    assert.equal(byPayable[0].dossier.business.id, 'b2');
+    assert.equal(byPayable[1].barPercent, 4);
+  });
+
+  it('filters live bookings using normalized Persian/English digits and sorts newest first', () => {
+    assert.equal(normalizeAdminSearchText('۰۹۱۳۱۱۱۲۲۳۳'), '09131112233');
+
+    const rows = [
+      {
+        apt: {
+          id: 'a-old',
+          status: 'CONFIRMED',
+          customerName: 'سارا احمدی',
+          customerPhone: '09131112233',
+          referenceCode: 'TT-1001',
+          serviceTitle: 'رنگ مو',
+          dateJalali: '1405/09/01',
+          timeSlot: '10:00',
+          createdAtMs: 1000,
+        },
+        biz: { name: 'سالن نیلوفر', city: 'اصفهان' },
+      },
+      {
+        apt: {
+          id: 'a-new',
+          status: 'PENDING',
+          customerName: 'مریم رضایی',
+          customerPhone: '۰۹۱۳۹۹۹۸۸۷۷',
+          referenceCode: 'TT-1002',
+          serviceTitle: 'فیشیال تخصصی',
+          dateJalali: '1405/09/05',
+          timeSlot: '16:30',
+          createdAtMs: 5000,
+        },
+        biz: { name: 'کلینیک رویا', city: 'اصفهان' },
+      },
+    ];
+
+    const allSorted = filterAndSortAdminBookings(rows, { status: 'ALL', query: '' });
+    assert.deepEqual(
+      allSorted.map((r) => r.apt.id),
+      ['a-new', 'a-old']
+    );
+
+    const persianQueryMatch = filterAndSortAdminBookings(rows, {
+      status: 'ALL',
+      query: '۰۹۱۳۱۱۱۲۲۳۳',
+    });
+    assert.equal(persianQueryMatch.length, 1);
+    assert.equal(persianQueryMatch[0].apt.id, 'a-old');
+
+    const englishQueryMatch = filterAndSortAdminBookings(rows, {
+      status: 'PENDING',
+      query: '09139998877',
+    });
+    assert.equal(englishQueryMatch.length, 1);
+    assert.equal(englishQueryMatch[0].apt.id, 'a-new');
+  });
+});
+
 
 
 

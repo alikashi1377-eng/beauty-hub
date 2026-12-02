@@ -326,6 +326,15 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
   }
 
   const safe = sanitizeDatabaseError(err);
+  const pgConstraint =
+    err && typeof err === 'object' && 'constraint' in err
+      ? String((err as { constraint?: unknown }).constraint ?? '')
+      : '';
+  console.error('[Timeto API DB Error]', {
+    pgCode: pgCode || 'NONE',
+    constraint: pgConstraint || 'NONE',
+    message: errMsg.slice(0, 240),
+  });
   res.status(500).json({
     ok: false,
     mode: 'real',
@@ -2288,7 +2297,12 @@ export function createApiV1Router(
           | Record<string, unknown>
           | undefined;
         await updateBusinessApprovalInDb(pool, req.params.id, status, snapshot);
-        const data = await getBootstrapPayload(pool);
+        let data: Awaited<ReturnType<typeof getBootstrapPayload>> | null = null;
+        try {
+          data = await getBootstrapPayload(pool);
+        } catch {
+          data = null;
+        }
         res.status(200).json({
           ok: true,
           mode: 'real',

@@ -37,6 +37,8 @@ import {
   FileText,
   Crown,
   RefreshCw,
+  Search,
+  ArrowUpLeft,
 } from 'lucide-react';
 import {
   AdPackageItem,
@@ -69,6 +71,14 @@ import {
   resolveCancelledAppointmentDepositSplit,
 } from '../../utils/financialEngine';
 import { isBusinessReadyForPublicDisplay } from '../../components/business/BusinessProfileCompletionWidget';
+import {
+  AdminAnalyticsMetric,
+  AdminExecutiveTab,
+  buildAdminExecutiveMetrics,
+  filterAndSortAdminBookings,
+  normalizeAdminSearchText,
+  rankAdminDossiersByMetric,
+} from '../../utils/panelBusinessLogic';
 import { getSavedSessionToken } from '../../services/apiClient';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { Button } from '../../components/ui/Button';
@@ -98,11 +108,15 @@ const CATEGORY_ICON_COMPONENTS: Record<string, React.ComponentType<{ className?:
   HeartHandshake,
 };
 
+type FinancialDossierFilter = 'ALL' | 'PAYABLE' | 'QUOTA_EXHAUSTED' | 'MISSING_BANK';
+
 /** جدول جامع پرونده مالی و کارکرد هر کسب‌وکار + وضعیت اشتراک/سهمیه نوبت + دکمه تسویه هفتگی شبا */
 const BusinessFinancialDossierTable: React.FC<{
   businesses: BusinessItem[];
   onInspectBusiness?: (biz: BusinessItem) => void;
-}> = ({ businesses, onInspectBusiness }) => {
+  initialFilter?: FinancialDossierFilter;
+  embedded?: boolean;
+}> = ({ businesses, onInspectBusiness, initialFilter = 'ALL', embedded = false }) => {
   const {
     appointments,
     services,
@@ -118,6 +132,12 @@ const BusinessFinancialDossierTable: React.FC<{
     showToast,
   } = usePrototypeData();
   const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [quickFilter, setQuickFilter] = useState<FinancialDossierFilter>(initialFilter);
+
+  useEffect(() => {
+    setQuickFilter(initialFilter);
+  }, [initialFilter]);
 
   const platformSummary = computePlatformAdminSummary({
     businesses,
@@ -128,7 +148,7 @@ const BusinessFinancialDossierTable: React.FC<{
     commissionConfig: paymentConfig,
   });
 
-  const rows = platformSummary.businessDossiers.map((dossier) => {
+  const allRows = platformSummary.businessDossiers.map((dossier) => {
     const biz = dossier.business;
     const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
       business: biz,
@@ -141,6 +161,10 @@ const BusinessFinancialDossierTable: React.FC<{
       services: bizServices,
       specialists: bizSpecialists,
     });
+    const hasBankAccount = Boolean(
+      String(biz.bankShebaNumber || '').trim() ||
+        String(biz.bankCardNumber || '').trim()
+    );
 
     return {
       biz,
@@ -148,8 +172,32 @@ const BusinessFinancialDossierTable: React.FC<{
       quotaStatus,
       latestAppointment: dossier.bookings[0] || null,
       isPublicReady,
+      hasBankAccount,
     };
   });
+
+  const normQuery = normalizeAdminSearchText(searchQuery);
+  const filteredRows = allRows.filter((row) => {
+    if (quickFilter === 'PAYABLE' && row.dossier.netPayableToman <= 0) return false;
+    if (quickFilter === 'QUOTA_EXHAUSTED' && !row.quotaStatus.isQuotaExhausted) return false;
+    if (quickFilter === 'MISSING_BANK' && row.hasBankAccount) return false;
+    if (!normQuery) return true;
+    const hay = normalizeAdminSearchText(
+      [
+        row.biz.name,
+        row.biz.ownerName,
+        row.biz.ownerPhone,
+        row.biz.phoneDisplay,
+        row.biz.city,
+        row.biz.neighborhood,
+      ].join(' ')
+    );
+    return hay.includes(normQuery);
+  });
+
+  const payableCount = allRows.filter((r) => r.dossier.netPayableToman > 0).length;
+  const exhaustedCount = allRows.filter((r) => r.quotaStatus.isQuotaExhausted).length;
+  const missingBankCount = allRows.filter((r) => !r.hasBankAccount).length;
 
   const lastSyncTimeLabel = lastSyncedAtIso
     ? new Date(lastSyncedAtIso).toLocaleTimeString('fa-IR', {
@@ -195,8 +243,8 @@ const BusinessFinancialDossierTable: React.FC<{
       } else {
         showToast(
           recoveredCount > 0
-            ? `${toPersianDigits(recoveredCount)} تراکنش معلق زیبال بازیابی و تمامی آمار مالی به‌صورت آنی همگام‌سازی شد ✓`
-            : 'تمامی آمار رزروها، بیعانه‌ها و تسویه‌ها به‌صورت آنی همگام‌سازی شد ✓'
+            ? `${toPersianDigits(recoveredCount)} تراکنش معلق زیبال بازیابی و تمامی آمار مالی همگام‌سازی شد.`
+            : 'تمامی آمار رزروها، بیعانه‌ها و تسویه‌ها به‌روزرسانی شد.'
         );
       }
     } finally {
@@ -204,109 +252,166 @@ const BusinessFinancialDossierTable: React.FC<{
     }
   };
 
-  return (
-    <Card className="rounded-3xl p-5 sm:p-6 space-y-4 border-2 border-[#0057FF]/25 bg-gradient-to-br from-[#F8FAFC] via-white to-[#EFF6FF]/40 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3.5">
+  const innerContent = (
+    <div className="space-y-4">
+      {/* نوار ابزار بالا: عنوان (در حالت مستقل) + فیلتر سریع + جست‌وجو */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+        {!embedded ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-extrabold text-[#061138]">
+              پرونده مالی و تسویه شبا کسب‌وکارها
+            </h2>
+            <ClickPopover
+              iconOnly
+              tone="blue"
+              align="right"
+              wide
+              title="فرمول تراز مالی و تسویه شبا"
+            >
+              <p>
+                در مدل اشتراکی تایم‌تو، کارمزد نوبت‌ها <strong>۰٪</strong> است و <strong>۱۰۰٪ بیعانه آنلاین دریافتی</strong> (به‌علاوه جریمه لغو دیرهنگام در صورت وجود) منهای واریزی‌های قبلی به شبا/کارت سالن تسویه می‌شود.
+              </p>
+              <p className="text-[11px] text-[#0057FF] font-bold pt-1">
+                جمع ردیف‌های زیر دقیقاً با شاخص‌های بالای داشبورد یکسان است.
+              </p>
+            </ClickPopover>
+            {lastSyncTimeLabel ? (
+              <span className="text-xs text-slate-500 tabular-nums">
+                · آخرین همگام‌سازی {lastSyncTimeLabel}
+              </span>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="فیلتر پرونده‌های مالی">
+            {[
+              { id: 'ALL' as const, label: 'همه', count: allRows.length },
+              { id: 'PAYABLE' as const, label: 'دارای مانده شبا', count: payableCount },
+              { id: 'QUOTA_EXHAUSTED' as const, label: 'سهمیه تکمیل', count: exhaustedCount },
+              { id: 'MISSING_BANK' as const, label: 'بدون حساب بانکی', count: missingBankCount },
+            ].map((item) => {
+              const active = quickFilter === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setQuickFilter(item.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                    active
+                      ? 'bg-[#061138] text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 hover:text-[#061138]'
+                  }`}
+                >
+                  {item.label} ({toPersianDigits(item.count)})
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
-          <Wallet className="w-5 h-5 text-[#0057FF]" />
-          <h2 className="text-base sm:text-lg font-extrabold text-[#061138]">
-            پرونده مالی و تسویه شبا با کسب‌وکارها
-          </h2>
-          <ClickPopover
-            iconOnly
-            tone="blue"
-            align="right"
-            wide
-            title="منطق محاسبه و فرمول تسویه (مدل اشتراکی · کارمزد ۰٪)"
-          >
-            <p>
-              در مدل اشتراکی تایم‌تو، هر کسب‌وکار ابتدا <strong>۱۰ نوبت رایگان هدیه</strong> دارد و سپس اشتراک ۱ ماهه تهیه می‌کند.
-            </p>
-            <p>
-              کارمزد پلتفرم از تمامی نوبت‌ها <strong>۰٪</strong> است و <strong>۱۰۰٪ بیعانه آنلاین دریافتی</strong> منهای تسویه‌های پرداخت‌شده قبلی به شبا/کارت سالن واریز می‌شود.
-            </p>
-            <p className="text-[11px] text-[#0057FF] font-bold pt-1">
-              مجموع ارقام ردیف‌های این جدول دقیقاً با کارت‌های بالای داشبورد و گزارش کلان یکسان است.
-            </p>
-          </ClickPopover>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold tabular-nums">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>{lastSyncTimeLabel ? `همگام (${lastSyncTimeLabel})` : 'سینک زنده دیتابیس'}</span>
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleInstantSync()}
-            disabled={isManualSyncing || isLoadingInitialData}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white text-[#0057FF] border border-[#0057FF]/30 text-xs font-extrabold hover:bg-[#EFF6FF] transition-colors disabled:opacity-60 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isManualSyncing || isLoadingInitialData ? 'animate-spin' : ''}`} />
-            <span>{isManualSyncing ? 'در حال همگام‌سازی...' : 'بروزرسانی آنی'}</span>
-          </button>
-          <Link
-            to="/admin/payments"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#061138] text-white text-xs font-extrabold hover:bg-[#0057FF] transition-colors"
-          >
-            <CreditCard className="w-4 h-4" />
-            <span>تسویه دسته‌ای پایا</span>
-          </Link>
+          <div className="relative flex-1 sm:flex-initial sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="جست‌وجوی سالن، مالک یا موبایل..."
+              aria-label="جست‌وجوی کسب‌وکار در پرونده مالی"
+              className="w-full h-9 pr-8 pl-3 rounded-lg border border-slate-200 bg-white text-xs text-[#061138] placeholder:text-slate-400 focus:outline-none focus:border-[#0057FF]"
+            />
+          </div>
+          {!embedded ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleInstantSync()}
+                disabled={isManualSyncing || isLoadingInitialData}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white text-[#0057FF] border border-slate-200 text-xs font-bold hover:border-[#0057FF]/40 hover:bg-slate-50 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isManualSyncing || isLoadingInitialData ? 'animate-spin' : ''}`} />
+                <span>{isManualSyncing ? 'همگام‌سازی...' : 'بروزرسانی آنی'}</span>
+              </button>
+              <Link
+                to="/admin/payments"
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#061138] text-white text-xs font-bold hover:bg-[#0057FF] transition-colors whitespace-nowrap shrink-0"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>تسویه پایا</span>
+              </Link>
+            </>
+          ) : null}
         </div>
       </div>
 
+      {!embedded ? (
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="فیلتر پرونده‌های مالی">
+          {[
+            { id: 'ALL' as const, label: 'همه', count: allRows.length },
+            { id: 'PAYABLE' as const, label: 'دارای مانده شبا', count: payableCount },
+            { id: 'QUOTA_EXHAUSTED' as const, label: 'سهمیه تکمیل', count: exhaustedCount },
+            { id: 'MISSING_BANK' as const, label: 'بدون حساب بانکی', count: missingBankCount },
+          ].map((item) => {
+            const active = quickFilter === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setQuickFilter(item.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                  active
+                    ? 'bg-[#061138] text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 hover:text-[#061138]'
+                }`}
+              >
+                {item.label} ({toPersianDigits(item.count)})
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       <ResponsiveTable
         keyExtractor={(r) => r.biz.id}
-        data={rows}
-        emptyMessage="هنوز کسب‌وکار واقعی ثبت‌نام نکرده است."
+        data={filteredRows}
+        emptyMessage={
+          allRows.length === 0
+            ? 'هنوز کسب‌وکار واقعی ثبت‌نام نکرده است.'
+            : 'کسب‌وکاری با فیلتر یا عبارت جست‌وجوی انتخابی یافت نشد.'
+        }
         columns={[
           {
             key: 'biz',
-            header: 'کسب‌وکار، مالک و وضعیت ویترین',
-            render: ({ biz, isPublicReady }) => (
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-extrabold text-[#061138]">
+            header: 'کسب‌وکار و مالک',
+            render: ({ biz, isPublicReady, hasBankAccount }) => (
+              <div className="space-y-1 max-w-[210px]">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onInspectBusiness?.(biz)}
+                    className="font-extrabold text-[13px] text-[#061138] hover:text-[#0057FF] transition-colors text-right cursor-pointer leading-snug"
+                  >
                     {biz.name}
-                  </span>
-                  {biz.type === BusinessType.IndependentSpecialist ? (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-violet-50 text-violet-800 border border-violet-200 text-[10px] font-extrabold">
-                      متخصص مستقل
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold">
-                      سالن / مرکز
-                    </span>
-                  )}
+                  </button>
                   {biz.isVipPartner ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black">
-                      👑 سفیر برند VIP
+                    <span className="text-[10px] font-bold text-amber-700">
+                      · VIP
                     </span>
                   ) : null}
                 </div>
-                <p className="text-[11px] text-[#475569]">
-                  {biz.ownerName || 'صاحب کسب‌وکار'} ·{' '}
-                  <span dir="ltr" className="font-mono font-bold text-[#0057FF]">
+                <div className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                  <span className="truncate max-w-[110px]">{biz.ownerName || 'صاحب کسب‌وکار'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span dir="ltr" className="font-mono font-semibold text-slate-700 tabular-nums">
                     {biz.ownerPhone || biz.phoneDisplay}
                   </span>
-                </p>
-                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                  {biz.bankShebaNumber || biz.bankCardNumber ? (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold">
-                      ✓ حساب بانکی ثبت‌شده
-                    </span>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-extrabold">
-                      ⏳ شبا/کارت ثبت نشده
-                    </span>
-                  )}
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
-                      isPublicReady
-                        ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                        : 'bg-rose-50 text-rose-700 border border-rose-200'
-                    }`}
-                  >
-                    {isPublicReady ? 'ویترین عمومی فعال' : 'در حال تکمیل پروفایل'}
+                </div>
+                <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                  <span className={isPublicReady ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                    {isPublicReady ? 'ویترین فعال' : 'پروفایل ناقص'}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300">·</span>
+                  <span className={hasBankAccount ? 'text-slate-500' : 'text-rose-700 font-semibold'}>
+                    {hasBankAccount ? 'شبا ثبت‌شده' : 'بدون شبا'}
                   </span>
                 </div>
               </div>
@@ -314,122 +419,93 @@ const BusinessFinancialDossierTable: React.FC<{
           },
           {
             key: 'subscriptionQuota',
-            header: 'اشتراک و سهمیه نوبت',
+            header: 'اشتراک و سهمیه',
             render: ({ quotaStatus: q }) => (
-              <div className="space-y-1 text-xs tabular-nums">
-                <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
-                    q.isFreeTrial
-                      ? 'bg-amber-50 text-amber-900 border-amber-300'
-                      : 'bg-purple-50 text-purple-900 border-purple-200'
-                  }`}
-                >
-                  {q.isFreeTrial
-                    ? `🎁 ۱۰ نوبت هدیه شروع`
-                    : `💎 ${q.planTitle}`}
-                </span>
-                <div className="font-extrabold text-[#061138]">
-                  مصرف‌شده: {toPersianDigits(q.usedBookingsCount)} از{' '}
-                  {toPersianDigits(q.quotaLimit)} نوبت
+              <div className="space-y-1.5 text-xs tabular-nums max-w-[160px]">
+                <div className="font-bold text-[#061138] truncate" title={q.planTitle}>
+                  {q.isFreeTrial ? 'هدیه شروع (۱۰ نوبت)' : q.planTitle.replace(/[⭐👑💎🎁]/g, '').trim()}
                 </div>
-                <span
-                  className={`text-[10px] font-bold block ${
-                    q.isQuotaExhausted ? 'text-rose-600' : 'text-emerald-700'
-                  }`}
-                >
-                  {q.isQuotaExhausted
-                    ? '⚠️ سهمیه تمام‌شده — نیازمند تمدید'
-                    : `${toPersianDigits(q.remainingBookingsCount)} نوبت مانده · کارمزد ۰٪`}
-                </span>
+                <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${
+                      q.isQuotaExhausted
+                        ? 'bg-rose-500'
+                        : q.usagePercent >= 80
+                          ? 'bg-amber-500'
+                          : 'bg-[#0057FF]'
+                    }`}
+                    style={{ width: `${Math.min(100, q.usagePercent)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                  <span className="text-slate-600 whitespace-nowrap">
+                    {toPersianDigits(q.usedBookingsCount)}/{toPersianDigits(q.quotaLimit)} نوبت
+                  </span>
+                  <span className={`whitespace-nowrap ${q.isQuotaExhausted ? 'text-rose-700 font-bold' : 'text-emerald-700 font-semibold'}`}>
+                    {q.isQuotaExhausted ? 'تمدید لازم' : `${toPersianDigits(q.remainingBookingsCount)} مانده`}
+                  </span>
+                </div>
               </div>
             ),
           },
           {
             key: 'bookings',
-            header: 'نوبت‌ها، حجم خدمات و سهم حضوری',
-            render: ({ dossier, latestAppointment }) => (
+            header: 'نوبت و حجم خدمات',
+            render: ({ dossier }) => (
               <div className="space-y-0.5 tabular-nums text-xs">
-                <span className="font-extrabold text-[#061138] block">
-                  {toPersianDigits(dossier.bookingsCount)} رزرو فعال
+                <div className="font-extrabold text-[#061138] whitespace-nowrap">
+                  {toPersianDigits(dossier.bookingsCount)} نوبت فعال
                   {dossier.cancelledBookingsCount > 0 ? (
-                    <span className="text-[10px] font-bold text-[#94A3B8] mr-1">
-                      ({toPersianDigits(dossier.cancelledBookingsCount)} لغوشده)
+                    <span className="text-[10px] font-medium text-slate-400 mr-1">
+                      · {toPersianDigits(dossier.cancelledBookingsCount)} لغو
                     </span>
                   ) : null}
-                </span>
-                <span className="text-[#475569] block">
-                  جمع خدمات:{' '}
-                  <strong className="text-[#061138]">
-                    {formatPriceToman(dossier.totalServiceToman)}
-                  </strong>
-                </span>
-                <span className="text-[11px] text-[#64748B] block">
-                  دریافتی حضوری ({toPersianDigits(100 - dossier.depositPercent)}٪):{' '}
-                  <strong className="text-[#334155]">
-                    {formatPriceToman(dossier.totalRemainingInSalonToman)}
-                  </strong>
-                </span>
-                {latestAppointment ? (
-                  <span className="text-[10px] text-[#0057FF] bg-[#EFF6FF] border border-[#BFDBFE] px-1.5 py-0.5 rounded-md inline-block mt-0.5 font-bold">
-                    آخرین: {latestAppointment.serviceTitle} ({latestAppointment.dateJalali})
-                  </span>
-                ) : null}
+                </div>
+                <div className="text-[11px] text-slate-600 whitespace-nowrap">
+                  خدمات: <strong className="text-[#061138]">{formatPriceToman(dossier.totalServiceToman)}</strong>
+                </div>
+                <div className="text-[10px] text-slate-500 whitespace-nowrap">
+                  حضوری ({toPersianDigits(100 - dossier.depositPercent)}٪): {formatPriceToman(dossier.totalRemainingInSalonToman)}
+                </div>
               </div>
             ),
           },
           {
             key: 'depositAndPayable',
-            header: 'بیعانه آنلاین و مانده شبا (کارمزد ۰٪)',
+            header: 'بیعانه و مانده شبا',
             render: ({ biz, dossier }) => {
               const accountStr = biz.bankShebaNumber || biz.bankCardNumber || '';
               const shortAccount =
-                accountStr.length > 16
-                  ? `${accountStr.slice(0, 6)}…${accountStr.slice(-6)}`
+                accountStr.length > 14
+                  ? `${accountStr.slice(0, 6)}…${accountStr.slice(-5)}`
                   : accountStr;
               return (
                 <div className="space-y-1 tabular-nums text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#E0ECFF] text-[#0057FF] text-[10px] font-extrabold">
-                      {dossier.depositEnabled
-                        ? `بیعانه ${toPersianDigits(dossier.depositPercent)}٪`
-                        : 'بیعانه ۰٪'}
+                  <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+                    <span className="text-[11px] text-slate-500">
+                      بیعانه ({toPersianDigits(dossier.depositPercent)}٪):
                     </span>
                     <span className="font-bold text-[#0057FF]">
-                      فعال: {formatPriceToman(dossier.totalDepositCollectedToman)}
+                      {formatPriceToman(dossier.totalDepositCollectedToman)}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+                    <span className="text-[11px] text-slate-500">مانده شبا:</span>
+                    <span className={`font-extrabold ${dossier.netPayableToman > 0 ? 'text-emerald-700' : 'text-slate-500'}`}>
+                      {formatPriceToman(dossier.netPayableToman)}
                     </span>
                   </div>
                   {dossier.cancelledDepositsCollectedToman > 0 ? (
-                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-1 text-[10px] text-amber-900 font-bold space-y-0.5">
-                      <span className="block">
-                        لغوشده دریافتی:{' '}
-                        <strong>
-                          {formatPriceToman(dossier.cancelledDepositsCollectedToman)}
-                        </strong>
-                      </span>
-                      {dossier.cancelledRefundedToWalletToman > 0 ? (
-                        <span className="block text-rose-700">
-                          بازگشت به کیف پول مشتری:{' '}
-                          {formatPriceToman(dossier.cancelledRefundedToWalletToman)}
-                        </span>
-                      ) : null}
-                      {dossier.cancelledPenaltyForSalonToman > 0 ? (
-                        <span className="block text-emerald-700">
-                          سهم جریمه سالن:{' '}
-                          {formatPriceToman(dossier.cancelledPenaltyForSalonToman)}
-                        </span>
-                      ) : null}
+                    <div className="text-[10px] text-amber-800 whitespace-nowrap">
+                      لغو: {formatPriceToman(dossier.cancelledRefundedToWalletToman)} کیف پول
+                      {dossier.cancelledPenaltyForSalonToman > 0
+                        ? ` · ${formatPriceToman(dossier.cancelledPenaltyForSalonToman)} جریمه`
+                        : ''}
                     </div>
                   ) : null}
-                  <div className="text-sm font-black text-emerald-700">
-                    مانده شبا: {formatPriceToman(dossier.netPayableToman)}
-                  </div>
                   {accountStr ? (
-                    <div className="flex items-center gap-1">
-                      <span
-                        dir="ltr"
-                        title={accountStr}
-                        className="font-mono text-[10px] text-[#0057FF] bg-[#EFF6FF] px-1.5 py-0.5 rounded inline-block"
-                      >
+                    <div className="flex items-center gap-1 pt-0.5">
+                      <span dir="ltr" title={accountStr} className="font-mono text-[10px] text-slate-600">
                         {shortAccount}
                       </span>
                       <button
@@ -438,22 +514,18 @@ const BusinessFinancialDossierTable: React.FC<{
                           navigator.clipboard?.writeText(accountStr);
                           showToast(`شماره شبا/کارت «${biz.name}» کپی شد.`);
                         }}
-                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#061138] text-white text-[10px] font-bold hover:bg-[#0057FF] cursor-pointer shrink-0"
-                        title={`کپی ${accountStr}`}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-700 text-[10px] font-bold hover:border-[#0057FF] hover:text-[#0057FF] cursor-pointer shrink-0"
+                        aria-label={`کپی حساب بانکی ${biz.name}`}
                       >
                         <Copy className="w-2.5 h-2.5" />
                         <span>کپی</span>
                       </button>
                     </div>
-                  ) : (
-                    <span className="text-[10px] text-amber-700 block">
-                      شبا/کارت ثبت نشده
-                    </span>
-                  )}
+                  ) : null}
                   {dossier.totalAlreadySettledToman > 0 ? (
-                    <span className="text-[10px] text-emerald-600 block font-bold">
-                      تسویه‌شده: {formatPriceToman(dossier.totalAlreadySettledToman)}
-                    </span>
+                    <div className="text-[10px] text-slate-500 whitespace-nowrap">
+                      واریزشده: {formatPriceToman(dossier.totalAlreadySettledToman)}
+                    </div>
                   ) : null}
                 </div>
               );
@@ -461,21 +533,20 @@ const BusinessFinancialDossierTable: React.FC<{
           },
           {
             key: 'actions',
-            header: 'عملیات تسویه',
+            header: 'اقدام',
             render: ({ biz, dossier }) => (
-              <div className="flex flex-col gap-1.5 min-w-[116px]">
+              <div className="flex flex-col gap-1.5 w-[104px]">
                 <Button
                   type="button"
-                  variant="primary"
+                  variant={dossier.netPayableToman > 0 ? 'primary' : 'outline'}
                   size="sm"
                   disabled={dossier.netPayableToman <= 0}
                   onClick={() => settleBusinessDossierByAdmin(biz.id)}
+                  className="whitespace-nowrap px-2.5 text-[11px] w-full justify-center"
                 >
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3 h-3 shrink-0" />
                   <span>
-                    {dossier.netPayableToman > 0
-                      ? 'ثبت واریز شبا'
-                      : 'تسویه کامل'}
+                    {dossier.netPayableToman > 0 ? 'ثبت واریز' : 'تسویه‌شده'}
                   </span>
                 </Button>
                 {onInspectBusiness ? (
@@ -484,9 +555,10 @@ const BusinessFinancialDossierTable: React.FC<{
                     variant="outline"
                     size="sm"
                     onClick={() => onInspectBusiness(biz)}
+                    className="whitespace-nowrap px-2.5 text-[11px] w-full justify-center"
                   >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>پرونده کامل</span>
+                    <FileText className="w-3 h-3 shrink-0" />
+                    <span>پرونده</span>
                   </Button>
                 ) : null}
               </div>
@@ -495,58 +567,52 @@ const BusinessFinancialDossierTable: React.FC<{
         ]}
       />
 
-      {/* نوار جمع کل تراز‌شده (۱۰۰٪ برابر با مجموع ردیف‌ها، شامل بیعانه‌های فعال و لغوشده) */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-[#CBD5E1]/70 text-xs tabular-nums">
-        <div className="p-2.5 rounded-xl bg-white border border-[#E2E8F0]">
-          <span className="text-[10px] text-[#64748B] block">
-            نوبت‌های فعال / لغوشده
-          </span>
-          <strong className="font-black text-[#061138]">
+      {/* نوار جمع کل تراز‌شده (۱۰۰٪ برابر با مجموع کل مراکز واقعی و کارت‌های بالای داشبورد) */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-3.5 border-t border-slate-200 text-xs tabular-nums">
+        <div className="space-y-0.5">
+          <span className="text-[11px] text-slate-500 block">کل نوبت‌ها</span>
+          <strong className="text-sm font-extrabold text-[#061138] block">
             {toPersianDigits(platformSummary.totalBookings)} فعال
             {platformSummary.cancelledBookings > 0
               ? ` · ${toPersianDigits(platformSummary.cancelledBookings)} لغو`
               : ''}
           </strong>
         </div>
-        <div className="p-2.5 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE]">
-          <span className="text-[10px] text-[#1D4ED8] block">
-            کل بیعانه ورودی درگاه
-          </span>
-          <strong className="font-black text-[#0057FF]">
+        <div className="space-y-0.5">
+          <span className="text-[11px] text-slate-500 block">کل بیعانه ورودی درگاه</span>
+          <strong className="text-sm font-extrabold text-[#0057FF] block">
             {formatPriceToman(platformSummary.totalGatewayDepositsReceivedToman)}
           </strong>
-          {platformSummary.cancelledDepositsCollectedToman > 0 ? (
-            <span className="text-[10px] text-[#475569] block">
-              فعال: {formatPriceToman(platformSummary.totalOnlineDepositsToman)}
-            </span>
-          ) : null}
         </div>
-        <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
-          <span className="text-[10px] text-amber-900 block">
-            بیعانه لغوشده / کیف پول مشتری
-          </span>
-          <strong className="font-black text-amber-900">
+        <div className="space-y-0.5">
+          <span className="text-[11px] text-slate-500 block">بازگشتی کیف پول (لغو)</span>
+          <strong className="text-sm font-extrabold text-amber-800 block">
             {formatPriceToman(platformSummary.cancelledRefundedToWalletToman)}
           </strong>
-          {platformSummary.cancelledPenaltyForSalonToman > 0 ? (
-            <span className="text-[10px] text-emerald-700 block font-bold">
-              جریمه سالن: {formatPriceToman(platformSummary.cancelledPenaltyForSalonToman)}
-            </span>
-          ) : null}
         </div>
-        <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#CBD5E1]">
-          <span className="text-[10px] text-[#475569] block">واریزشده به سالن‌ها</span>
-          <strong className="font-black text-[#334155]">
+        <div className="space-y-0.5">
+          <span className="text-[11px] text-slate-500 block">واریزشده به سالن‌ها</span>
+          <strong className="text-sm font-extrabold text-slate-700 block">
             {formatPriceToman(platformSummary.totalPaidSettlementsToman)}
           </strong>
         </div>
-        <div className="p-2.5 rounded-xl bg-[#ECFDF5] border border-[#10B981]/35 col-span-2 sm:col-span-1">
-          <span className="text-[10px] text-[#047857] block">مانده قابل تسویه شبا</span>
-          <strong className="font-black text-[#059669]">
+        <div className="space-y-0.5 col-span-2 sm:col-span-1">
+          <span className="text-[11px] text-slate-500 block">مانده قابل تسویه شبا</span>
+          <strong className="text-sm font-extrabold text-emerald-700 block">
             {formatPriceToman(platformSummary.totalPendingPayableToman)}
           </strong>
         </div>
       </div>
+    </div>
+  );
+
+  if (embedded) {
+    return innerContent;
+  }
+
+  return (
+    <Card className="rounded-2xl p-5 sm:p-6 border border-slate-200 bg-white">
+      {innerContent}
     </Card>
   );
 };
@@ -939,27 +1005,39 @@ const BusinessFullInspectModal: React.FC<{
   );
 };
 
-/** ۱. داشبورد مدیریت پلتفرم (/admin) — فقط داده‌های واقعی + مرکز اعلان جمع‌شونده و خودکار */
+/** ۱. داشبورد مدیریت کلان (/admin) — مرکز فرماندهی یکپارچه با آمار ۱۰۰٪ تراز و ساختار تب‌بندی‌شده بدون شلوغی */
 export const AdminDashboardPage: React.FC = () => {
   const {
     businesses,
-    categories,
     appointments,
     services,
+    specialists,
     paymentOrders,
     paymentConfig,
     settlementRequests,
+    supportTickets,
     updateBusinessApproval,
-    adminReviewedBizIds,
     adminNotifications,
     markAdminNotificationRead,
     clearAllAdminNotifications,
     syncAdminLiveNow,
+    lastSyncedAtIso,
+    isLoadingInitialData,
+    dataMode,
+    showToast,
   } = usePrototypeData();
-  const [analyticsMetric, setAnalyticsMetric] = useState<'bookings' | 'volume' | 'deposits'>('bookings');
-  const [isNotifCollapsed, setIsNotifCollapsed] = useState(false);
+
+  const [analyticsMetric, setAnalyticsMetric] =
+    useState<AdminAnalyticsMetric>('bookings');
+  const [isNotifExpanded, setIsNotifExpanded] = useState(false);
   const [bookingSearch, setBookingSearch] = useState('');
-  const [bookingStatusFilter, setBookingStatusFilter] = useState<'ALL' | AppointmentStatus>('ALL');
+  const [bookingStatusFilter, setBookingStatusFilter] = useState<
+    'ALL' | AppointmentStatus
+  >('ALL');
+  const [bookingsPage, setBookingsPage] = useState(1);
+  const [financialFilter, setFinancialFilter] =
+    useState<FinancialDossierFilter>('ALL');
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [inspectingBusiness, setInspectingBusiness] =
     useState<BusinessItem | null>(null);
 
@@ -967,7 +1045,7 @@ export const AdminDashboardPage: React.FC = () => {
     void syncAdminLiveNow();
   }, []);
 
-  // منبع واحد و قطعی تمام آمار کلان و ردیف‌های مالی کسب‌وکارها
+  // منبع واحد و قطعی تمامی شاخص‌های کلان و پرونده مالی کسب‌وکارها
   const platformSummary = computePlatformAdminSummary({
     businesses,
     appointments,
@@ -978,91 +1056,247 @@ export const AdminDashboardPage: React.FC = () => {
   });
 
   const realBusinesses = platformSummary.realBusinesses;
-
-  // صف بررسی فقط شامل کسب‌وکارهایی است که هنوز توسط مدیر کل تعیین تکلیف (تایید یا رد) نشده‌اند
-  const sortedBusinesses = [...realBusinesses]
-    .filter(
-      (b) =>
-        b.approvalStatus !== 'REJECTED' &&
-        (b.approvalStatus === 'PENDING_REVIEW' ||
-          (!adminReviewedBizIds.includes(b.id) &&
-            !adminReviewedBizIds.includes(b.slug)))
-    )
-    .sort((a, b) => {
-      if (
-        a.approvalStatus === 'PENDING_REVIEW' &&
-        b.approvalStatus !== 'PENDING_REVIEW'
-      )
-        return -1;
-      if (
-        b.approvalStatus === 'PENDING_REVIEW' &&
-        a.approvalStatus !== 'PENDING_REVIEW'
-      )
-        return 1;
-      return 0;
-    });
-
-  const pendingCount = platformSummary.pendingBusinesses;
-  const activeSubscriptionsCount = platformSummary.totalBusinesses;
-
-  // فقط اعلان‌های خوانده‌نشده در نوار بالا نمایش داده می‌شوند تا به‌محض تایید/رد یا بستن، از صفحه جمع شوند
   const unreadNotifications = adminNotifications.filter((n) => !n.isRead);
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        kicker="پنل مدیریت کلان · Timeto (تایم تو)"
-        title="داشبورد مدیریت پلتفرم"
-        subtitle="بررسی کسب‌وکارهای واقعی ثبت‌نام‌شده، پرونده مالی و تسویه هفتگی هر سالن، پایش آمار واقعی رزروها و مدیریت اشتراک‌ها"
-        routePattern="/admin"
-        breadcrumbs={[
-          { label: 'پنل مدیریت پلتفرم' },
-          { label: 'داشبورد کلان' },
-        ]}
-      />
+  // تجمیع دقیق شاخص‌های مدیریتی و رادار اقدامات فوری
+  const dossierInputs = platformSummary.businessDossiers.map((d) => {
+    const q = resolveBusinessSubscriptionQuotaStatus({
+      business: d.business,
+      appointments: d.bookings,
+    });
+    return {
+      business: d.business,
+      bookingsCount: d.bookingsCount,
+      cancelledBookingsCount: d.cancelledBookingsCount,
+      totalServiceToman: d.totalServiceToman,
+      totalDepositCollectedToman: d.totalDepositCollectedToman,
+      netPayableToman: d.netPayableToman,
+      isQuotaExhausted: q.isQuotaExhausted,
+    };
+  });
 
-      {/* بنر اعلان هوشمند مدیریت کلان (فقط موارد بررسی‌نشده + قابلیت جمع‌شدن و حذف خودکار پس از تایید/رد) */}
+  const executiveMetrics = buildAdminExecutiveMetrics({
+    dossiers: dossierInputs,
+    supportTickets,
+    pendingOrdersCount: platformSummary.pendingOrdersCount,
+    unreadNotificationsCount: unreadNotifications.length,
+  });
+
+  const [activeTab, setActiveTab] = useState<AdminExecutiveTab>(
+    executiveMetrics.recommendedTab
+  );
+  const [hasUserPickedTab, setHasUserPickedTab] = useState(false);
+
+  // تا پیش از انتخاب دستی کاربر، اگر صف تایید کسب‌وکار باز شد به اولویت اول هدایت می‌شود
+  useEffect(() => {
+    if (!hasUserPickedTab) {
+      setActiveTab(executiveMetrics.recommendedTab);
+    }
+  }, [executiveMetrics.recommendedTab, hasUserPickedTab]);
+
+  // بازگردانی صفحه دفتر نوبت‌ها به ۱ هنگام تغییر فیلتر یا جست‌وجو
+  useEffect(() => {
+    setBookingsPage(1);
+  }, [bookingSearch, bookingStatusFilter]);
+
+  const handleSelectTab = (tab: AdminExecutiveTab) => {
+    setHasUserPickedTab(true);
+    setActiveTab(tab);
+  };
+
+  const handleHeaderInstantSync = async () => {
+    setIsManualSyncing(true);
+    try {
+      let recoveredCount = 0;
+      let sessionUnauthorized = false;
+      const token = getSavedSessionToken();
+      if (dataMode === 'real') {
+        try {
+          const recRes = await fetch('/api/v1/payments/zibal/reconcile-pending', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({}),
+          });
+          if (recRes.status === 401) {
+            sessionUnauthorized = true;
+          } else if (recRes.ok) {
+            const recData = (await recRes.json()) as { recoveredCount?: number };
+            recoveredCount = Number(recData?.recoveredCount || 0);
+          }
+        } catch {
+          // ignore transient reconcile network issue and proceed with live DB sync
+        }
+      }
+      await syncAdminLiveNow();
+      if (sessionUnauthorized) {
+        showToast(
+          'برای دریافت داده‌های زنده و بازیابی تراکنش‌های زیبال، لطفاً مجدداً وارد حساب مدیریت شوید.',
+          'warning'
+        );
+      } else {
+        showToast(
+          recoveredCount > 0
+            ? `${toPersianDigits(recoveredCount)} تراکنش معلق زیبال بازیابی و تمامی آمار سامانه همگام‌سازی شد.`
+            : 'تمامی آمار کسب‌وکارها، نوبت‌ها، بیعانه‌ها و تسویه‌ها به‌روزرسانی شد.'
+        );
+      }
+    } finally {
+      setIsManualSyncing(false);
+    }
+  };
+
+  const lastSyncTimeLabel = lastSyncedAtIso
+    ? new Date(lastSyncedAtIso).toLocaleTimeString('fa-IR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : null;
+
+  // دفتر زنده نوبت‌ها: مستقیماً از نوبت‌های تراز‌شده platformSummary (بدون هیچ اختلاف عددی با KPIها)
+  const serviceById = new Map(services.map((s) => [s.id, s]));
+  const canonicalBookingRows = platformSummary.businessDossiers.flatMap((d) =>
+    [...d.bookings, ...d.cancelledBookings].map((apt) => ({
+      apt,
+      biz: d.business,
+      breakdown: resolveAppointmentFinancialBreakdown({
+        appointment: apt,
+        business: d.business,
+        service: apt.serviceId ? serviceById.get(apt.serviceId) : undefined,
+        commissionConfig: paymentConfig,
+      }),
+    }))
+  );
+
+  const filteredBookingRows = filterAndSortAdminBookings(canonicalBookingRows, {
+    query: bookingSearch,
+    status: bookingStatusFilter,
+  });
+
+  const BOOKINGS_PAGE_SIZE = 15;
+  const totalBookingsPages = Math.max(
+    1,
+    Math.ceil(filteredBookingRows.length / BOOKINGS_PAGE_SIZE)
+  );
+  const paginatedBookingRows = filteredBookingRows.slice(
+    (bookingsPage - 1) * BOOKINGS_PAGE_SIZE,
+    bookingsPage * BOOKINGS_PAGE_SIZE
+  );
+
+  const rankedAnalytics = rankAdminDossiersByMetric(
+    platformSummary.businessDossiers,
+    analyticsMetric,
+    8
+  );
+
+  // تفکیک نوع کسب‌وکارها و شهرها برای نمای تحلیلی
+  const salonsCount = realBusinesses.filter(
+    (b) => b.type !== BusinessType.IndependentSpecialist
+  ).length;
+  const specialistsCount = realBusinesses.filter(
+    (b) => b.type === BusinessType.IndependentSpecialist
+  ).length;
+
+  const statusBadgeMap: Record<
+    AppointmentStatus,
+    { label: string; tone: 'warning' | 'success' | 'primary' | 'danger' | 'neutral' }
+  > = {
+    [AppointmentStatus.Pending]: { label: 'در انتظار تایید', tone: 'warning' },
+    [AppointmentStatus.Confirmed]: { label: 'تاییدشده', tone: 'primary' },
+    [AppointmentStatus.Completed]: { label: 'انجام‌شده', tone: 'success' },
+    [AppointmentStatus.Cancelled]: { label: 'لغوشده', tone: 'danger' },
+    [AppointmentStatus.NoShow]: { label: 'عدم حضور', tone: 'neutral' },
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* ۱. نوار عنوان و کنترل‌های همگام‌سازی زنده */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-slate-200">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span>مدیریت کلان پلتفرم</span>
+            {lastSyncTimeLabel ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">
+                  آخرین به‌روزرسانی {lastSyncTimeLabel}
+                </span>
+              </>
+            ) : null}
+          </div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#061138] tracking-tight">
+            نمای کلی و مدیریت عملیات
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleHeaderInstantSync()}
+            disabled={isManualSyncing || isLoadingInitialData}
+            className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF] transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${
+                isManualSyncing || isLoadingInitialData ? 'animate-spin' : ''
+              }`}
+            />
+            <span>{isManualSyncing ? 'در حال همگام‌سازی...' : 'بروزرسانی زنده'}</span>
+          </button>
+          <Link
+            to="/admin/payments"
+            className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-[#0057FF] text-white text-xs font-bold hover:bg-[#0046CC] transition-colors whitespace-nowrap shrink-0"
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            <span>تسویه پایا</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* ۲. نوار اعلان‌های خوانده‌نشده (فشرده و جمع‌شونده تا فضای داشبورد را اشغال نکند) */}
       {unreadNotifications.length > 0 ? (
-        <Card className="border-2 border-[#F59E0B] bg-[#FFFBEB] space-y-3">
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-5 h-5 text-[#D97706] shrink-0" />
-              <h2 className="text-sm font-extrabold text-[#92400E]">
-                اعلان‌های جدید در انتظار اقدام مدیر کل (
-                {toPersianDigits(unreadNotifications.length)} مورد)
-              </h2>
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-amber-900">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span className="tabular-nums">
+                {toPersianDigits(unreadNotifications.length)} اعلان جدید ثبت شده است
+              </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setIsNotifCollapsed((prev) => !prev)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-[#F59E0B]/50 text-xs font-extrabold text-[#92400E] hover:bg-[#FEF3C7] cursor-pointer"
+                onClick={() => setIsNotifExpanded((prev) => !prev)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 text-xs font-bold text-amber-900 hover:bg-amber-100/60 transition-colors whitespace-nowrap cursor-pointer"
               >
-                {isNotifCollapsed ? (
+                {isNotifExpanded ? (
                   <>
-                    <ChevronDown className="w-3.5 h-3.5" />
-                    <span>باز کردن لیست اعلان‌ها</span>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    <span>بستن فهرست</span>
                   </>
                 ) : (
                   <>
-                    <ChevronUp className="w-3.5 h-3.5" />
-                    <span>جمع کردن کادر اعلان</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <span>مشاهده اعلان‌ها</span>
                   </>
                 )}
               </button>
               <button
                 type="button"
                 onClick={clearAllAdminNotifications}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#92400E] text-white text-xs font-extrabold hover:bg-[#78350F] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-900 hover:bg-amber-200/50 transition-colors whitespace-nowrap cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
-                <span>بستن همه اعلان‌ها</span>
+                <span>خواندن همه</span>
               </button>
             </div>
           </div>
 
-          {!isNotifCollapsed ? (
-            <div className="space-y-2 max-h-64 overflow-y-auto pt-2 border-t border-[#FDE68A]">
+          {isNotifExpanded ? (
+            <div className="divide-y divide-amber-200/70 border-t border-amber-200/70 pt-2 max-h-60 overflow-y-auto">
               {unreadNotifications.map((notif) => {
                 const targetBiz = notif.businessId
                   ? businesses.find((b) => b.id === notif.businessId) || null
@@ -1070,62 +1304,42 @@ export const AdminDashboardPage: React.FC = () => {
                 return (
                   <div
                     key={notif.id}
-                    className="p-3 rounded-2xl border bg-white border-[#F59E0B] text-[#061138] shadow-2xs flex flex-wrap items-center justify-between gap-3 text-xs"
+                    className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
                   >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                            notif.type === 'NEW_PAYMENT_ORDER'
-                              ? 'bg-[#EFF6FF] text-[#0057FF]'
-                              : notif.type === 'NEW_SUPPORT_TICKET'
-                              ? 'bg-[#F3E8FF] text-[#7E22CE]'
-                              : 'bg-[#FEF3C7] text-[#92400E]'
-                          }`}
-                        >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[#061138]">
+                        <span className="font-extrabold">{notif.title}</span>
+                        <span aria-hidden="true" className="text-slate-400">·</span>
+                        <span className="text-slate-600">
                           {notif.type === 'NEW_PAYMENT_ORDER'
-                            ? 'فیش / سفارش مالی'
+                            ? 'سفارش مالی'
                             : notif.type === 'NEW_SUPPORT_TICKET'
-                            ? 'تیکت پشتیبانی جدید'
-                            : 'ثبت کسب‌وکار جدید'}
+                              ? 'تیکت پشتیبانی'
+                              : 'ثبت کسب‌وکار'}
                         </span>
-                        <p className="font-extrabold text-[#061138]">
-                          {notif.title} · {notif.city}
-                        </p>
+                        <span aria-hidden="true" className="text-slate-400">·</span>
+                        <span className="text-slate-500 tabular-nums">{notif.createdAtJalali}</span>
                       </div>
-                      <p className="text-[#334155]">
-                        {notif.message || (
-                          <>
-                            فرستنده: <strong>{notif.ownerName}</strong> · شماره تماس:{' '}
-                            <span
-                              dir="ltr"
-                              className="font-mono font-extrabold text-[#0057FF]"
-                            >
-                              {notif.ownerPhone}
-                            </span>
-                          </>
-                        )}{' '}
-                        · زمان ثبت: <strong>{notif.createdAtJalali}</strong>
+                      <p className="text-slate-600">
+                        {notif.message || `${notif.ownerName} · ${notif.ownerPhone}`}
                       </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {notif.type === 'NEW_PAYMENT_ORDER' ? (
                         <Link
                           to="/admin/payments"
                           onClick={() => markAdminNotificationRead(notif.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0057FF] text-white text-xs font-extrabold hover:bg-[#0046CC]"
+                          className="px-2.5 py-1.5 rounded-lg bg-[#0057FF] text-white font-bold hover:bg-[#0046CC] whitespace-nowrap"
                         >
-                          <CreditCard className="w-3.5 h-3.5" />
-                          <span>بررسی و تایید تراکنش</span>
+                          بررسی سفارش
                         </Link>
                       ) : notif.type === 'NEW_SUPPORT_TICKET' ? (
                         <Link
                           to="/admin/support"
                           onClick={() => markAdminNotificationRead(notif.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#7E22CE] text-white text-xs font-extrabold hover:bg-[#6B21A8]"
+                          className="px-2.5 py-1.5 rounded-lg bg-[#061138] text-white font-bold hover:bg-[#0057FF] whitespace-nowrap"
                         >
-                          <Headphones className="w-3.5 h-3.5" />
-                          <span>مشاهده و پاسخ به تیکت</span>
+                          پاسخ به تیکت
                         </Link>
                       ) : (
                         <>
@@ -1136,8 +1350,7 @@ export const AdminDashboardPage: React.FC = () => {
                               size="sm"
                               onClick={() => setInspectingBusiness(targetBiz)}
                             >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>مشاهده کامل پنل سالن</span>
+                              بررسی
                             </Button>
                           ) : null}
                           <Button
@@ -1146,13 +1359,479 @@ export const AdminDashboardPage: React.FC = () => {
                             size="sm"
                             onClick={() => {
                               if (notif.businessId) {
-                                updateBusinessApproval(
-                                  notif.businessId,
-                                  'APPROVED'
-                                );
+                                updateBusinessApproval(notif.businessId, 'APPROVED');
                               }
                               markAdminNotificationRead(notif.id);
                             }}
+                          >
+                            تایید
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              if (notif.businessId) {
+                                updateBusinessApproval(notif.businessId, 'REJECTED');
+                              }
+                              markAdminNotificationRead(notif.id);
+                            }}
+                            className="text-rose-600 hover:bg-rose-50"
+                          >
+                            رد
+                          </Button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => markAdminNotificationRead(notif.id)}
+                        aria-label="بستن اعلان"
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-[#061138] hover:bg-amber-200/50 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* ۳. نوار شاخص‌های کلیدی ۴ ستونی (۱۰۰٪ تراز با دیتابیس و جدول‌های زیرین، خطوط جداکننده ۱ پیکسلی بدون خطای RTL) */}
+      <div className="rounded-2xl bg-slate-200 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px overflow-hidden">
+        {/* شاخص ۱: کسب‌وکارهای تاییدشده و صف بررسی */}
+        <div className="bg-white p-4 sm:p-5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500">
+              کسب‌وکارهای فعال
+            </span>
+            <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
+          </div>
+          <p className="text-xl xl:text-[22px] font-extrabold text-[#061138] tabular-nums whitespace-nowrap">
+            {toPersianDigits(executiveMetrics.approvedBusinessesCount)}{' '}
+            <span className="text-xs font-semibold text-slate-500">تاییدشده</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+            <span
+              className={
+                executiveMetrics.pendingBusinessesCount > 0
+                  ? 'font-bold text-amber-700'
+                  : 'text-emerald-700 font-semibold'
+              }
+            >
+              {executiveMetrics.pendingBusinessesCount > 0
+                ? `${toPersianDigits(executiveMetrics.pendingBusinessesCount)} در انتظار بررسی`
+                : 'صف بررسی خالی'}
+            </span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span className="text-slate-500">
+              از {toPersianDigits(executiveMetrics.totalBusinessesCount)} مرکز واقعی
+            </span>
+          </div>
+        </div>
+
+        {/* شاخص ۲: نوبت‌های واقعی سامانه */}
+        <div className="bg-white p-4 sm:p-5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <span className="text-xs font-semibold text-slate-500">
+                نوبت‌های فعال سامانه
+              </span>
+              <ClickPopover
+                iconOnly
+                tone="slate"
+                align="right"
+                title="تفکیک وضعیت نوبت‌های واقعی"
+              >
+                <p>در انتظار تایید سالن: <strong>{toPersianDigits(platformSummary.pendingBookings)} نوبت</strong></p>
+                <p>تاییدشده: <strong>{toPersianDigits(platformSummary.confirmedBookings)} نوبت</strong></p>
+                <p>انجام‌شده: <strong>{toPersianDigits(platformSummary.completedBookings)} نوبت</strong></p>
+                <p className="text-slate-500">لغوشده: <strong>{toPersianDigits(platformSummary.cancelledBookings)} نوبت</strong></p>
+              </ClickPopover>
+            </div>
+            <Layers className="w-4 h-4 text-slate-400 shrink-0" />
+          </div>
+          <p className="text-xl xl:text-[22px] font-extrabold text-[#061138] tabular-nums whitespace-nowrap">
+            {toPersianDigits(platformSummary.totalBookings)}{' '}
+            <span className="text-xs font-semibold text-slate-500">نوبت</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+            <span>حجم خدمات: <strong className="text-slate-700">{formatPriceToman(platformSummary.totalServiceVolumeToman)}</strong></span>
+            {platformSummary.cancelledBookings > 0 ? (
+              <>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span>{toPersianDigits(platformSummary.cancelledBookings)} لغو</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+
+        {/* شاخص ۳: مانده تسویه شبا با کسب‌وکارها */}
+        <div className="bg-white p-4 sm:p-5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <span className="text-xs font-semibold text-slate-500">
+                مانده تسویه شبا (کارمزد ۰٪)
+              </span>
+              <ClickPopover
+                iconOnly
+                tone="emerald"
+                align="left"
+                wide
+                title="تراز دقیق بیعانه‌ها و تسویه شبا"
+              >
+                <p>
+                  <strong>کل بیعانه ورودی درگاه (فعال + لغو):</strong>{' '}
+                  {formatPriceToman(platformSummary.totalGatewayDepositsReceivedToman)}
+                </p>
+                <p>
+                  <strong>بیعانه نوبت‌های فعال:</strong>{' '}
+                  {formatPriceToman(platformSummary.totalOnlineDepositsToman)}
+                </p>
+                {platformSummary.cancelledDepositsCollectedToman > 0 ? (
+                  <p className="text-amber-800">
+                    <strong>بازگشت به کیف پول مشتریان (لغو):</strong>{' '}
+                    {formatPriceToman(platformSummary.cancelledRefundedToWalletToman)}
+                    {platformSummary.cancelledPenaltyForSalonToman > 0
+                      ? ` · جریمه سالن: ${formatPriceToman(platformSummary.cancelledPenaltyForSalonToman)}`
+                      : ''}
+                  </p>
+                ) : null}
+                <p>
+                  <strong>واریزشده قبلی به سالن‌ها:</strong>{' '}
+                  {formatPriceToman(platformSummary.totalPaidSettlementsToman)}
+                </p>
+                <p className="pt-1 border-t border-slate-200 font-bold text-emerald-700">
+                  مانده قابل تسویه: {formatPriceToman(platformSummary.totalPendingPayableToman)}
+                </p>
+              </ClickPopover>
+            </div>
+            <Wallet className="w-4 h-4 text-slate-400 shrink-0" />
+          </div>
+          <p className="text-xl xl:text-[22px] font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
+            {toPersianDigits(platformSummary.totalPendingPayableToman.toLocaleString('en-US'))}{' '}
+            <span className="text-xs font-semibold text-slate-500">تومان</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+            <span className={executiveMetrics.payableBusinessesCount > 0 ? 'font-semibold text-slate-700' : ''}>
+              {toPersianDigits(executiveMetrics.payableBusinessesCount)} مرکز دارای مانده
+            </span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span>واریزشده: {formatPriceToman(platformSummary.totalPaidSettlementsToman)}</span>
+          </div>
+        </div>
+
+        {/* شاخص ۴: درآمد خالص پلتفرم و گردش کل آنلاین */}
+        <div className="bg-white p-4 sm:p-5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500">
+              درآمد خالص پلتفرم
+            </span>
+            <CreditCard className="w-4 h-4 text-slate-400 shrink-0" />
+          </div>
+          <p className="text-xl xl:text-[22px] font-extrabold text-[#0057FF] tabular-nums whitespace-nowrap">
+            {toPersianDigits(platformSummary.platformNetRevenueToman.toLocaleString('en-US'))}{' '}
+            <span className="text-xs font-semibold text-slate-500">تومان</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+            <span>گردش کل آنلاین: {formatPriceToman(platformSummary.grossOnlineTurnoverToman)}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* ۴. رادار اولویت‌های فوری مدیر کل — دسترسی یک‌کلیکی به ۴ صف عملیاتی */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => handleSelectTab('approval')}
+          className={`text-right p-3.5 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+            executiveMetrics.pendingBusinessesCount > 0
+              ? 'bg-amber-50/60 border-amber-200 hover:border-amber-400'
+              : 'bg-white border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <span className="text-[11px] font-semibold text-slate-500 block truncate">
+              صف تایید کسب‌وکار
+            </span>
+            <strong
+              className={`text-sm font-extrabold tabular-nums block ${
+                executiveMetrics.pendingBusinessesCount > 0
+                  ? 'text-amber-800'
+                  : 'text-[#061138]'
+              }`}
+            >
+              {toPersianDigits(executiveMetrics.pendingBusinessesCount)} در انتظار بررسی
+            </strong>
+          </div>
+          <ArrowUpLeft className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
+
+        <Link
+          to="/admin/payments"
+          className={`text-right p-3.5 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+            executiveMetrics.pendingOrdersCount > 0
+              ? 'bg-blue-50/50 border-blue-200 hover:border-[#0057FF]'
+              : 'bg-white border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <span className="text-[11px] font-semibold text-slate-500 block truncate">
+              سفارش‌های مالی معلق
+            </span>
+            <strong
+              className={`text-sm font-extrabold tabular-nums block ${
+                executiveMetrics.pendingOrdersCount > 0
+                  ? 'text-[#0057FF]'
+                  : 'text-[#061138]'
+              }`}
+            >
+              {toPersianDigits(executiveMetrics.pendingOrdersCount)} فیش / اشتراک
+            </strong>
+          </div>
+          <ArrowUpLeft className="w-4 h-4 text-slate-400 shrink-0" />
+        </Link>
+
+        <Link
+          to="/admin/support"
+          className={`text-right p-3.5 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+            executiveMetrics.openSupportTicketsCount > 0
+              ? 'bg-rose-50/50 border-rose-200 hover:border-rose-400'
+              : 'bg-white border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <span className="text-[11px] font-semibold text-slate-500 block truncate">
+              تیکت‌های باز پشتیبانی
+            </span>
+            <strong
+              className={`text-sm font-extrabold tabular-nums block ${
+                executiveMetrics.openSupportTicketsCount > 0
+                  ? 'text-rose-700'
+                  : 'text-[#061138]'
+              }`}
+            >
+              {toPersianDigits(executiveMetrics.openSupportTicketsCount)} تیکت باز
+            </strong>
+          </div>
+          <ArrowUpLeft className="w-4 h-4 text-slate-400 shrink-0" />
+        </Link>
+
+        <button
+          type="button"
+          onClick={() => {
+            setFinancialFilter(
+              executiveMetrics.payableBusinessesCount > 0 ? 'PAYABLE' : 'ALL'
+            );
+            handleSelectTab('financial');
+          }}
+          className={`text-right p-3.5 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+            executiveMetrics.missingBankPayableCount > 0
+              ? 'bg-amber-50/60 border-amber-200 hover:border-amber-400'
+              : 'bg-white border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <span className="text-[11px] font-semibold text-slate-500 block truncate">
+              تسویه شبا و سهمیه
+            </span>
+            <strong className="text-sm font-extrabold text-[#061138] tabular-nums block truncate">
+              {executiveMetrics.missingBankPayableCount > 0
+                ? `${toPersianDigits(executiveMetrics.missingBankPayableCount)} مانده بدون شبا`
+                : `${toPersianDigits(executiveMetrics.payableBusinessesCount)} آماده تسویه · ${toPersianDigits(executiveMetrics.quotaExhaustedBusinessesCount)} تکمیل`}
+            </strong>
+          </div>
+          <ArrowUpLeft className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
+      </div>
+
+      {/* ۵. فضای کاری یکپارچه با ۴ تب متمرکز (حذف اسکرول طولانی و شلوغی جدول‌های هم‌زمان) */}
+      <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
+        <div
+          role="tablist"
+          aria-label="بخش‌های مدیریت کلان"
+          className="flex items-center gap-1 p-2 border-b border-slate-200 bg-slate-50/70 overflow-x-auto"
+        >
+          {[
+            {
+              id: 'approval' as const,
+              label: 'صف تایید کسب‌وکار',
+              count: executiveMetrics.pendingBusinessesCount,
+              highlight: executiveMetrics.pendingBusinessesCount > 0,
+            },
+            {
+              id: 'financial' as const,
+              label: 'پرونده مالی و تسویه شبا',
+              count: executiveMetrics.totalBusinessesCount,
+              highlight: false,
+            },
+            {
+              id: 'bookings' as const,
+              label: 'دفتر زنده نوبت‌ها',
+              count: canonicalBookingRows.length,
+              highlight: false,
+            },
+            {
+              id: 'analytics' as const,
+              label: 'تحلیل و مقایسه عملکرد',
+              count: null as number | null,
+              highlight: false,
+            },
+          ].map((tab) => {
+            const isSelected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => handleSelectTab(tab.id)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                  isSelected
+                    ? 'bg-white text-[#061138] shadow-2xs ring-1 ring-slate-200'
+                    : 'text-slate-600 hover:text-[#061138] hover:bg-white/60'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.count !== null ? (
+                  <span
+                    className={`text-[11px] font-extrabold ${
+                      tab.highlight
+                        ? 'text-amber-700'
+                        : isSelected
+                          ? 'text-[#0057FF]'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    ({toPersianDigits(tab.count)})
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="p-4 sm:p-6">
+          {/* تب ۱: صف تایید کسب‌وکارهای در انتظار بررسی (۱۰۰٪ تراز با شمارنده بالای صفحه) */}
+          {activeTab === 'approval' ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h2 className="text-base font-extrabold text-[#061138]">
+                    کسب‌وکارهای در انتظار تایید ({toPersianDigits(executiveMetrics.pendingBusinessesCount)})
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    پس از بررسی خدمات، ساعات کاری و مشخصات مالک، با تایید شما کسب‌وکار بلافاصله در پلتفرم منتشر می‌شود.
+                  </p>
+                </div>
+                <Link
+                  to="/admin/businesses"
+                  className="text-xs font-bold text-[#0057FF] hover:underline whitespace-nowrap"
+                >
+                  مدیریت همه کسب‌وکارها و زباله‌دان ←
+                </Link>
+              </div>
+
+              {executiveMetrics.pendingApprovalBusinesses.length === 0 ? (
+                <div className="py-10 px-4 text-center rounded-xl bg-slate-50/70 border border-slate-200/80 space-y-2.5">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+                  <p className="text-sm font-extrabold text-[#061138]">
+                    همه درخواست‌های ثبت کسب‌وکار بررسی شده‌اند
+                  </p>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    در حال حاضر کسب‌وکاری در صف انتظار نیست. برای مشاهده یا ویرایش {toPersianDigits(executiveMetrics.approvedBusinessesCount)} مرکز تاییدشده به صفحه مدیریت کسب‌وکارها بروید.
+                  </p>
+                  <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => handleSelectTab('financial')}
+                    >
+                      مشاهده پرونده مالی کسب‌وکارها
+                    </Button>
+                    <Link
+                      to="/admin/businesses"
+                      className="inline-flex items-center justify-center h-9 px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF]"
+                    >
+                      لیست کامل سالن‌ها
+                    </Link>
+                  </div>
+                </div>
+              ) : (
+                <ResponsiveTable
+                  keyExtractor={(b) => b.id}
+                  data={executiveMetrics.pendingApprovalBusinesses}
+                  emptyMessage="کسب‌وکاری در انتظار بررسی نیست."
+                  columns={[
+                    {
+                      key: 'name',
+                      header: 'کسب‌وکار و زمان ثبت',
+                      render: (b) => {
+                        const bServices = services.filter((s) => s.businessId === b.id);
+                        const bSpecs = specialists.filter((sp) => sp.businessId === b.id);
+                        return (
+                          <div className="space-y-0.5">
+                            <p className="font-extrabold text-sm text-[#061138]">{b.name}</p>
+                            <p className="text-[11px] text-slate-500 tabular-nums">
+                              {b.createdAtJalali || 'ثبت جدید'} · {toPersianDigits(bServices.length)} خدمت · {toPersianDigits(bSpecs.length)} متخصص
+                            </p>
+                          </div>
+                        );
+                      },
+                    },
+                    {
+                      key: 'owner',
+                      header: 'مالک و تماس',
+                      render: (b) => (
+                        <div className="space-y-0.5 text-xs">
+                          <span className="font-bold text-[#061138] block">
+                            {b.ownerName || 'صاحب کسب‌وکار'}
+                          </span>
+                          <span
+                            dir="ltr"
+                            className="font-mono font-semibold text-[#0057FF] tabular-nums block"
+                          >
+                            {b.ownerPhone || b.phoneDisplay}
+                          </span>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'location',
+                      header: 'نوع فعالیت و موقعیت',
+                      render: (b) => (
+                        <div className="text-xs space-y-0.5">
+                          <span className="font-bold text-[#061138] block">
+                            {b.city} · {b.neighborhood || 'مرکز شهر'}
+                          </span>
+                          <span className="text-slate-500 block">{b.typeLabel}</span>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'actions',
+                      header: 'تصمیم مدیر کل',
+                      render: (b) => (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setInspectingBusiness(b)}
+                            className="whitespace-nowrap"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>بررسی پنل</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            onClick={() => updateBusinessApproval(b.id, 'APPROVED')}
+                            className="whitespace-nowrap"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>تایید</span>
@@ -1161,665 +1840,337 @@ export const AdminDashboardPage: React.FC = () => {
                             type="button"
                             variant="outline"
                             size="sm"
-                            onClick={() => {
-                              if (notif.businessId) {
-                                updateBusinessApproval(
-                                  notif.businessId,
-                                  'REJECTED'
-                                );
-                              }
-                              markAdminNotificationRead(notif.id);
-                            }}
-                            className="text-[#EF4444] hover:bg-[#FEF2F2]"
+                            onClick={() => updateBusinessApproval(b.id, 'REJECTED')}
+                            className="text-rose-600 border-rose-200 hover:bg-rose-50 whitespace-nowrap"
                           >
-                            <X className="w-3.5 h-3.5" />
-                            <span>رد</span>
+                            رد
                           </Button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => markAdminNotificationRead(notif.id)}
-                        title="بستن این اعلان"
-                        className="p-1.5 rounded-lg text-[#64748B] hover:text-[#061138] hover:bg-[#F1F5F9] cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-        </Card>
-      ) : null}
-
-      {/* ۱. نوار یکپارچه ۳ ستونی شاخص‌های کلیدی (۱۰۰٪ تراز با جدول پرونده مالی و دیتابیس مرکزی) */}
-      <div className="rounded-3xl bg-white border border-[#E6E0F5] p-5 sm:p-6 grid grid-cols-1 md:grid-cols-3 gap-6 divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-[#E6E0F5] shadow-2xs">
-        {/* ستون ۱: کل رزروهای واقعی و ارزش خدمات */}
-        <div className="flex items-start justify-between gap-4 pt-2 md:pt-0">
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-bold text-[#6B6480]">
-                کل رزروهای واقعی و حجم خدمات
-              </span>
-              <ClickPopover
-                iconOnly
-                tone="violet"
-                align="right"
-                title="تفکیک وضعیت رزروهای واقعی"
-              >
-                <p>در انتظار تایید سالن: <strong>{toPersianDigits(platformSummary.pendingBookings)} نوبت</strong></p>
-                <p>تاییدشده: <strong>{toPersianDigits(platformSummary.confirmedBookings)} نوبت</strong></p>
-                <p>انجام‌شده: <strong>{toPersianDigits(platformSummary.completedBookings)} نوبت</strong></p>
-                <p className="text-[#64748B]">لغوشده (خارج از آمار مالی): <strong>{toPersianDigits(platformSummary.cancelledBookings)} نوبت</strong></p>
-              </ClickPopover>
-            </div>
-            <p className="text-2xl sm:text-3xl font-extrabold text-[#1E1B2E] tabular-nums">
-              {toPersianDigits(platformSummary.totalBookings)} رزرو فعال
-            </p>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#10B981] font-extrabold tabular-nums">
-                حجم خدمات: {formatPriceToman(platformSummary.totalServiceVolumeToman)}
-              </span>
-              <span className="text-[#6B6480] tabular-nums">
-                ({toPersianDigits(categories.length)} سرفصل)
-              </span>
-            </div>
-          </div>
-          <div className="w-11 h-11 rounded-2xl border border-[#E6E0F5] bg-[#FAF8FF] flex items-center justify-center shrink-0">
-            <Layers className="w-5 h-5 text-[#8B5CF6]" />
-          </div>
-        </div>
-
-        {/* ستون ۲: وضعیت مراکز واقعی و صف تایید */}
-        <div className="flex items-start justify-between gap-4 pt-4 md:pt-0 md:pr-6">
-          <div className="space-y-2">
-            <span className="text-xs font-bold text-[#6B6480] block">
-              مراکز در انتظار تایید
-            </span>
-            <p className="text-2xl sm:text-3xl font-extrabold text-[#1E1B2E] tabular-nums">
-              {toPersianDigits(pendingCount)} کسب‌وکار
-            </p>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-extrabold tabular-nums ${
-                  pendingCount > 0
-                    ? 'bg-[#FFFBEB] text-[#F59E0B]'
-                    : 'bg-[#ECFDF5] text-[#10B981]'
-                }`}
-              >
-                {pendingCount > 0
-                  ? 'اولویت بررسی'
-                  : `${toPersianDigits(platformSummary.activeBusinesses)} مرکز تاییدشده ✓`}
-              </span>
-              <span className="text-[#6B6480] tabular-nums">
-                از {toPersianDigits(platformSummary.totalBusinesses)} مرکز واقعی
-              </span>
-            </div>
-          </div>
-          <div className="w-11 h-11 rounded-2xl border border-[#E6E0F5] bg-[#FAF8FF] flex items-center justify-center shrink-0">
-            <Building2 className="w-5 h-5 text-[#F59E0B]" />
-          </div>
-        </div>
-
-        {/* ستون ۳: گردش مالی آنلاین (بدون دوباره‌شماری تسویه) و تفکیک بیعانه امانی / درآمد پلتفرم */}
-        <div className="flex items-start justify-between gap-4 pt-4 md:pt-0 md:pr-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-bold text-[#6B6480]">
-                گردش آنلاین ({toPersianDigits(activeSubscriptionsCount)} مرکز)
-              </span>
-              <ClickPopover
-                iconOnly
-                tone="emerald"
-                align="left"
-                wide
-                title="تفکیک دقیق گردش مالی آنلاین (بدون دوباره‌شماری)"
-              >
-                <p>
-                  <strong>کل بیعانه‌های ورودی درگاه (فعال + لغوشده):</strong>{' '}
-                  {formatPriceToman(platformSummary.totalGatewayDepositsReceivedToman)}
-                </p>
-                <p>
-                  <strong>بیعانه امانی نوبت‌های فعال (۱۰۰٪ سهم سالن):</strong>{' '}
-                  {formatPriceToman(platformSummary.totalOnlineDepositsToman)}
-                </p>
-                {platformSummary.cancelledDepositsCollectedToman > 0 ? (
-                  <p className="text-amber-800">
-                    <strong>بیعانه نوبت‌های لغوشده (اعتبار کیف پول مشتریان):</strong>{' '}
-                    {formatPriceToman(platformSummary.cancelledRefundedToWalletToman)}
-                    {platformSummary.cancelledPenaltyForSalonToman > 0
-                      ? ` · جریمه سالن: ${formatPriceToman(platformSummary.cancelledPenaltyForSalonToman)}`
-                      : ''}
-                  </p>
-                ) : null}
-                <p>
-                  <strong>تسویه‌شده به شبای سالن‌ها:</strong>{' '}
-                  {formatPriceToman(platformSummary.totalPaidSettlementsToman)}
-                </p>
-                <p>
-                  <strong>مانده قابل پرداخت به سالن‌ها:</strong>{' '}
-                  {formatPriceToman(platformSummary.totalPendingPayableToman)}
-                </p>
-                <p className="pt-1 border-t border-[#E2E8F0] text-[#059669] font-bold">
-                  درآمد خالص پلتفرم (اشتراک و تبلیغات تاییدشده):{' '}
-                  {formatPriceToman(platformSummary.platformNetRevenueToman)}
-                </p>
-              </ClickPopover>
-            </div>
-            <p className="text-2xl sm:text-3xl font-extrabold text-[#8B5CF6] tabular-nums">
-              {platformSummary.grossOnlineTurnoverToman > 0
-                ? formatPriceToman(platformSummary.grossOnlineTurnoverToman)
-                : '۰ تومان'}
-            </p>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#10B981] font-extrabold tabular-nums">
-                مانده تسویه شبا: {formatPriceToman(platformSummary.totalPendingPayableToman)}
-              </span>
-              {platformSummary.cancelledRefundedToWalletToman > 0 ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-extrabold tabular-nums">
-                  کیف پول مشتریان (لغو): {formatPriceToman(platformSummary.cancelledRefundedToWalletToman)}
-                </span>
-              ) : (
-                <span className="text-[#6B6480] tabular-nums font-bold">
-                  درآمد اشتراک: {formatPriceToman(platformSummary.platformNetRevenueToman)}
-                </span>
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
               )}
             </div>
-          </div>
-          <div className="w-11 h-11 rounded-2xl border border-[#E6E0F5] bg-[#FAF8FF] flex items-center justify-center shrink-0">
-            <CreditCard className="w-5 h-5 text-[#10B981]" />
-          </div>
-        </div>
-      </div>
+          ) : null}
 
-      {/* ۱.۵ پرونده مالی و کارکرد هر کسب‌وکار و تسویه هفتگی */}
-      <BusinessFinancialDossierTable
-        businesses={realBusinesses}
-        onInspectBusiness={(biz) => setInspectingBusiness(biz)}
-      />
+          {/* تب ۲: پرونده مالی و تسویه شبا با فیلترهای دقیق */}
+          {activeTab === 'financial' ? (
+            <BusinessFinancialDossierTable
+              businesses={realBusinesses}
+              onInspectBusiness={(biz) => setInspectingBusiness(biz)}
+              initialFilter={financialFilter}
+              embedded
+            />
+          ) : null}
 
-      {/* ۲. نمودار تحلیلی واقعی مقایسه عملکرد کسب‌وکارها (۱۰۰٪ مبتنی بر داده‌های زنده دیتابیس) */}
-      <Card className="rounded-3xl p-5 sm:p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#1E1B2E]">
-                مقایسه زنده عملکرد و فروش کسب‌وکارها
-              </h2>
-              <ClickPopover
-                iconOnly
-                tone="violet"
-                align="right"
-                title="داده‌های واقعی نمودار عملکرد"
-              >
-                <p>
-                  تمامی میله‌های این نمودار به‌صورت مستقیم از رزروهای واقعی و بیعانه‌های ثبت‌شده هر سالن محاسبه می‌شوند و هیچ داده نمایشی یا ثابتی در آن وجود ندارد.
-                </p>
-              </ClickPopover>
-            </div>
-            <div className="flex flex-wrap items-center gap-4 text-xs text-[#6B6480] tabular-nums">
-              <span className="inline-flex items-center gap-1.5 font-bold">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#8B5CF6]" />
-                <span>{toPersianDigits(platformSummary.totalBusinesses)} مرکز فعال</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-bold">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#10B981]" />
-                <span>{toPersianDigits(platformSummary.totalBookings)} نوبت فعال</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-bold">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#0057FF]" />
-                <span>جمع بیعانه: {formatPriceToman(platformSummary.totalOnlineDepositsToman)}</span>
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1 p-1 rounded-full bg-[#FAF8FF] border border-[#E6E0F5]">
-            {[
-              { id: 'bookings' as const, label: 'تعداد رزرو' },
-              { id: 'volume' as const, label: 'حجم خدمات' },
-              { id: 'deposits' as const, label: 'بیعانه آنلاین' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setAnalyticsMetric(tab.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-colors ${
-                  analyticsMetric === tab.id
-                    ? 'bg-[#8B5CF6] text-white shadow-2xs'
-                    : 'text-[#6B6480] hover:text-[#1E1B2E]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {platformSummary.businessDossiers.length === 0 ? (
-          <div className="rounded-2xl border border-[#E6E0F5] bg-[#FAF8FF] p-5 text-center text-xs text-[#6B6480]">
-            هنوز کسب‌وکار فعالی برای نمایش نمودار عملکرد ثبت نشده است.
-          </div>
-        ) : (
-          (() => {
-            const values = platformSummary.businessDossiers.map((d) =>
-              analyticsMetric === 'bookings'
-                ? d.bookingsCount
-                : analyticsMetric === 'volume'
-                  ? d.totalServiceToman
-                  : d.totalDepositCollectedToman
-            );
-            const maxVal = Math.max(1, ...values);
-            return (
-              <div className="space-y-3">
-                {platformSummary.businessDossiers.slice(0, 8).map((d, idx) => {
-                  const val = values[idx];
-                  const pct = val > 0 ? Math.max(6, Math.round((val / maxVal) * 100)) : 0;
-                  return (
-                    <div key={d.business.id} className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => setInspectingBusiness(d.business)}
-                          className="font-extrabold text-[#061138] hover:text-[#0057FF] transition-colors cursor-pointer"
-                        >
-                          {d.business.name}
-                          <span className="text-[11px] font-medium text-[#64748B] mr-1.5">
-                            ({d.business.neighborhood || d.business.city})
-                          </span>
-                        </button>
-                        <div className="flex items-center gap-2 tabular-nums">
-                          <span className="font-extrabold text-[#1E1B2E]">
-                            {analyticsMetric === 'bookings'
-                              ? `${toPersianDigits(d.bookingsCount)} رزرو`
-                              : formatPriceToman(val)}
-                          </span>
-                          {d.netPayableToman > 0 ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-                              مانده شبا: {formatPriceToman(d.netPayableToman)}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="w-full h-2.5 rounded-full bg-[#F3EEFF] overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${
-                            analyticsMetric === 'bookings'
-                              ? 'bg-[#8B5CF6]'
-                              : analyticsMetric === 'volume'
-                                ? 'bg-[#0057FF]'
-                                : 'bg-[#10B981]'
-                          }`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })()
-        )}
-      </Card>
-
-      {/* ۲.۵ دفتر زنده نوبت‌های ثبت‌شده کل سامانه (نام مشتری، موبایل، تاریخ، کسب‌وکار، مبلغ و وضعیت) */}
-      {(() => {
-        const dedupedApts = dedupeAppointmentsCanonical(appointments);
-        const liveBookingRows = dedupedApts
-          .map((apt) => {
-            const matchedBiz = realBusinesses.find((b) =>
-              doesAppointmentBelongToBusiness(apt, b)
-            );
-            if (!matchedBiz) return null;
-            const matchedSrv = services.find((s) => s.id === apt.serviceId);
-            const breakdown = resolveAppointmentFinancialBreakdown({
-              appointment: apt,
-              business: matchedBiz,
-              service: matchedSrv,
-              commissionConfig: paymentConfig,
-            });
-            return {
-              apt,
-              biz: matchedBiz,
-              breakdown,
-            };
-          })
-          .filter(
-            (
-              row
-            ): row is {
-              apt: (typeof appointments)[number];
-              biz: BusinessItem;
-              breakdown: ReturnType<typeof resolveAppointmentFinancialBreakdown>;
-            } => Boolean(row)
-          );
-
-        const q = bookingSearch.trim();
-        const filteredBookingRows = liveBookingRows.filter(({ apt, biz }) => {
-          const matchStatus =
-            bookingStatusFilter === 'ALL' || apt.status === bookingStatusFilter;
-          const matchSearch =
-            !q ||
-            (apt.customerName || '').includes(q) ||
-            (apt.customerPhone || '').includes(q) ||
-            (apt.referenceCode || '').includes(q) ||
-            biz.name.includes(q) ||
-            (apt.serviceTitle || '').includes(q) ||
-            (apt.dateJalali || '').includes(q);
-          return matchStatus && matchSearch;
-        });
-
-        const statusBadgeMap: Record<
-          AppointmentStatus,
-          { label: string; tone: 'warning' | 'success' | 'primary' | 'danger' | 'neutral' }
-        > = {
-          [AppointmentStatus.Pending]: { label: 'در انتظار تایید', tone: 'warning' },
-          [AppointmentStatus.Confirmed]: { label: 'تاییدشده', tone: 'primary' },
-          [AppointmentStatus.Completed]: { label: 'انجام‌شده', tone: 'success' },
-          [AppointmentStatus.Cancelled]: { label: 'لغوشده', tone: 'danger' },
-          [AppointmentStatus.NoShow]: { label: 'عدم حضور', tone: 'neutral' },
-        };
-
-        return (
-          <Card className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-extrabold text-[#1E1B2E]">
-                  دفتر زنده نوبت‌های ثبت‌شده کل سامانه (
-                  {toPersianDigits(filteredBookingRows.length)} نوبت)
-                </h2>
-                <ClickPopover
-                  iconOnly
-                  tone="slate"
-                  align="right"
-                  title="جزئیات دفتر نوبت‌های سامانه"
-                >
-                  <p>
-                    هر نوبت واقعی ثبت‌شده در تمام سالن‌ها و متخصصان مستقل با مشخصات کامل مشتری، تاریخ، ساعت، بیعانه آنلاین و وضعیت آنی در اینجا همگام است.
+          {/* تب ۳: دفتر زنده نوبت‌های سامانه (جست‌وجوی فارسی/انگلیسی + صفحه‌بندی کامل) */}
+          {activeTab === 'bookings' ? (
+            <div className="space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <div className="space-y-0.5">
+                  <h2 className="text-base font-extrabold text-[#061138] tabular-nums">
+                    دفتر زنده نوبت‌های سامانه ({toPersianDigits(filteredBookingRows.length)} نوبت)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    مرتب‌شده بر اساس جدیدترین ثبت؛ جست‌وجو با ارقام فارسی یا انگلیسی پشتیبانی می‌شود.
                   </p>
-                </ClickPopover>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-[minmax(220px,1fr)_160px] gap-2 w-full md:w-auto">
+                  <Input
+                    value={bookingSearch}
+                    onChange={(e) => setBookingSearch(e.target.value)}
+                    placeholder="نام مشتری، موبایل، سالن یا کد رهگیری..."
+                    className="text-xs"
+                  />
+                  <Select
+                    value={bookingStatusFilter}
+                    onChange={(e) =>
+                      setBookingStatusFilter(e.target.value as 'ALL' | AppointmentStatus)
+                    }
+                    options={[
+                      { value: 'ALL', label: 'همه وضعیت‌ها' },
+                      { value: AppointmentStatus.Pending, label: 'در انتظار تایید' },
+                      { value: AppointmentStatus.Confirmed, label: 'تاییدشده' },
+                      { value: AppointmentStatus.Completed, label: 'انجام‌شده' },
+                      { value: AppointmentStatus.Cancelled, label: 'لغوشده' },
+                    ]}
+                    className="text-xs"
+                  />
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-[minmax(220px,1fr)_165px] gap-2 w-full md:w-auto">
-                <Input
-                  value={bookingSearch}
-                  onChange={(e) => setBookingSearch(e.target.value)}
-                  placeholder="جست‌وجوی نام مشتری، موبایل، سالن یا کد رهگیری..."
-                  className="text-xs"
-                />
-                <Select
-                  value={bookingStatusFilter}
-                  onChange={(e) =>
-                    setBookingStatusFilter(e.target.value as 'ALL' | AppointmentStatus)
-                  }
-                  options={[
-                    { value: 'ALL', label: 'همه وضعیت‌ها' },
-                    { value: AppointmentStatus.Pending, label: 'در انتظار تایید' },
-                    { value: AppointmentStatus.Confirmed, label: 'تاییدشده' },
-                    { value: AppointmentStatus.Completed, label: 'انجام‌شده' },
-                    { value: AppointmentStatus.Cancelled, label: 'لغوشده' },
-                  ]}
-                  className="text-xs"
-                />
-              </div>
-            </div>
 
-            <ResponsiveTable
-              keyExtractor={(row) => row.apt.id}
-              data={filteredBookingRows.slice(0, 30)}
-              emptyMessage="هیچ نوبتی با این فیلتر یافت نشد."
-              columns={[
-                {
-                  key: 'customer',
-                  header: 'مشتری و شماره همراه',
-                  render: ({ apt }) => (
-                    <div className="space-y-0.5 text-xs">
-                      <span className="font-extrabold text-[#061138] block">
-                        {apt.customerName || 'مشتری تایم تو'}
-                      </span>
-                      <span
-                        dir="ltr"
-                        className="font-mono font-bold text-[#0057FF] tabular-nums block"
-                      >
-                        {apt.customerPhone || 'ثبت‌نشده'}
-                      </span>
-                      <span
-                        dir="ltr"
-                        className="text-[10px] font-mono text-[#64748B] block"
-                      >
-                        {apt.referenceCode}
-                      </span>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'business',
-                  header: 'کسب‌وکار / متخصص مستقل',
-                  render: ({ biz, apt }) => (
-                    <div className="space-y-0.5 text-xs">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className="font-extrabold text-[#061138]">
-                          {biz.name}
+              <ResponsiveTable
+                keyExtractor={(row) => row.apt.id}
+                data={paginatedBookingRows}
+                emptyMessage="هیچ نوبتی با این فیلتر یافت نشد."
+                columns={[
+                  {
+                    key: 'customer',
+                    header: 'مشتری و کد رهگیری',
+                    render: ({ apt }) => (
+                      <div className="space-y-0.5 text-xs">
+                        <span className="font-extrabold text-[#061138] block">
+                          {apt.customerName || 'مشتری تایم تو'}
                         </span>
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
-                            biz.type === BusinessType.IndependentSpecialist
-                              ? 'bg-violet-50 text-violet-800 border border-violet-200'
-                              : 'bg-slate-100 text-slate-700 border border-slate-200'
-                          }`}
+                          dir="ltr"
+                          className="font-mono font-semibold text-[#0057FF] tabular-nums block"
                         >
-                          {biz.type === BusinessType.IndependentSpecialist
-                            ? 'متخصص مستقل'
-                            : 'سالن'}
+                          {apt.customerPhone || 'ثبت‌نشده'}
+                        </span>
+                        <span dir="ltr" className="text-[11px] font-mono text-slate-400 block">
+                          {apt.referenceCode}
                         </span>
                       </div>
-                      <span className="text-[11px] text-[#475569] block">
-                        {apt.serviceTitle} · {apt.specialistName || 'متخصص مجموعه'}
-                      </span>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'schedule',
-                  header: 'تاریخ و ساعت نوبت',
-                  render: ({ apt }) => (
-                    <div className="space-y-0.5 text-xs tabular-nums">
-                      <span className="font-extrabold text-[#061138] block">
-                        {toPersianDigits(apt.dateJalali)}
-                      </span>
-                      <span className="text-[#475569] font-bold block">
-                        ساعت {toPersianDigits(apt.timeSlot)}
-                      </span>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'finance',
-                  header: 'مبلغ خدمت و بیعانه آنلاین',
-                  render: ({ apt, biz, breakdown }) => {
-                    if (apt.status === AppointmentStatus.Cancelled) {
-                      const split = resolveCancelledAppointmentDepositSplit({
-                        appointment: apt,
-                        business: biz,
-                        commissionConfig: paymentConfig,
-                      });
+                    ),
+                  },
+                  {
+                    key: 'business',
+                    header: 'کسب‌وکار و خدمت',
+                    render: ({ biz, apt }) => (
+                      <div className="space-y-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setInspectingBusiness(biz)}
+                          className="font-extrabold text-[#061138] hover:text-[#0057FF] text-right cursor-pointer"
+                        >
+                          {biz.name}
+                        </button>
+                        <span className="text-[11px] text-slate-500 block">
+                          {apt.serviceTitle} · {apt.specialistName || 'متخصص مجموعه'}
+                        </span>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'schedule',
+                    header: 'تاریخ و ساعت',
+                    render: ({ apt }) => (
+                      <div className="space-y-0.5 text-xs tabular-nums">
+                        <span className="font-bold text-[#061138] block">
+                          {toPersianDigits(apt.dateJalali)}
+                        </span>
+                        <span className="text-slate-500 block">
+                          ساعت {toPersianDigits(apt.timeSlot)}
+                        </span>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'finance',
+                    header: 'مبلغ و بیعانه',
+                    render: ({ apt, biz, breakdown }) => {
+                      if (apt.status === AppointmentStatus.Cancelled) {
+                        const split = resolveCancelledAppointmentDepositSplit({
+                          appointment: apt,
+                          business: biz,
+                          commissionConfig: paymentConfig,
+                        });
+                        return (
+                          <div className="space-y-0.5 text-xs tabular-nums">
+                            <span className="text-slate-400 line-through block">
+                              {formatPriceToman(split.servicePriceToman)}
+                            </span>
+                            <span className="text-amber-800 font-bold block">
+                              بیعانه: {formatPriceToman(split.depositPaidToman)}
+                            </span>
+                            <span className="text-[11px] text-slate-500 block">
+                              {split.refundedToWalletToman > 0
+                                ? `کیف پول: ${formatPriceToman(split.refundedToWalletToman)}`
+                                : 'بدون بازگشت'}
+                              {split.penaltyForSalonToman > 0
+                                ? ` · جریمه: ${formatPriceToman(split.penaltyForSalonToman)}`
+                                : ''}
+                            </span>
+                          </div>
+                        );
+                      }
                       return (
                         <div className="space-y-0.5 text-xs tabular-nums">
-                          <span className="font-extrabold text-[#64748B] line-through block">
-                            کل: {formatPriceToman(split.servicePriceToman)}
+                          <span className="font-bold text-[#061138] block">
+                            کل: {formatPriceToman(breakdown.totalServicePriceToman)}
                           </span>
-                          <span className="text-amber-800 font-extrabold block">
-                            بیعانه پرداختی: {formatPriceToman(split.depositPaidToman)}
+                          <span className="text-[#0057FF] font-semibold block">
+                            بیعانه: {formatPriceToman(breakdown.baseDepositToman)}
                           </span>
-                          <span className="text-[10px] text-rose-700 font-bold block">
-                            {split.refundedToWalletToman > 0
-                              ? `بازگشت به کیف پول مشتری: ${formatPriceToman(split.refundedToWalletToman)}`
-                              : 'بدون بازگشت وجه'}
+                          <span className="text-[11px] text-slate-500 block">
+                            حضوری: {formatPriceToman(breakdown.remainingInSalonToman)}
                           </span>
-                          {split.penaltyForSalonToman > 0 ? (
-                            <span className="text-[10px] text-emerald-700 font-bold block">
-                              سهم جریمه سالن: {formatPriceToman(split.penaltyForSalonToman)}
-                            </span>
-                          ) : null}
                         </div>
                       );
-                    }
-                    return (
-                      <div className="space-y-0.5 text-xs tabular-nums">
-                        <span className="font-extrabold text-[#061138] block">
-                          کل: {formatPriceToman(breakdown.totalServicePriceToman)}
-                        </span>
-                        <span className="text-[#0057FF] font-bold block">
-                          بیعانه: {formatPriceToman(breakdown.baseDepositToman)}
-                        </span>
-                        <span className="text-[10px] text-[#64748B] block">
-                          حضوری: {formatPriceToman(breakdown.remainingInSalonToman)}
-                        </span>
-                      </div>
-                    );
+                    },
                   },
-                },
-                {
-                  key: 'status',
-                  header: 'وضعیت نوبت',
-                  render: ({ apt }) => {
-                    const badge =
-                      statusBadgeMap[apt.status] || {
+                  {
+                    key: 'status',
+                    header: 'وضعیت',
+                    render: ({ apt }) => {
+                      const badge = statusBadgeMap[apt.status] || {
                         label: apt.status,
                         tone: 'neutral' as const,
                       };
-                    return <StatusBadge label={badge.label} tone={badge.tone} />;
+                      return <StatusBadge label={badge.label} tone={badge.tone} />;
+                    },
                   },
-                },
-              ]}
-            />
-          </Card>
-        );
-      })()}
+                ]}
+              />
 
-      {/* ۳. جدول صف بررسی و تایید کسب‌وکارهای ثبت‌نام‌شده واقعی */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-extrabold text-[#1E1B2E]">
-              صف بررسی و تایید کسب‌وکارهای ثبت‌نام‌شده (
-              {toPersianDigits(sortedBusinesses.length)} مرکز واقعی)
-            </h2>
-            <ClickPopover
-              iconOnly
-              tone="slate"
-              align="right"
-              title="راهنمای صف بررسی کسب‌وکارها"
-            >
-              <p>
-                با کلیک روی «مشاهده کامل پنل سالن» می‌توانید تمام خدمات، متخصصان، ساعات کاری، شبا و پرونده مالی هر سالن را پیش از تایید یا رد بررسی کنید.
-              </p>
-            </ClickPopover>
-          </div>
+              {totalBookingsPages > 1 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    نمایش صفحه {toPersianDigits(bookingsPage)} از {toPersianDigits(totalBookingsPages)}
+                  </span>
+                  <Pagination
+                    currentPage={bookingsPage}
+                    totalPages={totalBookingsPages}
+                    onPageChange={setBookingsPage}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* تب ۴: تحلیل و مقایسه رتبه‌بندی‌شده عملکرد کسب‌وکارها */}
+          {activeTab === 'analytics' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-6 items-start">
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                  <div className="space-y-0.5">
+                    <h2 className="text-base font-extrabold text-[#061138]">
+                      رتبه‌بندی زنده کسب‌وکارها
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      مرتب‌سازی خودکار بر اساس شاخص انتخابی از داده‌های واقعی سامانه
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100">
+                    {[
+                      { id: 'bookings' as const, label: 'تعداد رزرو' },
+                      { id: 'volume' as const, label: 'حجم خدمات' },
+                      { id: 'deposits' as const, label: 'بیعانه آنلاین' },
+                      { id: 'payable' as const, label: 'مانده شبا' },
+                    ].map((metric) => (
+                      <button
+                        key={metric.id}
+                        type="button"
+                        onClick={() => setAnalyticsMetric(metric.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                          analyticsMetric === metric.id
+                            ? 'bg-white text-[#061138] shadow-2xs'
+                            : 'text-slate-600 hover:text-[#061138]'
+                        }`}
+                      >
+                        {metric.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {rankedAnalytics.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
+                    هنوز کسب‌وکار واقعی برای تحلیل عملکرد ثبت نشده است.
+                  </div>
+                ) : (
+                  <div className="space-y-3.5">
+                    {rankedAnalytics.map(({ dossier, value, barPercent }, idx) => (
+                      <div key={dossier.business.id} className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setInspectingBusiness(dossier.business)}
+                            className="font-bold text-[#061138] hover:text-[#0057FF] transition-colors cursor-pointer text-right"
+                          >
+                            <span className="text-slate-400 font-mono ml-1.5 tabular-nums">
+                              {toPersianDigits(idx + 1)}.
+                            </span>
+                            {dossier.business.name}
+                            <span className="text-[11px] font-normal text-slate-500 mr-1.5">
+                              · {dossier.business.neighborhood || dossier.business.city}
+                            </span>
+                          </button>
+                          <div className="flex items-center gap-2 tabular-nums">
+                            <span className="font-extrabold text-[#061138]">
+                              {analyticsMetric === 'bookings'
+                                ? `${toPersianDigits(value)} رزرو`
+                                : formatPriceToman(value)}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-200 ${
+                              analyticsMetric === 'bookings'
+                                ? 'bg-[#061138]'
+                                : analyticsMetric === 'volume'
+                                  ? 'bg-[#0057FF]'
+                                  : analyticsMetric === 'deposits'
+                                    ? 'bg-emerald-600'
+                                    : 'bg-amber-500'
+                            }`}
+                            style={{ width: `${barPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* ستون خلاصه ساختاری پلتفرم */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4 text-xs tabular-nums">
+                <h3 className="font-extrabold text-[#061138] text-sm border-b border-slate-200 pb-2">
+                  خلاصه ترکیب پلتفرم
+                </h3>
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">سالن‌ها و کلینیک‌ها</span>
+                    <strong className="text-[#061138]">{toPersianDigits(salonsCount)} مرکز</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">متخصصان مستقل</span>
+                    <strong className="text-[#061138]">{toPersianDigits(specialistsCount)} متخصص</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">سهمیه تکمیل‌شده (نیاز به تمدید)</span>
+                    <strong className={executiveMetrics.quotaExhaustedBusinessesCount > 0 ? 'text-rose-700' : 'text-[#061138]'}>
+                      {toPersianDigits(executiveMetrics.quotaExhaustedBusinessesCount)} مرکز
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 pt-3 border-t border-slate-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">در انتظار تایید سالن</span>
+                    <strong className="text-amber-700">{toPersianDigits(platformSummary.pendingBookings)} نوبت</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">تاییدشده</span>
+                    <strong className="text-[#0057FF]">{toPersianDigits(platformSummary.confirmedBookings)} نوبت</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">انجام‌شده</span>
+                    <strong className="text-emerald-700">{toPersianDigits(platformSummary.completedBookings)} نوبت</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">لغوشده</span>
+                    <strong className="text-slate-600">{toPersianDigits(platformSummary.cancelledBookings)} نوبت</strong>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-200">
+                  <Link
+                    to="/admin/reports"
+                    className="inline-flex items-center justify-between w-full font-bold text-[#0057FF] hover:underline"
+                  >
+                    <span>مشاهده گزارش‌های تفصیلی</span>
+                    <ArrowUpLeft className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
-
-        <ResponsiveTable
-          keyExtractor={(b) => b.id}
-          data={sortedBusinesses}
-          emptyMessage="هنوز کسب‌وکار جدیدی خارج از نمونه‌های نمایشی ثبت‌نام نکرده است. به‌محض ثبت سالن توسط صاحبان کسب‌وکار، مشخصات کامل آن در این جدول قرار می‌گیرد."
-          columns={[
-            {
-              key: 'name',
-              header: 'نام کسب‌وکار و زمان ثبت',
-              render: (b) => (
-                <div className="space-y-0.5">
-                  <p className="font-extrabold text-[#1E1B2E]">{b.name}</p>
-                  <p className="text-[11px] text-[#6B6480]">
-                    زمان درخواست: {b.createdAtJalali || 'ثبت‌شده در سامانه'}
-                  </p>
-                </div>
-              ),
-            },
-            {
-              key: 'owner',
-              header: 'نام مالک و شماره همراه کامل',
-              render: (b) => (
-                <div className="space-y-0.5 text-xs">
-                  <span className="font-bold text-[#061138] block">
-                    {b.ownerName || 'صاحب کسب‌وکار'}
-                  </span>
-                  <span
-                    dir="ltr"
-                    className="font-mono font-extrabold text-[#0057FF] tabular-nums block"
-                  >
-                    {b.ownerPhone || b.phoneDisplay}
-                  </span>
-                </div>
-              ),
-            },
-            {
-              key: 'type',
-              header: 'نوع فعالیت / شهر و محله',
-              render: (b) => (
-                <div className="text-xs space-y-0.5">
-                  <span className="font-bold text-[#1E1B2E] block">
-                    {b.city} · {b.neighborhood}
-                  </span>
-                  <span className="text-[#6B6480] block">{b.typeLabel}</span>
-                </div>
-              ),
-            },
-            {
-              key: 'approval',
-              header: 'وضعیت بررسی',
-              render: (b) => (
-                <StatusBadge
-                  label={
-                    b.approvalStatus === 'APPROVED'
-                      ? 'تاییدشده'
-                      : b.approvalStatus === 'PENDING_REVIEW'
-                      ? 'در انتظار بررسی'
-                      : 'ردشده'
-                  }
-                  tone={
-                    b.approvalStatus === 'APPROVED'
-                      ? 'success'
-                      : b.approvalStatus === 'PENDING_REVIEW'
-                      ? 'warning'
-                      : 'danger'
-                  }
-                />
-              ),
-            },
-            {
-              key: 'actions',
-              header: 'مشاهده کامل پنل / تایید و رد',
-              render: (b) => (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setInspectingBusiness(b)}
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>مشاهده کامل پنل سالن</span>
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => updateBusinessApproval(b.id, 'APPROVED')}
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>تایید</span>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => updateBusinessApproval(b.id, 'REJECTED')}
-                    className="text-[#EF4444] hover:bg-[#FEF2F2]"
-                  >
-                    رد
-                  </Button>
-                </div>
-              ),
-            },
-          ]}
-        />
       </div>
 
       <BusinessFullInspectModal

@@ -18,6 +18,7 @@ import {
   bootstrapInitialPlatformAdminInDb,
   getBootstrapPayload,
   requestOtpInDb,
+  updateBusinessApprovalInDb,
   verifyOtpInDb,
 } from './repositories/beautyhubRepository';
 import {
@@ -317,15 +318,33 @@ function createSecurityTestPool(state: MockDbState): Pool {
 
     // ۱۲. تایید کسب‌وکار توسط ادمین در updateBusinessApprovalInDb
     if (
-      normalized.startsWith('update businesses set approval_status = $2') &&
-      normalized.includes('verified_badge = ($2 =')
+      normalized.startsWith('update businesses set approval_status = $2::varchar') &&
+      normalized.includes('verified_badge = $3::boolean')
     ) {
       const bizId = String(params[0] || '');
       const status = String(params[1] || '');
       const biz = state.businesses.get(bizId);
       if (!biz) return { rows: [], rowCount: 0 };
       biz.approval_status = status;
-      return { rows: [{ id: biz.id }], rowCount: 1 };
+      return {
+        rows: [
+          {
+            id: biz.id,
+            legacy_demo_id: biz.id,
+            slug: biz.id,
+            phone_display: '09130000000',
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+
+    if (
+      normalized.startsWith('savepoint ') ||
+      normalized.startsWith('release savepoint ') ||
+      normalized.startsWith('rollback to savepoint ')
+    ) {
+      return { rows: [], rowCount: 0 };
     }
 
     // ۱۳. خواندن نوبت در updateAppointmentStatusInDb
@@ -4534,6 +4553,135 @@ test('Customer Wallet Ledger API: requires auth, blocks bank withdrawals, persis
     await srv.close();
   }
 });
+
+test('SQL integrity: updateBusinessApprovalInDb uses explicit PostgreSQL parameter casts (no 42P08 mixed varchar/text reuse) and SAVEPOINT-guards secondary sync', async () => {
+  // 1) Primary match path (APPROVED)
+  const executedPrimary: Array<{ sql: string; params: unknown[] }> = [];
+  const primaryPool = {
+    query: async (sql: string, params: unknown[] = []) => {
+      executedPrimary.push({ sql, params });
+      return { rows: [], rowCount: 0 };
+    },
+    connect: async () => ({
+      query: async (sql: string, params: unknown[] = []) => {
+        const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+        executedPrimary.push({ sql, params });
+        if (normalized.startsWith('update businesses set approval_status = $2::varchar')) {
+          return {
+            rows: [
+              {
+                id: '11111111-1111-4111-8111-111111111111',
+                legacy_demo_id: 'biz-new-1',
+                slug: 'salon-niloofar',
+                phone_display: '۰۹۱۳۱۱۱۲۲۳۳',
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        // Simulate secondary metadata table failure to verify SAVEPOINT recovery
+        if (normalized.includes('insert into business_meta_ext')) {
+          throw new Error('simulated business_meta_ext failure');
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      release: () => undefined,
+    }),
+  } as unknown as Pool;
+
+  await updateBusinessApprovalInDb(primaryPool, 'biz-new-1', 'APPROVED');
+
+  const primaryUpdate = executedPrimary.find((q) =>
+    q.sql.toLowerCase().includes('update businesses')
+  );
+  assert.ok(primaryUpdate, 'Primary UPDATE businesses query must execute');
+  assert.match(primaryUpdate.sql, /approval_status\s*=\s*\$2::varchar/i);
+  assert.match(primaryUpdate.sql, /verified_badge\s*=\s*\$3::boolean/i);
+  assert.match(primaryUpdate.sql, /id::text\s*=\s*\$1::text/i);
+  assert.doesNotMatch(
+    primaryUpdate.sql,
+    /verified_badge\s*=\s*\(\$2\s*=/i,
+    'Must not reuse $2 across varchar assignment and text equality (causes PG 42P08)'
+  );
+  assert.deepEqual(primaryUpdate.params, ['biz-new-1', 'APPROVED', true]);
+  assert.ok(
+    executedPrimary.some((q) => /rollback to savepoint sp_approval_ext_meta/i.test(q.sql)),
+    'Secondary metadata failure must roll back only its SAVEPOINT'
+  );
+  assert.ok(
+    executedPrimary.some((q) => q.sql.trim() === 'COMMIT'),
+    'Primary transaction must still COMMIT cleanly'
+  );
+
+  // 2) Fallback slug/phone match path (REJECTED)
+  const executedFallback: Array<{ sql: string; params: unknown[] }> = [];
+  const fallbackPool = {
+    query: async () => ({ rows: [], rowCount: 0 }),
+    connect: async () => ({
+      query: async (sql: string, params: unknown[] = []) => {
+        const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+        executedFallback.push({ sql, params });
+        if (normalized.startsWith('update businesses set approval_status = $2::varchar')) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (normalized.startsWith('update businesses b set approval_status = $1::varchar')) {
+          return {
+            rows: [
+              {
+                id: '22222222-2222-4222-8222-222222222222',
+                legacy_demo_id: 'biz-owner-09139998877',
+                slug: 'salon-roya',
+                phone_display: '۰۹۱۳۹۹۹۸۸۷۷',
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        if (normalized.includes('from platform_kv_store')) {
+          throw new Error('simulated platform_kv_store failure');
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      release: () => undefined,
+    }),
+  } as unknown as Pool;
+
+  await updateBusinessApprovalInDb(fallbackPool, 'biz-missing-id', 'REJECTED', {
+    slug: 'salon-roya',
+    ownerPhone: '۰۹۱۳۹۹۹۸۸۷۷',
+  });
+
+  const fallbackUpdate = executedFallback.find((q) =>
+    q.sql.toLowerCase().includes('update businesses b')
+  );
+  assert.ok(fallbackUpdate, 'Fallback slug/phone UPDATE query must execute');
+  assert.match(fallbackUpdate.sql, /approval_status\s*=\s*\$1::varchar/i);
+  assert.match(fallbackUpdate.sql, /verified_badge\s*=\s*\$2::boolean/i);
+  assert.match(fallbackUpdate.sql, /\$3::text/i);
+  assert.match(fallbackUpdate.sql, /\$4::text/i);
+  assert.match(fallbackUpdate.sql, /\$5::text/i);
+  assert.doesNotMatch(
+    fallbackUpdate.sql,
+    /verified_badge\s*=\s*\(\$1\s*=/i,
+    'Fallback query must not reuse $1 across varchar and text equality'
+  );
+  assert.deepEqual(fallbackUpdate.params, [
+    'REJECTED',
+    false,
+    'salon-roya',
+    '09139998877',
+    '۰۹۱۳۹۹۹۸۸۷۷',
+  ]);
+  assert.ok(
+    executedFallback.some((q) => /rollback to savepoint sp_approval_kv_sync/i.test(q.sql)),
+    'Secondary KV registry sync failure must roll back only its SAVEPOINT'
+  );
+  assert.ok(
+    executedFallback.some((q) => q.sql.trim() === 'COMMIT'),
+    'Fallback transaction must still COMMIT cleanly'
+  );
+});
+
 
 
 

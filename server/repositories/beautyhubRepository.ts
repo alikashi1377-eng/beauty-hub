@@ -5120,22 +5120,32 @@ export async function updateBusinessApprovalInDb(
   }
 
   const cleaned = (businessIdOrLegacy || '').trim();
+  const isApproved = status === 'APPROVED';
+
+  // اجرای DDL جدول‌های کمکی پیش از شروع تراکنش تا با کوئری‌های هم‌زمان تداخل قفل ایجاد نشود
+  try {
+    await ensureExtendedMetaTables(pool);
+  } catch {
+    // در صورت وجود قبلی یا محیط تست مینیمال ادامه می‌دهیم
+  }
+
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await ensureExtendedMetaTables(client);
 
     let res = await client.query(
       `
       UPDATE businesses
       SET
-        approval_status = $2,
-        verified_badge = ($2 = 'APPROVED'),
+        approval_status = $2::varchar,
+        verified_badge = $3::boolean,
         updated_at = NOW()
-      WHERE id::text = $1 OR legacy_demo_id = $1 OR slug = $1
+      WHERE id::text = $1::text
+         OR COALESCE(legacy_demo_id, '')::text = $1::text
+         OR slug::text = $1::text
       RETURNING id, legacy_demo_id, slug, phone_display
       `,
-      [cleaned, status]
+      [cleaned, status, isApproved]
     );
 
     const snapSlug =
@@ -5157,31 +5167,32 @@ export async function updateBusinessApprovalInDb(
         `
         UPDATE businesses b
         SET
-          approval_status = $1,
-          verified_badge = ($1 = 'APPROVED'),
+          approval_status = $1::varchar,
+          verified_badge = $2::boolean,
           updated_at = NOW()
         WHERE (
-          ($2 <> '' AND b.slug = $2)
+          ($3::text <> '' AND b.slug::text = $3::text)
           OR (
-            $3 <> ''
+            $4::text <> ''
             AND (
-              b.phone_display = $3
-              OR b.phone_display = $4
+              b.phone_display::text = $4::text
+              OR b.phone_display::text = $5::text
               OR EXISTS (
                 SELECT 1 FROM users u
-                WHERE u.id = b.owner_user_id AND u.phone = $3
+                WHERE u.id = b.owner_user_id AND u.phone::text = $4::text
               )
             )
           )
         )
-        AND COALESCE(b.legacy_demo_id, '') NOT IN ('biz-1','biz-2','biz-3','biz-4','biz-5','biz-6','biz-7','biz-8')
+        AND COALESCE(b.legacy_demo_id, '')::text NOT IN ('biz-1','biz-2','biz-3','biz-4','biz-5','biz-6','biz-7','biz-8')
         RETURNING b.id, b.legacy_demo_id, b.slug, b.phone_display
         `,
-        [status, snapSlug, snapPhoneClean, snapPhonePersian]
+        [status, isApproved, snapSlug, snapPhoneClean, snapPhonePersian]
       );
     }
 
-    let resolvedBizId = res.rowCount && res.rows[0]?.id ? String(res.rows[0].id) : '';
+    let resolvedBizId =
+      res.rowCount && res.rows[0]?.id ? String(res.rows[0].id) : '';
     let resolvedLegacyId =
       res.rowCount && res.rows[0]?.legacy_demo_id
         ? String(res.rows[0].legacy_demo_id)
@@ -5194,17 +5205,19 @@ export async function updateBusinessApprovalInDb(
         : snapPhoneClean;
 
     if (!res.rowCount && snapshot && typeof snapshot.name === 'string') {
-      const snapName = String(snapshot.name || 'سالن زیبایی').trim();
+      const snapName = String(snapshot.name || 'سالن زیبایی').trim() || 'سالن زیبایی';
       const validPhone = /^09\d{9}$/.test(snapPhoneClean)
         ? snapPhoneClean
         : '09130000000';
-      const snapOwnerName = String(snapshot.ownerName || snapName).trim();
-      const snapCity = String(snapshot.city || 'اصفهان').trim();
+      const rawOwnerName = String(snapshot.ownerName || snapName).trim();
+      const snapOwnerName =
+        rawOwnerName.length >= 2 ? rawOwnerName : 'مدیر کسب‌وکار';
+      const snapCity = String(snapshot.city || 'اصفهان').trim() || 'اصفهان';
 
       const ownerUserRes = await client.query(
         `
         INSERT INTO users (phone, full_name, default_city, is_active)
-        VALUES ($1, $2, $3, TRUE)
+        VALUES ($1::varchar, $2::varchar, $3::varchar, TRUE)
         ON CONFLICT (phone) DO UPDATE SET
           full_name = COALESCE(NULLIF(EXCLUDED.full_name, ''), users.full_name),
           updated_at = NOW()
@@ -5222,7 +5235,7 @@ export async function updateBusinessApprovalInDb(
         ? 'laser-hair-removal'
         : String(snapshot.categorySlug || 'hair-salon');
       const catRes = await client.query(
-        `SELECT id FROM categories WHERE slug = $1 LIMIT 1`,
+        `SELECT id FROM categories WHERE slug::text = $1::text LIMIT 1`,
         [targetCatSlug]
       );
       const catFallbackRes =
@@ -5233,173 +5246,255 @@ export async function updateBusinessApprovalInDb(
             );
       const primaryCategoryId = catFallbackRes.rows[0]?.id;
 
-      const baseSlug = normalizeValidSlug(
-        String(snapshot.slug || snapName),
-        `salon-${validPhone.slice(-4)}`
-      );
-      const slugVal = `${baseSlug}-${Date.now().toString().slice(-4)}`;
-      const legacyVal = cleaned.startsWith('biz-')
-        ? cleaned
-        : `biz-owner-${validPhone}`;
+      if (primaryCategoryId) {
+        const baseSlug = normalizeValidSlug(
+          String(snapshot.slug || snapName),
+          `salon-${validPhone.slice(-4)}`
+        );
+        let slugVal = normalizeValidSlug(
+          `${baseSlug}-${Date.now().toString().slice(-4)}`,
+          `salon-${validPhone.slice(-4)}`
+        );
+        const slugExistsRes = await client.query(
+          `SELECT 1 FROM businesses WHERE slug::text = $1::text LIMIT 1`,
+          [slugVal]
+        );
+        if (slugExistsRes.rowCount && slugExistsRes.rowCount > 0) {
+          slugVal = normalizeValidSlug(
+            `${baseSlug.slice(0, 68)}-${crypto.randomBytes(3).toString('hex')}`,
+            `salon-${validPhone.slice(-4)}`
+          );
+        }
 
-      const createdBiz = await client.query(
-        `
-        INSERT INTO businesses (
-          legacy_demo_id,
-          owner_user_id,
-          primary_category_id,
-          slug,
-          name,
-          type,
-          type_label,
-          city,
-          neighborhood,
-          address,
-          map_lat,
-          map_lng,
-          phone_display,
-          instagram_handle,
-          short_description,
-          about_text,
-          visual_theme,
-          starting_price_toman,
-          verified_badge,
-          approval_status,
-          subscription_plan,
-          subscription_status
-        )
-        VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $11, $12, $13, $14, $15, $16,
-          'rose', $17, $18, $19, 'شروع رایگان', 'TRIAL'
-        )
-        RETURNING id
-        `,
-        [
-          legacyVal,
-          ownerUserId,
-          primaryCategoryId,
-          slugVal,
-          snapName,
-          String(snapshot.type || 'WOMEN_SALON'),
-          String(
-            snapshot.typeLabel ||
-              (isLaser ? 'مرکز لیزر موهای زائد' : 'سالن زیبایی زنانه')
-          ),
-          snapCity,
-          String(snapshot.neighborhood || 'مرکز شهر').trim(),
-          String(snapshot.address || snapCity).trim(),
-          typeof snapshot.mapLat === 'number' ? snapshot.mapLat : 32.6539,
-          typeof snapshot.mapLng === 'number' ? snapshot.mapLng : 51.666,
-          toPersianDigitsServer(validPhone),
-          snapshot.instagramHandle ? String(snapshot.instagramHandle) : null,
-          String(snapshot.shortDescription || `${snapName} در ${snapCity}`)
-            .trim()
-            .slice(0, 290),
-          String(
-            snapshot.aboutText ||
-              snapshot.shortDescription ||
-              `${snapName} در ${snapCity}`
-          ).trim(),
-          Number(snapshot.startingPriceToman) || 250000,
-          status === 'APPROVED',
-          status,
-        ]
-      );
-      resolvedBizId = String(createdBiz.rows[0].id);
-      resolvedLegacyId = legacyVal;
-      resolvedSlug = slugVal;
-      resolvedPhoneClean = validPhone;
+        let legacyVal: string | null = cleaned.startsWith('biz-')
+          ? cleaned
+          : `biz-owner-${validPhone}`;
+        const legacyExistsRes = await client.query(
+          `SELECT 1 FROM businesses WHERE legacy_demo_id::text = $1::text LIMIT 1`,
+          [legacyVal]
+        );
+        if (legacyExistsRes.rowCount && legacyExistsRes.rowCount > 0) {
+          legacyVal = null;
+        }
 
-      await client.query(
-        `
-        INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
-        VALUES ($1, $2::jsonb, NOW())
-        ON CONFLICT (business_id) DO UPDATE
-        SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
-            updated_at = NOW()
-        `,
-        [
-          resolvedBizId,
-          JSON.stringify({
-            ownerName: snapOwnerName,
-            ownerPhone: toPersianDigitsServer(validPhone),
-            categorySlug: targetCatSlug,
-            typeLabel: String(
+        const safeBizType =
+          snapshot.type === 'MEN_BARBERSHOP' ||
+          snapshot.type === 'INDEPENDENT_SPECIALIST' ||
+          snapshot.type === 'WOMEN_SALON'
+            ? String(snapshot.type)
+            : 'WOMEN_SALON';
+        const safeMapLat =
+          typeof snapshot.mapLat === 'number' &&
+          Number.isFinite(snapshot.mapLat) &&
+          snapshot.mapLat >= -90 &&
+          snapshot.mapLat <= 90
+            ? snapshot.mapLat
+            : 32.6539;
+        const safeMapLng =
+          typeof snapshot.mapLng === 'number' &&
+          Number.isFinite(snapshot.mapLng) &&
+          snapshot.mapLng >= -180 &&
+          snapshot.mapLng <= 180
+            ? snapshot.mapLng
+            : 51.666;
+        const safeStartingPrice = Math.max(
+          0,
+          Math.min(
+            100000000000,
+            Math.round(Number(snapshot.startingPriceToman) || 0)
+          )
+        );
+
+        const createdBiz = await client.query(
+          `
+          INSERT INTO businesses (
+            legacy_demo_id,
+            owner_user_id,
+            primary_category_id,
+            slug,
+            name,
+            type,
+            type_label,
+            city,
+            neighborhood,
+            address,
+            map_lat,
+            map_lng,
+            phone_display,
+            instagram_handle,
+            short_description,
+            about_text,
+            visual_theme,
+            starting_price_toman,
+            verified_badge,
+            approval_status,
+            subscription_plan,
+            subscription_status
+          )
+          VALUES (
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12, $13, $14, $15, $16,
+            'rose', $17, $18::boolean, $19::varchar, 'شروع رایگان', 'TRIAL'
+          )
+          RETURNING id
+          `,
+          [
+            legacyVal,
+            ownerUserId,
+            primaryCategoryId,
+            slugVal,
+            snapName.slice(0, 150),
+            safeBizType,
+            String(
               snapshot.typeLabel ||
                 (isLaser ? 'مرکز لیزر موهای زائد' : 'سالن زیبایی زنانه')
-            ),
-            slug: slugVal,
-            approvalStatus: status,
-            verifiedBadge: status === 'APPROVED',
-            adminReviewedAtIso: new Date().toISOString(),
-            ...(snapshot.avatarUrl ? { avatarUrl: snapshot.avatarUrl } : {}),
-          }),
-        ]
-      );
+            ).slice(0, 80),
+            snapCity.slice(0, 60),
+            String(snapshot.neighborhood || 'مرکز شهر').trim().slice(0, 100),
+            String(snapshot.address || snapCity).trim(),
+            safeMapLat,
+            safeMapLng,
+            toPersianDigitsServer(validPhone).slice(0, 40),
+            snapshot.instagramHandle
+              ? String(snapshot.instagramHandle).slice(0, 100)
+              : null,
+            String(snapshot.shortDescription || `${snapName} در ${snapCity}`)
+              .trim()
+              .slice(0, 290),
+            String(
+              snapshot.aboutText ||
+                snapshot.shortDescription ||
+                `${snapName} در ${snapCity}`
+            ).trim(),
+            safeStartingPrice,
+            isApproved,
+            status,
+          ]
+        );
+        resolvedBizId = String(createdBiz.rows[0].id);
+        resolvedLegacyId = legacyVal || '';
+        resolvedSlug = slugVal;
+        resolvedPhoneClean = validPhone;
+
+        try {
+          await client.query('SAVEPOINT sp_approval_insert_meta');
+          await client.query(
+            `
+            INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+            VALUES ($1, $2::jsonb, NOW())
+            ON CONFLICT (business_id) DO UPDATE
+            SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
+                updated_at = NOW()
+            `,
+            [
+              resolvedBizId,
+              JSON.stringify({
+                ownerName: snapOwnerName,
+                ownerPhone: toPersianDigitsServer(validPhone),
+                categorySlug: targetCatSlug,
+                typeLabel: String(
+                  snapshot.typeLabel ||
+                    (isLaser ? 'مرکز لیزر موهای زائد' : 'سالن زیبایی زنانه')
+                ),
+                slug: slugVal,
+                approvalStatus: status,
+                verifiedBadge: isApproved,
+                adminReviewedAtIso: new Date().toISOString(),
+                ...(snapshot.avatarUrl ? { avatarUrl: snapshot.avatarUrl } : {}),
+              }),
+            ]
+          );
+          await client.query('RELEASE SAVEPOINT sp_approval_insert_meta');
+        } catch {
+          await client.query('ROLLBACK TO SAVEPOINT sp_approval_insert_meta');
+        }
+      }
     } else if (resolvedBizId) {
-      await client.query(
-        `
-        INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
-        VALUES ($1, $2::jsonb, NOW())
-        ON CONFLICT (business_id) DO UPDATE
-        SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
-            updated_at = NOW()
-        `,
-        [
-          resolvedBizId,
-          JSON.stringify({
-            approvalStatus: status,
-            verifiedBadge: status === 'APPROVED',
-            adminReviewedAtIso: new Date().toISOString(),
-          }),
-        ]
-      );
+      try {
+        await client.query('SAVEPOINT sp_approval_ext_meta');
+        await client.query(
+          `
+          INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+          VALUES ($1, $2::jsonb, NOW())
+          ON CONFLICT (business_id) DO UPDATE
+          SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
+              updated_at = NOW()
+          `,
+          [
+            resolvedBizId,
+            JSON.stringify({
+              approvalStatus: status,
+              verifiedBadge: isApproved,
+              adminReviewedAtIso: new Date().toISOString(),
+            }),
+          ]
+        );
+        await client.query('RELEASE SAVEPOINT sp_approval_ext_meta');
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_approval_ext_meta');
+      }
     }
 
     if (resolvedBizId && status === 'REJECTED') {
-      await client.query(`DELETE FROM appointments WHERE business_id = $1`, [
-        resolvedBizId,
-      ]);
+      try {
+        await client.query('SAVEPOINT sp_approval_delete_apts');
+        await client.query(
+          `DELETE FROM appointments WHERE business_id::text = $1::text`,
+          [resolvedBizId]
+        );
+        await client.query('RELEASE SAVEPOINT sp_approval_delete_apts');
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_approval_delete_apts');
+      }
     }
 
-    // همگام‌سازی قطعی وضعیت تایید/رد در رجیستری حساب‌های ثبت‌شده با تمام شناسه‌های ممکن
-    const kvRes = await client.query(
-      `SELECT value_json FROM platform_kv_store WHERE key = 'registered_accounts_registry' LIMIT 1`
-    );
-    if (Array.isArray(kvRes.rows[0]?.value_json)) {
-      const list = [...(kvRes.rows[0].value_json as Array<Record<string, unknown>>)];
-      let changed = false;
-      const matchTokens = new Set(
-        [cleaned, resolvedBizId, resolvedLegacyId, resolvedSlug, snapSlug].filter(
-          Boolean
-        )
+    // همگام‌سازی وضعیت تایید/رد در رجیستری حساب‌های ثبت‌شده با SAVEPOINT تا هیچ خطای جانبی تراکنش اصلی را برنگرداند
+    try {
+      await client.query('SAVEPOINT sp_approval_kv_sync');
+      const kvRes = await client.query(
+        `SELECT value_json FROM platform_kv_store WHERE key = 'registered_accounts_registry' LIMIT 1`
       );
-      const matchPhones = new Set(
-        [snapPhoneClean, resolvedPhoneClean].filter((p) => /^09\d{9}$/.test(p))
-      );
-      for (let i = 0; i < list.length; i++) {
-        const item = list[i];
-        const itemPhoneClean = toEnglishDigits(String(item.phone || '')).replace(/\D/g, '');
-        if (
-          matchTokens.has(String(item.businessId || '')) ||
-          matchTokens.has(String(item.slug || '')) ||
-          (itemPhoneClean && matchPhones.has(itemPhoneClean))
-        ) {
-          list[i] = { ...item, approvalStatus: status };
-          changed = true;
+      if (Array.isArray(kvRes.rows[0]?.value_json)) {
+        const list = [
+          ...(kvRes.rows[0].value_json as Array<Record<string, unknown>>),
+        ];
+        let changed = false;
+        const matchTokens = new Set(
+          [cleaned, resolvedBizId, resolvedLegacyId, resolvedSlug, snapSlug].filter(
+            Boolean
+          )
+        );
+        const matchPhones = new Set(
+          [snapPhoneClean, resolvedPhoneClean].filter((p) => /^09\d{9}$/.test(p))
+        );
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          const itemPhoneClean = toEnglishDigits(
+            String(item.phone || '')
+          ).replace(/\D/g, '');
+          if (
+            matchTokens.has(String(item.businessId || '')) ||
+            matchTokens.has(String(item.slug || '')) ||
+            (itemPhoneClean && matchPhones.has(itemPhoneClean))
+          ) {
+            list[i] = { ...item, approvalStatus: status };
+            changed = true;
+          }
+        }
+        if (changed) {
+          await client.query(
+            `
+            INSERT INTO platform_kv_store (key, value_json, updated_at)
+            VALUES ('registered_accounts_registry', $1::jsonb, NOW())
+            ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+            `,
+            [JSON.stringify(list)]
+          );
         }
       }
-      if (changed) {
-        await client.query(
-          `
-          INSERT INTO platform_kv_store (key, value_json, updated_at)
-          VALUES ('registered_accounts_registry', $1::jsonb, NOW())
-          ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
-          `,
-          [JSON.stringify(list)]
-        );
-      }
+      await client.query('RELEASE SAVEPOINT sp_approval_kv_sync');
+    } catch {
+      await client.query('ROLLBACK TO SAVEPOINT sp_approval_kv_sync');
     }
 
     await client.query('COMMIT');
@@ -5423,16 +5518,23 @@ export async function deleteBusinessPermanentlyInDb(
     throw new Error('INVALID_INPUT_PAYLOAD');
   }
 
+  try {
+    await ensureExtendedMetaTables(pool);
+  } catch {
+    // جدول کمکی در محیط تست یا در صورت ایجاد قبلی ممکن است در دسترس نباشد
+  }
+
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await ensureExtendedMetaTables(client);
 
     const targetRes = await client.query(
       `
       SELECT id::text AS id, legacy_demo_id, slug, name, phone_display
       FROM businesses
-      WHERE id::text = $1 OR legacy_demo_id = $1 OR slug = $1
+      WHERE id::text = $1::text
+         OR COALESCE(legacy_demo_id, '')::text = $1::text
+         OR slug::text = $1::text
       LIMIT 1
       `,
       [cleaned]
@@ -5508,7 +5610,9 @@ export async function deleteBusinessPermanentlyInDb(
       DELETE FROM appointments
       WHERE business_id IN (
         SELECT id FROM businesses
-        WHERE id::text = $1 OR legacy_demo_id = $1 OR slug = $1
+        WHERE id::text = $1::text
+           OR COALESCE(legacy_demo_id, '')::text = $1::text
+           OR slug::text = $1::text
       )
       `,
       [cleaned]
@@ -5517,7 +5621,9 @@ export async function deleteBusinessPermanentlyInDb(
     await client.query(
       `
       DELETE FROM businesses
-      WHERE id::text = $1 OR legacy_demo_id = $1 OR slug = $1
+      WHERE id::text = $1::text
+         OR COALESCE(legacy_demo_id, '')::text = $1::text
+         OR slug::text = $1::text
       `,
       [cleaned]
     );
