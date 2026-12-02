@@ -38,11 +38,27 @@ import {
   AppointmentItem,
   AppointmentStatus,
   BusinessItem,
+  BusinessType,
   CustomerRecord,
   ServiceAddonItem,
   ServiceItem,
   SpecialistItem,
 } from '../../types';
+import {
+  CLINIC_SERVICE_LINE_OPTIONS,
+  getBusinessAllCategorySlugs,
+  getBusinessTypeDisplayLabel,
+  getServiceLineLabel,
+  isHostCenterBusiness,
+  normalizeBusinessCategorySlugs,
+  SPECIALIST_SERVICE_LINE_OPTIONS,
+  WOMEN_SALON_SERVICE_LINE_OPTIONS,
+} from '../../utils/clinicAffiliationLogic';
+import {
+  HostAffiliatedTeamHub,
+  HostTeamDashboardSummaryCard,
+} from '../../components/business/HostAffiliatedTeamHub';
+import { SpecialistAffiliationPanel } from '../../components/business/SpecialistAffiliationPanel';
 import {
   getMeaningfulServiceDescription,
   sanitizeServiceAddons,
@@ -528,6 +544,12 @@ export const BusinessDashboardPage: React.FC = () => {
 
   return (
     <>
+      {currentBiz && isHostCenterBusiness(currentBiz) ? (
+        <div className="mb-4">
+          <HostTeamDashboardSummaryCard hostBusiness={currentBiz} />
+        </div>
+      ) : null}
+
       <BusinessDashboardOverview
         currentBiz={currentBiz}
         appointments={appointments}
@@ -2559,8 +2581,54 @@ export const BusinessServicesPage: React.FC = () => {
     return 'مو و رنگ';
   }, [currentBiz]);
 
-  // کیت فقط مربوط به حوزه تخصصی خودِ کسب‌وکار نمایش داده می‌شود
-  const activeKitCategory = detectedPrimaryCategory;
+  // کیت هوشمند چندلاینی: تمام لاین‌های فعال سالن/کلینیک قابل انتخاب هستند
+  const slugToKitCategoryName = (slug: string): string => {
+    switch (slug) {
+      case 'laser-hair-removal':
+        return 'لیزر موهای زائد';
+      case 'skin-facial':
+        return 'پوست و فیشیال';
+      case 'nail-services':
+        return 'کاشت و طراحی ناخن';
+      case 'lash-brow':
+        return 'مژه و ابرو';
+      case 'bridal-makeup':
+        return 'میکاپ و عروس';
+      case 'massage-spa':
+        return 'ماساژ و مراقبت بدن';
+      case 'men-barber':
+      case 'men-grooming':
+        return 'پیرایش و استایل مردانه';
+      case 'injectables-filler':
+        return 'تزریقات زیبایی و فیلر';
+      case 'rejuvenation-hifu':
+        return 'جوانسازی و هایفو';
+      case 'hair-transplant':
+        return 'کاشت و تقویت مو';
+      default:
+        return 'مو و رنگ';
+    }
+  };
+
+  const availableKitCategories = React.useMemo(() => {
+    const slugs = currentBiz ? getBusinessAllCategorySlugs(currentBiz) : [];
+    const mapped = slugs.map(slugToKitCategoryName);
+    const merged = Array.from(
+      new Set([detectedPrimaryCategory, ...mapped].filter(Boolean))
+    );
+    return merged.length > 0 ? merged : [detectedPrimaryCategory];
+  }, [currentBiz, detectedPrimaryCategory]);
+
+  const [selectedKitCategory, setSelectedKitCategory] = useState<string>(
+    detectedPrimaryCategory
+  );
+  useEffect(() => {
+    if (!availableKitCategories.includes(selectedKitCategory)) {
+      setSelectedKitCategory(availableKitCategories[0] || detectedPrimaryCategory);
+    }
+  }, [availableKitCategories, detectedPrimaryCategory, selectedKitCategory]);
+
+  const activeKitCategory = selectedKitCategory || detectedPrimaryCategory;
 
   // صفحه در ابتدا تمیز و بسته باشد؛ کیت فقط با کلیک کاربر باز شود
   const [kitPanelOpen, setKitPanelOpen] = useState<boolean>(false);
@@ -2803,11 +2871,81 @@ export const BusinessServicesPage: React.FC = () => {
     showToast(`«${preset.title}» با موفقیت به لیست خدمات شما اضافه شد ✓`);
   };
 
+  const CLINIC_EXTRA_PRESETS: Array<(typeof OTHER_DOMAIN_SERVICE_PRESETS)[number]> = [
+    {
+      domainCategory: 'تزریقات زیبایی و فیلر',
+      categorySlug: 'injectables-filler',
+      title: 'تزریق بوتاکس پیشانی و دور چشم (مصپورت / دیسپورت)',
+      durationMinutes: 30,
+      priceToman: 1800000,
+      maxPriceToman: 2600000,
+      pricingType: 'RANGE',
+      packageIncludes: ['مشاوره پزشک', 'تزریق تخصصی با برند معتبر', 'ترمیم ۱۴ روزه'],
+      description: 'رفع خطوط اخم، پیشانی و پنجه کلاغی توسط پزشک کلینیک.',
+    },
+    {
+      domainCategory: 'تزریقات زیبایی و فیلر',
+      categorySlug: 'injectables-filler',
+      title: 'تزریق فیلر لب (روسی / نچرال) — هر سی‌سی',
+      durationMinutes: 45,
+      priceToman: 3200000,
+      maxPriceToman: 4800000,
+      pricingType: 'RANGE',
+      packageIncludes: ['بی‌حسی موضعی', 'فیلر دارای مجوز بهداشت', 'پک مراقبت پس از تزریق'],
+      description: 'حجم‌دهی و فرم‌دهی طبیعی لب با فیلرهای معتبر اروپایی و کره‌ای.',
+    },
+    {
+      domainCategory: 'جوانسازی و هایفو',
+      categorySlug: 'rejuvenation-hifu',
+      title: 'هایفوتراپی کل صورت و غبغب (دستگاه ۷ بعدی)',
+      durationMinutes: 60,
+      priceToman: 4500000,
+      maxPriceToman: 6500000,
+      pricingType: 'RANGE',
+      packageIncludes: ['آنالیز افتادگی پوست', 'لیفت غیرجراحی کل صورت و غبغب', 'ماسک آرام‌بخش'],
+      description: 'لیفت و جوانسازی عمیق پوست بدون جراحی و دوران نقاهت.',
+    },
+    {
+      domainCategory: 'جوانسازی و هایفو',
+      categorySlug: 'rejuvenation-hifu',
+      title: 'آر‌اف فرکشنال و مزونیدلینگ جوانساز',
+      durationMinutes: 50,
+      priceToman: 2400000,
+      maxPriceToman: 3400000,
+      pricingType: 'RANGE',
+      packageIncludes: ['بی‌حسی کرمی', 'کارتریج استریل شخصی', 'سرم ترمیم‌کننده'],
+      description: 'بستن منافذ باز، درمان جای جوش و تحریک کلاژن‌سازی.',
+    },
+    {
+      domainCategory: 'کاشت و تقویت مو',
+      categorySlug: 'hair-transplant',
+      title: 'مزوتراپی تخصصی تقویت مو و ضدریزش',
+      durationMinutes: 35,
+      priceToman: 1600000,
+      maxPriceToman: 2500000,
+      pricingType: 'RANGE',
+      packageIncludes: ['معاینه ریشه مو', 'تزریق کوکتل تقویتی', 'مشاوره روتین خانگی'],
+      description: 'تغذیه مستقیم فولیکول مو برای توقف ریزش و افزایش ضخامت تار مو.',
+    },
+    {
+      domainCategory: 'کاشت و تقویت مو',
+      categorySlug: 'hair-transplant',
+      title: 'پی‌آر‌پی (PRP) تخصصی مو با کیت استاندارد',
+      durationMinutes: 45,
+      priceToman: 2200000,
+      maxPriceToman: 3200000,
+      pricingType: 'RANGE',
+      packageIncludes: ['خون‌گیری و سانتریفیوژ استریل', 'تزریق پلاسمای غنی از پلاکت'],
+      description: 'بازسازی طبیعی ریشه مو و افزایش تراکم در نواحی کم‌پشت.',
+    },
+  ];
+
   const handleBulkAddOtherDomainPresets = (domainCat: string) => {
     if (!currentBiz) return;
-    const list = OTHER_DOMAIN_SERVICE_PRESETS.filter(
-      (p) => p.domainCategory === domainCat
-    );
+    const list = [
+      ...OTHER_DOMAIN_SERVICE_PRESETS,
+      ...CLINIC_EXTRA_PRESETS,
+    ].filter((p) => p.domainCategory === domainCat);
     const existingTitles = new Set(bizServices.map((s) => s.title.trim()));
     let addedCount = 0;
     list.forEach((preset) => {
@@ -3178,13 +3316,17 @@ export const BusinessServicesPage: React.FC = () => {
   const activeFacialPresets = FACIAL_SERVICE_PRESETS.filter(
     (p) => p.group === facialFilterTab
   );
-  const activeOtherDomainPresets = OTHER_DOMAIN_SERVICE_PRESETS.filter(
-    (p) => p.domainCategory === activeKitCategory
-  );
+  const activeOtherDomainPresets = [
+    ...OTHER_DOMAIN_SERVICE_PRESETS,
+    ...CLINIC_EXTRA_PRESETS,
+  ].filter((p) => p.domainCategory === activeKitCategory);
 
   const allKitDomains = [
     'پوست و فیشیال',
     'لیزر موهای زائد',
+    'تزریقات زیبایی و فیلر',
+    'جوانسازی و هایفو',
+    'کاشت و تقویت مو',
     'ماساژ و مراقبت بدن',
     'مو و رنگ',
     'کاشت و طراحی ناخن',
@@ -3327,6 +3469,28 @@ export const BusinessServicesPage: React.FC = () => {
               </Button>
             </div>
           </div>
+
+          {availableKitCategories.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-slate-600 ml-1">
+                انتخاب لاین فعال شما:
+              </span>
+              {availableKitCategories.map((kitCat) => (
+                <button
+                  key={kitCat}
+                  type="button"
+                  onClick={() => setSelectedKitCategory(kitCat)}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+                    activeKitCategory === kitCat
+                      ? 'border-[#0057FF] bg-[#0057FF] text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-[#0057FF]'
+                  }`}
+                >
+                  {kitCat}
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           {/* حالت ۱: اگر حوزه فعلی «پوست و فیشیال» است */}
           {activeKitCategory === 'پوست و فیشیال' ? (
@@ -4896,6 +5060,7 @@ export const BusinessStaffPage: React.FC = () => {
   const {
     currentBusiness,
     businesses,
+    affiliations,
     services,
     specialists,
     plans,
@@ -4906,6 +5071,23 @@ export const BusinessStaffPage: React.FC = () => {
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
+  const isCurrentHostCenter = Boolean(
+    currentBiz && isHostCenterBusiness(currentBiz)
+  );
+  const incomingAffRequestsCount = useMemo(
+    () =>
+      currentBiz
+        ? affiliations.filter(
+            (a) =>
+              a.hostBusinessId === currentBiz.id &&
+              a.status === 'REQUESTED_BY_SPECIALIST'
+          ).length
+        : 0,
+    [affiliations, currentBiz]
+  );
+  const [staffHubTab, setStaffHubTab] = useState<'affiliated' | 'internal'>(
+    'internal'
+  );
   const [modalOpen, setModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<SpecialistItem | null>(null);
   const [fullName, setFullName] = useState('');
@@ -5045,17 +5227,55 @@ export const BusinessStaffPage: React.FC = () => {
       ) : null}
 
       <PageHeader
-        title="متخصصان و پرسنل سالن"
-        subtitle={`تعداد متخصصان فعال: ${toPersianDigits(
+        title={
+          isCurrentHostCenter
+            ? 'تیم متخصصان و همکاران مجموعه'
+            : 'متخصصان و پرسنل'
+        }
+        subtitle={`پرسنل داخلی: ${toPersianDigits(
           effectiveStaffList.length
         )} نفر`}
         actions={
-          <Button variant="primary" size="sm" onClick={openAdd}>
-            <Plus className="w-4 h-4" />
-            <span>افزودن متخصص جدید</span>
-          </Button>
+          staffHubTab === 'internal' || !isCurrentHostCenter ? (
+            <Button variant="primary" size="sm" onClick={openAdd}>
+              <Plus className="w-4 h-4" />
+              <span>افزودن پرسنل داخلی</span>
+            </Button>
+          ) : null
         }
       />
+
+      {isCurrentHostCenter && currentBiz ? (
+        <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5 max-w-xl">
+          <button
+            type="button"
+            onClick={() => setStaffHubTab('affiliated')}
+            className={`rounded-xl py-2.5 px-3 text-xs font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
+              staffHubTab === 'affiliated'
+                ? 'bg-white text-[#061138] border border-slate-200 shadow-2xs'
+                : 'text-slate-600 hover:text-[#061138]'
+            }`}
+          >
+            <span>متخصصان متصل (پنل مستقل)</span>
+            {incomingAffRequestsCount > 0 ? (
+              <span className="px-1.5 py-0.5 rounded-full bg-[#0057FF] text-white text-[10px] font-black tabular-nums">
+                {toPersianDigits(incomingAffRequestsCount)}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            onClick={() => setStaffHubTab('internal')}
+            className={`rounded-xl py-2.5 px-3 text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+              staffHubTab === 'internal'
+                ? 'bg-white text-[#061138] border border-slate-200 shadow-2xs'
+                : 'text-slate-600 hover:text-[#061138]'
+            }`}
+          >
+            پرسنل داخلی ({toPersianDigits(effectiveStaffList.length)})
+          </button>
+        </div>
+      ) : null}
 
       <EasyCheckoutModal
         isOpen={Boolean(upgradeModalPlan)}
@@ -5071,14 +5291,18 @@ export const BusinessStaffPage: React.FC = () => {
         }}
       />
 
-      {isFreePlan ? (
-        <PlanUpgradeLockBanner
-          featureTitle="افزودن چندین متخصص و مدیریت تقویم مجزا برای هر پرسنل"
-          description="در پلن شروع رایگان حداکثر ۱ متخصص قابل ثبت است. برای افزودن تا ۱۰ متخصص (پلن حرفه‌ای) یا نامحدود (پلن VIP)، اشتراک سالن خود را ارتقا دهید."
-        />
-      ) : null}
+      {isCurrentHostCenter && currentBiz && staffHubTab === 'affiliated' ? (
+        <HostAffiliatedTeamHub hostBusiness={currentBiz} />
+      ) : (
+        <>
+          {isFreePlan ? (
+            <PlanUpgradeLockBanner
+              featureTitle="افزودن چندین متخصص و مدیریت تقویم مجزا برای هر پرسنل"
+              description="در پلن شروع رایگان حداکثر ۱ متخصص قابل ثبت است. برای افزودن تا ۱۰ متخصص (پلن حرفه‌ای) یا نامحدود (پلن VIP)، اشتراک سالن خود را ارتقا دهید."
+            />
+          ) : null}
 
-      {effectiveStaffList.length === 0 ? (
+          {effectiveStaffList.length === 0 ? (
         <div className="space-y-3">
           <div className="rounded-3xl border-2 border-[#0057FF] bg-[#EFF6FF] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -5209,6 +5433,8 @@ export const BusinessStaffPage: React.FC = () => {
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       <Modal
@@ -7665,6 +7891,18 @@ export const BusinessProfileEditPage: React.FC = () => {
   const currentBiz = currentBusiness;
 
   const [name, setName] = useState(currentBiz?.name ?? '');
+  const [businessType, setBusinessType] = useState<BusinessType>(
+    currentBiz?.type ?? BusinessType.WomenSalon
+  );
+  const [selectedCategorySlugs, setSelectedCategorySlugs] = useState<string[]>(
+    () =>
+      currentBiz
+        ? getBusinessAllCategorySlugs(currentBiz)
+        : ['hair-color']
+  );
+  const [medicalLicenseNumber, setMedicalLicenseNumber] = useState(
+    currentBiz?.medicalLicenseNumber ?? ''
+  );
   const [avatarUrl, setAvatarUrl] = useState(currentBiz?.avatarUrl ?? '');
   const [coverUrl, setCoverUrl] = useState(currentBiz?.coverUrl ?? '');
   const [targetGender, setTargetGender] = useState<'FEMALE' | 'MALE' | 'BOTH'>(
@@ -7685,6 +7923,16 @@ export const BusinessProfileEditPage: React.FC = () => {
   const [savedNotice, setSavedNotice] = useState(false);
   const [stepValidationError, setStepValidationError] = useState('');
 
+  const toggleProfileServiceLine = (slug: string) => {
+    setSelectedCategorySlugs((prev) => {
+      if (prev.includes(slug)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((item) => item !== slug);
+      }
+      return [...prev, slug];
+    });
+  };
+
   useEffect(() => {
     if (
       typeof window !== 'undefined' &&
@@ -7697,6 +7945,9 @@ export const BusinessProfileEditPage: React.FC = () => {
   useEffect(() => {
     if (!currentBiz) return;
     setName(currentBiz.name ?? '');
+    setBusinessType(currentBiz.type ?? BusinessType.WomenSalon);
+    setSelectedCategorySlugs(getBusinessAllCategorySlugs(currentBiz));
+    setMedicalLicenseNumber(currentBiz.medicalLicenseNumber ?? '');
     setAvatarUrl(currentBiz.avatarUrl ?? '');
     setCoverUrl(currentBiz.coverUrl ?? '');
     setTargetGender(currentBiz.targetGender ?? 'FEMALE');
@@ -7709,6 +7960,8 @@ export const BusinessProfileEditPage: React.FC = () => {
   }, [
     currentBiz?.id,
     currentBiz?.name,
+    currentBiz?.type,
+    currentBiz?.categorySlug,
     currentBiz?.address,
     currentBiz?.neighborhood,
     currentBiz?.avatarUrl,
@@ -7779,9 +8032,26 @@ export const BusinessProfileEditPage: React.FC = () => {
     const safeLat = mapLat || 32.6288;
     const safeLng = mapLng || 51.6621;
 
+    const normalizedResult = normalizeBusinessCategorySlugs(
+      selectedCategorySlugs[0] || currentBiz.categorySlug,
+      selectedCategorySlugs
+    );
+    const nextTypeLabel =
+      businessType === currentBiz.type && currentBiz.typeLabel
+        ? currentBiz.typeLabel
+        : getBusinessTypeDisplayLabel(businessType);
+
     const updatedBizSnapshot = {
       ...currentBiz,
       name: name.trim(),
+      type: businessType,
+      typeLabel: nextTypeLabel,
+      categorySlug: normalizedResult.primaryCategorySlug,
+      categorySlugs: normalizedResult.categorySlugs,
+      medicalLicenseNumber:
+        businessType === BusinessType.BeautyClinic
+          ? medicalLicenseNumber.trim() || undefined
+          : undefined,
       avatarUrl: avatarUrl || currentBiz.avatarUrl || undefined,
       coverUrl: coverUrl || currentBiz.coverUrl || undefined,
       targetGender,
@@ -7796,6 +8066,11 @@ export const BusinessProfileEditPage: React.FC = () => {
 
     updateBusinessProfile(currentBiz.id, {
       name: updatedBizSnapshot.name,
+      type: updatedBizSnapshot.type,
+      typeLabel: updatedBizSnapshot.typeLabel,
+      categorySlug: updatedBizSnapshot.categorySlug,
+      categorySlugs: updatedBizSnapshot.categorySlugs,
+      medicalLicenseNumber: updatedBizSnapshot.medicalLicenseNumber,
       avatarUrl: updatedBizSnapshot.avatarUrl,
       coverUrl: updatedBizSnapshot.coverUrl,
       targetGender: updatedBizSnapshot.targetGender,
@@ -8000,23 +8275,118 @@ export const BusinessProfileEditPage: React.FC = () => {
             />
           </FormField>
 
+          {/* نوع مجموعه و انتخاب چندگانه لاین‌های فعال */}
+          <div className="pt-3 border-t border-slate-200 space-y-3">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-extrabold text-[#061138]">
+                نوع مجموعه زیبایی
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  { val: BusinessType.WomenSalon, label: 'سالن بانوان' },
+                  { val: BusinessType.BeautyClinic, label: 'کلینیک زیبایی' },
+                  { val: BusinessType.MenBarbershop, label: 'پیرایش آقایان' },
+                  {
+                    val: BusinessType.IndependentSpecialist,
+                    label: 'متخصص زیبایی',
+                  },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    onClick={() => setBusinessType(opt.val)}
+                    className={`rounded-xl border py-2 px-2.5 text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+                      businessType === opt.val
+                        ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {businessType !== BusinessType.MenBarbershop ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-extrabold text-[#061138]">
+                    لاین‌های خدماتی فعال (امکان انتخاب چندگانه)
+                  </label>
+                  <span className="text-xs font-bold text-[#0057FF] tabular-nums">
+                    {toPersianDigits(selectedCategorySlugs.length)} لاین فعال
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {(businessType === BusinessType.BeautyClinic
+                    ? CLINIC_SERVICE_LINE_OPTIONS
+                    : businessType === BusinessType.IndependentSpecialist
+                      ? SPECIALIST_SERVICE_LINE_OPTIONS
+                      : WOMEN_SALON_SERVICE_LINE_OPTIONS
+                  ).map((lineOpt) => {
+                    const active = selectedCategorySlugs.includes(
+                      lineOpt.categorySlug
+                    );
+                    return (
+                      <button
+                        key={lineOpt.categorySlug}
+                        type="button"
+                        onClick={() =>
+                          toggleProfileServiceLine(lineOpt.categorySlug)
+                        }
+                        className={`flex items-center justify-between gap-1.5 rounded-xl border py-2 px-3 text-xs font-bold transition cursor-pointer text-right ${
+                          active
+                            ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <span className="truncate">{lineOpt.label}</span>
+                        {active ? (
+                          <Check className="w-3.5 h-3.5 shrink-0 text-[#0057FF]" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {businessType === BusinessType.BeautyClinic ? (
+              <FormField
+                id="prof-medical-license"
+                label="شماره پروانه بهره‌برداری یا کد نظام پزشکی (اختیاری)"
+              >
+                <Input
+                  id="prof-medical-license"
+                  value={medicalLicenseNumber}
+                  onChange={(e) => setMedicalLicenseNumber(e.target.value)}
+                  placeholder="در صورت تمایل شماره پروانه یا کد نظام پزشکی را وارد کنید"
+                />
+              </FormField>
+            ) : null}
+          </div>
+
           <div className="pt-3 border-t border-[#E6E0F5] flex items-center justify-end gap-2">
             <Button type="submit" variant="primary">
               <span>
                 {!profileCompletion.isReadyForPublicShowcase
                   ? 'ذخیره و رفتن به مرحله بعد ←'
-                  : 'ذخیره مشخصات و نشانی سالن ✓'}
+                  : 'ذخیره مشخصات و لاین‌های مجموعه ✓'}
               </span>
             </Button>
           </div>
 
           {savedNotice ? (
             <div className="p-2.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-extrabold text-[#059669] text-center">
-              اطلاعات سالن با موفقیت ذخیره شد ✓
+              اطلاعات مجموعه با موفقیت ذخیره شد ✓
             </div>
           ) : null}
         </form>
       </Card>
+
+      {businessType === BusinessType.IndependentSpecialist ? (
+        <SpecialistAffiliationPanel specialistBusiness={currentBiz} />
+      ) : null}
 
       {profileCompletion.isReadyForPublicShowcase ? (
         <BusinessQrCodeCard

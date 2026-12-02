@@ -45,6 +45,12 @@ import {
 
 import { TIMETO_LOGO_IMAGE_PATH } from '../ui/TimetoLogo';
 import { shouldAllowAuthModalOpen } from '../../utils/panelBusinessLogic';
+import {
+  CLINIC_SERVICE_LINE_OPTIONS,
+  isHostCenterBusiness,
+  SPECIALIST_SERVICE_LINE_OPTIONS,
+  WOMEN_SALON_SERVICE_LINE_OPTIONS,
+} from '../../utils/clinicAffiliationLogic';
 
 const TIMETO_LOGO_URL = TIMETO_LOGO_IMAGE_PATH;
 
@@ -188,10 +194,33 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
   );
   const [isLaserCenterSelected, setIsLaserCenterSelected] =
     useState<boolean>(false);
+  const [selectedCategorySlugs, setSelectedCategorySlugs] = useState<string[]>(
+    defaultProviderSubType === 'SPECIALIST' ? ['nail-services'] : ['hair-color']
+  );
+  const [medicalLicenseNumber, setMedicalLicenseNumber] = useState<string>('');
+  const [requestedHostBusinessId, setRequestedHostBusinessId] =
+    useState<string>('');
   const [salonCity, setSalonCity] = useState<string>(
     authUser?.defaultCity || 'اصفهان'
   );
   const [salonNeighborhood, setSalonNeighborhood] = useState<string>('');
+
+  const toggleServiceLineSlug = (slug: string) => {
+    setSelectedCategorySlugs((prev) => {
+      if (prev.includes(slug)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((item) => item !== slug);
+      }
+      return [...prev, slug];
+    });
+  };
+
+  const approvedHostCenters = businesses.filter(
+    (b) =>
+      !b.isSampleShowcase &&
+      b.approvalStatus === 'APPROVED' &&
+      isHostCenterBusiness(b)
+  );
 
   // وضعیت خطا و بارگذاری
   const [error, setError] = useState<string>('');
@@ -874,6 +903,20 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
         providerSubType === 'SPECIALIST' ||
         salonType === BusinessType.IndependentSpecialist;
 
+      const resolvedSlugs =
+        selectedCategorySlugs.length > 0
+          ? selectedCategorySlugs
+          : isIndependentSpec
+            ? [specialistSpecialty.categorySlug]
+            : isLaserCenterSelected
+              ? ['laser-hair-removal']
+              : salonType === BusinessType.MenBarbershop
+                ? ['men-barber']
+                : salonType === BusinessType.BeautyClinic
+                  ? ['skin-facial']
+                  : [specialistSpecialty.categorySlug || 'hair-color'];
+      const primarySlug = resolvedSlugs[0] || 'hair-color';
+
       await completeUnifiedAuthSession({
         phone: normalizedPhone,
         password: regPassword || loginPassword || suggestedPassword,
@@ -882,7 +925,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
         fullName:
           profileCheck.fullName ||
           salonName.trim() ||
-          (isIndependentSpec ? 'متخصص زیبایی' : 'مدیر سالن'),
+          (isIndependentSpec ? 'متخصص زیبایی' : 'مدیر مجموعه'),
         gender: userGender,
         role: 'BUSINESS_OWNER',
         // عکس پروفایل سالن‌دار/متخصص در گام اول پیشخوان (/app/profile) انتخاب می‌شود
@@ -892,18 +935,23 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
           businessType: isIndependentSpec
             ? BusinessType.IndependentSpecialist
             : salonType,
-          categorySlug: isIndependentSpec
-            ? specialistSpecialty.categorySlug
-            : isLaserCenterSelected
-              ? 'laser-hair-removal'
-              : salonType === BusinessType.MenBarbershop
-                ? 'men-barber'
-                : specialistSpecialty.categorySlug || 'hair-color',
+          categorySlug: primarySlug,
+          categorySlugs: resolvedSlugs,
+          medicalLicenseNumber:
+            !isIndependentSpec && salonType === BusinessType.BeautyClinic
+              ? medicalLicenseNumber.trim() || undefined
+              : undefined,
+          requestedHostBusinessId:
+            isIndependentSpec && requestedHostBusinessId
+              ? requestedHostBusinessId
+              : undefined,
           typeLabel: isIndependentSpec
             ? specialistSpecialty.title
-            : isLaserCenterSelected
-              ? 'مرکز لیزر موهای زائد'
-              : undefined,
+            : salonType === BusinessType.BeautyClinic
+              ? 'کلینیک زیبایی'
+              : isLaserCenterSelected
+                ? 'مرکز لیزر موهای زائد'
+                : undefined,
           city: salonCity,
           neighborhood: salonNeighborhood.trim(),
         },
@@ -1785,9 +1833,9 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                     }`}
                   >
                     <Store className="h-4.5 w-4.5" />
-                    <span className="text-[11px] font-black">سالن‌دار</span>
+                    <span className="text-[11px] font-black">سالن / کلینیک</span>
                     <span className="text-[9px] font-semibold opacity-80">
-                      ثبت سالن زیبایی
+                      سالن زیبایی یا کلینیک
                     </span>
                   </button>
 
@@ -1798,6 +1846,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                       setProviderSubType('SPECIALIST');
                       setSalonType(BusinessType.IndependentSpecialist);
                       setIsLaserCenterSelected(false);
+                      setSelectedCategorySlugs([specialistSpecialty.categorySlug]);
                     }}
                     className={`flex flex-col items-center justify-center gap-1 rounded-2xl border-2 p-2.5 text-center transition-all cursor-pointer ${
                       roleChoice === 'BUSINESS_OWNER' &&
@@ -1809,7 +1858,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                     <Sparkles className="h-4.5 w-4.5" />
                     <span className="text-[11px] font-black">متخصص زیبایی</span>
                     <span className="text-[9px] font-semibold opacity-80">
-                      ناخن، مژه، فیشال
+                      مستقل یا در سالن
                     </span>
                   </button>
                 </div>
@@ -1829,7 +1878,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                 {roleChoice === 'BUSINESS_OWNER'
                   ? providerSubType === 'SPECIALIST'
                     ? 'ادامه به ثبت مشخصات متخصص ←'
-                    : 'ادامه به ثبت مشخصات سالن ←'
+                    : 'ادامه به ثبت سالن یا کلینیک ←'
                   : 'تکمیل ثبت‌نام و ورود'}
               </button>
 
@@ -1857,26 +1906,32 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
             >
               {renderRegistrationStepper(4)}
 
-              {/* تب انتخاب سریع بین «سالن زیبایی» و «متخصص مستقل زیبایی» */}
+              {/* تب انتخاب سریع بین «سالن / کلینیک زیبایی» و «متخصص زیبایی» */}
               <div className="grid grid-cols-2 gap-2 rounded-2xl bg-[#F1F5F9] p-1.5 border border-slate-200">
                 <button
                   type="button"
                   onClick={() => {
                     setProviderSubType('SALON');
-                    setSalonType(
+                    const nextType =
                       userGender === 'MALE'
                         ? BusinessType.MenBarbershop
-                        : BusinessType.WomenSalon
+                        : BusinessType.WomenSalon;
+                    setSalonType(nextType);
+                    setIsLaserCenterSelected(false);
+                    setSelectedCategorySlugs(
+                      nextType === BusinessType.MenBarbershop
+                        ? ['men-barber']
+                        : ['hair-color']
                     );
                   }}
-                  className={`rounded-xl py-2 px-2.5 text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  className={`rounded-xl py-2 px-2.5 text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     providerSubType === 'SALON'
                       ? 'bg-[#0057FF] text-white shadow-2xs'
                       : 'text-slate-600 hover:text-[#061138]'
                   }`}
                 >
                   <Store className="h-3.5 w-3.5 shrink-0" />
-                  <span>سالن زیبایی / مرکز</span>
+                  <span>سالن یا کلینیک</span>
                 </button>
 
                 <button
@@ -1885,15 +1940,16 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                     setProviderSubType('SPECIALIST');
                     setSalonType(BusinessType.IndependentSpecialist);
                     setIsLaserCenterSelected(false);
+                    setSelectedCategorySlugs([specialistSpecialty.categorySlug]);
                   }}
-                  className={`rounded-xl py-2 px-2.5 text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  className={`rounded-xl py-2 px-2.5 text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     providerSubType === 'SPECIALIST'
                       ? 'bg-[#0057FF] text-white shadow-2xs'
                       : 'text-slate-600 hover:text-[#061138]'
                   }`}
                 >
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                  <span>متخصص مستقل</span>
+                  <span>متخصص زیبایی</span>
                 </button>
               </div>
 
@@ -1901,7 +1957,9 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                 <label className="block text-right text-xs font-extrabold text-[#061138]">
                   {providerSubType === 'SPECIALIST'
                     ? 'نام و نام خانوادگی یا نام برند شخصی شما'
-                    : 'نام سالن زیبایی یا آرایشگاه'}
+                    : salonType === BusinessType.BeautyClinic
+                      ? 'نام کلینیک زیبایی'
+                      : 'نام سالن زیبایی یا آرایشگاه'}
                 </label>
                 <div className="relative">
                   <input
@@ -1914,7 +1972,9 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                     placeholder={
                       providerSubType === 'SPECIALIST'
                         ? 'مثلاً سارا احمدی (متخصص ناخن)'
-                        : 'مثلاً سالن زیبایی ارکیده'
+                        : salonType === BusinessType.BeautyClinic
+                          ? 'مثلاً کلینیک زیبایی و لیزر روژان'
+                          : 'مثلاً سالن زیبایی ارکیده'
                     }
                     className="w-full rounded-2xl border-2 border-[#0057FF]/30 bg-[#F8FAFC] py-3 pr-10 pl-4 text-right text-sm font-bold text-[#061138] placeholder:text-slate-400 focus:border-[#0057FF] focus:bg-white focus:outline-none"
                   />
@@ -1927,91 +1987,94 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
               </div>
 
               {providerSubType === 'SPECIALIST' ? (
-                <div className="space-y-1.5">
-                  <label className="block text-right text-xs font-extrabold text-[#061138]">
-                    رشته و تخصص اصلی شما (نمایش در بخش متخصصان)
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[
-                      {
-                        title: 'متخصص و اپراتور لیزر موهای زائد',
-                        label: 'لیزر موهای زائد',
-                        categorySlug: 'laser-hair-removal',
-                      },
-                      {
-                        title: 'متخصص کاشت و طراحی ناخن',
-                        label: 'ناخن‌کار و طراحی ناخن',
-                        categorySlug: 'nail-services',
-                      },
-                      {
-                        title: 'متخصص اکستنشن مژه و ابرو',
-                        label: 'مژه‌کار و لیفت ابرو',
-                        categorySlug: 'lash-brow',
-                      },
-                      {
-                        title: 'میکاپ آرتیست و گریم تخصصی',
-                        label: 'میکاپ‌کار و گریم عروس',
-                        categorySlug: 'bridal-makeup',
-                      },
-                      {
-                        title: 'متخصص پوست و فیشیال تخصصی',
-                        label: 'پوست، فیشیال و پاکسازی',
-                        categorySlug: 'skin-facial',
-                      },
-                      {
-                        title: 'متخصص رنگ، بالیاژ و احیای مو',
-                        label: 'مو، رنگ و کراتین',
-                        categorySlug: 'hair-color',
-                      },
-                      {
-                        title: 'متخصص ماساژ و مراقبت بدن',
-                        label: 'ماساژ و اسپا',
-                        categorySlug: 'massage-spa',
-                      },
-                      {
-                        title: 'استایلیست و پیرایشگر مردانه',
-                        label: 'پیرایش و فید مردانه',
-                        categorySlug: 'men-grooming',
-                      },
-                    ].map((specItem) => {
-                      const isSelected =
-                        specialistSpecialty.categorySlug ===
-                        specItem.categorySlug;
-                      return (
-                        <button
-                          key={specItem.categorySlug}
-                          type="button"
-                          onClick={() =>
-                            setSpecialistSpecialty({
-                              title: specItem.title,
-                              categorySlug: specItem.categorySlug,
-                            })
-                          }
-                          className={`rounded-xl border py-2.5 px-2 text-[11px] font-extrabold transition cursor-pointer ${
-                            isSelected
-                              ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                              : 'border-slate-200 bg-slate-50 text-slate-600'
-                          }`}
-                        >
-                          {specItem.label}
-                        </button>
-                      );
-                    })}
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-right text-xs font-extrabold text-[#061138]">
+                        لاین‌های تخصصی شما (امکان انتخاب چندگانه)
+                      </label>
+                      <span className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                        {toPersianDigits(selectedCategorySlugs.length)} لاین
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {SPECIALIST_SERVICE_LINE_OPTIONS.map((specItem) => {
+                        const isSelected = selectedCategorySlugs.includes(
+                          specItem.categorySlug
+                        );
+                        return (
+                          <button
+                            key={specItem.categorySlug}
+                            type="button"
+                            onClick={() => {
+                              toggleServiceLineSlug(specItem.categorySlug);
+                              setSpecialistSpecialty({
+                                title: `متخصص ${specItem.label}`,
+                                categorySlug: specItem.categorySlug,
+                              });
+                            }}
+                            className={`flex items-center justify-between gap-1.5 rounded-xl border py-2.5 px-2.5 text-[11px] font-extrabold transition cursor-pointer text-right ${
+                              isSelected
+                                ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                                : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                            }`}
+                          >
+                            <span className="truncate">{specItem.label}</span>
+                            {isSelected ? (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-[#0057FF]" />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+
+                  {approvedHostCenters.length > 0 ? (
+                    <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <label className="block text-right text-xs font-extrabold text-[#061138]">
+                        همکاری در یک سالن یا کلینیک مشخص (اختیاری)
+                      </label>
+                      <p className="text-[11px] text-slate-500 leading-5">
+                        پنل، نوبت‌ها و پیام‌های شما مستقل می‌ماند؛ با انتخاب مجموعه، درخواست اتصال برای مدیر ارسال می‌شود.
+                      </p>
+                      <select
+                        value={requestedHostBusinessId}
+                        onChange={(e) =>
+                          setRequestedHostBusinessId(e.target.value)
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-3 text-right text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:outline-none"
+                      >
+                        <option value="">
+                          فعالیت مستقل (بدون اتصال فعلی به سالن یا کلینیک)
+                        </option>
+                        {approvedHostCenters.map((center) => (
+                          <option key={center.id} value={center.id}>
+                            {center.name} ({center.city})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null}
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   <div className="space-y-1.5">
                     <label className="block text-right text-xs font-extrabold text-[#061138]">
-                      نوع مرکز (نمایش در بخش سالن‌ها)
+                      نوع مرکز زیبایی
                     </label>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 gap-2">
                       {[
                         {
                           id: 'WOMEN',
                           val: BusinessType.WomenSalon,
                           isLaser: false,
-                          label: 'سالن بانوان',
+                          label: 'سالن زیبایی بانوان',
+                        },
+                        {
+                          id: 'CLINIC',
+                          val: BusinessType.BeautyClinic,
+                          isLaser: false,
+                          label: 'کلینیک زیبایی',
                         },
                         {
                           id: 'MEN',
@@ -2036,21 +2099,23 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                             onClick={() => {
                               setSalonType(item.val);
                               setIsLaserCenterSelected(item.isLaser);
-                              if (
-                                item.id === 'WOMEN' &&
-                                specialistSpecialty.categorySlug ===
-                                  'men-grooming'
-                              ) {
-                                setSpecialistSpecialty({
-                                  title: 'سالن زیبایی بانوان',
-                                  categorySlug: 'hair-color',
-                                });
+                              if (item.id === 'CLINIC') {
+                                setSelectedCategorySlugs([
+                                  'skin-facial',
+                                  'laser-hair-removal',
+                                ]);
+                              } else if (item.id === 'LASER') {
+                                setSelectedCategorySlugs(['laser-hair-removal']);
+                              } else if (item.id === 'MEN') {
+                                setSelectedCategorySlugs(['men-barber']);
+                              } else {
+                                setSelectedCategorySlugs(['hair-color']);
                               }
                             }}
-                            className={`rounded-xl border py-2.5 px-2 text-[11px] font-extrabold transition cursor-pointer ${
+                            className={`rounded-xl border py-2.5 px-2.5 text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
                               isSelected
                                 ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                                : 'border-slate-200 bg-slate-50 text-slate-600'
+                                : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
                             }`}
                           >
                             {item.label}
@@ -2061,68 +2126,67 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                   </div>
 
                   {!isLaserCenterSelected &&
-                  salonType === BusinessType.WomenSalon ? (
+                  (salonType === BusinessType.WomenSalon ||
+                    salonType === BusinessType.BeautyClinic) ? (
                     <div className="space-y-1.5">
-                      <label className="block text-right text-xs font-extrabold text-[#061138]">
-                        لاین و حوزه اصلی سالن شما (جهت نمایش کیت خدمات مرتبط)
-                      </label>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                        {[
-                          {
-                            title: 'سالن زیبایی و مو و رنگ',
-                            label: 'مو، رنگ و کراتین',
-                            categorySlug: 'hair-color',
-                          },
-                          {
-                            title: 'مرکز تخصصی پوست و فیشیال',
-                            label: 'پوست و فیشیال',
-                            categorySlug: 'skin-facial',
-                          },
-                          {
-                            title: 'مرکز کاشت و طراحی ناخن',
-                            label: 'کاشت و طراحی ناخن',
-                            categorySlug: 'nail-services',
-                          },
-                          {
-                            title: 'مرکز تخصصی مژه و ابرو',
-                            label: 'مژه و ابرو',
-                            categorySlug: 'lash-brow',
-                          },
-                          {
-                            title: 'عمارت عروس و میکاپ تخصصی',
-                            label: 'میکاپ و عروس',
-                            categorySlug: 'bridal-makeup',
-                          },
-                          {
-                            title: 'مرکز تخصصی ماساژ و اسپا',
-                            label: 'ماساژ و مراقبت بدن',
-                            categorySlug: 'massage-spa',
-                          },
-                        ].map((lineItem) => {
-                          const activeLine =
-                            specialistSpecialty.categorySlug ===
-                            lineItem.categorySlug;
+                      <div className="flex items-center justify-between">
+                        <label className="block text-right text-xs font-extrabold text-[#061138]">
+                          لاین‌های فعال{' '}
+                          {salonType === BusinessType.BeautyClinic
+                            ? 'کلینیک'
+                            : 'سالن'}{' '}
+                          شما (چندانتخابی)
+                        </label>
+                        <span className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                          {toPersianDigits(selectedCategorySlugs.length)} لاین انتخاب‌شده
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(salonType === BusinessType.BeautyClinic
+                          ? CLINIC_SERVICE_LINE_OPTIONS
+                          : WOMEN_SALON_SERVICE_LINE_OPTIONS
+                        ).map((lineItem) => {
+                          const activeLine = selectedCategorySlugs.includes(
+                            lineItem.categorySlug
+                          );
                           return (
                             <button
                               key={lineItem.categorySlug}
                               type="button"
                               onClick={() =>
-                                setSpecialistSpecialty({
-                                  title: lineItem.title,
-                                  categorySlug: lineItem.categorySlug,
-                                })
+                                toggleServiceLineSlug(lineItem.categorySlug)
                               }
-                              className={`rounded-xl border py-2 px-2 text-[11px] font-extrabold transition cursor-pointer ${
+                              className={`flex items-center justify-between gap-1.5 rounded-xl border py-2 px-2.5 text-[11px] font-extrabold transition cursor-pointer text-right ${
                                 activeLine
                                   ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                                  : 'border-slate-200 bg-slate-50 text-slate-600'
+                                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
                               }`}
                             >
-                              {lineItem.label}
+                              <span className="truncate">{lineItem.label}</span>
+                              {activeLine ? (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-[#0057FF]" />
+                              ) : null}
                             </button>
                           );
                         })}
                       </div>
+                    </div>
+                  ) : null}
+
+                  {salonType === BusinessType.BeautyClinic ? (
+                    <div className="space-y-1">
+                      <label className="block text-right text-xs font-extrabold text-[#061138]">
+                        شماره پروانه یا کد نظام پزشکی (اختیاری)
+                      </label>
+                      <input
+                        type="text"
+                        value={medicalLicenseNumber}
+                        onChange={(e) =>
+                          setMedicalLicenseNumber(e.target.value)
+                        }
+                        placeholder="در صورت تمایل وارد کنید"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] py-2.5 px-3 text-right text-xs font-bold text-[#061138] placeholder:text-slate-400 focus:border-[#0057FF] focus:bg-white focus:outline-none"
+                      />
                     </div>
                   ) : null}
                 </div>

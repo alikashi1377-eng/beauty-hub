@@ -8,10 +8,12 @@ import {
 } from '../mocks/sampleData';
 import {
   AdminUserRecord,
+  AffiliationSettlementMode,
   AppointmentItem,
   AppointmentStatus,
   ApprovalStatus,
   BusinessItem,
+  BusinessSpecialistAffiliation,
   CategoryItem,
   CustomerRecord,
   CustomerWalletTransactionItem,
@@ -69,6 +71,7 @@ export interface ApiBootstrapResponse {
     settlementRequests?: SettlementRequestItem[];
     paymentConfig?: Partial<PaymentGatewayConfig>;
     platformBusinessNotices?: PlatformBusinessNoticeItem[];
+    affiliations?: BusinessSpecialistAffiliation[];
   } | null;
 }
 
@@ -923,6 +926,75 @@ export const realApiClient = {
   async deleteAdminUser(phone: string): Promise<{ users: AdminUserRecord[] }> {
     return requestJson<{ ok: boolean; users: AdminUserRecord[] }>(
       `/api/v1/admin/users/${encodeURIComponent(phone)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  async fetchAffiliations(): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    items: BusinessSpecialistAffiliation[];
+  }> {
+    return requestJson('/api/v1/affiliations', { method: 'GET' });
+  },
+
+  async createAffiliation(payload: {
+    hostBusinessId: string;
+    specialistBusinessId?: string;
+    specialistPhone: string;
+    specialistName: string;
+    specialistRoleTitle?: string;
+    direction: 'INVITED_BY_HOST' | 'REQUESTED_BY_SPECIALIST';
+    settlementMode?: AffiliationSettlementMode;
+    commissionPercent?: number;
+    allowedCategorySlugs?: string[];
+    showAffiliationPublicly?: boolean;
+    createdAtJalali?: string;
+  }): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    item: BusinessSpecialistAffiliation | null;
+  }> {
+    return requestJson('/api/v1/affiliations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateAffiliation(
+    affiliationId: string,
+    payload: {
+      action?: 'ACCEPT' | 'DECLINE' | 'PAUSE' | 'RESUME' | 'REMOVE';
+      actorBusinessId?: string;
+      specialistBusinessId?: string;
+      settlementMode?: AffiliationSettlementMode;
+      commissionPercent?: number;
+      allowedCategorySlugs?: string[];
+      showAffiliationPublicly?: boolean;
+    }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    item: BusinessSpecialistAffiliation | null;
+  }> {
+    return requestJson(
+      `/api/v1/affiliations/${encodeURIComponent(affiliationId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async deleteAffiliation(affiliationId: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    deleted: boolean;
+  }> {
+    return requestJson(
+      `/api/v1/affiliations/${encodeURIComponent(affiliationId)}`,
       {
         method: 'DELETE',
       }

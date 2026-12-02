@@ -1,0 +1,741 @@
+import React, { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Building2,
+  Check,
+  Pause,
+  Play,
+  Plus,
+  ShieldCheck,
+  Unlink,
+  UserCheck,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import { usePrototypeData } from '../../context/PrototypeDataContext';
+import {
+  AffiliationSettlementMode,
+  BusinessItem,
+  BusinessSpecialistAffiliation,
+} from '../../types';
+import {
+  ALL_SERVICE_LINE_OPTIONS,
+  computeHostAffiliatedTeamMetrics,
+  getBusinessAllCategorySlugs,
+  getServiceLineLabel,
+} from '../../utils/clinicAffiliationLogic';
+import { formatPriceToman, toPersianDigits } from '../../utils/formatters';
+
+interface HostAffiliatedTeamHubProps {
+  hostBusiness: BusinessItem;
+}
+
+export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
+  hostBusiness,
+}) => {
+  const {
+    affiliations,
+    appointments,
+    businesses,
+    inviteSpecialistByHost,
+    respondToAffiliation,
+    updateAffiliationSettings,
+  } = usePrototypeData();
+
+  const [inviteName, setInviteName] = useState('');
+  const [invitePhone, setInvitePhone] = useState('');
+  const [inviteRoleTitle, setInviteRoleTitle] = useState('');
+  const [inviteSettlementMode, setInviteSettlementMode] =
+    useState<AffiliationSettlementMode>('INDEPENDENT_PAYOUT');
+  const [inviteCommissionPercent, setInviteCommissionPercent] = useState('30');
+  const hostLineSlugs = useMemo(
+    () => getBusinessAllCategorySlugs(hostBusiness),
+    [hostBusiness]
+  );
+  const [inviteLines, setInviteLines] = useState<string[]>(hostLineSlugs);
+  const [isInviting, setIsInviting] = useState(false);
+
+  const [editingAffId, setEditingAffId] = useState<string | null>(null);
+  const [editSettlementMode, setEditSettlementMode] =
+    useState<AffiliationSettlementMode>('INDEPENDENT_PAYOUT');
+  const [editCommissionPercent, setEditCommissionPercent] = useState('30');
+
+  const hostAffiliations = useMemo(
+    () =>
+      affiliations.filter(
+        (a) =>
+          a.hostBusinessId === hostBusiness.id &&
+          a.status !== 'DECLINED'
+      ),
+    [affiliations, hostBusiness.id]
+  );
+
+  const incomingRequests = useMemo(
+    () => hostAffiliations.filter((a) => a.status === 'REQUESTED_BY_SPECIALIST'),
+    [hostAffiliations]
+  );
+  const outgoingInvites = useMemo(
+    () => hostAffiliations.filter((a) => a.status === 'INVITED_BY_HOST'),
+    [hostAffiliations]
+  );
+  const activeOrPausedAffiliations = useMemo(
+    () =>
+      hostAffiliations.filter(
+        (a) => a.status === 'ACTIVE' || a.status === 'PAUSED'
+      ),
+    [hostAffiliations]
+  );
+
+  const teamMetrics = useMemo(
+    () =>
+      computeHostAffiliatedTeamMetrics({
+        hostBusinessId: hostBusiness.id,
+        affiliations,
+        allBusinesses: businesses,
+        appointments,
+      }),
+    [hostBusiness.id, affiliations, businesses, appointments]
+  );
+
+  const metricsByAffId = useMemo(() => {
+    const map = new Map<string, (typeof teamMetrics.rows)[number]>();
+    for (const row of teamMetrics.rows) {
+      map.set(row.affiliation.id, row);
+    }
+    return map;
+  }, [teamMetrics.rows]);
+
+  const toggleInviteLine = (slug: string) => {
+    setInviteLines((prev) =>
+      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]
+    );
+  };
+
+  const handleInviteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invitePhone.trim()) return;
+    setIsInviting(true);
+    try {
+      const created = await inviteSpecialistByHost({
+        hostBusinessId: hostBusiness.id,
+        specialistPhone: invitePhone.trim(),
+        specialistName: inviteName.trim() || 'متخصص همکار',
+        specialistRoleTitle: inviteRoleTitle.trim() || undefined,
+        settlementMode: inviteSettlementMode,
+        commissionPercent:
+          inviteSettlementMode === 'HOST_SALON_PAYOUT'
+            ? Math.max(0, Math.min(100, Number(inviteCommissionPercent) || 0))
+            : 0,
+        allowedCategorySlugs:
+          inviteLines.length > 0 ? inviteLines : hostLineSlugs,
+      });
+      if (created) {
+        setInviteName('');
+        setInvitePhone('');
+        setInviteRoleTitle('');
+      }
+    } finally {
+      setIsInviting(false);
+    }
+  };
+
+  const startEditingAffiliation = (aff: BusinessSpecialistAffiliation) => {
+    setEditingAffId(aff.id);
+    setEditSettlementMode(aff.settlementMode);
+    setEditCommissionPercent(String(aff.commissionPercent || 30));
+  };
+
+  const handleSaveEdit = async (affId: string) => {
+    await updateAffiliationSettings({
+      affiliationId: affId,
+      actorBusinessId: hostBusiness.id,
+      patch: {
+        settlementMode: editSettlementMode,
+        commissionPercent:
+          editSettlementMode === 'HOST_SALON_PAYOUT'
+            ? Math.max(0, Math.min(100, Number(editCommissionPercent) || 0))
+            : 0,
+      },
+    });
+    setEditingAffId(null);
+  };
+
+  const availableLineChoices = ALL_SERVICE_LINE_OPTIONS.filter(
+    (opt) =>
+      hostLineSlugs.length === 0 || hostLineSlugs.includes(opt.categorySlug)
+  );
+  const lineOptionsToRender =
+    availableLineChoices.length > 0
+      ? availableLineChoices
+      : ALL_SERVICE_LINE_OPTIONS;
+
+  return (
+    <div className="space-y-5">
+      {/* نوار شاخص‌های کلیدی تیم متخصصان متصل */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <p className="text-[11px] font-bold text-slate-500">
+            متخصصان متصل فعال
+          </p>
+          <p className="text-xl font-black text-[#061138] tabular-nums mt-1">
+            {toPersianDigits(teamMetrics.activeSpecialistsCount)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <p className="text-[11px] font-bold text-slate-500">
+            درخواست‌های عضویت جدید
+          </p>
+          <p className="text-xl font-black text-[#0057FF] tabular-nums mt-1">
+            {toPersianDigits(incomingRequests.length)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <p className="text-[11px] font-bold text-slate-500">
+            کل نوبت‌های ثبت‌شده تیم
+          </p>
+          <p className="text-xl font-black text-[#061138] tabular-nums mt-1">
+            {toPersianDigits(teamMetrics.totalTeamBookingsCount)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <p className="text-[11px] font-bold text-slate-500">
+            بیعانه‌های مسیر حساب مجموعه
+          </p>
+          <p className="text-base font-black text-emerald-700 tabular-nums mt-1">
+            {formatPriceToman(teamMetrics.totalHostSettledDepositsToman)}
+          </p>
+        </div>
+      </div>
+
+      {/* توضیح کوتاه مرز مدیریت */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 leading-6">
+        <strong className="font-extrabold text-[#061138]">
+          مدیریت مستقل متخصصان همکار:
+        </strong>{' '}
+        متخصصان متصل در صفحه مجموعه شما نمایش داده می‌شوند، اما پیام‌ها، تایید نوبت‌ها و تقویم شخصی آن‌ها مستقیماً در پنل خودشان مدیریت می‌شود و صندوق پیام شما را شلوغ نمی‌کند.
+      </div>
+
+      {/* درخواست‌های عضویت ورودی از سمت متخصصان */}
+      {incomingRequests.length > 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+            <h3 className="text-sm font-extrabold text-[#061138] flex items-center gap-2">
+              <UserCheck className="w-4 h-4 text-[#0057FF]" />
+              <span>
+                درخواست‌های عضویت در انتظار تایید ({toPersianDigits(incomingRequests.length)})
+              </span>
+            </h3>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {incomingRequests.map((req) => (
+              <div
+                key={req.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <p className="text-sm font-extrabold text-[#061138] truncate">
+                    {req.specialistName}
+                    {req.roleTitle ? (
+                      <span className="text-xs font-semibold text-slate-500 mr-2">
+                        · {req.roleTitle}
+                      </span>
+                    ) : null}
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    موبایل: {toPersianDigits(req.specialistPhone)} · تسویه پیشنهادی:{' '}
+                    {req.settlementMode === 'HOST_SALON_PAYOUT'
+                      ? `حساب مجموعه (${toPersianDigits(req.commissionPercent)}٪)`
+                      : 'مستقل به حساب متخصص'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void respondToAffiliation({
+                        affiliationId: req.id,
+                        actorBusinessId: hostBusiness.id,
+                        action: 'ACCEPT',
+                      })
+                    }
+                    className="px-3.5 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>تایید عضویت</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void respondToAffiliation({
+                        affiliationId: req.id,
+                        actorBusinessId: hostBusiness.id,
+                        action: 'DECLINE',
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 text-slate-600 text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>رد</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* فرم دعوت متخصص جدید با شماره موبایل */}
+      <form
+        onSubmit={handleInviteSubmit}
+        className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-[#061138] flex items-center gap-2">
+              <UserPlus className="w-4 h-4 text-[#0057FF]" />
+              <span>دعوت متخصص همکار با شماره موبایل</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              حتی اگر متخصص هنوز ثبت‌نام نکرده باشد، به محض ورود با این شماره دعوت‌نامه برایش نمایش داده می‌شود.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="space-y-1">
+            <label className="block text-xs font-bold text-slate-700">
+              نام متخصص
+            </label>
+            <input
+              type="text"
+              value={inviteName}
+              onChange={(e) => setInviteName(e.target.value)}
+              placeholder="مثلاً دکتر سارا راد"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
+              required
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-xs font-bold text-slate-700">
+              شماره موبایل متخصص
+            </label>
+            <input
+              type="tel"
+              dir="ltr"
+              value={invitePhone}
+              onChange={(e) => setInvitePhone(e.target.value)}
+              placeholder="09123456789"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] text-left focus:border-[#0057FF] focus:bg-white focus:outline-none tabular-nums"
+              required
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-xs font-bold text-slate-700">
+              سمت یا عنوان تخصصی (اختیاری)
+            </label>
+            <input
+              type="text"
+              value={inviteRoleTitle}
+              onChange={(e) => setInviteRoleTitle(e.target.value)}
+              placeholder="مثلاً متخصص تزریقات و پوست"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700">
+              مدل تسویه بیعانه برای این متخصص
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setInviteSettlementMode('INDEPENDENT_PAYOUT')}
+                className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold text-right transition cursor-pointer ${
+                  inviteSettlementMode === 'INDEPENDENT_PAYOUT'
+                    ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
+                حساب مستقل متخصص
+              </button>
+              <button
+                type="button"
+                onClick={() => setInviteSettlementMode('HOST_SALON_PAYOUT')}
+                className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold text-right transition cursor-pointer ${
+                  inviteSettlementMode === 'HOST_SALON_PAYOUT'
+                    ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
+                حساب مجموعه (درصدی)
+              </button>
+            </div>
+            {inviteSettlementMode === 'HOST_SALON_PAYOUT' ? (
+              <div className="flex items-center gap-2 pt-1">
+                <label className="text-xs font-bold text-slate-600 whitespace-nowrap">
+                  سهم مجموعه (درصد):
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={inviteCommissionPercent}
+                  onChange={(e) => setInviteCommissionPercent(e.target.value)}
+                  className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#061138] tabular-nums focus:border-[#0057FF] focus:outline-none"
+                />
+                <span className="text-xs text-slate-500">درصد از کل خدمت</span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700">
+              لاین‌های مجاز در این مجموعه
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {lineOptionsToRender.map((opt) => {
+                const active = inviteLines.includes(opt.categorySlug);
+                return (
+                  <button
+                    key={opt.categorySlug}
+                    type="button"
+                    onClick={() => toggleInviteLine(opt.categorySlug)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                      active
+                        ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                        : 'border-slate-200 bg-slate-50 text-slate-600'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={isInviting}
+            className="px-4 py-2.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>ارسال دعوت‌نامه همکاری</span>
+          </button>
+        </div>
+      </form>
+
+      {/* فهرست متخصصان متصل (فعال و متوقف‌شده) + گزارش عملکرد فقط-خواندنی */}
+      <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-[#061138] flex items-center gap-2">
+            <Users className="w-4 h-4 text-[#0057FF]" />
+            <span>
+              تیم متخصصان متصل ({toPersianDigits(activeOrPausedAffiliations.length)})
+            </span>
+          </h3>
+          {outgoingInvites.length > 0 ? (
+            <span className="text-xs font-bold text-slate-500 tabular-nums">
+              {toPersianDigits(outgoingInvites.length)} دعوت در انتظار پذیرش
+            </span>
+          ) : null}
+        </div>
+
+        {activeOrPausedAffiliations.length === 0 && outgoingInvites.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">
+            هنوز متخصص مستقلی به این مجموعه متصل نشده است. می‌توانید از فرم بالا متخصصان همکار خود را دعوت کنید.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {activeOrPausedAffiliations.map((aff) => {
+              const linkedBiz = aff.specialistBusinessId
+                ? businesses.find((b) => b.id === aff.specialistBusinessId)
+                : undefined;
+              const rowMetrics = metricsByAffId.get(aff.id);
+              const isEditing = editingAffId === aff.id;
+              return (
+                <div key={aff.id} className="p-4 space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-[#061138]">
+                          {linkedBiz?.ownerName || aff.specialistName}
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-xs font-bold text-[#0057FF]">
+                          {aff.roleTitle ||
+                            linkedBiz?.typeLabel ||
+                            'متخصص همکار'}
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span
+                          className={`text-xs font-extrabold ${
+                            aff.status === 'ACTIVE'
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {aff.status === 'ACTIVE' ? 'فعال' : 'توقف موقت'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        تسویه:{' '}
+                        <strong className="text-[#061138]">
+                          {aff.settlementMode === 'HOST_SALON_PAYOUT'
+                            ? `حساب مجموعه (${toPersianDigits(aff.commissionPercent)}٪ سهم مجموعه)`
+                            : 'مستقل به حساب متخصص'}
+                        </strong>
+                        {aff.allowedCategorySlugs.length > 0 ? (
+                          <>
+                            {' · '}لاین‌ها:{' '}
+                            {aff.allowedCategorySlugs
+                              .map((s) => getServiceLineLabel(s))
+                              .join('، ')}
+                          </>
+                        ) : null}
+                      </p>
+                      <p className="text-xs text-slate-600 tabular-nums">
+                        نوبت‌های انجام/ثبت‌شده از این مجموعه:{' '}
+                        <strong>
+                          {toPersianDigits(rowMetrics?.activeBookingsCount || 0)}
+                        </strong>
+                        {' · '}حجم کل خدمات:{' '}
+                        <strong>
+                          {formatPriceToman(
+                            rowMetrics?.totalServiceVolumeToman || 0
+                          )}
+                        </strong>
+                        {aff.settlementMode === 'HOST_SALON_PAYOUT' ? (
+                          <>
+                            {' · '}سهم برآوردی مجموعه:{' '}
+                            <strong className="text-emerald-700">
+                              {formatPriceToman(
+                                rowMetrics?.estimatedHostCommissionToman || 0
+                              )}
+                            </strong>
+                          </>
+                        ) : null}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isEditing
+                            ? setEditingAffId(null)
+                            : startEditingAffiliation(aff)
+                        }
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-[#061138] cursor-pointer whitespace-nowrap"
+                      >
+                        {isEditing ? 'بستن ویرایش' : 'تنظیم تسویه'}
+                      </button>
+                      {aff.status === 'ACTIVE' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void respondToAffiliation({
+                              affiliationId: aff.id,
+                              actorBusinessId: hostBusiness.id,
+                              action: 'PAUSE',
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-amber-50 text-xs font-bold text-amber-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Pause className="w-3.5 h-3.5" />
+                          <span>توقف موقت</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void respondToAffiliation({
+                              affiliationId: aff.id,
+                              actorBusinessId: hostBusiness.id,
+                              action: 'RESUME',
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>فعال‌سازی مجدد</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void respondToAffiliation({
+                            affiliationId: aff.id,
+                            actorBusinessId: hostBusiness.id,
+                            action: 'REMOVE',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-xs font-bold text-rose-600 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                        <span>قطع اتصال</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {isEditing ? (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditSettlementMode('INDEPENDENT_PAYOUT')
+                          }
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                            editSettlementMode === 'INDEPENDENT_PAYOUT'
+                              ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                              : 'border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          مستقل به حساب متخصص
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditSettlementMode('HOST_SALON_PAYOUT')
+                          }
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                            editSettlementMode === 'HOST_SALON_PAYOUT'
+                              ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                              : 'border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          حساب مجموعه (درصدی)
+                        </button>
+                        {editSettlementMode === 'HOST_SALON_PAYOUT' ? (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-bold text-slate-600">
+                              درصد مجموعه:
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={editCommissionPercent}
+                              onChange={(e) =>
+                                setEditCommissionPercent(e.target.value)
+                              }
+                              className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-extrabold tabular-nums"
+                            />
+                          </div>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveEdit(aff.id)}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        ذخیره تغییرات
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+
+            {outgoingInvites.map((inv) => (
+              <div
+                key={inv.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/60"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-extrabold text-[#061138]">
+                    {inv.specialistName} · در انتظار پذیرش دعوت توسط متخصص
+                  </p>
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    شماره دعوت‌شده: {toPersianDigits(inv.specialistPhone)} ·{' '}
+                    {inv.settlementMode === 'HOST_SALON_PAYOUT'
+                      ? `حساب مجموعه (${toPersianDigits(inv.commissionPercent)}٪)`
+                      : 'تسویه مستقل متخصص'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void respondToAffiliation({
+                      affiliationId: inv.id,
+                      actorBusinessId: hostBusiness.id,
+                      action: 'REMOVE',
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 text-xs font-bold text-slate-600 cursor-pointer whitespace-nowrap self-start sm:self-center"
+                >
+                  لغو دعوت
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const HostTeamDashboardSummaryCard: React.FC<{
+  hostBusiness: BusinessItem;
+}> = ({ hostBusiness }) => {
+  const { businesses, affiliations, appointments } = usePrototypeData();
+  const hostMetrics = useMemo(
+    () =>
+      computeHostAffiliatedTeamMetrics({
+        hostBusinessId: hostBusiness.id,
+        affiliations,
+        allBusinesses: businesses,
+        appointments,
+      }),
+    [hostBusiness.id, affiliations, businesses, appointments]
+  );
+  const pendingJoinCount = useMemo(
+    () =>
+      affiliations.filter(
+        (a) =>
+          a.hostBusinessId === hostBusiness.id &&
+          a.status === 'REQUESTED_BY_SPECIALIST'
+      ).length,
+    [affiliations, hostBusiness.id]
+  );
+
+  if (hostMetrics.activeSpecialistsCount === 0 && pendingJoinCount === 0) {
+    return null;
+  }
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="space-y-1">
+        <div className="flex items-center gap-2 text-xs font-extrabold text-[#061138]">
+          <Building2 className="w-4 h-4 text-[#0057FF]" />
+          <span>خلاصه عملکرد تیم متخصصان متصل (فقط-خواندنی)</span>
+          {pendingJoinCount > 0 ? (
+            <span className="text-[#0057FF] tabular-nums">
+              · {toPersianDigits(pendingJoinCount)} درخواست جدید
+            </span>
+          ) : null}
+        </div>
+        <p className="text-xs text-slate-600 tabular-nums">
+          {toPersianDigits(hostMetrics.activeSpecialistsCount)} متخصص فعال ·{' '}
+          {toPersianDigits(hostMetrics.totalTeamBookingsCount)} نوبت · حجم کل{' '}
+          {formatPriceToman(hostMetrics.totalTeamServiceVolumeToman)}
+          {hostMetrics.totalHostSettledDepositsToman > 0
+            ? ` · بیعانه سهم مجموعه ${formatPriceToman(hostMetrics.totalHostSettledDepositsToman)}`
+            : ''}
+        </p>
+      </div>
+      <Link
+        to="/app/staff"
+        className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-[#EFF6FF] hover:text-[#0057FF] hover:border-[#0057FF]/30 text-xs font-extrabold text-[#061138] inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-center transition-colors"
+      >
+        <ShieldCheck className="w-3.5 h-3.5" />
+        <span>مدیریت تیم متصل</span>
+      </Link>
+    </div>
+  );
+};

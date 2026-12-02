@@ -31,6 +31,7 @@ import {
 const TIMETO_HERO_SPA_WEBP_URL = '/assets/beauty/timeto-hero-spa.webp';
 import { IRAN_CITIES, ISFAHAN_NEIGHBORHOODS } from '../../mocks/sampleData';
 import { BusinessType } from '../../types';
+import { doesBusinessMatchCategorySlug } from '../../utils/clinicAffiliationLogic';
 import {
   computeFairRotationScore,
   filterBusinesses,
@@ -199,7 +200,7 @@ export const SearchPage: React.FC = () => {
         (b.typeLabel || '').includes('ماساژ') ||
         (b.shortDescription || '').includes('ماساژ'));
     return (
-      b.categorySlug === categoryFilter ||
+      doesBusinessMatchCategorySlug(b, categoryFilter) ||
       hasLaserKeyword ||
       hasMassageKeyword ||
       Boolean(businessIdsMatchingSelectedCategory?.has(b.id))
@@ -288,8 +289,8 @@ export const SearchPage: React.FC = () => {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="جست‌وجوی سالن، مرکز لیزر، متخصص یا خدمت..."
-              aria-label="جست‌وجوی سالن، متخصص یا خدمت"
+              placeholder="جست‌وجوی سالن، کلینیک زیبایی، متخصص یا خدمت..."
+              aria-label="جست‌وجوی سالن، کلینیک زیبایی، متخصص یا خدمت"
               className="w-full text-xs sm:text-sm font-medium text-[#061138] placeholder:text-[#64748B] bg-transparent focus:outline-none"
             />
             {query ? (
@@ -325,18 +326,20 @@ export const SearchPage: React.FC = () => {
           <div className="pt-3 border-t border-[#E2E8F0] grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-xs font-bold text-[#475569] ml-1">
-                مخاطب:
+                نوع مرکز:
               </span>
               {[
                 { id: 'ALL', label: 'همه مراکز' },
-                { id: BusinessType.WomenSalon, label: 'بانوان' },
-                { id: BusinessType.MenBarbershop, label: 'آقایان' },
+                { id: BusinessType.WomenSalon, label: 'سالن بانوان' },
+                { id: BusinessType.BeautyClinic, label: 'کلینیک زیبایی' },
+                { id: BusinessType.MenBarbershop, label: 'پیرایش آقایان' },
+                { id: BusinessType.IndependentSpecialist, label: 'متخصصان' },
               ].map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setTypeFilter(item.id as BusinessType | 'ALL')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
                     typeFilter === item.id
                       ? 'bg-[#0057FF] text-white'
                       : 'bg-[#F8FAFC] text-[#334155] border border-[#CBD5E1]'

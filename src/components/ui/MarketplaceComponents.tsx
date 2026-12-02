@@ -39,6 +39,10 @@ import {
   makeServiceAddonKey,
   shouldShowServiceDetailsTrigger,
 } from '../../utils/servicePresentation';
+import {
+  getBusinessAllCategorySlugs,
+  getServiceLineLabel,
+} from '../../utils/clinicAffiliationLogic';
 import { Button } from './Button';
 import { Card } from './Card';
 import { Modal } from './Modal';
@@ -415,19 +419,37 @@ export const BusinessCard: React.FC<{
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="inline-flex items-center gap-1 text-[#0057FF] font-bold">
+            <div className="flex items-center gap-1.5 text-xs min-w-0">
+              <span className="inline-flex items-center gap-1 text-[#0057FF] font-bold shrink-0">
                 <MapPin className="w-3 h-3 shrink-0" />
                 {business.neighborhood}
               </span>
-              <span className="text-[#94A3B8]">·</span>
-              <span className="text-[#334155] font-medium truncate">
-                {business.typeLabel}
-              </span>
+              {business.typeLabel ? (
+                <>
+                  <span className="text-[#94A3B8] shrink-0">·</span>
+                  <span className="text-[#334155] font-medium truncate">
+                    {business.typeLabel}
+                  </span>
+                </>
+              ) : null}
             </div>
 
             <p className="text-[11px] text-[#64748B] line-clamp-1">
-              {business.shortDescription}
+              {(() => {
+                const slugs = getBusinessAllCategorySlugs(business, services);
+                if (slugs.length > 1) {
+                  const labels = slugs
+                    .slice(0, 3)
+                    .map((s) => getServiceLineLabel(s));
+                  return (
+                    labels.join(' · ') +
+                    (slugs.length > 3
+                      ? ` · +${toPersianDigits(slugs.length - 3)}`
+                      : '')
+                  );
+                }
+                return business.shortDescription;
+              })()}
             </p>
           </div>
         </div>
@@ -592,9 +614,27 @@ export const BusinessCard: React.FC<{
             </span>
           </p>
 
-          <p className="text-xs font-normal text-[#334155] leading-relaxed line-clamp-1">
-            {business.shortDescription}
-          </p>
+          {(() => {
+            const slugs = getBusinessAllCategorySlugs(business);
+            if (slugs.length > 1) {
+              const labels = slugs
+                .slice(0, 3)
+                .map((s) => getServiceLineLabel(s));
+              return (
+                <p className="text-[11px] font-semibold text-[#475569] truncate">
+                  {labels.join(' · ')}
+                  {slugs.length > 3
+                    ? ` · +${toPersianDigits(slugs.length - 3)} لاین دیگر`
+                    : ''}
+                </p>
+              );
+            }
+            return (
+              <p className="text-xs font-normal text-[#334155] leading-relaxed line-clamp-1">
+                {business.shortDescription}
+              </p>
+            );
+          })()}
         </div>
 
         <div className="pt-3 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">

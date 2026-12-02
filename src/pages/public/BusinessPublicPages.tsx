@@ -26,8 +26,16 @@ import {
   AlertTriangle,
   Search,
   X,
+  Building2,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
+import { BusinessType } from '../../types';
+import {
+  getBusinessAllCategorySlugs,
+  getServiceLineLabel,
+  isHostCenterBusiness,
+  resolveHostVisibleSpecialists,
+} from '../../utils/clinicAffiliationLogic';
 import {
   formatCompactPriceToman,
   formatCustomerWorkingHourMinimal,
@@ -75,6 +83,7 @@ export const BusinessPublicProfileView: React.FC<{
     ownedBusinessId,
     openAuthModal,
     businesses,
+    affiliations,
     services,
     specialists,
     appointments,
@@ -223,9 +232,35 @@ export const BusinessPublicProfileView: React.FC<{
     business.workingHours.find((w) => w.dayName === todayJalaliDayName) ??
     business.workingHours[0];
 
-  const bizSpecialists = specialists.filter(
-    (sp) => sp.businessId === business.id && sp.isActive !== false
-  );
+  const bizSpecialists = isHostCenterBusiness(business)
+    ? resolveHostVisibleSpecialists({
+        hostBusinessId: business.id,
+        internalSpecialists: specialists,
+        affiliations,
+        allBusinesses: businesses,
+        allServices: services,
+      })
+    : specialists.filter(
+        (sp) => sp.businessId === business.id && sp.isActive !== false
+      );
+
+  const publicHostAffiliation =
+    business.type === BusinessType.IndependentSpecialist || mode === 'pro'
+      ? affiliations.find(
+          (a) =>
+            a.status === 'ACTIVE' &&
+            a.showAffiliationPublicly === true &&
+            a.specialistBusinessId === business.id
+        )
+      : undefined;
+  const publicHostBusiness = publicHostAffiliation
+    ? businesses.find(
+        (b) =>
+          b.id === publicHostAffiliation.hostBusinessId &&
+          b.approvalStatus !== 'REJECTED'
+      )
+    : undefined;
+  const activeBusinessLineSlugs = getBusinessAllCategorySlugs(business);
   const profileBookingHref = buildSalonBookingTargetUrl({
     businessSlug: business.slug,
     selectedServiceIds: selectedProfileServiceIds,
@@ -608,7 +643,7 @@ export const BusinessPublicProfileView: React.FC<{
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs text-[#8B5CF6] font-bold">
                   <span>
-                    {mode === 'pro' ? 'متخصص مستقل زیبایی' : business.typeLabel}
+                    {mode === 'pro' ? 'متخصص زیبایی' : business.typeLabel}
                   </span>
                   <span>·</span>
                   <span className="inline-flex items-center gap-1 text-[#6B6480]">
@@ -620,6 +655,31 @@ export const BusinessPublicProfileView: React.FC<{
                 <h1 className="text-xl sm:text-3xl font-extrabold text-[#1E1B2E]">
                   {displayName}
                 </h1>
+
+                {activeBusinessLineSlugs.length > 1 ? (
+                  <p className="text-xs font-bold text-[#475569]">
+                    لاین‌های فعال:{' '}
+                    {activeBusinessLineSlugs
+                      .map((slugItem) => getServiceLineLabel(slugItem))
+                      .join(' · ')}
+                  </p>
+                ) : null}
+
+                {publicHostBusiness ? (
+                  <div className="flex items-center justify-center sm:justify-start">
+                    <Link
+                      to={`/salon/${publicHostBusiness.slug}`}
+                      className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0057FF] hover:text-[#0044CC] transition-colors"
+                    >
+                      <Building2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        فعال در {publicHostBusiness.name} ({publicHostBusiness.city})
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span>مشاهده مجموعه ←</span>
+                    </Link>
+                  </div>
+                ) : null}
 
                 <p className="text-xs sm:text-sm text-[#6B6480] leading-relaxed max-w-2xl">
                   {mode === 'pro' && matchedSpecialist
@@ -1265,14 +1325,114 @@ export const BusinessPublicProfileView: React.FC<{
             bizSpecialists.length === 0 ? (
               <EmptyState title="متخصصی برای این مرکز ثبت نشده است" />
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                {bizSpecialists.map((sp) => (
-                  <ProfessionalCard
-                    key={sp.id}
-                    specialist={sp}
-                    businessSlug={business.slug}
-                  />
-                ))}
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[#061138]">
+                      شروع رزرو بر اساس متخصص ({toPersianDigits(bizSpecialists.length)} نفر)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      می‌توانید پروفایل هر متخصص را بررسی کنید یا مستقیماً نوبت خود را از تقویم و خدمات همان متخصص رزرو نمایید.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('services')}
+                    className="text-xs font-extrabold text-[#0057FF] hover:text-[#0044CC] whitespace-nowrap cursor-pointer"
+                  >
+                    یا شروع با انتخاب خدمت ←
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {bizSpecialists.map((sp) => {
+                    const linkedBiz = sp.linkedSpecialistBusinessId
+                      ? businesses.find(
+                          (b) => b.id === sp.linkedSpecialistBusinessId
+                        )
+                      : undefined;
+                    const profileUrl = linkedBiz
+                      ? `/pro/${linkedBiz.slug}`
+                      : `/pro/${sp.slug}`;
+                    const bookSpecParams = new URLSearchParams({
+                      specialist: sp.id,
+                      entry: 'specialist',
+                    });
+                    if (sp.linkedSpecialistBusinessId) {
+                      bookSpecParams.set(
+                        'linkedSpecBiz',
+                        sp.linkedSpecialistBusinessId
+                      );
+                    }
+                    const bookSpecUrl = `/booking/${business.slug}?${bookSpecParams.toString()}`;
+                    const spAvatar =
+                      sp.avatarUrl && sp.avatarUrl.trim()
+                        ? sp.avatarUrl
+                        : getSpecialistAvatarUrl(sp.fullName, sp.roleTitle);
+                    const spLineLabels = (sp.specialties || [])
+                      .slice(0, 3)
+                      .map((slugOrLabel) => getServiceLineLabel(slugOrLabel));
+
+                    return (
+                      <div
+                        key={sp.id}
+                        className="rounded-2xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-3.5"
+                      >
+                        <div className="flex items-start gap-3">
+                          <div className="w-12 h-12 rounded-full overflow-hidden border border-slate-200 shrink-0">
+                            <img
+                              src={spAvatar}
+                              alt={sp.fullName}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <h4 className="text-sm font-extrabold text-[#061138] truncate">
+                                {sp.fullName}
+                              </h4>
+                              <span className="inline-flex items-center gap-0.5 text-xs font-bold text-[#061138] tabular-nums shrink-0">
+                                <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                                {toPersianDigits(sp.rating)}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-[#0057FF] truncate">
+                              {sp.roleTitle}
+                            </p>
+                            {spLineLabels.length > 0 ? (
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {spLineLabels.join(' · ')}
+                              </p>
+                            ) : null}
+                            {sp.linkedSpecialistBusinessId ? (
+                              <p className="text-[11px] font-semibold text-emerald-700">
+                                متخصص همکار · پنل و نوبت‌دهی مستقل
+                              </p>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-slate-100 grid grid-cols-2 gap-2">
+                          <Link
+                            to={profileUrl}
+                            className="py-2 px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#061138] text-xs font-bold text-center transition-colors whitespace-nowrap"
+                          >
+                            مشاهده پروفایل
+                          </Link>
+                          <Link
+                            to={bookSpecUrl}
+                            onClick={(e) =>
+                              handleRequireAuthForBooking(e, bookSpecUrl)
+                            }
+                            className="py-2 px-2.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold text-center transition-colors whitespace-nowrap"
+                          >
+                            رزرو از این متخصص
+                          </Link>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )
           ) : activeTab === 'gallery' ? (

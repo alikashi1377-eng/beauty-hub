@@ -43,11 +43,13 @@ import {
   AdminNotificationItem,
   AdminNotificationSettings,
   AdminUserRecord,
+  AffiliationSettlementMode,
   AppointmentItem,
   AppointmentStatus,
   ApprovalStatus,
   BookingDraft,
   BusinessItem,
+  BusinessSpecialistAffiliation,
   BusinessStoryItem,
   BusinessType,
   CategoryItem,
@@ -71,6 +73,13 @@ import {
   SupportTicketItem,
   WorkingHourItem,
 } from '../types';
+import {
+  doesBusinessMatchCategorySlug,
+  getBusinessTypeDisplayLabel,
+  normalizeBusinessCategorySlugs,
+  resolveAppointmentSettlementRouting,
+  validateAffiliationTransition,
+} from '../utils/clinicAffiliationLogic';
 import { getBeautyPhotoUrl } from '../components/ui/VisualMediaIllustration';
 import {
   computeSelectedServicesSummary,
@@ -210,6 +219,9 @@ interface PrototypeDataContextValue {
       businessName: string;
       businessType: BusinessType;
       categorySlug?: string;
+      categorySlugs?: string[];
+      medicalLicenseNumber?: string;
+      requestedHostBusinessId?: string;
       typeLabel?: string;
       city: string;
       neighborhood: string;
@@ -258,6 +270,42 @@ interface PrototypeDataContextValue {
   toggleFavoriteSpecialist: (specialistId: string) => void;
   businesses: BusinessItem[];
   currentBusiness: BusinessItem | null;
+  affiliations: BusinessSpecialistAffiliation[];
+  inviteSpecialistByHost: (input: {
+    hostBusinessId: string;
+    specialistPhone: string;
+    specialistName: string;
+    specialistRoleTitle?: string;
+    settlementMode: AffiliationSettlementMode;
+    commissionPercent?: number;
+    allowedCategorySlugs?: string[];
+  }) => Promise<BusinessSpecialistAffiliation | null>;
+  requestJoinHostBusiness: (input: {
+    specialistBusinessId: string;
+    hostBusinessId: string;
+    settlementMode?: AffiliationSettlementMode;
+    commissionPercent?: number;
+    allowedCategorySlugs?: string[];
+    showAffiliationPublicly?: boolean;
+  }) => Promise<BusinessSpecialistAffiliation | null>;
+  respondToAffiliation: (input: {
+    affiliationId: string;
+    actorBusinessId: string;
+    action: 'ACCEPT' | 'DECLINE' | 'PAUSE' | 'RESUME' | 'REMOVE';
+  }) => Promise<boolean>;
+  updateAffiliationSettings: (input: {
+    affiliationId: string;
+    actorBusinessId: string;
+    patch: Partial<
+      Pick<
+        BusinessSpecialistAffiliation,
+        | 'settlementMode'
+        | 'commissionPercent'
+        | 'allowedCategorySlugs'
+        | 'showAffiliationPublicly'
+      >
+    >;
+  }) => Promise<boolean>;
   updateBusinessProfile: (
     businessId: string,
     patch: Partial<BusinessItem>,
@@ -920,9 +968,21 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                 ? true
                 : b.workingHoursConfigured;
 
+        const mergedCategoryNorm = normalizeBusinessCategorySlugs(
+          safeOv.categorySlug || b.categorySlug,
+          Array.isArray(safeOv.categorySlugs) && safeOv.categorySlugs.length > 0
+            ? safeOv.categorySlugs
+            : b.categorySlugs
+        );
         const rawMerged: BusinessItem = {
           ...b,
           ...safeOv,
+          categorySlug: mergedCategoryNorm.primaryCategorySlug,
+          categorySlugs: mergedCategoryNorm.categorySlugs,
+          medicalLicenseNumber:
+            safeOv.medicalLicenseNumber !== undefined
+              ? safeOv.medicalLicenseNumber
+              : b.medicalLicenseNumber,
           workingHours: mergedWorkingHours,
           workingHoursConfigured: mergedWorkingHoursConfigured,
           cancellationDeadlineHours:
@@ -1144,6 +1204,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const [businesses, setBusinesses] = useState<BusinessItem[]>(() =>
     mergeBusinessOverrides(SAMPLE_BUSINESSES)
   );
+  const [affiliations, setAffiliations] = useState<
+    BusinessSpecialistAffiliation[]
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem('timeto_affiliations_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const persistAffiliationsLocal = (list: BusinessSpecialistAffiliation[]) => {
+    try {
+      window.localStorage.setItem(
+        'timeto_affiliations_v1',
+        JSON.stringify(list)
+      );
+    } catch {
+      // ignore
+    }
+  };
   const applySavedServiceSortOrder = (list: ServiceItem[]): ServiceItem[] => {
     try {
       let extMetaMap: Record<string, Partial<ServiceItem>> = {};
@@ -2158,6 +2242,26 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           nextServices
         );
         setBusinesses(nextBusinesses);
+
+        if (Array.isArray(response.data.affiliations)) {
+          setAffiliations((prev) => {
+            const byId = new Map<string, BusinessSpecialistAffiliation>();
+            for (const item of response.data!.affiliations || []) {
+              if (item && item.id) byId.set(item.id, item);
+            }
+            for (const localItem of prev) {
+              if (localItem && localItem.id && !byId.has(localItem.id)) {
+                // Keep locally created pending items if server hasn't echoed yet
+                if (localItem.id.startsWith('aff-local-')) {
+                  byId.set(localItem.id, localItem);
+                }
+              }
+            }
+            const merged = Array.from(byId.values());
+            persistAffiliationsLocal(merged);
+            return merged;
+          });
+        }
 
         setSpecialists(() => {
           const map = new Map<string, SpecialistItem>();
@@ -3186,6 +3290,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       businessName: string;
       businessType: BusinessType;
       categorySlug?: string;
+      categorySlugs?: string[];
+      medicalLicenseNumber?: string;
+      requestedHostBusinessId?: string;
       typeLabel?: string;
       city: string;
       neighborhood: string;
@@ -3256,6 +3363,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         const generatedSlug = `salon-${cleanPayloadPhone.slice(-4) || Math.floor(1000 + Math.random() * 8999)}-${slugSuffix}`;
         createdBusinessSlug = generatedSlug;
 
+        const normalizedCategoryResult = normalizeBusinessCategorySlugs(
+          payload.salonInfo?.categorySlug ||
+            (salonType === BusinessType.BeautyClinic
+              ? 'skin-facial'
+              : isLaserCenter
+                ? 'laser-hair-removal'
+                : 'hair-color'),
+          payload.salonInfo?.categorySlugs
+        );
+        const primaryCatSlug = normalizedCategoryResult.primaryCategorySlug;
+        const normalizedCategorySlugs = normalizedCategoryResult.categorySlugs;
+        const isClinicOrLaser =
+          salonType === BusinessType.BeautyClinic ||
+          isLaserCenter ||
+          normalizedCategorySlugs.includes('laser-hair-removal');
+
         const newBiz: BusinessItem = {
           id: newBizId,
           slug: generatedSlug,
@@ -3263,17 +3386,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           type: salonType,
           typeLabel:
             payload.salonInfo?.typeLabel ||
-            (isLaserCenter
-              ? 'مرکز لیزر موهای زائد'
-              : salonType === BusinessType.MenBarbershop
-                ? 'آرایشگاه مردانه'
-                : salonType === BusinessType.IndependentSpecialist
-                  ? 'متخصص مستقل زیبایی'
-                  : 'سالن زیبایی زنانه'),
-          categorySlug:
-            payload.salonInfo?.categorySlug ||
-            (isLaserCenter ? 'laser-hair-removal' : 'hair-color'),
-          targetGender: isLaserCenter ? 'BOTH' : undefined,
+            (salonType === BusinessType.BeautyClinic
+              ? 'کلینیک زیبایی'
+              : isLaserCenter
+                ? 'مرکز لیزر موهای زائد'
+                : getBusinessTypeDisplayLabel(salonType)),
+          categorySlug: primaryCatSlug,
+          categorySlugs: normalizedCategorySlugs,
+          medicalLicenseNumber: payload.salonInfo?.medicalLicenseNumber?.trim() || undefined,
+          targetGender: isClinicOrLaser ? 'BOTH' : undefined,
           city: salonCity,
           neighborhood: salonNeighborhood,
           address: '',
@@ -3307,9 +3428,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         sendPlatformBusinessNotice({
           targetBusinessId: newBizId,
           targetBusinessName: salonName,
-          title: '⚠️ خوش آمدید! تکمیل پروفایل و تایید قرارداد جهت نمایش عمومی سالن الزامی است',
+          title: 'خوش آمدید! تکمیل پروفایل و تایید قرارداد جهت نمایش عمومی الزامی است',
           message:
-            'کسب‌وکار شما ثبت اولیه شد. توجه: تا زمان تکمیل گام‌های الزامی (۱. آدرس و موقعیت نقشه، ۲. حداقل یک خدمت، ۳. ساعت کاری، ۴. معرفی متخصص، و ۵. ثبت شبا + تیک تایید مفاد قرارداد همکاری)، پروفایل سالن شما در ویترین عمومی نمایش داده نمی‌شود. (بخش گالری تصاویر کاملاً اختیاری است).',
+            'کسب‌وکار شما ثبت اولیه شد. تا زمان تکمیل گام‌های الزامی (۱. آدرس و موقعیت نقشه، ۲. حداقل یک خدمت، ۳. ساعت کاری، ۴. معرفی متخصص، و ۵. ثبت شبا + تیک تایید مفاد قرارداد همکاری)، پروفایل شما در ویترین عمومی نمایش داده نمی‌شود.',
         });
 
         try {
@@ -3333,8 +3454,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         const newNotif: AdminNotificationItem = {
           id: `notif-${Date.now()}`,
           type: 'NEW_BUSINESS',
-          title: `ثبت‌نام سالن جدید: ${newBiz.name}`,
-          message: `${payload.fullName} (${payload.phone}) سالن «${newBiz.name}» را ثبت کرد و منتظر تایید شماست.`,
+          title: `ثبت‌نام ${getBusinessTypeDisplayLabel(salonType)} جدید: ${newBiz.name}`,
+          message: `${payload.fullName} (${payload.phone}) «${newBiz.name}» را ثبت کرد و منتظر تایید شماست.`,
           businessId: newBiz.id,
           businessName: newBiz.name,
           ownerName: payload.fullName,
@@ -3364,6 +3485,81 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ...prev.filter((b) => b.id !== newBiz.id),
         ]);
         setOwnedBusinessId(newBizId);
+
+        // اتصال خودکار دعوت‌های در انتظار هم‌شماره و ثبت درخواست عضویت در سالن/کلینیک انتخاب‌شده
+        if (salonType === BusinessType.IndependentSpecialist) {
+          setAffiliations((prev) => {
+            let changed = false;
+            const next = prev.map((a) => {
+              const aPhone = toEnglishDigitsClient(a.specialistPhone || '').replace(
+                /\D/g,
+                ''
+              );
+              if (aPhone && aPhone === cleanPayloadPhone && !a.specialistBusinessId) {
+                changed = true;
+                return {
+                  ...a,
+                  specialistBusinessId: newBizId,
+                  specialistName: payload.fullName || a.specialistName,
+                };
+              }
+              return a;
+            });
+            if (payload.salonInfo?.requestedHostBusinessId) {
+              const hostId = payload.salonInfo.requestedHostBusinessId.trim();
+              const alreadyExists = next.some(
+                (a) =>
+                  a.hostBusinessId === hostId &&
+                  (a.specialistBusinessId === newBizId ||
+                    toEnglishDigitsClient(a.specialistPhone).replace(/\D/g, '') ===
+                      cleanPayloadPhone)
+              );
+              if (!alreadyExists && hostId) {
+                changed = true;
+                const reqAff: BusinessSpecialistAffiliation = {
+                  id: `aff-local-${Date.now()}`,
+                  hostBusinessId: hostId,
+                  specialistBusinessId: newBizId,
+                  specialistPhone: cleanPayloadPhone,
+                  specialistName: payload.fullName || salonName,
+                  roleTitle: newBiz.typeLabel,
+                  status: 'REQUESTED_BY_SPECIALIST',
+                  initiatedBy: 'SPECIALIST',
+                  settlementMode: 'INDEPENDENT_PAYOUT',
+                  commissionPercent: 0,
+                  allowedCategorySlugs: normalizedCategorySlugs,
+                  showAffiliationPublicly: true,
+                  createdAtJalali:
+                    getUpcomingJalaliDays(1)[0]?.dateJalali || 'امروز',
+                  updatedAtIso: new Date().toISOString(),
+                };
+                next.unshift(reqAff);
+                if (dataMode === 'real') {
+                  void realApiClient
+                    .createAffiliation({
+                      hostBusinessId: hostId,
+                      specialistBusinessId: newBizId,
+                      specialistPhone: cleanPayloadPhone,
+                      specialistName: payload.fullName || salonName,
+                      specialistRoleTitle: newBiz.typeLabel,
+                      direction: 'REQUESTED_BY_SPECIALIST',
+                      settlementMode: 'INDEPENDENT_PAYOUT',
+                      commissionPercent: 0,
+                      allowedCategorySlugs: normalizedCategorySlugs,
+                      showAffiliationPublicly: true,
+                      createdAtJalali: reqAff.createdAtJalali,
+                    })
+                    .catch(() => {});
+                }
+              }
+            }
+            if (changed) {
+              persistAffiliationsLocal(next);
+              return next;
+            }
+            return prev;
+          });
+        }
       }
     }
 
@@ -8643,8 +8839,42 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const resolvedBizName =
       biz?.name || overrideDraft?.businessName || 'سالن زیبایی';
 
+    // بررسی اینکه آیا متخصص انتخاب‌شده یک متخصص مستقلِ متصل به این سالن/کلینیک است
+    const linkedSpecBizIdCandidate =
+      effectiveDraft.linkedSpecialistBusinessId ||
+      (effectiveDraft.specialistId?.startsWith('aff-spec-')
+        ? effectiveDraft.specialistId.replace(/^aff-spec-/, '')
+        : undefined);
+    const activeAffiliation = linkedSpecBizIdCandidate
+      ? affiliations.find(
+          (a) =>
+            a.status === 'ACTIVE' &&
+            a.specialistBusinessId === linkedSpecBizIdCandidate &&
+            (a.hostBusinessId === resolvedBizId ||
+              a.hostBusinessId === effectiveDraft.hostBusinessId)
+        )
+      : undefined;
+    const linkedSpecialistBiz = linkedSpecBizIdCandidate
+      ? businesses.find((b) => b.id === linkedSpecBizIdCandidate)
+      : undefined;
+
+    const routing = resolveAppointmentSettlementRouting({
+      bookingBusinessId: resolvedBizId,
+      selectedLinkedSpecialistBusinessId: linkedSpecBizIdCandidate || undefined,
+      affiliations,
+      hostBusinessName: biz?.name,
+    });
+    const effectiveOwnerBiz = linkedSpecialistBiz || biz;
+    const finalAppointmentBizId = routing.ownerBusinessId || resolvedBizId;
+    const finalAppointmentBizSlug =
+      effectiveOwnerBiz?.slug || resolvedBizSlug;
+    const finalAppointmentBizName =
+      linkedSpecialistBiz?.name || resolvedBizName;
+
     const bizServices = services.filter(
       (s) =>
+        s.businessId === finalAppointmentBizId ||
+        s.businessId === finalAppointmentBizSlug ||
         s.businessId === resolvedBizId ||
         s.businessId === resolvedBizSlug ||
         (biz?.id && s.businessId === biz.id)
@@ -8658,10 +8888,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const resolvedTotalServicePrice =
       summary.totalPriceToman ||
       bizServices[0]?.priceToman ||
-      biz?.startingPriceToman ||
+      effectiveOwnerBiz?.startingPriceToman ||
       400000;
     const bizSpecs = mergedSpecialists.filter(
       (sp) =>
+        sp.businessId === finalAppointmentBizId ||
         sp.businessId === resolvedBizId ||
         sp.businessId === resolvedBizSlug ||
         (biz?.id && sp.businessId === biz.id)
@@ -8671,17 +8902,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       mergedSpecialists.find((sp) => sp.id === effectiveDraft.specialistId) ??
       bizSpecs[0];
     const resolvedSpecialistName =
-      spc?.fullName && spc.fullName.trim() !== 'مریم فرهادی'
+      linkedSpecialistBiz?.ownerName ||
+      linkedSpecialistBiz?.name ||
+      (spc?.fullName && spc.fullName.trim() !== 'مریم فرهادی'
         ? spc.fullName.trim()
         : biz?.ownerName && biz.ownerName.trim() !== 'مریم فرهادی'
           ? biz.ownerName.trim()
-          : resolvedBizName;
+          : finalAppointmentBizName);
     const refCode = `TM-${Math.floor(404000 + Math.random() * 9000)}`;
 
     const financialBreakdown = calculateBookingFinancialBreakdown({
       totalServicePriceToman: resolvedTotalServicePrice,
-      depositPercent: biz?.depositPercent,
-      business: biz,
+      depositPercent: effectiveOwnerBiz?.depositPercent ?? biz?.depositPercent,
+      business: effectiveOwnerBiz || biz,
       commissionConfig: {
         maleCommissionPercent: paymentConfig.maleCommissionPercent,
         laserCommissionPercent: paymentConfig.laserCommissionPercent,
@@ -8699,20 +8932,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const cleanBookedPhone = normalizeIranMobile(
       effectiveDraft.customerPhone || authUser?.phone || ''
     );
-    const isAutoConfirmEnabled = Boolean(biz?.autoConfirmAppointments);
+    const isAutoConfirmEnabled = Boolean(effectiveOwnerBiz?.autoConfirmAppointments);
     const initialBookingStatus = isAutoConfirmEnabled
       ? AppointmentStatus.Confirmed
       : AppointmentStatus.Pending;
     const onlineConflict = findSlotConflict({
       appointments,
-      businessId: resolvedBizId,
-      businessSlug: resolvedBizSlug,
-      businessName: resolvedBizName,
+      businessId: finalAppointmentBizId,
+      businessSlug: finalAppointmentBizSlug,
+      businessName: finalAppointmentBizName,
       dateJalali: effectiveDraft.dateJalali,
       timeSlot: effectiveDraft.timeSlot,
       durationMinutes: summary.totalDurationMinutes || 60,
       specialistId:
-        spc?.id || effectiveDraft.specialistId || `spec-ind-${resolvedBizId}`,
+        spc?.id || effectiveDraft.specialistId || `spec-ind-${finalAppointmentBizId}`,
       specialistName: resolvedSpecialistName,
       totalSpecialistsCount: Math.max(1, bizSpecs.length),
     });
@@ -8733,9 +8966,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const optimisticApt: AppointmentItem = {
       id: `apt-${Date.now()}`,
       referenceCode: refCode,
-      businessId: resolvedBizId,
-      businessSlug: resolvedBizSlug,
-      businessName: resolvedBizName,
+      businessId: finalAppointmentBizId,
+      businessSlug: finalAppointmentBizSlug,
+      businessName: finalAppointmentBizName,
+      hostBusinessId: routing.hostBusinessId,
+      hostBusinessName: routing.hostBusinessName,
+      affiliationId: routing.affiliationId,
+      settlementMode: routing.settlementMode,
+      settlementRecipientBusinessId: routing.settlementRecipientBusinessId,
+      commissionPercentSnapshot: routing.commissionPercentSnapshot,
       customerName:
         effectiveDraft.customerName || authUser?.fullName || 'مراجع تایم‌تو',
       customerPhone: cleanBookedPhone || undefined,
@@ -8744,7 +8983,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       serviceId: primarySrv?.id || effectiveDraft.serviceId,
       serviceTitle: summary.combinedTitle || 'خدمات زیبایی',
       specialistId:
-        spc?.id || effectiveDraft.specialistId || `spec-ind-${resolvedBizId}`,
+        spc?.id ||
+        effectiveDraft.specialistId ||
+        `spec-ind-${finalAppointmentBizId}`,
       specialistName: resolvedSpecialistName,
       dateJalali: effectiveDraft.dateJalali,
       timeSlot: effectiveDraft.timeSlot,
@@ -8788,16 +9029,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     recordMyBookedAptTokens(optimisticApt.id, optimisticApt.referenceCode);
 
     const resolvedOwnerPhone =
-      biz?.ownerPhone || biz?.phoneDisplay || undefined;
+      effectiveOwnerBiz?.ownerPhone ||
+      effectiveOwnerBiz?.phoneDisplay ||
+      biz?.ownerPhone ||
+      biz?.phoneDisplay ||
+      undefined;
 
     const triggerBookingNotification = (resolvedRefCode?: string) => {
       void fetch('/api/v1/appointments/notify-booking', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          businessSlug: resolvedBizSlug,
-          businessId: resolvedBizId,
-          businessName: resolvedBizName,
+          businessSlug: finalAppointmentBizSlug,
+          businessId: finalAppointmentBizId,
+          businessName: finalAppointmentBizName,
           ownerPhone: resolvedOwnerPhone,
           customerName:
             effectiveDraft.customerName || authUser?.fullName || 'مراجع تایم‌تو',
@@ -9597,6 +9842,335 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast('حساب کاربری انتخاب‌شده از فهرست کاربران حذف شد.', 'info');
     };
 
+    const inviteSpecialistByHost: PrototypeDataContextValue['inviteSpecialistByHost'] =
+      async (input) => {
+        const cleanPhone = toEnglishDigitsClient(
+          String(input.specialistPhone || '')
+        ).replace(/\D/g, '');
+        if (!/^09\d{9}$/.test(cleanPhone)) {
+          showToast('شماره موبایل متخصص معتبر نیست (با ۰۹ شروع شود).', 'danger');
+          return null;
+        }
+        const matchedSpecBiz = businesses.find((b) => {
+          if (b.type !== BusinessType.IndependentSpecialist) return false;
+          const bPhone = toEnglishDigitsClient(
+            String(b.ownerPhone || b.phoneDisplay || '')
+          ).replace(/\D/g, '');
+          return bPhone === cleanPhone;
+        });
+        const duplicate = affiliations.find(
+          (a) =>
+            a.hostBusinessId === input.hostBusinessId &&
+            (toEnglishDigitsClient(a.specialistPhone).replace(/\D/g, '') ===
+              cleanPhone ||
+              (matchedSpecBiz && a.specialistBusinessId === matchedSpecBiz.id)) &&
+            (a.status === 'ACTIVE' ||
+              a.status === 'INVITED_BY_HOST' ||
+              a.status === 'REQUESTED_BY_SPECIALIST')
+        );
+        if (duplicate) {
+          showToast(
+            'برای این شماره موبایل قبلاً دعوت‌نامه یا همکاری فعالی ثبت شده است.',
+            'warning'
+          );
+          return null;
+        }
+        const nowJalali =
+          getUpcomingJalaliDays(1)[0]?.dateJalali ||
+          formatMsToJalaliPersian(Date.now());
+        const optimistic: BusinessSpecialistAffiliation = {
+          id: `aff-local-${Date.now()}`,
+          hostBusinessId: input.hostBusinessId,
+          specialistBusinessId: matchedSpecBiz?.id,
+          specialistPhone: cleanPhone,
+          specialistName:
+            input.specialistName.trim() ||
+            matchedSpecBiz?.ownerName ||
+            matchedSpecBiz?.name ||
+            'متخصص زیبایی',
+          roleTitle:
+            input.specialistRoleTitle?.trim() || matchedSpecBiz?.typeLabel,
+          status: 'INVITED_BY_HOST',
+          initiatedBy: 'HOST',
+          settlementMode: input.settlementMode,
+          commissionPercent:
+            input.settlementMode === 'HOST_SALON_PAYOUT'
+              ? Math.max(0, Math.min(100, Math.round(input.commissionPercent || 0)))
+              : 0,
+          allowedCategorySlugs: input.allowedCategorySlugs || [],
+          showAffiliationPublicly: true,
+          createdAtJalali: nowJalali,
+          updatedAtIso: new Date().toISOString(),
+        };
+        setAffiliations((prev) => {
+          const next = [optimistic, ...prev];
+          persistAffiliationsLocal(next);
+          return next;
+        });
+        if (dataMode === 'real') {
+          try {
+            const res = await realApiClient.createAffiliation({
+              hostBusinessId: input.hostBusinessId,
+              specialistBusinessId: matchedSpecBiz?.id,
+              specialistPhone: cleanPhone,
+              specialistName: optimistic.specialistName,
+              specialistRoleTitle: optimistic.roleTitle,
+              direction: 'INVITED_BY_HOST',
+              settlementMode: optimistic.settlementMode,
+              commissionPercent: optimistic.commissionPercent,
+              allowedCategorySlugs: optimistic.allowedCategorySlugs,
+              showAffiliationPublicly: true,
+              createdAtJalali: nowJalali,
+            });
+            if (res.item) {
+              setAffiliations((prev) => {
+                const next = [
+                  res.item!,
+                  ...prev.filter(
+                    (a) => a.id !== optimistic.id && a.id !== res.item!.id
+                  ),
+                ];
+                persistAffiliationsLocal(next);
+                return next;
+              });
+              showToast('دعوت‌نامه همکاری برای متخصص ثبت و ارسال شد.', 'success');
+              return res.item;
+            }
+          } catch {
+            // Keep optimistic entry in local storage
+          }
+        }
+        showToast('دعوت‌نامه همکاری برای متخصص ثبت شد.', 'success');
+        return optimistic;
+      };
+
+    const requestJoinHostBusiness: PrototypeDataContextValue['requestJoinHostBusiness'] =
+      async (input) => {
+        const specBiz = businesses.find((b) => b.id === input.specialistBusinessId);
+        const hostBiz = businesses.find((b) => b.id === input.hostBusinessId);
+        if (!specBiz || !hostBiz) {
+          showToast('اطلاعات مرکز میزبان یا متخصص یافت نشد.', 'danger');
+          return null;
+        }
+        const cleanPhone = toEnglishDigitsClient(
+          String(specBiz.ownerPhone || specBiz.phoneDisplay || authUser?.phone || '')
+        ).replace(/\D/g, '');
+        const existing = affiliations.find(
+          (a) =>
+            a.hostBusinessId === hostBiz.id &&
+            (a.specialistBusinessId === specBiz.id ||
+              (cleanPhone &&
+                toEnglishDigitsClient(a.specialistPhone).replace(/\D/g, '') ===
+                  cleanPhone)) &&
+            a.status !== 'DECLINED'
+        );
+        if (existing) {
+          showToast(
+            'درخواست یا همکاری قبلی شما با این مجموعه همچنان فعال یا در انتظار بررسی است.',
+            'warning'
+          );
+          return null;
+        }
+        const nowJalali =
+          getUpcomingJalaliDays(1)[0]?.dateJalali ||
+          formatMsToJalaliPersian(Date.now());
+        const settlementMode: AffiliationSettlementMode =
+          input.settlementMode || 'INDEPENDENT_PAYOUT';
+        const optimistic: BusinessSpecialistAffiliation = {
+          id: `aff-local-${Date.now()}`,
+          hostBusinessId: hostBiz.id,
+          hostBusinessName: hostBiz.name,
+          hostBusinessSlug: hostBiz.slug,
+          specialistBusinessId: specBiz.id,
+          specialistSlug: specBiz.slug,
+          specialistPhone: cleanPhone || '09000000000',
+          specialistName: specBiz.ownerName || specBiz.name,
+          roleTitle: specBiz.typeLabel,
+          status: 'REQUESTED_BY_SPECIALIST',
+          initiatedBy: 'SPECIALIST',
+          settlementMode,
+          commissionPercent:
+            settlementMode === 'HOST_SALON_PAYOUT'
+              ? Math.max(0, Math.min(100, Math.round(input.commissionPercent || 0)))
+              : 0,
+          allowedCategorySlugs:
+            input.allowedCategorySlugs && input.allowedCategorySlugs.length > 0
+              ? input.allowedCategorySlugs
+              : normalizeBusinessCategorySlugs(
+                  specBiz.categorySlug,
+                  specBiz.categorySlugs
+                ).categorySlugs,
+          showAffiliationPublicly:
+            input.showAffiliationPublicly !== undefined
+              ? input.showAffiliationPublicly
+              : true,
+          createdAtJalali: nowJalali,
+          updatedAtIso: new Date().toISOString(),
+        };
+        setAffiliations((prev) => {
+          const next = [optimistic, ...prev];
+          persistAffiliationsLocal(next);
+          return next;
+        });
+        if (dataMode === 'real') {
+          try {
+            const res = await realApiClient.createAffiliation({
+              hostBusinessId: hostBiz.id,
+              specialistBusinessId: specBiz.id,
+              specialistPhone: optimistic.specialistPhone,
+              specialistName: optimistic.specialistName,
+              specialistRoleTitle: optimistic.roleTitle,
+              direction: 'REQUESTED_BY_SPECIALIST',
+              settlementMode: optimistic.settlementMode,
+              commissionPercent: optimistic.commissionPercent,
+              allowedCategorySlugs: optimistic.allowedCategorySlugs,
+              showAffiliationPublicly: optimistic.showAffiliationPublicly,
+              createdAtJalali: nowJalali,
+            });
+            if (res.item) {
+              setAffiliations((prev) => {
+                const next = [
+                  res.item!,
+                  ...prev.filter(
+                    (a) => a.id !== optimistic.id && a.id !== res.item!.id
+                  ),
+                ];
+                persistAffiliationsLocal(next);
+                return next;
+              });
+            }
+          } catch {
+            // fallback kept
+          }
+        }
+        showToast(
+          `درخواست همکاری شما برای «${hostBiz.name}» ارسال شد و در انتظار تایید مدیر مجموعه است.`,
+          'success'
+        );
+        return optimistic;
+      };
+
+    const respondToAffiliation: PrototypeDataContextValue['respondToAffiliation'] =
+      async (input) => {
+        const target = affiliations.find((a) => a.id === input.affiliationId);
+        if (!target) return false;
+        const isHost = target.hostBusinessId === input.actorBusinessId;
+        const transition = validateAffiliationTransition({
+          actorBusinessId: input.actorBusinessId,
+          affiliation: {
+            hostBusinessId: target.hostBusinessId,
+            specialistBusinessId:
+              target.specialistBusinessId ||
+              (!isHost ? input.actorBusinessId : undefined),
+            status: target.status,
+            initiatedBy: target.initiatedBy,
+          },
+          action: input.action,
+        });
+        if (!transition.allowed || !transition.nextStatus) {
+          showToast(
+            transition.reason || 'تغییر وضعیت درخواستی برای این همکاری مجاز نیست.',
+            'warning'
+          );
+          return false;
+        }
+        const nextStatus = transition.nextStatus;
+        const nextSpecBizId =
+          !isHost && !target.specialistBusinessId
+            ? input.actorBusinessId
+            : target.specialistBusinessId;
+
+        setAffiliations((prev) => {
+          const next = prev.map((a) =>
+            a.id === target.id
+              ? {
+                  ...a,
+                  status: nextStatus,
+                  specialistBusinessId: nextSpecBizId,
+                  updatedAtIso: new Date().toISOString(),
+                }
+              : a
+          );
+          persistAffiliationsLocal(next);
+          return next;
+        });
+
+        if (dataMode === 'real' && !target.id.startsWith('aff-local-')) {
+          try {
+            await realApiClient.updateAffiliation(target.id, {
+              action: input.action,
+              actorBusinessId: input.actorBusinessId,
+              specialistBusinessId: nextSpecBizId,
+            });
+          } catch {
+            // optimistic retained
+          }
+        }
+
+        const msgMap: Record<typeof input.action, string> = {
+          ACCEPT: 'همکاری با موفقیت تایید و فعال شد.',
+          DECLINE: 'درخواست همکاری رد شد.',
+          PAUSE: 'همکاری به صورت موقت متوقف شد.',
+          RESUME: 'همکاری مجدداً فعال شد.',
+          REMOVE: 'اتصال متخصص به مجموعه قطع شد (حساب مستقل متخصص حفظ می‌شود).',
+        };
+        showToast(msgMap[input.action], 'success');
+        return true;
+      };
+
+    const updateAffiliationSettings: PrototypeDataContextValue['updateAffiliationSettings'] =
+      async (input) => {
+        const target = affiliations.find((a) => a.id === input.affiliationId);
+        if (!target) return false;
+        const nextSettlement =
+          input.patch.settlementMode ?? target.settlementMode;
+        const nextCommission =
+          nextSettlement === 'INDEPENDENT_PAYOUT'
+            ? 0
+            : input.patch.commissionPercent !== undefined
+              ? Math.max(0, Math.min(100, Math.round(input.patch.commissionPercent)))
+              : target.commissionPercent;
+        const nextAllowed =
+          input.patch.allowedCategorySlugs ?? target.allowedCategorySlugs;
+        const nextShowPublic =
+          input.patch.showAffiliationPublicly !== undefined
+            ? input.patch.showAffiliationPublicly
+            : target.showAffiliationPublicly;
+
+        setAffiliations((prev) => {
+          const next = prev.map((a) =>
+            a.id === target.id
+              ? {
+                  ...a,
+                  settlementMode: nextSettlement,
+                  commissionPercent: nextCommission,
+                  allowedCategorySlugs: nextAllowed,
+                  showAffiliationPublicly: nextShowPublic,
+                  updatedAtIso: new Date().toISOString(),
+                }
+              : a
+          );
+          persistAffiliationsLocal(next);
+          return next;
+        });
+
+        if (dataMode === 'real' && !target.id.startsWith('aff-local-')) {
+          try {
+            await realApiClient.updateAffiliation(target.id, {
+              actorBusinessId: input.actorBusinessId,
+              settlementMode: nextSettlement,
+              commissionPercent: nextCommission,
+              allowedCategorySlugs: nextAllowed,
+              showAffiliationPublicly: nextShowPublic,
+            });
+          } catch {
+            // keep local state
+          }
+        }
+        showToast('تنظیمات همکاری ذخیره شد.', 'success');
+        return true;
+      };
+
     const computedCategories: CategoryItem[] = React.useMemo(() => {
       return categories.map((cat) => {
         const matchingServicesCount = services.filter(
@@ -9608,7 +10182,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           (b) =>
             !b.isSampleShowcase &&
             b.approvalStatus !== 'REJECTED' &&
-            b.categorySlug === cat.slug
+            doesBusinessMatchCategorySlug(b, cat.slug)
         ).length;
         return {
           ...cat,
@@ -9651,6 +10225,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           toggleFavoriteSpecialist,
           businesses,
           currentBusiness,
+          affiliations,
+          inviteSpecialistByHost,
+          requestJoinHostBusiness,
+          respondToAffiliation,
+          updateAffiliationSettings,
           updateBusinessProfile,
           updateBusinessWorkingHours,
           updateBusinessApproval,

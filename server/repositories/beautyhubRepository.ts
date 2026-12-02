@@ -26,10 +26,13 @@ import {
 } from '../../src/utils/panelBusinessLogic';
 import {
   AdminUserRecord,
+  AffiliationSettlementMode,
+  AffiliationStatus,
   AppointmentItem,
   AppointmentStatus,
   ApprovalStatus,
   BusinessItem,
+  BusinessSpecialistAffiliation,
   BusinessType,
   CategoryItem,
   CustomerRecord,
@@ -44,6 +47,10 @@ import {
   TimeSlotAvailabilityItem,
   WorkingHourItem,
 } from '../../src/types';
+import {
+  normalizeBusinessCategorySlugs,
+  validateAffiliationTransition,
+} from '../../src/utils/clinicAffiliationLogic';
 import { validateReviewContent } from '../../src/utils/reviewModeration';
 
 export type VisualTheme = 'rose' | 'slate' | 'emerald' | 'violet';
@@ -56,6 +63,7 @@ export interface BootstrapPayload {
   reviews: ReviewItem[];
   gallery: GalleryItem[];
   plans: SubscriptionPlanItem[];
+  affiliations?: BusinessSpecialistAffiliation[];
   registeredUsers?: AdminUserRecord[];
 }
 
@@ -1002,20 +1010,27 @@ async function ensureRegisteredOwnerBusinessesInDb(
       const bizType =
         item.businessType === 'MEN_BARBERSHOP'
           ? 'MEN_BARBERSHOP'
-          : item.businessType === 'INDEPENDENT_SPECIALIST' ||
-              rawRole === 'specialist' ||
-              rawRole === 'independent_specialist'
-            ? 'INDEPENDENT_SPECIALIST'
-            : 'WOMEN_SALON';
+          : item.businessType === 'BEAUTY_CLINIC'
+            ? 'BEAUTY_CLINIC'
+            : item.businessType === 'INDEPENDENT_SPECIALIST' ||
+                rawRole === 'specialist' ||
+                rawRole === 'independent_specialist'
+              ? 'INDEPENDENT_SPECIALIST'
+              : 'WOMEN_SALON';
+      if (bizType === 'BEAUTY_CLINIC') {
+        await ensureClinicAndAffiliationSchema(client);
+      }
       const bizTypeLabel =
         rawTypeLabel ||
-        (isLaserBiz
-          ? 'مرکز لیزر موهای زائد'
-          : bizType === 'MEN_BARBERSHOP'
-            ? 'آرایشگاه مردانه'
-            : bizType === 'INDEPENDENT_SPECIALIST'
-              ? 'متخصص مستقل زیبایی'
-              : 'سالن زیبایی زنانه');
+        (bizType === 'BEAUTY_CLINIC'
+          ? 'کلینیک زیبایی'
+          : isLaserBiz
+            ? 'مرکز لیزر موهای زائد'
+            : bizType === 'MEN_BARBERSHOP'
+              ? 'آرایشگاه مردانه'
+              : bizType === 'INDEPENDENT_SPECIALIST'
+                ? 'متخصص زیبایی'
+                : 'سالن زیبایی زنانه');
       let legacyId: string | null =
         item.businessId &&
         String(item.businessId).trim() &&
@@ -1118,12 +1133,27 @@ async function ensureRegisteredOwnerBusinessesInDb(
         [newBizUuid]
       );
 
+      const normalizedCategoryResult = normalizeBusinessCategorySlugs(
+        targetCatSlug,
+        Array.isArray((item as Record<string, unknown>).categorySlugs)
+          ? ((item as Record<string, unknown>).categorySlugs as string[])
+          : undefined
+      );
+      const medicalLicenseNumber =
+        typeof (item as Record<string, unknown>).medicalLicenseNumber === 'string' &&
+        String((item as Record<string, unknown>).medicalLicenseNumber).trim()
+          ? String((item as Record<string, unknown>).medicalLicenseNumber).trim().slice(0, 80)
+          : undefined;
+
       const extraMeta = {
         ownerName: fullName,
         ownerPhone: persianPhone,
-        categorySlug: targetCatSlug,
+        categorySlug: normalizedCategoryResult.primaryCategorySlug,
+        categorySlugs: normalizedCategoryResult.categorySlugs,
+        medicalLicenseNumber,
+        type: bizType,
         typeLabel: bizTypeLabel,
-        targetGender: isLaserBiz ? 'BOTH' : undefined,
+        targetGender: isLaserBiz || bizType === 'BEAUTY_CLINIC' ? 'BOTH' : undefined,
         avatarUrl: item.avatarUrl ? String(item.avatarUrl) : undefined,
         createdAtJalali:
           typeof item.createdAtJalali === 'string' && item.createdAtJalali.trim()
@@ -1602,6 +1632,12 @@ export interface AppointmentPaymentMetaRecord {
   cancellationPenaltyToman?: number;
   cancelledByRole?: 'CUSTOMER' | 'BUSINESS_OWNER';
   cancelledAtJalali?: string;
+  hostBusinessId?: string;
+  hostBusinessName?: string;
+  affiliationId?: string;
+  settlementMode?: AffiliationSettlementMode;
+  settlementRecipientBusinessId?: string;
+  commissionPercentSnapshot?: number;
   updatedAt?: string;
 }
 
@@ -1726,6 +1762,35 @@ export async function saveAppointmentPaymentMetaInDb(
       ...(meta.cancelledByRole ? { cancelledByRole: meta.cancelledByRole } : {}),
       ...(meta.cancelledAtJalali
         ? { cancelledAtJalali: String(meta.cancelledAtJalali).trim() }
+        : {}),
+      ...(meta.hostBusinessId
+        ? { hostBusinessId: String(meta.hostBusinessId).trim() }
+        : {}),
+      ...(meta.hostBusinessName
+        ? { hostBusinessName: String(meta.hostBusinessName).trim() }
+        : {}),
+      ...(meta.affiliationId
+        ? { affiliationId: String(meta.affiliationId).trim() }
+        : {}),
+      ...(meta.settlementMode === 'INDEPENDENT_PAYOUT' ||
+      meta.settlementMode === 'HOST_SALON_PAYOUT'
+        ? { settlementMode: meta.settlementMode }
+        : {}),
+      ...(meta.settlementRecipientBusinessId
+        ? {
+            settlementRecipientBusinessId: String(
+              meta.settlementRecipientBusinessId
+            ).trim(),
+          }
+        : {}),
+      ...(typeof meta.commissionPercentSnapshot === 'number' &&
+      Number.isFinite(meta.commissionPercentSnapshot)
+        ? {
+            commissionPercentSnapshot: Math.max(
+              0,
+              Math.min(100, Math.round(meta.commissionPercentSnapshot))
+            ),
+          }
         : {}),
       updatedAt: new Date().toISOString(),
     };
@@ -2684,8 +2749,25 @@ function mergeBusinessRowWithExtra(
     return base.lateCancellationPenaltyPercent;
   })();
 
+  const effectiveCategoryResult = normalizeBusinessCategorySlugs(
+    effectiveCategorySlug,
+    Array.isArray(extra.categorySlugs)
+      ? (extra.categorySlugs as string[])
+      : undefined
+  );
+  const resolvedType: BusinessType =
+    extra.type === BusinessType.BeautyClinic ||
+    base.type === BusinessType.BeautyClinic
+      ? BusinessType.BeautyClinic
+      : extra.type === BusinessType.MenBarbershop ||
+          extra.type === BusinessType.WomenSalon ||
+          extra.type === BusinessType.IndependentSpecialist
+        ? (extra.type as BusinessType)
+        : base.type;
+
   return {
     ...base,
+    type: resolvedType,
     workingHours: mergedWorkingHours,
     workingHoursConfigured:
       extra.workingHoursConfigured !== undefined
@@ -2696,7 +2778,13 @@ function mergeBusinessRowWithExtra(
     cancellationDeadlineHours: resolvedCancellationDeadlineHours,
     lateCancellationPenaltyPercent: resolvedLateCancellationPenaltyPercent,
     typeLabel: effectiveTypeLabel,
-    categorySlug: effectiveCategorySlug,
+    categorySlug: effectiveCategoryResult.primaryCategorySlug,
+    categorySlugs: effectiveCategoryResult.categorySlugs,
+    medicalLicenseNumber:
+      typeof extra.medicalLicenseNumber === 'string' &&
+      extra.medicalLicenseNumber.trim()
+        ? extra.medicalLicenseNumber.trim()
+        : base.medicalLicenseNumber,
     targetGender:
       extra.targetGender === 'FEMALE' ||
       extra.targetGender === 'MALE' ||
@@ -3798,6 +3886,7 @@ export async function getBootstrapPayload(
     });
 
     const registeredUsers = await buildMergedRegisteredUsersList(client);
+    const affiliations = await listAffiliationsFromDb(client);
 
     return {
       categories,
@@ -3807,6 +3896,7 @@ export async function getBootstrapPayload(
       reviews,
       gallery,
       plans,
+      affiliations,
       registeredUsers,
     };
   } finally {
@@ -4838,6 +4928,23 @@ export async function updateBusinessProfileInDb(
       ]
     );
 
+    const nextType =
+      patch.type === BusinessType.BeautyClinic ||
+      patch.type === BusinessType.WomenSalon ||
+      patch.type === BusinessType.MenBarbershop ||
+      patch.type === BusinessType.IndependentSpecialist
+        ? patch.type
+        : undefined;
+    if (nextType === BusinessType.BeautyClinic) {
+      await ensureClinicAndAffiliationSchema(client);
+    }
+    if (nextType) {
+      await client.query(
+        `UPDATE businesses SET type = $2, updated_at = NOW() WHERE id = $1`,
+        [biz.id, nextType]
+      );
+    }
+
     const extPatch: Record<string, unknown> = {};
     const extKeys: Array<keyof BusinessItem> = [
       'isSponsored',
@@ -4860,6 +4967,9 @@ export async function updateBusinessProfileInDb(
       'depositPercent',
       'walletBalanceToman',
       'categorySlug',
+      'categorySlugs',
+      'medicalLicenseNumber',
+      'type',
       'typeLabel',
       'targetGender',
       'slug',
@@ -4877,7 +4987,14 @@ export async function updateBusinessProfileInDb(
         extPatch[k] = patch[k];
       }
     }
-    if (shouldBeLaserCategory) {
+    if (Array.isArray(patch.categorySlugs) && patch.categorySlugs.length > 0) {
+      const normalized = normalizeBusinessCategorySlugs(
+        patch.categorySlug || patch.categorySlugs[0],
+        patch.categorySlugs
+      );
+      extPatch.categorySlugs = normalized.categorySlugs;
+      extPatch.categorySlug = normalized.primaryCategorySlug;
+    } else if (shouldBeLaserCategory) {
       extPatch.categorySlug = 'laser-hair-removal';
     }
 
@@ -6873,6 +6990,7 @@ export async function onboardBusinessInDb(
 
     const typeLabelMap: Record<BusinessType, string> = {
       [BusinessType.WomenSalon]: 'سالن زیبایی زنانه',
+      [BusinessType.BeautyClinic]: 'کلینیک زیبایی',
       [BusinessType.MenBarbershop]: 'آرایشگاه مردانه',
       [BusinessType.IndependentSpecialist]: 'متخصص مستقل زیبایی',
     };
@@ -10137,5 +10255,495 @@ export async function recordCustomerWalletTransactionInDb(
     client.release();
   }
 }
+
+let clinicAffiliationSchemaEnsured = false;
+
+export async function ensureClinicAndAffiliationSchema(
+  client: PoolClient | Pool
+): Promise<void> {
+  if (clinicAffiliationSchemaEnsured) return;
+  try {
+    await client.query(`
+      ALTER TABLE businesses
+      DROP CONSTRAINT IF EXISTS chk_businesses_type_valid
+    `);
+    await client.query(`
+      ALTER TABLE businesses
+      ADD CONSTRAINT chk_businesses_type_valid
+      CHECK (type IN ('WOMEN_SALON', 'MEN_BARBERSHOP', 'INDEPENDENT_SPECIALIST', 'BEAUTY_CLINIC'))
+    `);
+  } catch {
+    // ignore if constraint already matches or table differs in isolated test DB
+  }
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS business_specialist_affiliations (
+        id TEXT PRIMARY KEY,
+        host_business_id TEXT NOT NULL,
+        specialist_business_id TEXT,
+        specialist_phone VARCHAR(20) NOT NULL,
+        specialist_name VARCHAR(160) NOT NULL,
+        specialist_role_title VARCHAR(160),
+        status VARCHAR(32) NOT NULL DEFAULT 'INVITED_BY_HOST',
+        settlement_mode VARCHAR(32) NOT NULL DEFAULT 'INDEPENDENT_PAYOUT',
+        commission_percent INTEGER NOT NULL DEFAULT 0,
+        allowed_category_slugs JSONB NOT NULL DEFAULT '[]'::jsonb,
+        show_affiliation_publicly BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at_jalali VARCHAR(32) NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    clinicAffiliationSchemaEnsured = true;
+  } catch {
+    // ignore in minimal mock DBs
+  }
+}
+
+function mapAffiliationRow(
+  row: Record<string, unknown>
+): BusinessSpecialistAffiliation {
+  const allowedRaw = row.allowed_category_slugs;
+  const allowedCategorySlugs = Array.isArray(allowedRaw)
+    ? allowedRaw.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  const rawStatus = String(row.status || 'INVITED_BY_HOST') as AffiliationStatus;
+  const rawSettlement = String(
+    row.settlement_mode || 'INDEPENDENT_PAYOUT'
+  ) as AffiliationSettlementMode;
+  return {
+    id: String(row.id),
+    hostBusinessId: String(row.host_business_id),
+    specialistBusinessId: row.specialist_business_id
+      ? String(row.specialist_business_id)
+      : undefined,
+    specialistPhone: String(row.specialist_phone || ''),
+    specialistName: String(row.specialist_name || ''),
+    roleTitle: row.specialist_role_title
+      ? String(row.specialist_role_title)
+      : undefined,
+    status: rawStatus,
+    initiatedBy:
+      rawStatus === 'REQUESTED_BY_SPECIALIST' ? 'SPECIALIST' : 'HOST',
+    settlementMode:
+      rawSettlement === 'HOST_SALON_PAYOUT'
+        ? 'HOST_SALON_PAYOUT'
+        : 'INDEPENDENT_PAYOUT',
+    commissionPercent: Math.max(
+      0,
+      Math.min(100, Math.round(Number(row.commission_percent) || 0))
+    ),
+    allowedCategorySlugs,
+    showAffiliationPublicly:
+      row.show_affiliation_publicly !== undefined
+        ? Boolean(row.show_affiliation_publicly)
+        : true,
+    createdAtJalali: String(row.created_at_jalali || ''),
+    updatedAtIso: row.updated_at
+      ? new Date(String(row.updated_at)).toISOString()
+      : new Date().toISOString(),
+  };
+}
+
+export async function listAffiliationsFromDb(
+  poolOrClient: Pool | PoolClient
+): Promise<BusinessSpecialistAffiliation[]> {
+  try {
+    await ensureClinicAndAffiliationSchema(poolOrClient);
+    const res = await poolOrClient.query(
+      `
+      SELECT
+        id,
+        host_business_id,
+        specialist_business_id,
+        specialist_phone,
+        specialist_name,
+        specialist_role_title,
+        status,
+        settlement_mode,
+        commission_percent,
+        allowed_category_slugs,
+        show_affiliation_publicly,
+        created_at_jalali,
+        updated_at
+      FROM business_specialist_affiliations
+      ORDER BY updated_at DESC
+      `
+    );
+    return res.rows.map((r) => mapAffiliationRow(r as Record<string, unknown>));
+  } catch {
+    return [];
+  }
+}
+
+export async function createAffiliationInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  input: {
+    hostBusinessId: string;
+    specialistBusinessId?: string;
+    specialistPhone: string;
+    specialistName: string;
+    specialistRoleTitle?: string;
+    direction: 'INVITED_BY_HOST' | 'REQUESTED_BY_SPECIALIST';
+    settlementMode?: AffiliationSettlementMode;
+    commissionPercent?: number;
+    allowedCategorySlugs?: string[];
+    showAffiliationPublicly?: boolean;
+    createdAtJalali?: string;
+  }
+): Promise<BusinessSpecialistAffiliation> {
+  const hostIdInput = String(input.hostBusinessId || '').trim();
+  const cleanPhone = toEnglishDigits(String(input.specialistPhone || '')).replace(
+    /\D/g,
+    ''
+  );
+  const specName = String(input.specialistName || '').trim().slice(0, 140);
+  if (!hostIdInput || !/^09\d{9}$/.test(cleanPhone) || specName.length < 2) {
+    throw new Error('INVALID_INPUT_PAYLOAD');
+  }
+
+  const client = await pool.connect();
+  try {
+    await ensureClinicAndAffiliationSchema(client);
+    const hostBiz = await resolveBusinessUuid(client, hostIdInput);
+
+    let resolvedSpecExternalId: string | null = null;
+    if (input.direction === 'INVITED_BY_HOST') {
+      await assertUserHasBusinessAccess(client, actorUser, hostBiz.id, [
+        'OWNER',
+        'MANAGER',
+      ]);
+      if (input.specialistBusinessId) {
+        const specBiz = await resolveBusinessUuid(
+          client,
+          input.specialistBusinessId
+        );
+        resolvedSpecExternalId = specBiz.externalId;
+      }
+    } else {
+      if (!input.specialistBusinessId) {
+        throw new Error('INVALID_INPUT_PAYLOAD');
+      }
+      const specBiz = await resolveBusinessUuid(
+        client,
+        input.specialistBusinessId
+      );
+      await assertUserHasBusinessAccess(client, actorUser, specBiz.id, [
+        'OWNER',
+        'MANAGER',
+      ]);
+      resolvedSpecExternalId = specBiz.externalId;
+    }
+
+    const settlementMode: AffiliationSettlementMode =
+      input.settlementMode === 'HOST_SALON_PAYOUT'
+        ? 'HOST_SALON_PAYOUT'
+        : 'INDEPENDENT_PAYOUT';
+    const commissionPercent =
+      settlementMode === 'HOST_SALON_PAYOUT'
+        ? Math.max(0, Math.min(100, Math.round(Number(input.commissionPercent) || 0)))
+        : 0;
+    const allowedSlugs = Array.isArray(input.allowedCategorySlugs)
+      ? Array.from(
+          new Set(
+            input.allowedCategorySlugs
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        )
+      : [];
+    const affId = `aff-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const createdAtJalali =
+      String(input.createdAtJalali || '').trim() || '۱۴۰۵/۰۸/۰۵';
+
+    const inserted = await client.query(
+      `
+      INSERT INTO business_specialist_affiliations (
+        id,
+        host_business_id,
+        specialist_business_id,
+        specialist_phone,
+        specialist_name,
+        specialist_role_title,
+        status,
+        settlement_mode,
+        commission_percent,
+        allowed_category_slugs,
+        show_affiliation_publicly,
+        created_at_jalali,
+        updated_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, NOW())
+      RETURNING *
+      `,
+      [
+        affId,
+        hostBiz.externalId,
+        resolvedSpecExternalId,
+        cleanPhone,
+        specName,
+        input.specialistRoleTitle
+          ? String(input.specialistRoleTitle).trim().slice(0, 120)
+          : null,
+        input.direction,
+        settlementMode,
+        commissionPercent,
+        JSON.stringify(allowedSlugs),
+        input.showAffiliationPublicly !== undefined
+          ? Boolean(input.showAffiliationPublicly)
+          : true,
+        createdAtJalali,
+      ]
+    );
+    return mapAffiliationRow(inserted.rows[0] as Record<string, unknown>);
+  } finally {
+    client.release();
+  }
+}
+
+export async function updateAffiliationInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  affiliationId: string,
+  input: {
+    action?: 'ACCEPT' | 'DECLINE' | 'PAUSE' | 'RESUME' | 'REMOVE';
+    actorBusinessId?: string;
+    specialistBusinessId?: string;
+    settlementMode?: AffiliationSettlementMode;
+    commissionPercent?: number;
+    allowedCategorySlugs?: string[];
+    showAffiliationPublicly?: boolean;
+  }
+): Promise<BusinessSpecialistAffiliation> {
+  const cleanId = String(affiliationId || '').trim();
+  if (!cleanId) {
+    throw new Error('INVALID_INPUT_PAYLOAD');
+  }
+  const client = await pool.connect();
+  try {
+    await ensureClinicAndAffiliationSchema(client);
+    const existingRes = await client.query(
+      `SELECT * FROM business_specialist_affiliations WHERE id = $1 LIMIT 1`,
+      [cleanId]
+    );
+    if (!existingRes.rowCount || !existingRes.rows[0]) {
+      throw new Error('AFFILIATION_NOT_FOUND');
+    }
+    const current = mapAffiliationRow(
+      existingRes.rows[0] as Record<string, unknown>
+    );
+
+    const hostBiz = await resolveBusinessUuid(client, current.hostBusinessId);
+    let actorRole: 'HOST' | 'SPECIALIST' | null = null;
+    try {
+      await assertUserHasBusinessAccess(client, actorUser, hostBiz.id, [
+        'OWNER',
+        'MANAGER',
+      ]);
+      actorRole = 'HOST';
+    } catch {
+      // Check specialist ownership or phone match
+    }
+
+    const candidateSpecBizId =
+      current.specialistBusinessId || input.specialistBusinessId;
+    if (!actorRole && candidateSpecBizId) {
+      try {
+        const specBiz = await resolveBusinessUuid(client, candidateSpecBizId);
+        await assertUserHasBusinessAccess(client, actorUser, specBiz.id, [
+          'OWNER',
+          'MANAGER',
+        ]);
+        actorRole = 'SPECIALIST';
+      } catch {
+        // fall through
+      }
+    }
+    if (!actorRole) {
+      const cleanActorPhone = toEnglishDigits(actorUser.phone || '').replace(
+        /\D/g,
+        ''
+      );
+      if (cleanActorPhone && cleanActorPhone === current.specialistPhone) {
+        actorRole = 'SPECIALIST';
+      }
+    }
+    if (!actorRole) {
+      throw new Error('FORBIDDEN_BUSINESS_ACCESS');
+    }
+
+    let nextStatus: AffiliationStatus = current.status;
+    const resolvedActorBusinessId =
+      actorRole === 'HOST'
+        ? current.hostBusinessId
+        : current.specialistBusinessId ||
+          input.specialistBusinessId ||
+          `spec-phone-${current.specialistPhone}`;
+    if (input.action) {
+      const transition = validateAffiliationTransition({
+        actorBusinessId: resolvedActorBusinessId,
+        affiliation: {
+          hostBusinessId: current.hostBusinessId,
+          specialistBusinessId:
+            current.specialistBusinessId ||
+            (actorRole === 'SPECIALIST' ? resolvedActorBusinessId : undefined),
+          status: current.status,
+          initiatedBy: current.initiatedBy,
+        },
+        action: input.action,
+      });
+      if (!transition.allowed || !transition.nextStatus) {
+        throw new Error(transition.reason || 'INVALID_AFFILIATION_TRANSITION');
+      }
+      nextStatus = transition.nextStatus;
+    }
+
+    if (
+      input.showAffiliationPublicly !== undefined &&
+      actorRole !== 'SPECIALIST'
+    ) {
+      throw new Error('FORBIDDEN_BUSINESS_ACCESS');
+    }
+
+    if (
+      (input.settlementMode !== undefined ||
+        input.commissionPercent !== undefined ||
+        input.allowedCategorySlugs !== undefined) &&
+      actorRole !== 'HOST' &&
+      !actorUser.isPlatformAdmin
+    ) {
+      throw new Error('FORBIDDEN_BUSINESS_ACCESS');
+    }
+
+    const nextSettlementMode: AffiliationSettlementMode =
+      input.settlementMode === 'HOST_SALON_PAYOUT' ||
+      input.settlementMode === 'INDEPENDENT_PAYOUT'
+        ? input.settlementMode
+        : current.settlementMode;
+    const nextCommission =
+      input.commissionPercent !== undefined
+        ? Math.max(
+            0,
+            Math.min(100, Math.round(Number(input.commissionPercent) || 0))
+          )
+        : nextSettlementMode === 'INDEPENDENT_PAYOUT'
+          ? 0
+          : current.commissionPercent;
+    const nextAllowed = Array.isArray(input.allowedCategorySlugs)
+      ? Array.from(
+          new Set(
+            input.allowedCategorySlugs
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        )
+      : current.allowedCategorySlugs;
+    const nextShowPublic =
+      input.showAffiliationPublicly !== undefined
+        ? Boolean(input.showAffiliationPublicly)
+        : current.showAffiliationPublicly;
+    const nextSpecBizId =
+      current.specialistBusinessId || input.specialistBusinessId || null;
+
+    const updated = await client.query(
+      `
+      UPDATE business_specialist_affiliations
+      SET
+        status = $2,
+        specialist_business_id = $3,
+        settlement_mode = $4,
+        commission_percent = $5,
+        allowed_category_slugs = $6::jsonb,
+        show_affiliation_publicly = $7,
+        updated_at = NOW()
+      WHERE id = $1
+      RETURNING *
+      `,
+      [
+        cleanId,
+        nextStatus,
+        nextSpecBizId,
+        nextSettlementMode,
+        nextCommission,
+        JSON.stringify(nextAllowed),
+        nextShowPublic,
+      ]
+    );
+    return mapAffiliationRow(updated.rows[0] as Record<string, unknown>);
+  } finally {
+    client.release();
+  }
+}
+
+export async function deleteAffiliationInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  affiliationId: string
+): Promise<boolean> {
+  const cleanId = String(affiliationId || '').trim();
+  if (!cleanId) throw new Error('INVALID_INPUT_PAYLOAD');
+  const client = await pool.connect();
+  try {
+    await ensureClinicAndAffiliationSchema(client);
+    const existingRes = await client.query(
+      `SELECT * FROM business_specialist_affiliations WHERE id = $1 LIMIT 1`,
+      [cleanId]
+    );
+    if (!existingRes.rowCount || !existingRes.rows[0]) {
+      return false;
+    }
+    const current = mapAffiliationRow(
+      existingRes.rows[0] as Record<string, unknown>
+    );
+    let authorized = actorUser.isPlatformAdmin;
+    if (!authorized) {
+      try {
+        const hostBiz = await resolveBusinessUuid(client, current.hostBusinessId);
+        await assertUserHasBusinessAccess(client, actorUser, hostBiz.id, [
+          'OWNER',
+          'MANAGER',
+        ]);
+        authorized = true;
+      } catch {
+        // check specialist
+      }
+    }
+    if (!authorized && current.specialistBusinessId) {
+      try {
+        const specBiz = await resolveBusinessUuid(
+          client,
+          current.specialistBusinessId
+        );
+        await assertUserHasBusinessAccess(client, actorUser, specBiz.id, [
+          'OWNER',
+          'MANAGER',
+        ]);
+        authorized = true;
+      } catch {
+        // check phone
+      }
+    }
+    if (!authorized) {
+      const cleanActorPhone = toEnglishDigits(actorUser.phone || '').replace(
+        /\D/g,
+        ''
+      );
+      if (cleanActorPhone && cleanActorPhone === current.specialistPhone) {
+        authorized = true;
+      }
+    }
+    if (!authorized) {
+      throw new Error('FORBIDDEN_BUSINESS_ACCESS');
+    }
+    await client.query(
+      `DELETE FROM business_specialist_affiliations WHERE id = $1`,
+      [cleanId]
+    );
+    return true;
+  } finally {
+    client.release();
+  }
+}
+
 
 

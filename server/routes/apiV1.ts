@@ -24,6 +24,7 @@ import {
   sanitizeDatabaseError,
 } from '../db/pool';
 import {
+  createAffiliationInDb,
   createAppointmentInDb,
   createCampaignInDb,
   createCategoryInDb,
@@ -32,6 +33,7 @@ import {
   createServiceInDb,
   createSpecialistInDb,
   deleteAdminUserInDb,
+  deleteAffiliationInDb,
   deleteBusinessPermanentlyInDb,
   deleteGalleryItemInDb,
   deleteReviewInDb,
@@ -46,6 +48,7 @@ import {
   getCustomerWalletTransactionsInDb,
   getSharedPlatformState,
   getZibalOrdersFromDb,
+  listAffiliationsFromDb,
   markBusinessNoticeReadInDb,
   onboardBusinessInDb,
   recordCustomerWalletTransactionInDb,
@@ -59,6 +62,7 @@ import {
   syncRegisteredAccountsInDb,
   toggleFavoriteBusinessInDb,
   updateAdminUserInDb,
+  updateAffiliationInDb,
   updateAppointmentStatusInDb,
   updateBusinessApprovalInDb,
   updateBusinessProfileInDb,
@@ -78,6 +82,7 @@ import {
   sendPatternSmsViaGateway,
 } from '../services/smsGateway';
 import { AppointmentStatus, ApprovalStatus } from '../../src/types';
+import { doesBusinessMatchCategorySlug } from '../../src/utils/clinicAffiliationLogic';
 
 function handleRealModeRouteError(res: Response, err: unknown): void {
   const pgCode =
@@ -703,7 +708,7 @@ export function createApiV1Router(
         if (
           category &&
           category !== 'ALL' &&
-          b.categorySlug !== category
+          !doesBusinessMatchCategorySlug(b, category)
         )
           return false;
         if (
@@ -4445,6 +4450,169 @@ export function createApiV1Router(
           businessId
         );
         res.status(200).json({ ok: true, updated: result.updated });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  // =========================================================================
+  // مدیریت همکاری دوطرفه متخصصان با سالن‌ها و کلینیک‌ها (Affiliations)
+  // =========================================================================
+  router.get('/affiliations', async (req: Request, res: Response) => {
+    const { mode, pool } = await resolvePoolOrFail(res);
+    if (mode === 'mock') {
+      res.status(200).json({ ok: true, mode: 'mock', items: [] });
+      return;
+    }
+    if (!pool) return;
+    try {
+      const items = await listAffiliationsFromDb(pool);
+      const authUser = req.authUser;
+      const isAdmin = Boolean(authUser?.isPlatformAdmin);
+      const actorPhone = String(authUser?.phone || '').replace(/\D/g, '');
+      const sanitized = isAdmin
+        ? items
+        : items
+            .filter((item) => {
+              if (item.status === 'ACTIVE') return true;
+              if (!authUser) return false;
+              const itemPhone = String(item.specialistPhone || '').replace(/\D/g, '');
+              return Boolean(actorPhone && itemPhone === actorPhone);
+            })
+            .map((item) => {
+              const itemPhone = String(item.specialistPhone || '').replace(/\D/g, '');
+              const isSelfSpecialist = Boolean(
+                authUser && actorPhone && itemPhone === actorPhone
+              );
+              if (isSelfSpecialist) return item;
+              return {
+                ...item,
+                specialistPhone: '',
+                commissionPercent: 0,
+              };
+            });
+      res.status(200).json({ ok: true, mode: 'real', items: sanitized });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  router.post(
+    '/affiliations',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', item: null });
+        return;
+      }
+      if (!pool) return;
+      try {
+        const direction =
+          req.body?.direction === 'REQUESTED_BY_SPECIALIST'
+            ? 'REQUESTED_BY_SPECIALIST'
+            : 'INVITED_BY_HOST';
+        const item = await createAffiliationInDb(pool, req.authUser!, {
+          hostBusinessId: String(req.body?.hostBusinessId || ''),
+          specialistBusinessId:
+            typeof req.body?.specialistBusinessId === 'string'
+              ? req.body.specialistBusinessId
+              : undefined,
+          specialistPhone: String(req.body?.specialistPhone || ''),
+          specialistName: String(req.body?.specialistName || ''),
+          specialistRoleTitle:
+            typeof req.body?.specialistRoleTitle === 'string'
+              ? req.body.specialistRoleTitle
+              : undefined,
+          direction,
+          settlementMode:
+            req.body?.settlementMode === 'HOST_SALON_PAYOUT'
+              ? 'HOST_SALON_PAYOUT'
+              : 'INDEPENDENT_PAYOUT',
+          commissionPercent: Number(req.body?.commissionPercent) || 0,
+          allowedCategorySlugs: Array.isArray(req.body?.allowedCategorySlugs)
+            ? req.body.allowedCategorySlugs.map(String)
+            : [],
+          showAffiliationPublicly:
+            req.body?.showAffiliationPublicly !== undefined
+              ? Boolean(req.body.showAffiliationPublicly)
+              : true,
+          createdAtJalali:
+            typeof req.body?.createdAtJalali === 'string'
+              ? req.body.createdAtJalali
+              : undefined,
+        });
+        res.status(201).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.patch(
+    '/affiliations/:id',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', item: null });
+        return;
+      }
+      if (!pool) return;
+      try {
+        const item = await updateAffiliationInDb(
+          pool,
+          req.authUser!,
+          String(req.params.id || ''),
+          {
+            action: req.body?.action,
+            actorBusinessId:
+              typeof req.body?.actorBusinessId === 'string'
+                ? req.body.actorBusinessId
+                : undefined,
+            specialistBusinessId:
+              typeof req.body?.specialistBusinessId === 'string'
+                ? req.body.specialistBusinessId
+                : undefined,
+            settlementMode: req.body?.settlementMode,
+            commissionPercent:
+              req.body?.commissionPercent !== undefined
+                ? Number(req.body.commissionPercent)
+                : undefined,
+            allowedCategorySlugs: Array.isArray(req.body?.allowedCategorySlugs)
+              ? req.body.allowedCategorySlugs.map(String)
+              : undefined,
+            showAffiliationPublicly:
+              req.body?.showAffiliationPublicly !== undefined
+                ? Boolean(req.body.showAffiliationPublicly)
+                : undefined,
+          }
+        );
+        res.status(200).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.delete(
+    '/affiliations/:id',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', deleted: true });
+        return;
+      }
+      if (!pool) return;
+      try {
+        const deleted = await deleteAffiliationInDb(
+          pool,
+          req.authUser!,
+          String(req.params.id || '')
+        );
+        res.status(200).json({ ok: true, mode: 'real', deleted });
       } catch (err) {
         handleRealModeRouteError(res, err);
       }

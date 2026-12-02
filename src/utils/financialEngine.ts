@@ -1005,9 +1005,12 @@ export function computeBusinessFinancialDossier(params: {
     if (srv?.id) serviceById.set(srv.id, srv);
   }
 
-  const allBizApts = dedupedApts.filter((a) =>
-    doesAppointmentBelongToBusiness(a, business)
-  );
+  const allBizApts = dedupedApts.filter((a) => {
+    if (a.settlementRecipientBusinessId) {
+      return a.settlementRecipientBusinessId === business.id;
+    }
+    return doesAppointmentBelongToBusiness(a, business);
+  });
   const cancelledBizApts = allBizApts.filter(
     (a) => a.status === AppointmentStatus.Cancelled
   );

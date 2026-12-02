@@ -638,7 +638,10 @@ export function filterBusinesses(
       selectedNeighborhood === 'ALL' ||
       (item.neighborhood || '').includes(selectedNeighborhood);
     const matchesCategory =
-      selectedCategory === 'ALL' || item.categorySlug === selectedCategory;
+      selectedCategory === 'ALL' ||
+      item.categorySlug === selectedCategory ||
+      (Array.isArray(item.categorySlugs) &&
+        item.categorySlugs.includes(selectedCategory));
     const itemPrice = Number(item.startingPriceToman) || 0;
     const matchesPrice = maxPrice >= 10000000 || itemPrice <= maxPrice;
     const itemRating = Number(item.rating) || 5.0;
@@ -678,7 +681,9 @@ export function filterBusinesses(
         const aTargetedMatch = Number(
           (selectedCategory !== 'ALL' &&
             (a.sponsoredCategorySlug === selectedCategory ||
-              a.categorySlug === selectedCategory)) ||
+              a.categorySlug === selectedCategory ||
+              (Array.isArray(a.categorySlugs) &&
+                a.categorySlugs.includes(selectedCategory)))) ||
             (selectedNeighborhood !== 'ALL' &&
               (a.sponsoredNeighborhood === selectedNeighborhood ||
                 a.neighborhood.includes(selectedNeighborhood)))
@@ -686,7 +691,9 @@ export function filterBusinesses(
         const bTargetedMatch = Number(
           (selectedCategory !== 'ALL' &&
             (b.sponsoredCategorySlug === selectedCategory ||
-              b.categorySlug === selectedCategory)) ||
+              b.categorySlug === selectedCategory ||
+              (Array.isArray(b.categorySlugs) &&
+                b.categorySlugs.includes(selectedCategory)))) ||
             (selectedNeighborhood !== 'ALL' &&
               (b.sponsoredNeighborhood === selectedNeighborhood ||
                 b.neighborhood.includes(selectedNeighborhood)))

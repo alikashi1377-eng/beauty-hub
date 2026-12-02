@@ -71,6 +71,10 @@ import {
   pruneOrphanAddonKeys,
   shouldShowServiceDetailsTrigger,
 } from '../../utils/servicePresentation';
+import {
+  isHostCenterBusiness,
+  resolveHostVisibleSpecialists,
+} from '../../utils/clinicAffiliationLogic';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -339,6 +343,7 @@ export const BookingStepPage: React.FC = () => {
     authUser,
     openAuthModal,
     businesses,
+    affiliations,
     services,
     specialists,
     appointments,
@@ -394,20 +399,44 @@ export const BookingStepPage: React.FC = () => {
     );
   };
 
+  const entryModeParam = searchParams.get('entry');
+  const linkedSpecBizParam = searchParams.get('linkedSpecBiz')?.trim() || '';
+  const isSpecialistFirstLocked = entryModeParam === 'specialist';
+
   const business =
     businesses.find((b) => b.slug === businessSlug || b.id === businessSlug) ??
     (dataMode === 'mock' ? businesses[0] : undefined);
 
-  const bizServices = business
+  const allHostSpecialists = business
+    ? isHostCenterBusiness(business)
+      ? resolveHostVisibleSpecialists({
+          hostBusinessId: business.id,
+          internalSpecialists: specialists,
+          affiliations,
+          allBusinesses: businesses,
+          allServices: services,
+        })
+      : specialists.filter(
+          (sp) => sp.businessId === business.id && sp.isActive !== false
+        )
+    : [];
+
+  const activeLinkedSpecBizId =
+    linkedSpecBizParam ||
+    (isSpecialistFirstLocked ? bookingDraft.linkedSpecialistBusinessId || '' : '');
+  const linkedSpecOwnServices = activeLinkedSpecBizId
+    ? services.filter(
+        (s) => s.businessId === activeLinkedSpecBizId && s.isActive !== false
+      )
+    : [];
+  const hostOwnServices = business
     ? services.filter(
         (s) => s.businessId === business.id && s.isActive !== false
       )
     : [];
-  const bizSpecialists = business
-    ? specialists.filter(
-        (sp) => sp.businessId === business.id && sp.isActive !== false
-      )
-    : [];
+  const bizServices =
+    linkedSpecOwnServices.length > 0 ? linkedSpecOwnServices : hostOwnServices;
+  const bizSpecialists = allHostSpecialists;
 
   const popularServices =
     bizServices.filter((s) => s.isPopular).length > 0
@@ -484,12 +513,13 @@ export const BookingStepPage: React.FC = () => {
       : (bookingDraft.selectedAddonKeys ?? []);
     const nextAddonKeys = pruneOrphanAddonKeys(nextServiceIds, parsedAddonKeys);
 
-    const defaultSpc =
-      spcParam && bizSpecialists.some((sp) => sp.id === spcParam)
-        ? spcParam
-        : bizSpecialists.some((sp) => sp.id === bookingDraft.specialistId)
-        ? bookingDraft.specialistId
-        : (bizSpecialists[0]?.id ?? '');
+    const defaultSpcObj =
+      (spcParam ? bizSpecialists.find((sp) => sp.id === spcParam) : undefined) ??
+      bizSpecialists.find((sp) => sp.id === bookingDraft.specialistId) ??
+      bizSpecialists[0];
+    const defaultSpc = defaultSpcObj?.id ?? '';
+    const resolvedLinkedSpecBizId =
+      linkedSpecBizParam || defaultSpcObj?.linkedSpecialistBusinessId || undefined;
 
     const validDate = upcomingDays.some(
       (d) => d.date === bookingDraft.dateJalali
@@ -503,6 +533,8 @@ export const BookingStepPage: React.FC = () => {
       serviceIds: nextServiceIds,
       selectedAddonKeys: nextAddonKeys,
       specialistId: defaultSpc,
+      linkedSpecialistBusinessId: resolvedLinkedSpecBizId,
+      hostBusinessId: resolvedLinkedSpecBizId ? business.id : undefined,
       dateJalali: validDate,
     });
 
@@ -511,11 +543,13 @@ export const BookingStepPage: React.FC = () => {
       Boolean(srvParam && bizServices.some((s) => s.id === srvParam));
 
     setActiveStepIndicator(
-      resolveInitialBookingStep({
-        stepParam,
-        hasPreselectedServices,
-        specialistsCount: bizSpecialists.length,
-      })
+      isSpecialistFirstLocked
+        ? 1
+        : resolveInitialBookingStep({
+            stepParam,
+            hasPreselectedServices,
+            specialistsCount: bizSpecialists.length,
+          })
     );
   }, [business?.slug, bizServices.length, bizSpecialists.length, searchParamsKey]);
 
@@ -855,8 +889,27 @@ export const BookingStepPage: React.FC = () => {
       <BookingFlowStepIndicator
         currentStep={activeStepIndicator}
         onSelectStep={handleNavigateStep}
-        hideSpecialistStep={bizSpecialists.length <= 1}
+        hideSpecialistStep={bizSpecialists.length <= 1 || isSpecialistFirstLocked}
       />
+
+      {isSpecialistFirstLocked && selectedSpecialist ? (
+        <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold text-[#061138] truncate">
+              رزرو مستقیم از متخصص: {selectedSpecialist.fullName}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+              {selectedSpecialist.roleTitle} · در {business.name}
+            </p>
+          </div>
+          <Link
+            to={`/booking/${business.slug}`}
+            className="text-xs font-extrabold text-[#0057FF] hover:text-[#0044CC] whitespace-nowrap"
+          >
+            تغییر متخصص
+          </Link>
+        </div>
+      ) : null}
 
       {/* گام ۱: انتخاب خدمت با هدر و فیلتر مینیمال در بالای کارت (اسکرول روان بدون پرش) */}
       {activeStepIndicator === 1 ? (
@@ -1228,11 +1281,13 @@ export const BookingStepPage: React.FC = () => {
               size="sm"
               className="shrink-0 justify-center px-3.5 py-2.5 text-xs"
               onClick={() =>
-                setActiveStepIndicator(bizSpecialists.length <= 1 ? 3 : 2)
+                setActiveStepIndicator(
+                  bizSpecialists.length <= 1 || isSpecialistFirstLocked ? 3 : 2
+                )
               }
             >
               <span>
-                {bizSpecialists.length <= 1
+                {bizSpecialists.length <= 1 || isSpecialistFirstLocked
                   ? 'مرحله بعد: زمان'
                   : 'مرحله بعد: متخصص'}
               </span>
@@ -1265,62 +1320,90 @@ export const BookingStepPage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 lg:max-h-[360px] lg:overflow-y-auto lg:pr-1">
-            {bizSpecialists.map((sp) => {
-              const isSelected = selectedSpecialist?.id === sp.id;
-              const spAvatar =
-                sp.avatarUrl && sp.avatarUrl.trim()
-                  ? sp.avatarUrl
-                  : business.avatarUrl && business.avatarUrl.trim()
-                    ? business.avatarUrl
-                    : getSpecialistAvatarUrl(sp.fullName, sp.roleTitle);
-              return (
-                <button
-                  key={sp.id}
-                  type="button"
-                  onClick={() => {
-                    updateBookingDraft({ specialistId: sp.id });
-                    setActiveStepIndicator(3);
-                  }}
-                  className={`p-3.5 rounded-2xl border text-center cursor-pointer transition-all flex flex-col items-center gap-2 ${
-                    isSelected
-                      ? 'border-[#0057FF] bg-[#EFF6FF] ring-2 ring-[#0057FF]/15 shadow-2xs'
-                      : 'border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] hover:border-[#94A3B8]'
-                  }`}
-                >
-                  <div className="relative">
-                    <div className="w-14 h-14 rounded-full overflow-hidden border-2 border-white shadow-sm">
-                      <img
-                        src={spAvatar}
-                        alt={sp.fullName}
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
+            {(() => {
+              const filteredForLine =
+                primarySelectedService?.categorySlug &&
+                isHostCenterBusiness(business)
+                  ? resolveHostVisibleSpecialists({
+                      hostBusinessId: business.id,
+                      internalSpecialists: specialists,
+                      affiliations,
+                      allBusinesses: businesses,
+                      allServices: services,
+                      filterCategorySlug: primarySelectedService.categorySlug,
+                    })
+                  : bizSpecialists;
+              const step2Specialists =
+                filteredForLine.length > 0 ? filteredForLine : bizSpecialists;
+              return step2Specialists.map((sp) => {
+                const isSelected = selectedSpecialist?.id === sp.id;
+                const spAvatar =
+                  sp.avatarUrl && sp.avatarUrl.trim()
+                    ? sp.avatarUrl
+                    : business.avatarUrl && business.avatarUrl.trim()
+                      ? business.avatarUrl
+                      : getSpecialistAvatarUrl(sp.fullName, sp.roleTitle);
+                return (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() => {
+                      updateBookingDraft({
+                        specialistId: sp.id,
+                        linkedSpecialistBusinessId:
+                          sp.linkedSpecialistBusinessId || undefined,
+                        hostBusinessId: sp.linkedSpecialistBusinessId
+                          ? business.id
+                          : undefined,
+                      });
+                      setActiveStepIndicator(3);
+                    }}
+                    className={`p-3.5 rounded-2xl border text-center cursor-pointer transition-all flex flex-col items-center gap-2 ${
+                      isSelected
+                        ? 'border-[#0057FF] bg-[#EFF6FF] ring-2 ring-[#0057FF]/15 shadow-2xs'
+                        : 'border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] hover:border-[#94A3B8]'
+                    }`}
+                  >
+                    <div className="relative">
+                      <div className="w-14 h-14 rounded-full overflow-hidden border-2 border-white shadow-sm">
+                        <img
+                          src={spAvatar}
+                          alt={sp.fullName}
+                          loading="lazy"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      {isSelected ? (
+                        <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-[#0057FF] text-white flex items-center justify-center shadow-2xs">
+                          <Check className="w-3 h-3" />
+                        </span>
+                      ) : null}
                     </div>
-                    {isSelected ? (
-                      <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-[#0057FF] text-white flex items-center justify-center shadow-2xs">
-                        <Check className="w-3 h-3" />
-                      </span>
-                    ) : null}
-                  </div>
 
-                  <div className="space-y-0.5 min-w-0 w-full">
-                    <p className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
-                      {sp.fullName}
-                    </p>
-                    <p className="text-[11px] font-bold text-[#0057FF] truncate">
-                      {sp.roleTitle}
-                    </p>
-                    <p className="text-[11px] text-[#475569] tabular-nums pt-0.5 inline-flex items-center justify-center gap-1">
-                      <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
-                      <span>
-                        {toPersianDigits(sp.rating)} ·{' '}
-                        {toPersianDigits(sp.experienceYears)} سال
-                      </span>
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
+                    <div className="space-y-0.5 min-w-0 w-full">
+                      <p className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
+                        {sp.fullName}
+                      </p>
+                      <p className="text-[11px] font-bold text-[#0057FF] truncate">
+                        {sp.roleTitle}
+                      </p>
+                      {sp.linkedSpecialistBusinessId ? (
+                        <p className="text-[10px] font-semibold text-emerald-700 truncate">
+                          متخصص همکار مجموعه
+                        </p>
+                      ) : null}
+                      <p className="text-[11px] text-[#475569] tabular-nums pt-0.5 inline-flex items-center justify-center gap-1">
+                        <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
+                        <span>
+                          {toPersianDigits(sp.rating)} ·{' '}
+                          {toPersianDigits(sp.experienceYears)} سال
+                        </span>
+                      </p>
+                    </div>
+                  </button>
+                );
+              });
+            })()}
           </div>
 
           <div className="max-lg:sticky max-lg:bottom-0 max-lg:z-30 max-sm:-mx-5 max-sm:-mb-5 sm:max-lg:-mx-6 sm:max-lg:-mb-6 max-lg:px-4 max-lg:py-2.5 max-lg:bg-white/95 max-lg:backdrop-blur-md max-lg:border-t max-lg:border-[#CBD5E1] max-lg:rounded-b-3xl max-lg:shadow-[0_-10px_24px_-8px_rgba(6,17,56,0.14)] lg:pt-3 lg:border-t lg:border-[#CBD5E1] grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2.5">
@@ -1624,6 +1707,7 @@ export const BookingConfirmPage: React.FC = () => {
     isLoadingInitialData,
     authUser,
     businesses,
+    affiliations,
     services,
     specialists,
     bookingDraft,
@@ -1702,7 +1786,12 @@ export const BookingConfirmPage: React.FC = () => {
   );
 
   const bizServices = business
-    ? services.filter((s) => s.businessId === business.id)
+    ? services.filter(
+        (s) =>
+          s.businessId === business.id ||
+          (bookingDraft.linkedSpecialistBusinessId &&
+            s.businessId === bookingDraft.linkedSpecialistBusinessId)
+      )
     : services;
 
   const selectedServicesSummary = computeSelectedServicesSummary(
@@ -1716,7 +1805,15 @@ export const BookingConfirmPage: React.FC = () => {
     bizServices[0] ??
     services[0];
   const bizSpecialists = business
-    ? specialists.filter((sp) => sp.businessId === business.id)
+    ? isHostCenterBusiness(business)
+      ? resolveHostVisibleSpecialists({
+          hostBusinessId: business.id,
+          internalSpecialists: specialists,
+          affiliations,
+          allBusinesses: businesses,
+          allServices: services,
+        })
+      : specialists.filter((sp) => sp.businessId === business.id)
     : [];
   const specialist =
     bizSpecialists.find((sp) => sp.id === bookingDraft.specialistId) ??

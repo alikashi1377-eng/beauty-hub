@@ -1,6 +1,7 @@
 export enum BusinessType {
   WomenSalon = 'WOMEN_SALON',
   MenBarbershop = 'MEN_BARBERSHOP',
+  BeautyClinic = 'BEAUTY_CLINIC',
   IndependentSpecialist = 'INDEPENDENT_SPECIALIST',
 }
 
@@ -86,6 +87,8 @@ export interface SpecialistItem {
   city?: string;
   startingPriceToman?: number;
   avatarUrl?: string;
+  /** شناسه کسب‌وکار مستقل متصل (در صورت همکاری متخصص دارای پنل مستقل با سالن/کلینیک) */
+  linkedSpecialistBusinessId?: string;
 }
 
 export interface WorkingHourItem {
@@ -131,6 +134,8 @@ export interface BusinessItem {
   type: BusinessType;
   typeLabel: string;
   categorySlug: string;
+  /** لیست لاین‌های خدماتی فعال (برای سالن‌ها و کلینیک‌های چندلاینه) */
+  categorySlugs?: string[];
   city: string;
   neighborhood: string;
   address: string;
@@ -188,6 +193,44 @@ export interface BusinessItem {
   contractAcceptedAtJalali?: string;
   isVipPartner?: boolean;
   vipCommissionPercent?: number;
+  /** شماره پروانه / مجوز کلینیک یا مرکز زیبایی (اختیاری) */
+  medicalLicenseNumber?: string;
+}
+
+export type AffiliationStatus =
+  | 'INVITED_BY_HOST'
+  | 'REQUESTED_BY_SPECIALIST'
+  | 'ACTIVE'
+  | 'PAUSED'
+  | 'DECLINED';
+
+export type AffiliationSettlementMode =
+  | 'INDEPENDENT_PAYOUT'
+  | 'HOST_SALON_PAYOUT';
+
+export interface BusinessSpecialistAffiliation {
+  id: string;
+  hostBusinessId: string;
+  hostBusinessName?: string;
+  hostBusinessSlug?: string;
+  /** شناسه کسب‌وکار مستقل متخصص (وقتی متخصص در سامانه ثبت‌نام کرده باشد) */
+  specialistBusinessId?: string;
+  specialistSlug?: string;
+  specialistName: string;
+  specialistPhone: string;
+  roleTitle?: string;
+  status: AffiliationStatus;
+  initiatedBy: 'HOST' | 'SPECIALIST';
+  /** حالت تسویه مالی: مستقل به حساب متخصص یا از طریق حساب سالن/کلینیک */
+  settlementMode: AffiliationSettlementMode;
+  /** درصد سهم سالن در مدل درصدی (۰ تا ۱۰۰) */
+  commissionPercent: number;
+  /** لاین‌های خدماتی مجاز متخصص درون سالن/کلینیک میزبان */
+  allowedCategorySlugs: string[];
+  /** کلید اختیاری نمایش یا مخفی‌کردن نام سالن در پروفایل عمومی متخصص */
+  showAffiliationPublicly: boolean;
+  createdAtJalali: string;
+  updatedAtIso?: string;
 }
 
 export interface CustomerWalletTransactionItem {
@@ -381,6 +424,13 @@ export interface AppointmentItem {
   reminder24hSentAtMs?: number;
   reminder3hSentAtMs?: number;
   reminderStatus?: 'SCHEDULED' | 'SENT_24H' | 'SENT_ALL' | 'DISABLED';
+  /** اسنپ‌شات همکاری و تسویه برای نوبت‌های ثبت‌شده برای متخصص متصل به سالن/کلینیک */
+  hostBusinessId?: string;
+  hostBusinessName?: string;
+  affiliationId?: string;
+  settlementMode?: AffiliationSettlementMode;
+  settlementRecipientBusinessId?: string;
+  commissionPercentSnapshot?: number;
 }
 
 export interface DailyIncomeLogItem {
@@ -454,6 +504,8 @@ export interface OnboardingDraft {
   businessType: BusinessType;
   businessName: string;
   categorySlug: string;
+  categorySlugs?: string[];
+  medicalLicenseNumber?: string;
   slug: string;
   ownerName: string;
   phone: string;
@@ -492,6 +544,8 @@ export interface BookingDraft {
   serviceIds?: string[];
   selectedAddonKeys?: string[];
   specialistId: string;
+  linkedSpecialistBusinessId?: string;
+  hostBusinessId?: string;
   dateJalali: string;
   timeSlot: string;
   customerName: string;
