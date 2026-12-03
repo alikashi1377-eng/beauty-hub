@@ -208,6 +208,12 @@ export type AffiliationSettlementMode =
   | 'INDEPENDENT_PAYOUT'
   | 'HOST_SALON_PAYOUT';
 
+export interface AffiliationSettlementProposal {
+  settlementMode: AffiliationSettlementMode;
+  commissionPercent: number;
+  requestedAtIso: string;
+}
+
 export interface BusinessSpecialistAffiliation {
   id: string;
   hostBusinessId: string;
@@ -225,6 +231,10 @@ export interface BusinessSpecialistAffiliation {
   settlementMode: AffiliationSettlementMode;
   /** درصد سهم سالن در مدل درصدی (۰ تا ۱۰۰) */
   commissionPercent: number;
+  /** پیشنهاد تغییر شرایط تسویه از سوی مدیر که نیازمند تایید خود متخصص است */
+  pendingSettlementProposal?: AffiliationSettlementProposal | null;
+  /** آیا پیامک دعوت‌نامه برای متخصص ارسال شده است */
+  inviteSmsDispatched?: boolean;
   /** لاین‌های خدماتی مجاز متخصص درون سالن/کلینیک میزبان */
   allowedCategorySlugs: string[];
   /** کلید اختیاری نمایش یا مخفی‌کردن نام سالن در پروفایل عمومی متخصص */

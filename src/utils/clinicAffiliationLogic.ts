@@ -1,5 +1,6 @@
 import {
   AffiliationSettlementMode,
+  AffiliationSettlementProposal,
   AffiliationStatus,
   AppointmentItem,
   AppointmentStatus,
@@ -138,9 +139,179 @@ const SERVICE_LINE_LABEL_MAP = new Map<string, string>([
   ['body-care', 'مراقبت بدن و اسپا'],
 ]);
 
+export const CUSTOM_SERVICE_LINE_PREFIX = 'custom:';
+
+export function isCustomServiceLineSlug(slug: string): boolean {
+  const clean = String(slug || '').trim();
+  return clean.startsWith(CUSTOM_SERVICE_LINE_PREFIX) || clean.startsWith('custom-');
+}
+
+export function createCustomServiceLineSlug(rawLabel: string): string {
+  const normalized = String(rawLabel || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized || normalized.length < 2) return '';
+  const lower = normalized.toLowerCase();
+  const matchedPreset = ALL_SERVICE_LINE_OPTIONS.find(
+    (opt) =>
+      opt.categorySlug.toLowerCase() === lower ||
+      opt.label.trim() === normalized ||
+      opt.title.trim() === normalized
+  );
+  if (matchedPreset) return matchedPreset.categorySlug;
+  return `${CUSTOM_SERVICE_LINE_PREFIX}${normalized}`;
+}
+
 export function getServiceLineLabel(slug: string): string {
-  const clean = String(slug || '').trim().toLowerCase();
-  return SERVICE_LINE_LABEL_MAP.get(clean) || SERVICE_LINE_LABEL_MAP.get(slug) || slug;
+  const raw = String(slug || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith(CUSTOM_SERVICE_LINE_PREFIX)) {
+    return raw.slice(CUSTOM_SERVICE_LINE_PREFIX.length).trim();
+  }
+  if (raw.startsWith('custom-')) {
+    try {
+      return decodeURIComponent(raw.slice('custom-'.length)).trim();
+    } catch {
+      return raw.slice('custom-'.length).trim();
+    }
+  }
+  const clean = raw.toLowerCase();
+  return SERVICE_LINE_LABEL_MAP.get(clean) || SERVICE_LINE_LABEL_MAP.get(raw) || raw;
+}
+
+export interface BusinessActiveServiceLineOption {
+  categorySlug: string;
+  label: string;
+  isCustom: boolean;
+}
+
+export function buildBusinessServiceLineOptions(
+  business: Pick<BusinessItem, 'id' | 'categorySlug' | 'categorySlugs'> | null | undefined,
+  businessServices?: Array<Pick<ServiceItem, 'businessId' | 'categorySlug' | 'isActive'>>
+): BusinessActiveServiceLineOption[] {
+  if (!business) return [];
+  const slugs = getBusinessAllCategorySlugs(business, businessServices);
+  const seenLabels = new Set<string>();
+  const result: BusinessActiveServiceLineOption[] = [];
+  for (const slug of slugs) {
+    const label = getServiceLineLabel(slug).trim();
+    if (!label || seenLabels.has(label)) continue;
+    seenLabels.add(label);
+    result.push({
+      categorySlug: slug,
+      label,
+      isCustom: isCustomServiceLineSlug(slug),
+    });
+  }
+  return result;
+}
+
+const SLUG_TO_KIT_CATEGORY_MAP: Record<string, string> = {
+  'laser-hair-removal': 'لیزر موهای زائد',
+  'skin-facial': 'پوست و فیشیال',
+  'skincare-facial': 'پوست و فیشیال',
+  'nail-services': 'کاشت و طراحی ناخن',
+  'nail-care': 'کاشت و طراحی ناخن',
+  'nail-art': 'کاشت و طراحی ناخن',
+  'lash-brow': 'مژه و ابرو',
+  'eyelash-eyebrow': 'مژه و ابرو',
+  'eyebrow-lash': 'مژه و ابرو',
+  'bridal-makeup': 'میکاپ و عروس',
+  'makeup-bridal': 'میکاپ و عروس',
+  'bridal-vip': 'میکاپ و عروس',
+  'massage-spa': 'ماساژ و مراقبت بدن',
+  'body-care': 'ماساژ و مراقبت بدن',
+  'men-barber': 'پیرایش و استایل مردانه',
+  'men-barbershop': 'پیرایش و استایل مردانه',
+  'men-grooming': 'پیرایش و استایل مردانه',
+  'injectables-filler': 'تزریقات زیبایی و فیلر',
+  'rejuvenation-hifu': 'جوانسازی و هایفو',
+  'hair-transplant': 'کاشت و تقویت مو',
+  'hair-color': 'مو و رنگ',
+  'haircut-blowdry': 'مو و رنگ',
+  'hair-keratin': 'مو و رنگ',
+};
+
+export function mapServiceLineSlugToKitCategory(slug: string): string {
+  const raw = String(slug || '').trim();
+  if (!raw) return '';
+  if (isCustomServiceLineSlug(raw)) {
+    return getServiceLineLabel(raw);
+  }
+  const lower = raw.toLowerCase();
+  if (SLUG_TO_KIT_CATEGORY_MAP[lower]) {
+    return SLUG_TO_KIT_CATEGORY_MAP[lower];
+  }
+  const fallbackLabel = getServiceLineLabel(raw);
+  return fallbackLabel || 'مو و رنگ';
+}
+
+/**
+ * استخراج دقیق دسته‌بندی‌های مجاز خدمات بر اساس حوزه‌ها و لاین‌های انتخاب‌شده خود کسب‌وکار
+ * (بدون تزریق اشتباه لاین لیزر یا مو و رنگ وقتی کاربر حوزه دیگری انتخاب کرده است)
+ */
+export function resolveBusinessDomainKitCategories(
+  business: Pick<
+    BusinessItem,
+    'id' | 'type' | 'categorySlug' | 'categorySlugs' | 'typeLabel'
+  > | null | undefined
+): {
+  primaryCategory: string;
+  allowedCategories: string[];
+  customLineLabels: string[];
+} {
+  if (!business) {
+    return {
+      primaryCategory: 'مو و رنگ',
+      allowedCategories: ['مو و رنگ'],
+      customLineLabels: [],
+    };
+  }
+
+  const rawSlugs = getBusinessAllCategorySlugs(business);
+  const allowedCategories: string[] = [];
+  const customLineLabels: string[] = [];
+
+  for (const slug of rawSlugs) {
+    const mapped = mapServiceLineSlugToKitCategory(slug);
+    if (!mapped) continue;
+    if (!allowedCategories.includes(mapped)) {
+      allowedCategories.push(mapped);
+    }
+    if (isCustomServiceLineSlug(slug) && !customLineLabels.includes(mapped)) {
+      customLineLabels.push(mapped);
+    }
+  }
+
+  if (allowedCategories.length === 0) {
+    const fallback =
+      business.type === BusinessType.MenBarbershop
+        ? 'پیرایش و استایل مردانه'
+        : business.type === BusinessType.BeautyClinic
+          ? 'پوست و فیشیال'
+          : 'مو و رنگ';
+    allowedCategories.push(fallback);
+  }
+
+  return {
+    primaryCategory: allowedCategories[0],
+    allowedCategories,
+    customLineLabels,
+  };
+}
+
+/**
+ * اعتبارسنجی دقیق شماره شبا ۲۴ رقمی ایران (تبدیل ارقام فارسی/عربی به انگلیسی و الزام دقیق ۲۴ رقم)
+ */
+export function hasValidIranianSheba(sheba?: string | null): boolean {
+  const normalized = String(sheba || '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/\s+/g, '')
+    .replace(/-/g, '')
+    .toUpperCase()
+    .replace(/^IR/, '');
+  return /^\d{24}$/.test(normalized);
 }
 
 export function getBusinessTypeDisplayLabel(
@@ -379,16 +550,47 @@ export function resolveHostVisibleSpecialists(params: {
   );
 
   for (const sp of hostInternal) {
+    const specText = [sp.roleTitle, ...(sp.specialties || [])].join(' ');
+    const presetMatchedSlugs = ALL_SERVICE_LINE_OPTIONS.filter((opt) => {
+      const hasSlug = (sp.specialties || []).includes(opt.categorySlug);
+      const hasLabel = specText.includes(opt.label);
+      return hasSlug || hasLabel;
+    }).map((opt) => opt.categorySlug);
+
+    const customMatchedSlugs = (sp.specialties || [])
+      .filter((item) => isCustomServiceLineSlug(item))
+      .map((item) => item.trim());
+
+    const matchedLineSlugs = Array.from(
+      new Set([...presetMatchedSlugs, ...customMatchedSlugs])
+    );
+
     if (filterCategorySlug !== 'ALL') {
       const lineLabel = getServiceLineLabel(filterCategorySlug);
-      const specText = [sp.roleTitle, ...(sp.specialties || [])].join(' ');
       const matches =
+        matchedLineSlugs.includes(filterCategorySlug) ||
         specText.includes(lineLabel) ||
-        (sp.specialties || []).includes(filterCategorySlug);
+        (sp.specialties || []).includes(filterCategorySlug) ||
+        (sp.specialties || []).includes(lineLabel);
       if (!matches && (sp.specialties || []).length > 0) {
         continue;
       }
     }
+
+    const lineScopedServices =
+      matchedLineSlugs.length > 0
+        ? hostServices.filter((s) => {
+            const sLabel = getServiceLineLabel(s.categorySlug);
+            return (
+              matchedLineSlugs.includes(s.categorySlug) ||
+              matchedLineSlugs.some(
+                (ms) => getServiceLineLabel(ms) === s.category || getServiceLineLabel(ms) === sLabel
+              )
+            );
+          })
+        : hostServices;
+    const effectiveInternalServices =
+      lineScopedServices.length > 0 ? lineScopedServices : hostServices;
 
     cards.push({
       id: sp.id,
@@ -403,13 +605,15 @@ export function resolveHostVisibleSpecialists(params: {
       avatarUrl: sp.avatarUrl,
       startingPriceToman:
         Number(sp.startingPriceToman) ||
-        (hostServices.length > 0
-          ? Math.min(...hostServices.map((s) => Number(s.priceToman) || 0))
+        (effectiveInternalServices.length > 0
+          ? Math.min(
+              ...effectiveInternalServices.map((s) => Number(s.priceToman) || 0)
+            )
           : 0),
       isLinkedIndependent: false,
       settlementMode: 'HOST_SALON_PAYOUT',
-      allowedCategorySlugs: [],
-      services: hostServices,
+      allowedCategorySlugs: matchedLineSlugs,
+      services: effectiveInternalServices,
     });
   }
 
@@ -704,3 +908,360 @@ export function computeHostAffiliatedTeamMetrics(params: {
     totalHostSettledDepositsToman,
   };
 }
+
+/**
+ * ساخت لینک و متن پیام دعوت‌نامه همکاری برای ارسال پیامک / واتساپ / کپی مستقیم
+ */
+export function buildAffiliationInviteShareMessage(params: {
+  hostBusinessName: string;
+  hostBusinessSlug: string;
+  specialistName: string;
+  settlementMode: AffiliationSettlementMode;
+  commissionPercent: number;
+  origin?: string;
+}): { inviteUrl: string; messageText: string } {
+  const cleanOrigin = (params.origin || 'https://timeto.ir').replace(/\/+$/, '');
+  const slugPart = encodeURIComponent(params.hostBusinessSlug || '');
+  const inviteUrl = `${cleanOrigin}/login?role=BUSINESS_OWNER${
+    slugPart ? `&inviteHost=${slugPart}` : ''
+  }`;
+  const settlementText =
+    params.settlementMode === 'HOST_SALON_PAYOUT'
+      ? `تسویه درصدی از طریق حساب مجموعه (${Math.max(0, Math.min(100, Math.round(params.commissionPercent || 0)))}٪ سهم مجموعه)`
+      : 'تسویه مستقل به حساب شخصی شما';
+  const greetingName = params.specialistName.trim() || 'همکار گرامی';
+  const messageText = `سلام ${greetingName} عزیز،\n«${params.hostBusinessName}» شما را به عنوان متخصص همکار (با پنل و تقویم مستقل) در تایم‌تو دعوت کرده است.\nمدل تسویه پیشنهادی: ${settlementText}\nبرای تایید دعوت و اتصال پروفایل وارد لینک زیر شوید:\n${inviteUrl}`;
+  return { inviteUrl, messageText };
+}
+
+/**
+ * اعمال قاعده «رضایت متخصص» برای تغییرات مالی روی همکاری فعال:
+ * - اگر همکاری ACTIVE است و مدیر بخواهد تسویه را به حساب مجموعه تغییر دهد یا درصد سهم مجموعه را افزایش دهد،
+ *   تغییر به صورت یک‌طرفه اعمال نمی‌شود و به عنوان pendingSettlementProposal برای تایید خود متخصص ثبت می‌گردد.
+ * - کاهش درصد یا تغییر به تسویه مستقل (به نفع متخصص) یا ویرایش قبل از تایید دعوت، فوراً اعمال می‌شود.
+ */
+export function resolveAffiliationFinancialUpdate(params: {
+  current: Pick<
+    BusinessSpecialistAffiliation,
+    'status' | 'settlementMode' | 'commissionPercent' | 'pendingSettlementProposal'
+  >;
+  nextSettlementMode: AffiliationSettlementMode;
+  nextCommissionPercent: number;
+  nowIso?: string;
+}): {
+  requiresSpecialistConsent: boolean;
+  settlementMode: AffiliationSettlementMode;
+  commissionPercent: number;
+  pendingSettlementProposal: AffiliationSettlementProposal | null;
+} {
+  const normalizedNextMode: AffiliationSettlementMode =
+    params.nextSettlementMode === 'HOST_SALON_PAYOUT'
+      ? 'HOST_SALON_PAYOUT'
+      : 'INDEPENDENT_PAYOUT';
+  const normalizedNextPct =
+    normalizedNextMode === 'HOST_SALON_PAYOUT'
+      ? Math.max(0, Math.min(100, Math.round(Number(params.nextCommissionPercent) || 0)))
+      : 0;
+  const curMode = params.current.settlementMode;
+  const curPct =
+    curMode === 'HOST_SALON_PAYOUT'
+      ? Math.max(0, Math.min(100, Math.round(Number(params.current.commissionPercent) || 0)))
+      : 0;
+
+  // بدون تغییر واقعی
+  if (normalizedNextMode === curMode && normalizedNextPct === curPct) {
+    return {
+      requiresSpecialistConsent: false,
+      settlementMode: curMode,
+      commissionPercent: curPct,
+      pendingSettlementProposal: null,
+    };
+  }
+
+  const increasesHostShare =
+    (curMode === 'INDEPENDENT_PAYOUT' &&
+      normalizedNextMode === 'HOST_SALON_PAYOUT') ||
+    (curMode === 'HOST_SALON_PAYOUT' &&
+      normalizedNextMode === 'HOST_SALON_PAYOUT' &&
+      normalizedNextPct > curPct);
+
+  if (params.current.status === 'ACTIVE' && increasesHostShare) {
+    return {
+      requiresSpecialistConsent: true,
+      settlementMode: curMode,
+      commissionPercent: curPct,
+      pendingSettlementProposal: {
+        settlementMode: normalizedNextMode,
+        commissionPercent: normalizedNextPct,
+        requestedAtIso: params.nowIso || new Date().toISOString(),
+      },
+    };
+  }
+
+  return {
+    requiresSpecialistConsent: false,
+    settlementMode: normalizedNextMode,
+    commissionPercent: normalizedNextPct,
+    pendingSettlementProposal: null,
+  };
+}
+
+/**
+ * تصمیم متخصص درباره پیشنهاد تغییر شرایط تسویه
+ */
+export function resolveSettlementProposalDecision(params: {
+  current: Pick<
+    BusinessSpecialistAffiliation,
+    'settlementMode' | 'commissionPercent' | 'pendingSettlementProposal'
+  >;
+  decision: 'APPROVE_SETTLEMENT' | 'REJECT_SETTLEMENT';
+}): {
+  settlementMode: AffiliationSettlementMode;
+  commissionPercent: number;
+  pendingSettlementProposal: null;
+} {
+  const proposal = params.current.pendingSettlementProposal;
+  if (params.decision === 'APPROVE_SETTLEMENT' && proposal) {
+    const mode =
+      proposal.settlementMode === 'HOST_SALON_PAYOUT'
+        ? 'HOST_SALON_PAYOUT'
+        : 'INDEPENDENT_PAYOUT';
+    const pct =
+      mode === 'HOST_SALON_PAYOUT'
+        ? Math.max(0, Math.min(100, Math.round(Number(proposal.commissionPercent) || 0)))
+        : 0;
+    return {
+      settlementMode: mode,
+      commissionPercent: pct,
+      pendingSettlementProposal: null,
+    };
+  }
+  return {
+    settlementMode: params.current.settlementMode,
+    commissionPercent: params.current.commissionPercent,
+    pendingSettlementProposal: null,
+  };
+}
+
+export interface SpecialistSyncFinancialRow {
+  specialistKey: string;
+  specialistId: string;
+  displayName: string;
+  roleTitle: string;
+  kind: 'INTERNAL' | 'AFFILIATED';
+  settlementMode: AffiliationSettlementMode;
+  commissionPercent: number;
+  assignedLineSlugs: string[];
+  totalAppointmentsCount: number;
+  completedCount: number;
+  upcomingCount: number;
+  totalServiceVolumeToman: number;
+  onlineDepositToman: number;
+  inPersonCollectedToman: number;
+  remainingInSalonToman: number;
+  hostAccountDepositToman: number;
+  specialistOwnDepositToman: number;
+  estimatedHostCommissionToman: number;
+}
+
+/**
+ * همگام‌سازی دقیق نوبت‌ها و اطلاعات مالی به تفکیک هر متخصص (پرسنل داخلی و متخصص مستقل متصل)
+ * - تضمین می‌کند نوبت و مبلغ هر متخصص دقیقاً روی همان متخصص ثبت شود
+ * - بیعانه‌های مستقل (INDEPENDENT_PAYOUT) از کیف پول سالن جدا می‌شوند تا تداخل حسابداری ایجاد نشود
+ */
+export function computeSpecialistFinancialSync(params: {
+  hostBusinessId: string;
+  hostBusinessSlug?: string;
+  hostBusinessName?: string;
+  appointments: AppointmentItem[];
+  internalSpecialists: SpecialistItem[];
+  affiliations: BusinessSpecialistAffiliation[];
+  allBusinesses: BusinessItem[];
+}): {
+  rows: SpecialistSyncFinancialRow[];
+  syncedAppointments: AppointmentItem[];
+} {
+  const {
+    hostBusinessId,
+    hostBusinessSlug,
+    hostBusinessName,
+    appointments,
+    internalSpecialists,
+    affiliations,
+    allBusinesses,
+  } = params;
+
+  const activeAffs = (affiliations || []).filter(
+    (a) => a.hostBusinessId === hostBusinessId && a.status === 'ACTIVE'
+  );
+  const affiliatedBizIds = new Set(
+    activeAffs
+      .map((a) => a.specialistBusinessId)
+      .filter((id): id is string => Boolean(id))
+  );
+
+  const hostInternal = (internalSpecialists || []).filter(
+    (sp) =>
+      sp.businessId === hostBusinessId &&
+      sp.isActive !== false &&
+      (!sp.linkedSpecialistBusinessId ||
+        !affiliatedBizIds.has(sp.linkedSpecialistBusinessId))
+  );
+
+  // نوبت‌های مرتبط با این مرکز: مستقیم سالن + نوبت‌های متصل به این سالن میزبان
+  const syncedAppointments = (appointments || []).filter((apt) => {
+    if (apt.status === AppointmentStatus.Cancelled) return false;
+    const isDirectHost =
+      apt.businessId === hostBusinessId ||
+      (hostBusinessSlug && apt.businessSlug === hostBusinessSlug) ||
+      (hostBusinessName && apt.businessName === hostBusinessName);
+    const isAffiliatedAtHost =
+      apt.hostBusinessId === hostBusinessId ||
+      (apt.affiliationId && activeAffs.some((a) => a.id === apt.affiliationId));
+    return Boolean(isDirectHost || isAffiliatedAtHost);
+  });
+
+  const rows: SpecialistSyncFinancialRow[] = [];
+
+  const buildRowStats = (
+    specApts: AppointmentItem[],
+    kind: 'INTERNAL' | 'AFFILIATED',
+    settlementMode: AffiliationSettlementMode,
+    commissionPercent: number
+  ) => {
+    let completedCount = 0;
+    let upcomingCount = 0;
+    let totalServiceVolumeToman = 0;
+    let onlineDepositToman = 0;
+    let inPersonCollectedToman = 0;
+    let remainingInSalonToman = 0;
+    let hostAccountDepositToman = 0;
+    let specialistOwnDepositToman = 0;
+    let estimatedHostCommissionToman = 0;
+
+    for (const apt of specApts) {
+      if (apt.status === AppointmentStatus.Completed) {
+        completedCount += 1;
+      } else if (
+        apt.status === AppointmentStatus.Confirmed ||
+        apt.status === AppointmentStatus.Pending
+      ) {
+        upcomingCount += 1;
+      }
+      const price = Math.max(0, Number(apt.priceToman) || 0);
+      const deposit = Math.max(0, Number(apt.depositPaidToman) || 0);
+      const settledInPerson = apt.inPersonSettled
+        ? Math.max(0, Number(apt.inPersonSettledAmountToman) || Math.max(0, price - deposit))
+        : 0;
+      const remaining = apt.inPersonSettled ? 0 : Math.max(0, price - deposit);
+
+      totalServiceVolumeToman += price;
+      onlineDepositToman += deposit;
+      inPersonCollectedToman += settledInPerson;
+      remainingInSalonToman += remaining;
+
+      const isHostPayout =
+        kind === 'INTERNAL' ||
+        apt.settlementRecipientBusinessId === hostBusinessId ||
+        (!apt.settlementRecipientBusinessId && settlementMode === 'HOST_SALON_PAYOUT');
+
+      if (isHostPayout) {
+        hostAccountDepositToman += deposit;
+      } else {
+        specialistOwnDepositToman += deposit;
+      }
+
+      if (kind === 'AFFILIATED') {
+        const pct =
+          apt.commissionPercentSnapshot !== undefined
+            ? apt.commissionPercentSnapshot
+            : settlementMode === 'HOST_SALON_PAYOUT'
+              ? commissionPercent
+              : 0;
+        if (pct > 0) {
+          estimatedHostCommissionToman += Math.round((price * pct) / 100);
+        }
+      }
+    }
+
+    return {
+      totalAppointmentsCount: specApts.length,
+      completedCount,
+      upcomingCount,
+      totalServiceVolumeToman,
+      onlineDepositToman,
+      inPersonCollectedToman,
+      remainingInSalonToman,
+      hostAccountDepositToman,
+      specialistOwnDepositToman,
+      estimatedHostCommissionToman,
+    };
+  };
+
+  // ۱. متخصصان مستقل با همکاری فعال
+  for (const aff of activeAffs) {
+    const specBiz = aff.specialistBusinessId
+      ? allBusinesses.find((b) => b.id === aff.specialistBusinessId)
+      : undefined;
+    const displayName = specBiz?.ownerName || specBiz?.name || aff.specialistName;
+    const specApts = syncedAppointments.filter(
+      (apt) =>
+        (aff.specialistBusinessId && apt.businessId === aff.specialistBusinessId) ||
+        apt.affiliationId === aff.id ||
+        (apt.specialistId && apt.specialistId === `aff-spec-${aff.specialistBusinessId}`) ||
+        (apt.specialistName &&
+          displayName &&
+          apt.specialistName.trim() === displayName.trim())
+    );
+    rows.push({
+      specialistKey: `affiliated:${aff.specialistBusinessId || aff.id}`,
+      specialistId: aff.specialistBusinessId || aff.id,
+      displayName,
+      roleTitle: aff.roleTitle || specBiz?.typeLabel || 'متخصص همکار مستقل',
+      kind: 'AFFILIATED',
+      settlementMode: aff.settlementMode,
+      commissionPercent: aff.commissionPercent || 0,
+      assignedLineSlugs: aff.allowedCategorySlugs || [],
+      ...buildRowStats(
+        specApts,
+        'AFFILIATED',
+        aff.settlementMode,
+        aff.commissionPercent || 0
+      ),
+    });
+  }
+
+  // ۲. پرسنل داخلی سالن/کلینیک
+  for (const sp of hostInternal) {
+    const specApts = syncedAppointments.filter(
+      (apt) =>
+        apt.businessId === hostBusinessId &&
+        (apt.specialistId === sp.id ||
+          (apt.specialistName &&
+            sp.fullName &&
+            apt.specialistName.trim() === sp.fullName.trim()))
+    );
+    const assignedLineSlugs = (sp.specialties || []).map((item) => {
+      if (isCustomServiceLineSlug(item)) return item;
+      const preset = ALL_SERVICE_LINE_OPTIONS.find(
+        (o) => o.categorySlug === item || o.label === item
+      );
+      return preset ? preset.categorySlug : item;
+    });
+    rows.push({
+      specialistKey: `internal:${sp.id}`,
+      specialistId: sp.id,
+      displayName: sp.fullName,
+      roleTitle: sp.roleTitle || 'متخصص داخلی مجموعه',
+      kind: 'INTERNAL',
+      settlementMode: 'HOST_SALON_PAYOUT',
+      commissionPercent: 0,
+      assignedLineSlugs,
+      ...buildRowStats(specApts, 'INTERNAL', 'HOST_SALON_PAYOUT', 0),
+    });
+  }
+
+  return { rows, syncedAppointments };
+}
+
+

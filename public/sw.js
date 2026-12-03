@@ -1,4 +1,4 @@
-const CACHE_NAME = 'timeto-pwa-v6';
+const CACHE_NAME = 'timeto-pwa-v7';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -19,13 +19,20 @@ self.addEventListener('install', (event) => {
           PRECACHE_ASSETS.map((asset) => cache.add(asset).catch(() => undefined))
         )
       )
-      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+  }
+  if (event.data.type === 'CLEAR_ALL_CACHES') {
+    event.waitUntil(
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+    );
   }
 });
 
@@ -52,21 +59,50 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
+  // ناوبری صفحات: همیشه اول شبکه (Network-First) تا هرگز HTML نسخه قدیمی نمایش داده نشود
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+          if (response && response.status === 200) {
+            const clone = response.clone();
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put('/index.html', clone));
+          }
           return response;
         })
         .catch(() =>
-          caches.match(request).then((cached) => cached || caches.match('/index.html'))
+          caches
+            .match(request)
+            .then((cached) => cached || caches.match('/index.html'))
         )
     );
     return;
   }
 
+  // کدهای جاوااسکریپت و استایل: اول شبکه تا پس از هر بروزرسانی نسخه جدید فوری اجرا شود
+  const isAppCodeAsset =
+    /\.(js|mjs|css|webmanifest)$/i.test(url.pathname) ||
+    request.destination === 'script' ||
+    request.destination === 'style';
+
+  if (isAppCodeAsset) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
+  // تصاویر و فونت‌ها: کش سریع با بروزرسانی پس‌زمینه
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)

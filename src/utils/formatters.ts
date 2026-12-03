@@ -200,29 +200,97 @@ export function formatMinutesToPersianTime(totalMinutes: number): string {
 }
 
 /**
- * استخراج ساعت کاری واقعی روز (با پشتیبانی از شیفت صبح و عصر و همچنین بازیابی خودکار
- * سالن‌هایی که قبلاً حالت دو شیفته را فعال کرده‌اند و پایان شیفت اول آن‌ها روی ۱۲:۰۰ تا ۱۴:۳۰ ذخیره شده است)
+ * نرمال‌سازی تاریخ شمسی به قالب استاندارد YYYY/MM/DD با ارقام انگلیسی (مثلاً ۱۴۰۵/۹/۵ -> 1405/09/05)
+ */
+export function normalizeJalaliDateKey(raw?: string | null): string {
+  const en = toEnglishDigitsClient(String(raw || '')).trim().replace(/-/g, '/');
+  const m = en.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (!m) return en;
+  return `${m[1]}/${m[2].padStart(2, '0')}/${m[3].padStart(2, '0')}`;
+}
+
+/**
+ * نرمال‌سازی نام روزهای هفته فارسی (حذف نیم‌فاصله و فاصله اضافه برای تطبیق قطعی پنج‌شنبه/پنجشنبه و سه‌شنبه/سه‌ شنبه)
+ */
+export function normalizePersianDayName(dayName?: string): string {
+  return String(dayName || '')
+    .trim()
+    .replace(/[\u200C\u200B\u0640\s]+/g, '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک');
+}
+
+/**
+ * یافتن دقیق برنامه کاری یک روز مشخص با تطبیق نرمال‌شده نام روز
+ */
+export function findWorkingHourForDay(
+  workingHours: WorkingHourItem[] | undefined,
+  dayName?: string
+): WorkingHourItem | undefined {
+  if (!Array.isArray(workingHours) || workingHours.length === 0) return undefined;
+  const target = normalizePersianDayName(dayName);
+  if (!target) return workingHours[0];
+  return workingHours.find(
+    (w) => normalizePersianDayName(w?.dayName) === target
+  );
+}
+
+/**
+ * استخراج بازه استراحت بین دو شیفت (در صورت فعال بودن دو شیفته و وجود فاصله واقعی بین پایان شیفت اول و شروع شیفت دوم)
+ */
+export function formatWorkingHourBreakLabel(wh?: WorkingHourItem): string | null {
+  const effective = resolveEffectiveWorkingHour(wh);
+  if (
+    !effective ||
+    !effective.isOpen ||
+    !effective.hasBreak ||
+    !effective.secondOpenTime ||
+    !effective.secondCloseTime
+  ) {
+    return null;
+  }
+  const s1End = parseTimeToMinutes(effective.closeTime);
+  const s2Start = parseTimeToMinutes(effective.secondOpenTime);
+  if (s1End >= 0 && s2Start > s1End) {
+    return `${toPersianDigits(effective.closeTime)} تا ${toPersianDigits(effective.secondOpenTime)}`;
+  }
+  return null;
+}
+
+/**
+ * استخراج ساعت کاری واقعی روز مطابق تنظیمات دقیق صاحب کسب‌وکار (بدون ساخت شیفت عصر ساختگی)
  */
 export function resolveEffectiveWorkingHour(
   wh?: WorkingHourItem
 ): WorkingHourItem | undefined {
   if (!wh) return undefined;
-  if (!wh.isOpen) return wh;
+  if (!wh.isOpen) {
+    return {
+      ...wh,
+      isOpen: false,
+      openTime: toPersianDigits(wh.openTime),
+      closeTime: toPersianDigits(wh.closeTime),
+      hasBreak: false,
+      secondOpenTime: undefined,
+      secondCloseTime: undefined,
+    };
+  }
 
   const s1CloseMin = parseTimeToMinutes(wh.closeTime);
-  const inferredTwoShift =
-    wh.hasBreak === undefined &&
-    s1CloseMin >= 11 * 60 + 30 &&
-    s1CloseMin <= 14 * 60 + 30;
-
-  if (wh.hasBreak || inferredTwoShift) {
-    const s2Open = wh.secondOpenTime || '۱۶:۰۰';
-    const s2Close = wh.secondCloseTime || '۲۱:۰۰';
+  if (wh.hasBreak === true) {
+    const s2Open = String(wh.secondOpenTime || '').trim();
+    const s2Close = String(wh.secondCloseTime || '').trim();
     const s2OpenMin = parseTimeToMinutes(s2Open);
     const s2CloseMin = parseTimeToMinutes(s2Close);
-    if (s2OpenMin >= s1CloseMin && s2CloseMin > s2OpenMin) {
+    if (
+      s2Open &&
+      s2Close &&
+      s2OpenMin >= s1CloseMin &&
+      s2CloseMin > s2OpenMin
+    ) {
       return {
         ...wh,
+        isOpen: true,
         openTime: toPersianDigits(wh.openTime),
         closeTime: toPersianDigits(wh.closeTime),
         hasBreak: true,
@@ -234,8 +302,12 @@ export function resolveEffectiveWorkingHour(
 
   return {
     ...wh,
+    isOpen: true,
     openTime: toPersianDigits(wh.openTime),
     closeTime: toPersianDigits(wh.closeTime),
+    hasBreak: false,
+    secondOpenTime: undefined,
+    secondCloseTime: undefined,
   };
 }
 
@@ -243,17 +315,17 @@ export function formatWorkingHourDisplay(wh: WorkingHourItem): string {
   const effective = resolveEffectiveWorkingHour(wh);
   if (!effective || !effective.isOpen) return 'تعطیل';
   if (effective.hasBreak && effective.secondOpenTime && effective.secondCloseTime) {
-    return `شیفت صبح: ${effective.openTime} تا ${effective.closeTime} | شیفت عصر: ${effective.secondOpenTime} تا ${effective.secondCloseTime}`;
+    return `شیفت ۱: ${effective.openTime} تا ${effective.closeTime} | شیفت ۲: ${effective.secondOpenTime} تا ${effective.secondCloseTime}`;
   }
   return `${effective.openTime} تا ${effective.closeTime}`;
 }
 
 /**
- * نمایش مینیمال ساعت کاری برای مشتری (بدون عبارت‌های اضافه شیفت صبح / شیفت عصر / تایم استراحت)
+ * نمایش خوانای ساعت حضور و بازه استراحت برای مشتری
  */
 export function formatCustomerWorkingHourMinimal(wh?: WorkingHourItem): string {
   const effective = resolveEffectiveWorkingHour(wh);
-  if (!effective || !effective.isOpen) return 'تعطیل';
+  if (!effective || !effective.isOpen) return 'تعطیل (استراحت)';
   if (effective.hasBreak && effective.secondOpenTime && effective.secondCloseTime) {
     return `${effective.openTime} تا ${effective.closeTime} · ${effective.secondOpenTime} تا ${effective.secondCloseTime}`;
   }
@@ -269,15 +341,15 @@ export function isTimeSlotWithinWorkingHours(
   if (!effective) return true;
   if (!effective.isOpen) return false;
   const slotMin = parseTimeToMinutes(timeSlot);
-  if (slotMin < 0) return true;
+  if (slotMin < 0) return false;
   const dur = Math.max(15, Number(durationMinutes) || 30);
 
   const s1Start = parseTimeToMinutes(effective.openTime);
   const s1End = parseTimeToMinutes(effective.closeTime);
   const inShift1 =
     s1Start >= 0 && s1End > s1Start
-      ? slotMin >= s1Start && slotMin + Math.min(dur, 30) <= s1End
-      : true;
+      ? slotMin >= s1Start && slotMin + dur <= s1End
+      : false;
 
   if (!effective.hasBreak || !effective.secondOpenTime || !effective.secondCloseTime) {
     return inShift1;
@@ -287,14 +359,14 @@ export function isTimeSlotWithinWorkingHours(
   const s2End = parseTimeToMinutes(effective.secondCloseTime);
   const inShift2 =
     s2Start >= 0 && s2End > s2Start
-      ? slotMin >= s2Start && slotMin + Math.min(dur, 30) <= s2End
+      ? slotMin >= s2Start && slotMin + dur <= s2End
       : false;
 
   return inShift1 || inShift2;
 }
 
 /**
- * تولید یکپارچه اسلات‌های رزرو مشتری (فقط ساعات حضور واقعی بدون نمایش تایم استراحت بین روز)
+ * تولید یکپارچه اسلات‌های رزرو مشتری (فقط ساعات حضور واقعی بدون نمایش یا امکان رزرو در ساعات استراحت و روزهای تعطیل)
  */
 export function buildCustomerBookingTimeSlots(params: {
   dayWorkingHour?: WorkingHourItem;
@@ -402,10 +474,12 @@ export function buildCustomerBookingTimeSlots(params: {
   const collectShiftMinutes = (shiftStart: number, shiftEnd: number): number[] => {
     const set = new Set<number>();
     for (let m = shiftStart; m < shiftEnd; m += baseStep) {
-      set.add(m);
+      if (m + duration <= shiftEnd) {
+        set.add(m);
+      }
     }
     for (const sm of serverCandidateMinutes) {
-      if (sm >= shiftStart && sm < shiftEnd) {
+      if (sm >= shiftStart && sm + duration <= shiftEnd) {
         set.add(sm);
       }
     }
@@ -571,7 +645,12 @@ export function getSubscriptionStatusMeta(status: SubscriptionStatus): {
   }
 }
 
-export type SortOption = 'recommended' | 'rating_desc' | 'price_asc';
+export type SortOption =
+  | 'recommended'
+  | 'services_desc'
+  | 'rating_desc'
+  | 'reviews_desc'
+  | 'price_asc';
 
 // کلید چرخش منصفانه (Fair Rotation Seed) در هر بار نشست مرورگر تا بین ۲۰+ سالن ویژه، ترتیب نمایش سالن‌های هم‌رتبه به صورت چرخشی و عادلانه تغییر کند
 const SESSION_ROTATION_SEED =

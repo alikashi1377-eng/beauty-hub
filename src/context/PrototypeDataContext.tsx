@@ -8,6 +8,7 @@ import React, {
 import {
   DEFAULT_PAYMENT_GATEWAY_CONFIG,
   SAMPLE_AD_PACKAGES,
+  SAMPLE_AFFILIATIONS,
   SAMPLE_APPOINTMENTS,
   SAMPLE_BUSINESSES,
   SAMPLE_CAMPAIGNS,
@@ -28,10 +29,12 @@ import {
   saveSessionTokenToStorage,
 } from '../services/apiClient';
 import {
+  buildAppointmentDedupeSignature,
   isUnauthorizedSessionError,
   resolveBootstrapAppointmentsUpdate,
   resolveMergedAppointmentStatus,
   shouldCustomerBootstrapOverwriteAppointments,
+  shouldKeepLocalSavedAppointmentOnSync,
 } from '../utils/appointmentSync';
 import {
   formatMsToJalaliPersian,
@@ -74,17 +77,23 @@ import {
   WorkingHourItem,
 } from '../types';
 import {
+  buildAffiliationInviteShareMessage,
   doesBusinessMatchCategorySlug,
   getBusinessTypeDisplayLabel,
   normalizeBusinessCategorySlugs,
+  resolveAffiliationFinancialUpdate,
   resolveAppointmentSettlementRouting,
+  resolveSettlementProposalDecision,
   validateAffiliationTransition,
 } from '../utils/clinicAffiliationLogic';
 import { getBeautyPhotoUrl } from '../components/ui/VisualMediaIllustration';
 import {
   computeSelectedServicesSummary,
+  findWorkingHourForDay,
   formatPriceToman,
   getUpcomingJalaliDays,
+  isTimeSlotWithinWorkingHours,
+  normalizeJalaliDateKey,
   toEnglishDigitsClient,
   toPersianDigits,
 } from '../utils/formatters';
@@ -291,7 +300,14 @@ interface PrototypeDataContextValue {
   respondToAffiliation: (input: {
     affiliationId: string;
     actorBusinessId: string;
-    action: 'ACCEPT' | 'DECLINE' | 'PAUSE' | 'RESUME' | 'REMOVE';
+    action:
+      | 'ACCEPT'
+      | 'DECLINE'
+      | 'PAUSE'
+      | 'RESUME'
+      | 'REMOVE'
+      | 'APPROVE_SETTLEMENT'
+      | 'REJECT_SETTLEMENT';
   }) => Promise<boolean>;
   updateAffiliationSettings: (input: {
     affiliationId: string;
@@ -375,6 +391,7 @@ interface PrototypeDataContextValue {
     autoReminderEnabled: boolean;
     reminderOffsetsHours?: number[];
     sendConfirmationSmsNow?: boolean;
+    allowOutsideHours?: boolean;
   }) => Promise<{ ok: boolean; appointment?: AppointmentItem; error?: string }>;
   sendSingleAppointmentReminder: (appointmentId: string) => Promise<boolean>;
   customerWalletBalanceToman: number;
@@ -1211,12 +1228,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       const raw = window.localStorage.getItem('timeto_affiliations_v1');
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {
       // ignore
     }
-    return [];
+    return SAMPLE_AFFILIATIONS;
   });
   const persistAffiliationsLocal = (list: BusinessSpecialistAffiliation[]) => {
     try {
@@ -1467,18 +1484,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       };
 
       const savedByRefOrId = new Map<string, AppointmentItem>();
+      const savedBySignature = new Map<string, AppointmentItem>();
       for (const sItem of savedList) {
         if (sItem && sItem.id) {
           savedByRefOrId.set(sItem.id, sItem);
           if (sItem.referenceCode) {
             savedByRefOrId.set(sItem.referenceCode, sItem);
           }
+          savedBySignature.set(buildAppointmentDedupeSignature(sItem), sItem);
         }
       }
 
       const incomingRefs = new Set<string>();
+      const incomingSigs = new Set<string>();
       for (const item of incoming) {
         if (!isInvalidOrRejectedApt(item)) {
+          const itemSig = buildAppointmentDedupeSignature(item);
           if (
             map.has(item.id) ||
             (item.referenceCode && incomingRefs.has(item.referenceCode))
@@ -1487,7 +1508,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           const localMatch =
             savedByRefOrId.get(item.id) ||
-            (item.referenceCode ? savedByRefOrId.get(item.referenceCode) : undefined);
+            (item.referenceCode ? savedByRefOrId.get(item.referenceCode) : undefined) ||
+            savedBySignature.get(itemSig);
           const enriched: AppointmentItem = localMatch
             ? {
                 ...item,
@@ -1512,33 +1534,55 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   localMatch.inPersonSettledAtJalali,
                 refundedToWalletToman:
                   item.refundedToWalletToman ?? localMatch.refundedToWalletToman,
+                bookingSource:
+                  item.bookingSource || localMatch.bookingSource,
+                createdAtMs:
+                  item.createdAtMs ?? localMatch.createdAtMs,
+                autoReminderEnabled:
+                  item.autoReminderEnabled ?? localMatch.autoReminderEnabled,
+                reminderOffsetsHours:
+                  item.reminderOffsetsHours ?? localMatch.reminderOffsetsHours,
+                scheduledReminderAtMs:
+                  item.scheduledReminderAtMs ?? localMatch.scheduledReminderAtMs,
+                reminderStatus:
+                  item.reminderStatus ?? localMatch.reminderStatus,
               }
             : item;
           map.set(item.id, normalizeAptFinancials(enriched));
           if (item.referenceCode) {
             incomingRefs.add(item.referenceCode);
           }
+          incomingSigs.add(itemSig);
         }
       }
 
       const existingRefs = new Set<string>();
+      const existingSigs = new Set<string>(incomingSigs);
       for (const val of map.values()) {
         if (val.referenceCode) existingRefs.add(val.referenceCode);
+        existingSigs.add(buildAppointmentDedupeSignature(val));
       }
 
       for (const item of savedList) {
         if (isInvalidOrRejectedApt(item)) continue;
-        if (map.has(item.id) || (item.referenceCode && existingRefs.has(item.referenceCode))) {
+        const itemSig = buildAppointmentDedupeSignature(item);
+        if (
+          map.has(item.id) ||
+          (item.referenceCode && existingRefs.has(item.referenceCode)) ||
+          existingSigs.has(itemSig)
+        ) {
           continue;
         }
-        // در حالت همگام‌سازی قطعی با دیتابیس، فقط نوبت‌هایی که کمتر از ۲ دقیقه پیش همین لحظه ثبت شده‌اند نگه داشته می‌شوند تا نوبت شبح/قدیمی برنگردد
-        const isInFlightOrNonAuthoritative =
-          !authoritativeFromServer ||
-          (typeof item.createdAtMs === 'number' &&
-            Date.now() - item.createdAtMs < 2 * 60 * 1000);
-        if (isInFlightOrNonAuthoritative) {
+        // حفظ نوبت‌های دستی ثبت‌شده و نوبت‌های در حال همگام‌سازی تا در پولینگ پس‌زمینه نپرند
+        if (
+          shouldKeepLocalSavedAppointmentOnSync({
+            item,
+            authoritativeFromServer: Boolean(authoritativeFromServer),
+          })
+        ) {
           map.set(item.id, normalizeAptFinancials(item));
           if (item.referenceCode) existingRefs.add(item.referenceCode);
+          existingSigs.add(itemSig);
         }
       }
 
@@ -3485,6 +3529,31 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ...prev.filter((b) => b.id !== newBiz.id),
         ]);
         setOwnedBusinessId(newBizId);
+
+        // جلوگیری از ورود تکراری متخصص مستقل: ثبت خودکار پروفایل تخصصی خود فرد با لاین‌های انتخاب‌شده در ثبت‌نام
+        if (salonType === BusinessType.IndependentSpecialist) {
+          const autoSpecId = `sp-self-${newBizId}`;
+          const autoSpec: SpecialistItem = {
+            id: autoSpecId,
+            businessId: newBizId,
+            slug: `spec-${generatedSlug}`,
+            fullName: payload.fullName || salonName,
+            roleTitle: newBiz.typeLabel || 'متخصص زیبایی',
+            experienceYears: 2,
+            rating: 5.0,
+            reviewCount: 0,
+            specialties: normalizedCategorySlugs,
+            bio: '',
+            avatarUrl: payload.avatarUrl,
+            isIndependent: true,
+            isActive: true,
+            linkedSpecialistBusinessId: newBizId,
+          };
+          setSpecialists((prev) => [
+            autoSpec,
+            ...prev.filter((sp) => sp.id !== autoSpecId && sp.businessId !== newBizId),
+          ]);
+        }
 
         // اتصال خودکار دعوت‌های در انتظار هم‌شماره و ثبت درخواست عضویت در سالن/کلینیک انتخاب‌شده
         if (salonType === BusinessType.IndependentSpecialist) {
@@ -6801,8 +6870,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         reminderStatus: reminderSchedule.status,
       };
 
-      // همگام‌سازی اختیاری با سرور در حالت واقعی (در صورت نبود اتصال یا سالن محلی، ثبت محلی همچنان برقرار و قفل تقویم کامل است)
+      // ثبت قطعی در پایگاه داده در حالت واقعی (با فلگ نوبت دستی تاییدشده سمت سرور تا نوبت نپرد و در «نوبت‌های من» مشتری نیز نمایش داده شود)
       let persistedApt = newApt;
+      let syncedToServer = false;
       if (dataMode === 'real' && hasValidPhone && !biz.isSampleShowcase) {
         try {
           const res = await realApiClient.createAppointment({
@@ -6822,26 +6892,35 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             customerPhone: cleanPhone,
             customerNotes: newApt.notes,
             depositPaidToman: manualDeposit,
+            isManualBooking: true,
+            allowOutsideWorkingHours: Boolean(input.allowOutsideHours),
+            sendConfirmationSmsNow: Boolean(input.sendConfirmationSmsNow),
           });
           if (res?.item?.id) {
+            syncedToServer = true;
             persistedApt = {
               ...newApt,
               id: res.item.id,
               referenceCode: res.item.referenceCode || newApt.referenceCode,
+              status: AppointmentStatus.Confirmed,
+              bookingSource: 'MANUAL',
             };
-            void realApiClient
-              .updateAppointmentStatus(res.item.id, AppointmentStatus.Confirmed)
-              .catch(() => undefined);
           }
         } catch {
-          // ادامه ثبت محلی بدون اختلال برای سالن‌دار
+          // نوبت دستی به صورت ایمن در حافظه محلی ماندگار می‌ماند و با پولینگ پس‌زمینه پاک نمی‌شود
         }
       }
 
       setAppointments((prev) => {
+        const persistedSig = buildAppointmentDedupeSignature(persistedApt);
         const next = [
           persistedApt,
-          ...prev.filter((a) => a.id !== persistedApt.id),
+          ...prev.filter(
+            (a) =>
+              a.id !== persistedApt.id &&
+              a.id !== newApt.id &&
+              buildAppointmentDedupeSignature(a) !== persistedSig
+          ),
         ];
         persistSavedAppointments(next);
         return next;
@@ -6890,7 +6969,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         return [newCustomer, ...prev];
       });
 
-      // ارسال پیامک تایید فوری در صورت انتخاب سالن‌دار
+      // ارسال پیامک تایید فوری در صورت انتخاب سالن‌دار (در صورت همگام‌سازی سرور، پیامک سمت سرور ارسال شده و اینجا لاگ آن ثبت می‌شود)
       if (input.sendConfirmationSmsNow && hasValidPhone) {
         const confirmText = `${cleanName} عزیز، نوبت «${persistedApt.serviceTitle}» شما در ${biz.name} برای تاریخ ${dateJalali} ساعت ${timeSlot} ثبت و قطعی شد. پیش از نوبت نیز پیامک یادآور خودکار برایتان ارسال می‌شود.`;
         const confirmLog: SmsMessageLogItem = {
@@ -6913,16 +6992,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           return next;
         });
-        if (dataMode === 'real') {
+        if (dataMode === 'real' && !syncedToServer) {
           void fetch('/api/v1/appointments/notify-status', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
             body: JSON.stringify({
+              appointmentId: persistedApt.id,
               status: AppointmentStatus.Confirmed,
               customerPhone: cleanPhone,
               customerName: cleanName,
               businessName: biz.name,
+              serviceTitle: persistedApt.serviceTitle,
               dateJalali,
               timeSlot,
             }),
@@ -8885,6 +8966,37 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       effectiveDraft.serviceId
     );
     const primarySrv = summary.selectedServices[0];
+
+    // قفل قطعی ساعات کاری و روزهای تعطیل برای رزرو آنلاین مشتری
+    if (effectiveOwnerBiz?.workingHours && effectiveOwnerBiz.workingHours.length > 0) {
+      const calDay = getUpcomingJalaliDays(30).find(
+        (d) =>
+          normalizeJalaliDateKey(d.dateJalali) ===
+          normalizeJalaliDateKey(effectiveDraft.dateJalali)
+      );
+      const dayWh = calDay
+        ? findWorkingHourForDay(effectiveOwnerBiz.workingHours, calDay.dayName)
+        : undefined;
+      const reqDuration = Math.max(
+        15,
+        summary.totalDurationMinutes || primarySrv?.durationMinutes || 30
+      );
+      if (
+        !effectiveDraft.timeSlot ||
+        (dayWh &&
+          (!dayWh.isOpen ||
+            !isTimeSlotWithinWorkingHours(
+              effectiveDraft.timeSlot,
+              dayWh,
+              reqDuration
+            )))
+      ) {
+        const msg =
+          'امکان ثبت نوبت در ساعات استراحت یا روز تعطیل کسب‌وکار وجود ندارد. لطفاً زمان دیگری انتخاب کنید.';
+        showToast(msg, 'danger');
+        throw new Error(msg);
+      }
+    }
     const resolvedTotalServicePrice =
       summary.totalPriceToman ||
       bizServices[0]?.priceToman ||
@@ -8911,10 +9023,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           : finalAppointmentBizName);
     const refCode = `TM-${Math.floor(404000 + Math.random() * 9000)}`;
 
+    const settlementRecipientBiz =
+      businesses.find((b) => b.id === routing.settlementRecipientBusinessId) ??
+      effectiveOwnerBiz ??
+      biz;
+
     const financialBreakdown = calculateBookingFinancialBreakdown({
       totalServicePriceToman: resolvedTotalServicePrice,
-      depositPercent: effectiveOwnerBiz?.depositPercent ?? biz?.depositPercent,
-      business: effectiveOwnerBiz || biz,
+      depositPercent:
+        settlementRecipientBiz?.depositPercent ??
+        effectiveOwnerBiz?.depositPercent ??
+        biz?.depositPercent,
+      business: settlementRecipientBiz || effectiveOwnerBiz || biz,
       commissionConfig: {
         maleCommissionPercent: paymentConfig.maleCommissionPercent,
         laserCommissionPercent: paymentConfig.laserCommissionPercent,
@@ -9061,9 +9181,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (dataMode === 'real') {
       void realApiClient
         .createAppointment({
-          businessSlug: resolvedBizSlug,
-          businessId: resolvedBizId,
-          businessName: resolvedBizName,
+          businessSlug: finalAppointmentBizSlug,
+          businessId: finalAppointmentBizId,
+          businessName: finalAppointmentBizName,
           ownerPhone: resolvedOwnerPhone,
           serviceId: effectiveDraft.serviceId,
           serviceTitle: summary.combinedTitle || 'خدمات زیبایی',
@@ -9073,7 +9193,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           specialistId:
             spc?.id ||
             effectiveDraft.specialistId ||
-            `spec-ind-${resolvedBizId}`,
+            `spec-ind-${finalAppointmentBizId}`,
           dateJalali: effectiveDraft.dateJalali,
           timeSlot: effectiveDraft.timeSlot,
           customerName: effectiveDraft.customerName,
@@ -9875,13 +9995,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           );
           return null;
         }
+        const hostBiz = businesses.find((b) => b.id === input.hostBusinessId);
         const nowJalali =
           getUpcomingJalaliDays(1)[0]?.dateJalali ||
           formatMsToJalaliPersian(Date.now());
         const optimistic: BusinessSpecialistAffiliation = {
           id: `aff-local-${Date.now()}`,
           hostBusinessId: input.hostBusinessId,
+          hostBusinessName: hostBiz?.name,
+          hostBusinessSlug: hostBiz?.slug,
           specialistBusinessId: matchedSpecBiz?.id,
+          specialistSlug: matchedSpecBiz?.slug,
           specialistPhone: cleanPhone,
           specialistName:
             input.specialistName.trim() ||
@@ -9897,6 +10021,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             input.settlementMode === 'HOST_SALON_PAYOUT'
               ? Math.max(0, Math.min(100, Math.round(input.commissionPercent || 0)))
               : 0,
+          pendingSettlementProposal: null,
+          inviteSmsDispatched: dataMode !== 'real',
           allowedCategorySlugs: input.allowedCategorySlugs || [],
           showAffiliationPublicly: true,
           createdAtJalali: nowJalali,
@@ -9907,6 +10033,21 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           persistAffiliationsLocal(next);
           return next;
         });
+
+        const { messageText: inviteSmsText } =
+          buildAffiliationInviteShareMessage({
+            hostBusinessName: hostBiz?.name || 'مجموعه زیبایی',
+            hostBusinessSlug: hostBiz?.slug || '',
+            specialistName: optimistic.specialistName,
+            settlementMode: optimistic.settlementMode,
+            commissionPercent: optimistic.commissionPercent,
+            origin:
+              typeof window !== 'undefined' ? window.location.origin : undefined,
+          });
+
+        let deliveredViaGateway = false;
+        let finalItem: BusinessSpecialistAffiliation = optimistic;
+
         if (dataMode === 'real') {
           try {
             const res = await realApiClient.createAffiliation({
@@ -9923,25 +10064,56 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               createdAtJalali: nowJalali,
             });
             if (res.item) {
+              deliveredViaGateway = Boolean(
+                res.smsDispatched ?? res.item.inviteSmsDispatched
+              );
+              finalItem = {
+                ...res.item,
+                hostBusinessName: hostBiz?.name || res.item.hostBusinessName,
+                hostBusinessSlug: hostBiz?.slug || res.item.hostBusinessSlug,
+                inviteSmsDispatched: deliveredViaGateway,
+              };
               setAffiliations((prev) => {
                 const next = [
-                  res.item!,
+                  finalItem,
                   ...prev.filter(
-                    (a) => a.id !== optimistic.id && a.id !== res.item!.id
+                    (a) => a.id !== optimistic.id && a.id !== finalItem.id
                   ),
                 ];
                 persistAffiliationsLocal(next);
                 return next;
               });
-              showToast('دعوت‌نامه همکاری برای متخصص ثبت و ارسال شد.', 'success');
-              return res.item;
             }
           } catch {
             // Keep optimistic entry in local storage
           }
         }
-        showToast('دعوت‌نامه همکاری برای متخصص ثبت شد.', 'success');
-        return optimistic;
+
+        const smsLogEntry: SmsMessageLogItem = {
+          id: `sms-aff-${Date.now()}`,
+          businessId: input.hostBusinessId,
+          businessName: hostBiz?.name,
+          recipientsCount: 1,
+          recipientPhones: [cleanPhone],
+          messageText: inviteSmsText,
+          templateTitle: 'دعوت‌نامه همکاری متخصص',
+          createdAtJalali: nowJalali,
+          status:
+            dataMode === 'real'
+              ? deliveredViaGateway
+                ? 'SENT'
+                : 'SIMULATED'
+              : 'SIMULATED',
+        };
+        setSmsLogs((prev) => [smsLogEntry, ...prev]);
+
+        showToast(
+          deliveredViaGateway
+            ? 'دعوت‌نامه ثبت و پیامک دعوت برای متخصص ارسال شد. لینک دعوت نیز آماده کپی است.'
+            : 'دعوت‌نامه همکاری ثبت شد. می‌توانید لینک دعوت را از لیست پایین برای متخصص کپی یا در واتساپ ارسال کنید.',
+          'success'
+        );
+        return finalItem;
       };
 
     const requestJoinHostBusiness: PrototypeDataContextValue['requestJoinHostBusiness'] =
@@ -10055,6 +10227,56 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         const target = affiliations.find((a) => a.id === input.affiliationId);
         if (!target) return false;
         const isHost = target.hostBusinessId === input.actorBusinessId;
+
+        if (
+          input.action === 'APPROVE_SETTLEMENT' ||
+          input.action === 'REJECT_SETTLEMENT'
+        ) {
+          if (isHost) {
+            showToast(
+              'تایید یا رد پیشنهاد تغییر شرایط مالی فقط توسط خود متخصص انجام می‌شود.',
+              'warning'
+            );
+            return false;
+          }
+          const decided = resolveSettlementProposalDecision({
+            current: target,
+            decision: input.action,
+          });
+          setAffiliations((prev) => {
+            const next = prev.map((a) =>
+              a.id === target.id
+                ? {
+                    ...a,
+                    settlementMode: decided.settlementMode,
+                    commissionPercent: decided.commissionPercent,
+                    pendingSettlementProposal: null,
+                    updatedAtIso: new Date().toISOString(),
+                  }
+                : a
+            );
+            persistAffiliationsLocal(next);
+            return next;
+          });
+          if (dataMode === 'real' && !target.id.startsWith('aff-local-')) {
+            try {
+              await realApiClient.updateAffiliation(target.id, {
+                action: input.action,
+                actorBusinessId: input.actorBusinessId,
+              });
+            } catch {
+              // optimistic retained
+            }
+          }
+          showToast(
+            input.action === 'APPROVE_SETTLEMENT'
+              ? 'شرایط مالی جدید با تایید شما فعال شد.'
+              : 'پیشنهاد تغییر شرایط مالی رد شد و مدل تسویه قبلی حفظ گردید.',
+            'success'
+          );
+          return true;
+        }
+
         const transition = validateAffiliationTransition({
           actorBusinessId: input.actorBusinessId,
           affiliation: {
@@ -10107,7 +10329,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }
         }
 
-        const msgMap: Record<typeof input.action, string> = {
+        const msgMap: Record<
+          'ACCEPT' | 'DECLINE' | 'PAUSE' | 'RESUME' | 'REMOVE',
+          string
+        > = {
           ACCEPT: 'همکاری با موفقیت تایید و فعال شد.',
           DECLINE: 'درخواست همکاری رد شد.',
           PAUSE: 'همکاری به صورت موقت متوقف شد.',
@@ -10122,14 +10347,32 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       async (input) => {
         const target = affiliations.find((a) => a.id === input.affiliationId);
         if (!target) return false;
-        const nextSettlement =
+        const requestedSettlement =
           input.patch.settlementMode ?? target.settlementMode;
-        const nextCommission =
-          nextSettlement === 'INDEPENDENT_PAYOUT'
+        const requestedCommission =
+          requestedSettlement === 'INDEPENDENT_PAYOUT'
             ? 0
             : input.patch.commissionPercent !== undefined
               ? Math.max(0, Math.min(100, Math.round(input.patch.commissionPercent)))
               : target.commissionPercent;
+
+        const hasFinancialChange =
+          input.patch.settlementMode !== undefined ||
+          input.patch.commissionPercent !== undefined;
+
+        const resolvedFin = hasFinancialChange
+          ? resolveAffiliationFinancialUpdate({
+              current: target,
+              nextSettlementMode: requestedSettlement,
+              nextCommissionPercent: requestedCommission,
+            })
+          : {
+              requiresSpecialistConsent: false,
+              settlementMode: target.settlementMode,
+              commissionPercent: target.commissionPercent,
+              pendingSettlementProposal: target.pendingSettlementProposal ?? null,
+            };
+
         const nextAllowed =
           input.patch.allowedCategorySlugs ?? target.allowedCategorySlugs;
         const nextShowPublic =
@@ -10142,8 +10385,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             a.id === target.id
               ? {
                   ...a,
-                  settlementMode: nextSettlement,
-                  commissionPercent: nextCommission,
+                  settlementMode: resolvedFin.settlementMode,
+                  commissionPercent: resolvedFin.commissionPercent,
+                  pendingSettlementProposal:
+                    resolvedFin.pendingSettlementProposal,
                   allowedCategorySlugs: nextAllowed,
                   showAffiliationPublicly: nextShowPublic,
                   updatedAtIso: new Date().toISOString(),
@@ -10158,16 +10403,25 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           try {
             await realApiClient.updateAffiliation(target.id, {
               actorBusinessId: input.actorBusinessId,
-              settlementMode: nextSettlement,
-              commissionPercent: nextCommission,
-              allowedCategorySlugs: nextAllowed,
-              showAffiliationPublicly: nextShowPublic,
+              settlementMode: hasFinancialChange
+                ? requestedSettlement
+                : undefined,
+              commissionPercent: hasFinancialChange
+                ? requestedCommission
+                : undefined,
+              allowedCategorySlugs: input.patch.allowedCategorySlugs,
+              showAffiliationPublicly: input.patch.showAffiliationPublicly,
             });
           } catch {
             // keep local state
           }
         }
-        showToast('تنظیمات همکاری ذخیره شد.', 'success');
+        showToast(
+          resolvedFin.requiresSpecialistConsent
+            ? 'پیشنهاد تغییر شرایط مالی ثبت شد و پس از تایید خود متخصص در پنل او اعمال می‌گردد.'
+            : 'تنظیمات همکاری ذخیره شد.',
+          resolvedFin.requiresSpecialistConsent ? 'info' : 'success'
+        );
         return true;
       };
 

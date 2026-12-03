@@ -49,6 +49,7 @@ import {
   getSharedPlatformState,
   getZibalOrdersFromDb,
   listAffiliationsFromDb,
+  listUserManagedBusinessExternalIds,
   markBusinessNoticeReadInDb,
   onboardBusinessInDb,
   recordCustomerWalletTransactionInDb,
@@ -1821,23 +1822,39 @@ export function createApiV1Router(
 
       try {
         const item = await createAppointmentInDb(pool, req.authUser!, req.body);
+        const isManualReq = Boolean(req.body?.isManualBooking);
 
-        void dispatchBookingSmsAndWalletCredit({
-          businessSlug: item.businessSlug || req.body?.businessSlug,
-          businessId: item.businessId || req.body?.businessId,
-          businessName: item.businessName || req.body?.businessName,
-          ownerPhone: req.body?.ownerPhone,
-          customerName: item.customerName || req.body?.customerName,
-          customerPhone: req.body?.customerPhone || req.authUser?.phone,
-          serviceTitle: item.serviceTitle || req.body?.serviceTitle,
-          priceToman: item.priceToman || Number(req.body?.priceToman) || 0,
-          durationMinutes:
-            item.durationMinutes || Number(req.body?.durationMinutes) || 0,
-          dateJalali: item.dateJalali,
-          timeSlot: item.timeSlot,
-          depositPaidToman: Number(req.body?.depositPaidToman) || 0,
-          referenceCode: item.referenceCode,
-        });
+        if (isManualReq) {
+          if (req.body?.sendConfirmationSmsNow !== false && req.body?.customerPhone) {
+            void dispatchCustomerAppointmentStatusSms({
+              appointmentId: item.id,
+              status: AppointmentStatus.Confirmed,
+              customerName: item.customerName || req.body?.customerName,
+              customerPhone: req.body?.customerPhone,
+              businessName: item.businessName || req.body?.businessName,
+              serviceTitle: item.serviceTitle || req.body?.serviceTitle,
+              dateJalali: item.dateJalali,
+              timeSlot: item.timeSlot,
+            });
+          }
+        } else {
+          void dispatchBookingSmsAndWalletCredit({
+            businessSlug: item.businessSlug || req.body?.businessSlug,
+            businessId: item.businessId || req.body?.businessId,
+            businessName: item.businessName || req.body?.businessName,
+            ownerPhone: req.body?.ownerPhone,
+            customerName: item.customerName || req.body?.customerName,
+            customerPhone: req.body?.customerPhone || req.authUser?.phone,
+            serviceTitle: item.serviceTitle || req.body?.serviceTitle,
+            priceToman: item.priceToman || Number(req.body?.priceToman) || 0,
+            durationMinutes:
+              item.durationMinutes || Number(req.body?.durationMinutes) || 0,
+            dateJalali: item.dateJalali,
+            timeSlot: item.timeSlot,
+            depositPaidToman: Number(req.body?.depositPaidToman) || 0,
+            referenceCode: item.referenceCode,
+          });
+        }
 
         res.status(201).json({
           ok: true,
@@ -4471,25 +4488,47 @@ export function createApiV1Router(
       const authUser = req.authUser;
       const isAdmin = Boolean(authUser?.isPlatformAdmin);
       const actorPhone = String(authUser?.phone || '').replace(/\D/g, '');
+      const managedBizIds =
+        authUser && !isAdmin
+          ? await listUserManagedBusinessExternalIds(pool, authUser)
+          : new Set<string>();
+
       const sanitized = isAdmin
         ? items
         : items
             .filter((item) => {
               if (item.status === 'ACTIVE') return true;
               if (!authUser) return false;
-              const itemPhone = String(item.specialistPhone || '').replace(/\D/g, '');
-              return Boolean(actorPhone && itemPhone === actorPhone);
+              const itemPhone = String(item.specialistPhone || '').replace(
+                /\D/g,
+                ''
+              );
+              const isSelfSpecialist = Boolean(
+                (actorPhone && itemPhone === actorPhone) ||
+                  (item.specialistBusinessId &&
+                    managedBizIds.has(item.specialistBusinessId))
+              );
+              const isHostOwner = managedBizIds.has(item.hostBusinessId);
+              return isSelfSpecialist || isHostOwner;
             })
             .map((item) => {
-              const itemPhone = String(item.specialistPhone || '').replace(/\D/g, '');
-              const isSelfSpecialist = Boolean(
-                authUser && actorPhone && itemPhone === actorPhone
+              const itemPhone = String(item.specialistPhone || '').replace(
+                /\D/g,
+                ''
               );
-              if (isSelfSpecialist) return item;
+              const isParticipant = Boolean(
+                authUser &&
+                  ((actorPhone && itemPhone === actorPhone) ||
+                    (item.specialistBusinessId &&
+                      managedBizIds.has(item.specialistBusinessId)) ||
+                    managedBizIds.has(item.hostBusinessId))
+              );
+              if (isParticipant) return item;
               return {
                 ...item,
                 specialistPhone: '',
                 commissionPercent: 0,
+                pendingSettlementProposal: null,
               };
             });
       res.status(200).json({ ok: true, mode: 'real', items: sanitized });
@@ -4543,7 +4582,39 @@ export function createApiV1Router(
               ? req.body.createdAtJalali
               : undefined,
         });
-        res.status(201).json({ ok: true, mode: 'real', item });
+
+        let smsDispatched = false;
+        if (direction === 'INVITED_BY_HOST' && /^09\d{9}$/.test(item.specialistPhone)) {
+          try {
+            const hostRow = await pool.query(
+              `SELECT name FROM businesses WHERE external_id = $1 OR id::text = $1 LIMIT 1`,
+              [item.hostBusinessId]
+            );
+            const hostName = String(hostRow.rows[0]?.name || 'سالن / کلینیک زیبایی').trim();
+            const config = customEnv ?? loadServerEnv();
+            const effectiveSms = customEnv
+              ? config.sms
+              : resolveEffectiveSmsConfig(config.sms);
+            const delivery = await sendPatternSmsViaGateway({
+              phone: item.specialistPhone,
+              args: [item.specialistName || 'همکار گرامی', hostName],
+              fallbackSingleArg: `دعوت همکاری از طرف ${hostName} در تایم‌تو`,
+              customTemplateId: process.env.SMS_AFFILIATION_INVITE_TEMPLATE || undefined,
+              config: effectiveSms,
+              nodeEnv: config.nodeEnv,
+            }).catch(() => ({ sent: false }));
+            smsDispatched = Boolean(delivery.sent);
+          } catch {
+            // ارسال پیامک دعوت به صورت best-effort است
+          }
+        }
+
+        res.status(201).json({
+          ok: true,
+          mode: 'real',
+          item: { ...item, inviteSmsDispatched: smsDispatched },
+          smsDispatched,
+        });
       } catch (err) {
         handleRealModeRouteError(res, err);
       }

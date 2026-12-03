@@ -119,3 +119,139 @@ export function isUnauthorizedSessionError(err: unknown): boolean {
   );
 }
 
+function toEnglishDigitsSync(raw?: string | null): string {
+  return String(raw || '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+}
+
+function normalizePhone11Sync(raw?: string | null): string {
+  const digits = toEnglishDigitsSync(raw).replace(/\D/g, '');
+  if (/^09\d{9}$/.test(digits)) return digits;
+  if (/^989\d{9}$/.test(digits)) return `0${digits.slice(2)}`;
+  if (/^9\d{9}$/.test(digits)) return `0${digits}`;
+  return digits;
+}
+
+function normalizeDateKeySync(raw?: string | null): string {
+  const cleaned = toEnglishDigitsSync(raw).trim().replace(/-/g, '/');
+  const m = cleaned.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (!m) return cleaned;
+  return `${m[1]}/${m[2].padStart(2, '0')}/${m[3].padStart(2, '0')}`;
+}
+
+function normalizeTimeKeySync(raw?: string | null): string {
+  const cleaned = toEnglishDigitsSync(raw).trim();
+  const m = cleaned.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return cleaned;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+/**
+ * کلید یکتاسازی نوبت (جلوگیری از دوگانگی بین نوبت دستی محلی و رکورد همگام‌شده سرور)
+ */
+export function buildAppointmentDedupeSignature(
+  apt: Pick<
+    AppointmentItem,
+    'businessId' | 'businessSlug' | 'dateJalali' | 'timeSlot' | 'customerPhone' | 'customerName'
+  >
+): string {
+  const bizKey = String(apt.businessSlug || apt.businessId || '').trim().toLowerCase();
+  const dateKey = normalizeDateKeySync(apt.dateJalali);
+  const timeKey = normalizeTimeKeySync(apt.timeSlot);
+  const phoneKey = normalizePhone11Sync(apt.customerPhone);
+  const customerKey = phoneKey.length === 11
+    ? phoneKey
+    : String(apt.customerName || '').trim().toLowerCase();
+  return `${bizKey}|${dateKey}|${timeKey}|${customerKey}`;
+}
+
+/**
+ * تضمین ماندگاری نوبت‌های دستی ثبت‌شده توسط مدیر سالن در همگام‌سازی‌های پس‌زمینه:
+ * نوبت‌های دستی که هنوز روی دیتابیس سرور همگام نشده‌اند (apt-manual-*) هرگز با پولینگ پس‌زمینه پاک نمی‌شوند.
+ */
+export function shouldKeepLocalSavedAppointmentOnSync(params: {
+  item: AppointmentItem;
+  authoritativeFromServer: boolean;
+  nowMs?: number;
+}): boolean {
+  const { item, authoritativeFromServer } = params;
+  if (!authoritativeFromServer) return true;
+  if (
+    item.id.startsWith('apt-manual-') ||
+    (item.bookingSource === 'MANUAL' && item.referenceCode?.startsWith('MN-'))
+  ) {
+    return true;
+  }
+  const now = typeof params.nowMs === 'number' ? params.nowMs : Date.now();
+  return (
+    typeof item.createdAtMs === 'number' &&
+    now - item.createdAtMs < 2 * 60 * 1000
+  );
+}
+
+/**
+ * تشخیص دقیق تعلق نوبت (آنلاین یا ثبت دستی توسط سالن) به مشتری فعلی با حفظ ایزولاسیون کامل بین حساب‌ها
+ */
+export function matchAppointmentOwnedByCustomer(
+  a: Pick<
+    AppointmentItem,
+    'id' | 'referenceCode' | 'customerPhone' | 'customerPhoneMasked' | 'customerName'
+  >,
+  authUser: { fullName?: string; phone?: string } | null | undefined,
+  bookingDraft?: { customerName?: string; customerPhone?: string } | null,
+  localBookedIds?: ReadonlyArray<string>
+): boolean {
+  const authPhone = normalizePhone11Sync(authUser?.phone);
+  const aptFullPhone = normalizePhone11Sync(a.customerPhone);
+  const aptRawMasked = toEnglishDigitsSync(
+    a.customerPhoneMasked || a.customerPhone || ''
+  ).trim();
+
+  // ایزولاسیون کامل: اگر کاربر با شماره ۱۱ رقمی وارد شده و شماره نوبت هم ۱۱ رقمی است ولی متعلق به شخص دیگری است، نمایش نده
+  if (authPhone.length === 11 && aptFullPhone.length === 11 && aptFullPhone !== authPhone) {
+    return false;
+  }
+
+  const userPhones = [authUser?.phone, bookingDraft?.customerPhone]
+    .map((p) => normalizePhone11Sync(p))
+    .filter((p) => p.length === 11);
+
+  for (const up of userPhones) {
+    if (aptFullPhone.length === 11 && aptFullPhone === up) {
+      return true;
+    }
+    if (
+      aptRawMasked.includes('*') &&
+      aptRawMasked.length >= 8 &&
+      up.startsWith(aptRawMasked.slice(0, 4)) &&
+      up.endsWith(aptRawMasked.slice(-3))
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    Array.isArray(localBookedIds) &&
+    (localBookedIds.includes(a.id) ||
+      (a.referenceCode && localBookedIds.includes(a.referenceCode)))
+  ) {
+    return true;
+  }
+
+  if (a.id.startsWith('apt-live-') && !authPhone) return true;
+
+  const aptName = (a.customerName || '').trim();
+  if (aptName && aptFullPhone.length !== 11) {
+    const candidateNames = [authUser?.fullName, bookingDraft?.customerName]
+      .map((n) => (n || '').trim())
+      .filter((n) => n.length >= 2 && n !== 'کاربر تایم تو');
+    if (candidateNames.some((n) => n === aptName)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+

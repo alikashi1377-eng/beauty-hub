@@ -43,19 +43,25 @@ import {
 import {
   buildCustomerBookingTimeSlots,
   computeSelectedServicesSummary,
+  findWorkingHourForDay,
   formatCompactPriceToman,
   formatCustomerWorkingHourMinimal,
   formatDurationMinutes,
   formatPriceToman,
   formatServicePriceDisplay,
   formatServicePriceShort,
+  formatWorkingHourBreakLabel,
   getUpcomingJalaliDays,
+  isTimeSlotWithinWorkingHours,
   isValidIranMobile,
   normalizeIranMobileInput,
+  normalizeJalaliDateKey,
+  parseTimeToMinutes,
   toEnglishDigitsClient,
   toPersianDigits,
 } from '../../utils/formatters';
 import { realApiClient } from '../../services/apiClient';
+import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import {
   calculateBookingFinancialBreakdown,
   normalizeDepositPercent,
@@ -73,6 +79,7 @@ import {
 } from '../../utils/servicePresentation';
 import {
   isHostCenterBusiness,
+  resolveAppointmentSettlementRouting,
   resolveHostVisibleSpecialists,
 } from '../../utils/clinicAffiliationLogic';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
@@ -106,69 +113,24 @@ const isAppointmentOwnedByCustomer = (
   authUser: { fullName?: string; phone?: string } | null | undefined,
   bookingDraft?: { customerName?: string; customerPhone?: string } | null
 ): boolean => {
-  const authPhone = normalizeIranMobileInput(String(authUser?.phone || ''));
-  const aptFullPhone = normalizeIranMobileInput(
-    String(a.customerPhone || a.customerPhoneMasked || '')
-  );
-  const aptRawMasked = toEnglishDigitsClient(
-    String(a.customerPhoneMasked || a.customerPhone || '')
-  ).trim();
-
-  // گارد ایزولاسیون: اگر کاربر وارد حساب شده و شماره موبایل نوبت مشخص است ولی متعلق به شخص دیگری است، هرگز نمایش نده
-  if (authPhone.length === 11 && aptFullPhone.length === 11 && aptFullPhone !== authPhone) {
-    return false;
-  }
-
-  // ۱. تطبیق دقیق بر اساس شماره موبایل (کامل یا ماسک‌شده مثل 0913***1042)
-  const userPhones = [authUser?.phone, bookingDraft?.customerPhone]
-    .map((p) => normalizeIranMobileInput(String(p || '')))
-    .filter((p) => p.length === 11);
-
-  for (const up of userPhones) {
-    if (aptFullPhone.length === 11 && aptFullPhone === up) {
-      return true;
-    }
-    if (
-      aptRawMasked.includes('*') &&
-      aptRawMasked.length >= 8 &&
-      up.startsWith(aptRawMasked.slice(0, 4)) &&
-      up.endsWith(aptRawMasked.slice(-3))
-    ) {
-      return true;
-    }
-  }
-
-  // ۲. بررسی لیست شناسه‌های نوبت ثبت‌شده در همین مرورگر (تنها زمانی که با شماره حساب فعلی تعارض نداشته باشد)
+  let localBookedIds: string[] = [];
   try {
     const rawBooked = window.localStorage.getItem('timeto_my_booked_apt_ids_v1');
     if (rawBooked) {
-      const ids = JSON.parse(rawBooked) as string[];
-      if (
-        Array.isArray(ids) &&
-        (ids.includes(a.id) ||
-          (a.referenceCode && ids.includes(a.referenceCode)))
-      ) {
-        return true;
+      const parsed = JSON.parse(rawBooked);
+      if (Array.isArray(parsed)) {
+        localBookedIds = parsed.map(String);
       }
     }
   } catch {
     // ignore
   }
-
-  if (a.id.startsWith('apt-live-') && !authPhone) return true;
-
-  // ۳. تطبیق بر اساس نام و نام خانوادگی (تنها در صورت نبود شماره موبایل معتبر روی نوبت)
-  const aptName = (a.customerName || '').trim();
-  if (aptName && aptFullPhone.length !== 11) {
-    const candidateNames = [authUser?.fullName, bookingDraft?.customerName]
-      .map((n) => (n || '').trim())
-      .filter((n) => n.length >= 2 && n !== 'کاربر تایم تو');
-    if (candidateNames.some((n) => n === aptName)) {
-      return true;
-    }
-  }
-
-  return false;
+  return matchAppointmentOwnedByCustomer(
+    a,
+    authUser,
+    bookingDraft,
+    localBookedIds
+  );
 };
 
 /** نوار مرحله‌به‌مرحله مینیمال، آیکون‌محور و قابل کلیک برای مسیر رزرو نوبت */
@@ -349,27 +311,10 @@ export const BookingStepPage: React.FC = () => {
     appointments,
     bookingDraft,
     updateBookingDraft,
+    showToast,
   } = usePrototypeData();
 
-  const handleProceedToConfirm = () => {
-    const targetSlug = business?.slug || businessSlug || bookingDraft.businessSlug || '';
-    if (targetSlug && bookingDraft.businessSlug !== targetSlug) {
-      updateBookingDraft({ businessSlug: targetSlug });
-    }
-    const confirmUrl = targetSlug
-      ? `/booking/confirm?business=${encodeURIComponent(targetSlug)}`
-      : '/booking/confirm';
-    if (!authUser) {
-      openAuthModal({
-        initialScreen: 'LOGIN',
-        defaultRole: 'CUSTOMER',
-        redirectTo: confirmUrl,
-        promptReason: 'برای تکمیل و ثبت نهایی نوبت، وارد حساب کاربری خود شوید',
-      });
-      return;
-    }
-    navigate(confirmUrl);
-  };
+  const [bookingStepError, setBookingStepError] = useState<string>('');
 
   const [serviceCatFilter, setServiceCatFilter] = useState<string>('ALL');
   const [serviceSearchQuery, setServiceSearchQuery] = useState<string>('');
@@ -421,9 +366,20 @@ export const BookingStepPage: React.FC = () => {
         )
     : [];
 
+  const selectedDraftSpecialist =
+    allHostSpecialists.find((sp) => sp.id === bookingDraft.specialistId) ??
+    allHostSpecialists[0];
+
   const activeLinkedSpecBizId =
     linkedSpecBizParam ||
-    (isSpecialistFirstLocked ? bookingDraft.linkedSpecialistBusinessId || '' : '');
+    bookingDraft.linkedSpecialistBusinessId ||
+    selectedDraftSpecialist?.linkedSpecialistBusinessId ||
+    '';
+  const activeLinkedSpecialistBusiness = activeLinkedSpecBizId
+    ? businesses.find((b) => b.id === activeLinkedSpecBizId)
+    : undefined;
+  const activeScheduleBusiness = activeLinkedSpecialistBusiness ?? business;
+
   const linkedSpecOwnServices = activeLinkedSpecBizId
     ? services.filter(
         (s) => s.businessId === activeLinkedSpecBizId && s.isActive !== false
@@ -612,17 +568,19 @@ export const BookingStepPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (dataMode !== 'real' || !business) {
+    if (dataMode !== 'real' || !activeScheduleBusiness) {
       setRealSlots(null);
       return;
     }
     let cancelled = false;
     setIsLoadingSlots(true);
     void realApiClient
-      .fetchBusinessAvailability(business.slug, {
+      .fetchBusinessAvailability(activeScheduleBusiness.slug, {
         dateJalali: bookingDraft.dateJalali,
         serviceId: primarySelectedService?.id,
-        specialistId: selectedSpecialist?.id,
+        specialistId: activeLinkedSpecialistBusiness
+          ? undefined
+          : selectedSpecialist?.id,
       })
       .then((res) => {
         if (cancelled) return;
@@ -655,7 +613,8 @@ export const BookingStepPage: React.FC = () => {
     };
   }, [
     dataMode,
-    business?.slug,
+    activeScheduleBusiness?.slug,
+    activeLinkedSpecialistBusiness?.id,
     bookingDraft.dateJalali,
     primarySelectedService?.id,
     selectedSpecialist?.id,
@@ -677,8 +636,9 @@ export const BookingStepPage: React.FC = () => {
     upcomingDays.findIndex((d) => d.date === bookingDraft.dateJalali)
   );
   const selectedDayObj = upcomingDays[selectedDayIdx] ?? upcomingDays[0];
-  const dayWorkingHour = business.workingHours.find(
-    (w) => w.dayName === selectedDayObj?.dayName
+  const dayWorkingHour = findWorkingHourForDay(
+    activeScheduleBusiness?.workingHours || business.workingHours,
+    selectedDayObj?.dayName
   );
 
   const totalSelectedDurationMinutes = Math.max(
@@ -694,15 +654,29 @@ export const BookingStepPage: React.FC = () => {
   const bookedAppointmentsForDay = appointments
     .filter((a) => {
       if (a.status === AppointmentStatus.Cancelled) return false;
+      const normAptDate = toEnglishDigitsClient(
+        String(a.dateJalali || '')
+      ).trim();
+      if (normAptDate !== normSelectedDate) return false;
+
+      // وقتی متخصص همکار مستقل انتخاب شده، هم نوبت‌های کلینیک و هم نوبت‌های بیرونی خود متخصص مسدود می‌شوند (جلوگیری کامل از تداخل)
+      if (activeLinkedSpecialistBusiness) {
+        const matchesLinkedSpecBiz =
+          a.businessId === activeLinkedSpecialistBusiness.id ||
+          a.businessSlug === activeLinkedSpecialistBusiness.slug ||
+          a.businessName === activeLinkedSpecialistBusiness.name ||
+          (selectedSpecialist && a.specialistId === selectedSpecialist.id) ||
+          (selectedSpecialist &&
+            Boolean(a.specialistName) &&
+            a.specialistName.trim() === selectedSpecialist.fullName.trim());
+        return Boolean(matchesLinkedSpecBiz);
+      }
+
       const sameBiz =
         a.businessId === business.id ||
         a.businessSlug === business.slug ||
         a.businessName === business.name;
       if (!sameBiz) return false;
-      const normAptDate = toEnglishDigitsClient(
-        String(a.dateJalali || '')
-      ).trim();
-      if (normAptDate !== normSelectedDate) return false;
       if (selectedSpecialist && bizSpecialists.length > 1) {
         const matchesId =
           Boolean(a.specialistId) && a.specialistId === selectedSpecialist.id;
@@ -740,23 +714,99 @@ export const BookingStepPage: React.FC = () => {
   });
   const timeSlotOptions = slotSchedule.allSlots;
   const effectiveDayWorkingHour = slotSchedule.effectiveWorkingHour;
+  const dayBreakLabel = formatWorkingHourBreakLabel(effectiveDayWorkingHour);
+  const canProceedToConfirm = Boolean(
+    !isLoadingSlots &&
+      effectiveDayWorkingHour?.isOpen &&
+      bookingDraft.timeSlot &&
+      timeSlotOptions.some(
+        (s) => s.available && s.time === bookingDraft.timeSlot
+      ) &&
+      isTimeSlotWithinWorkingHours(
+        bookingDraft.timeSlot,
+        effectiveDayWorkingHour,
+        totalSelectedDurationMinutes
+      )
+  );
 
-  // محاسبه ظرفیت آزاد ۱۴ روز آینده برای نمایش نشانگر سبز/تکمیل روی کارت هر روز و دکمه «پرش به اولین نوبت خالی»
+  const handleProceedToConfirm = () => {
+    if (!effectiveDayWorkingHour?.isOpen) {
+      const msg =
+        'این روز به عنوان روز استراحت و تعطیل کسب‌وکار ثبت شده است و امکان ثبت نوبت در آن وجود ندارد.';
+      setBookingStepError(msg);
+      showToast(msg, 'danger');
+      return;
+    }
+    const chosenSlot = timeSlotOptions.find(
+      (s) => s.available && s.time === bookingDraft.timeSlot
+    );
+    if (
+      !chosenSlot ||
+      !isTimeSlotWithinWorkingHours(
+        chosenSlot.time,
+        effectiveDayWorkingHour,
+        totalSelectedDurationMinutes
+      )
+    ) {
+      const msg =
+        'لطفاً یک ساعت آزاد درون ساعات حضور کسب‌وکار (خارج از ساعت استراحت) انتخاب کنید.';
+      setBookingStepError(msg);
+      showToast(msg, 'danger');
+      return;
+    }
+    setBookingStepError('');
+    const targetSlug = business?.slug || businessSlug || bookingDraft.businessSlug || '';
+    if (targetSlug && bookingDraft.businessSlug !== targetSlug) {
+      updateBookingDraft({ businessSlug: targetSlug });
+    }
+    const confirmUrl = targetSlug
+      ? `/booking/confirm?business=${encodeURIComponent(targetSlug)}`
+      : '/booking/confirm';
+    if (!authUser) {
+      openAuthModal({
+        initialScreen: 'LOGIN',
+        defaultRole: 'CUSTOMER',
+        redirectTo: confirmUrl,
+        promptReason: 'برای تکمیل و ثبت نهایی نوبت، وارد حساب کاربری خود شوید',
+      });
+      return;
+    }
+    navigate(confirmUrl);
+  };
+
+  // محاسبه ظرفیت آزاد ۱۴ روز آینده برای نمایش نشانگر سبز/تعطیل/تکمیل روی کارت هر روز و دکمه «پرش به اولین نوبت خالی»
   const upcomingDaysAvailability = upcomingDays.map((dayItem, idx) => {
-    const wh = business.workingHours.find((w) => w.dayName === dayItem.dayName);
+    const wh = findWorkingHourForDay(
+      activeScheduleBusiness?.workingHours || business.workingHours,
+      dayItem.dayName
+    );
     const normDayDate = toEnglishDigitsClient(String(dayItem.date || '')).trim();
     const dayBooked = appointments
       .filter((a) => {
         if (a.status === AppointmentStatus.Cancelled) return false;
+        const normAptDate = toEnglishDigitsClient(
+          String(a.dateJalali || '')
+        ).trim();
+        if (normAptDate !== normDayDate) return false;
+
+        // وقتی متخصص همکار مستقل انتخاب شده، نوبت‌های خود پروفایل مستقل متخصص نیز لحاظ می‌شوند
+        if (activeLinkedSpecialistBusiness) {
+          const matchesLinkedSpecBiz =
+            a.businessId === activeLinkedSpecialistBusiness.id ||
+            a.businessSlug === activeLinkedSpecialistBusiness.slug ||
+            a.businessName === activeLinkedSpecialistBusiness.name ||
+            (selectedSpecialist && a.specialistId === selectedSpecialist.id) ||
+            (selectedSpecialist &&
+              Boolean(a.specialistName) &&
+              a.specialistName.trim() === selectedSpecialist.fullName.trim());
+          return Boolean(matchesLinkedSpecBiz);
+        }
+
         const sameBiz =
           a.businessId === business.id ||
           a.businessSlug === business.slug ||
           a.businessName === business.name;
         if (!sameBiz) return false;
-        const normAptDate = toEnglishDigitsClient(
-          String(a.dateJalali || '')
-        ).trim();
-        if (normAptDate !== normDayDate) return false;
         if (selectedSpecialist && bizSpecialists.length > 1) {
           const matchesId =
             Boolean(a.specialistId) && a.specialistId === selectedSpecialist.id;
@@ -809,16 +859,30 @@ export const BookingStepPage: React.FC = () => {
       (d) => d.freeCount > 0 && Boolean(d.firstFreeTime)
     ) || null;
 
-  // اگر ساعت پیش‌فرض انتخاب‌شده اشغال شده، در زمان استراحت بین روز یا خارج از ساعت کاری افتاده باشد، اولین ساعت آزاد را انتخاب کن
+  // اگر روز انتخاب‌شده تعطیل است یا ظرفیت آزاد ندارد، ساعت انتخاب‌شده قبلی را پاک کن؛ در غیر این صورت اولین ساعت آزاد را انتخاب کن
   useEffect(() => {
-    if (isLoadingSlots || timeSlotOptions.length === 0) return;
+    if (isLoadingSlots) return;
+    if (!effectiveDayWorkingHour?.isOpen || timeSlotOptions.length === 0) {
+      if (bookingDraft.timeSlot) {
+        updateBookingDraft({ timeSlot: '' });
+      }
+      return;
+    }
     const currentSelected = timeSlotOptions.find(
-      (s) => s.time === bookingDraft.timeSlot && s.available
+      (s) =>
+        s.time === bookingDraft.timeSlot &&
+        s.available &&
+        isTimeSlotWithinWorkingHours(
+          s.time,
+          effectiveDayWorkingHour,
+          totalSelectedDurationMinutes
+        )
     );
     if (!currentSelected) {
       const firstAvail = timeSlotOptions.find((s) => s.available);
-      if (firstAvail && firstAvail.time !== bookingDraft.timeSlot) {
-        updateBookingDraft({ timeSlot: firstAvail.time });
+      const nextTime = firstAvail ? firstAvail.time : '';
+      if (nextTime !== bookingDraft.timeSlot) {
+        updateBookingDraft({ timeSlot: nextTime });
       }
     }
   }, [
@@ -828,6 +892,7 @@ export const BookingStepPage: React.FC = () => {
     selectedSpecialist?.id,
     totalSelectedDurationMinutes,
     bookedAppointmentsForDay.length,
+    effectiveDayWorkingHour?.isOpen,
     effectiveDayWorkingHour?.openTime,
     effectiveDayWorkingHour?.closeTime,
     effectiveDayWorkingHour?.hasBreak,
@@ -1531,29 +1596,43 @@ export const BookingStepPage: React.FC = () => {
                 const isSelected = bookingDraft.dateJalali === dayItem.date;
                 const isFriday = dayItem.dayName === 'جمعه';
                 const dayAvail = upcomingDaysAvailability[idx];
-                const freeCount = dayAvail?.freeCount ?? 0;
+                const isDayOpen = dayAvail ? dayAvail.isOpen : true;
+                const freeCount = isDayOpen ? (dayAvail?.freeCount ?? 0) : 0;
                 return (
                   <button
                     key={dayItem.date}
                     type="button"
-                    onClick={() =>
-                      updateBookingDraft({ dateJalali: dayItem.date })
+                    disabled={!isDayOpen}
+                    aria-disabled={!isDayOpen}
+                    title={
+                      !isDayOpen
+                        ? `${dayItem.dayName} روز استراحت و تعطیل کسب‌وکار است`
+                        : undefined
                     }
-                    className={`w-20 sm:w-22 shrink-0 py-2 px-1.5 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer tabular-nums ${
-                      isSelected
-                        ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-sm'
-                        : freeCount > 0
-                          ? 'bg-white text-[#061138] border-[#CBD5E1] hover:border-[#0057FF]'
-                          : 'bg-[#F8FAFC] text-[#94A3B8] border-[#E2E8F0]'
+                    onClick={() => {
+                      if (!isDayOpen) return;
+                      setBookingStepError('');
+                      updateBookingDraft({ dateJalali: dayItem.date });
+                    }}
+                    className={`w-20 sm:w-22 shrink-0 py-2 px-1.5 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-all tabular-nums ${
+                      !isDayOpen
+                        ? 'bg-rose-50/70 text-rose-400 border-rose-200 opacity-75 cursor-not-allowed'
+                        : isSelected
+                          ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-sm cursor-pointer'
+                          : freeCount > 0
+                            ? 'bg-white text-[#061138] border-[#CBD5E1] hover:border-[#0057FF] cursor-pointer'
+                            : 'bg-[#F8FAFC] text-[#94A3B8] border-[#E2E8F0] cursor-pointer'
                     }`}
                   >
                     <span
                       className={`text-[10px] font-bold ${
-                        isSelected
-                          ? 'text-[#00E5FF]'
-                          : isFriday
-                            ? 'text-rose-500'
-                            : 'text-[#64748B]'
+                        !isDayOpen
+                          ? 'text-rose-500'
+                          : isSelected
+                            ? 'text-[#00E5FF]'
+                            : isFriday
+                              ? 'text-rose-500'
+                              : 'text-[#64748B]'
                       }`}
                     >
                       {idx === 0
@@ -1567,33 +1646,43 @@ export const BookingStepPage: React.FC = () => {
                     </span>
                     <span
                       className={`text-[9px] font-semibold ${
-                        isSelected ? 'text-white/85' : 'text-[#64748B]'
+                        !isDayOpen
+                          ? 'text-rose-400'
+                          : isSelected
+                            ? 'text-white/85'
+                            : 'text-[#64748B]'
                       }`}
                     >
                       {dayItem.monthNamePersian}
                     </span>
                     <span
                       className={`mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold ${
-                        isSelected
-                          ? 'bg-white/20 text-white'
-                          : freeCount > 0
-                            ? 'bg-[#ECFDF5] text-[#059669]'
-                            : 'bg-[#F1F5F9] text-[#94A3B8]'
+                        !isDayOpen
+                          ? 'bg-rose-100 text-rose-600'
+                          : isSelected
+                            ? 'bg-white/20 text-white'
+                            : freeCount > 0
+                              ? 'bg-[#ECFDF5] text-[#059669]'
+                              : 'bg-[#F1F5F9] text-[#94A3B8]'
                       }`}
                     >
                       <span
                         className={`w-1.5 h-1.5 rounded-full ${
-                          freeCount > 0
-                            ? isSelected
-                              ? 'bg-[#00E5FF]'
-                              : 'bg-[#10B981]'
-                            : 'bg-[#94A3B8]'
+                          !isDayOpen
+                            ? 'bg-rose-500'
+                            : freeCount > 0
+                              ? isSelected
+                                ? 'bg-[#00E5FF]'
+                                : 'bg-[#10B981]'
+                              : 'bg-[#94A3B8]'
                         }`}
                       />
                       <span>
-                        {freeCount > 0
-                          ? `${toPersianDigits(freeCount)} آزاد`
-                          : 'تکمیل'}
+                        {!isDayOpen
+                          ? 'تعطیل'
+                          : freeCount > 0
+                            ? `${toPersianDigits(freeCount)} آزاد`
+                            : 'تکمیل'}
                       </span>
                     </span>
                   </button>
@@ -1602,28 +1691,66 @@ export const BookingStepPage: React.FC = () => {
             </div>
           </div>
 
-          {/* ساعت‌های قابل انتخاب (فقط زمان‌های حضور بدون نمایش تایم استراحت یا تفکیک دو شیفته) */}
+          {/* ساعت‌های قابل انتخاب (فقط زمان‌های حضور؛ نمایش شفاف ساعت حضور و ساعت استراحت) */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold text-[#061138] block">
                 ۲. انتخاب ساعت مراجعه:
               </span>
-              {dayWorkingHour && dayWorkingHour.isOpen ? (
-                <span className="text-[11px] font-bold text-[#0057FF] bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-0.5 rounded-full tabular-nums">
-                  ساعات حضور {dayWorkingHour.dayName}:{' '}
-                  {formatCustomerWorkingHourMinimal(dayWorkingHour)}
-                </span>
-              ) : null}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {effectiveDayWorkingHour && effectiveDayWorkingHour.isOpen ? (
+                  <span className="text-[11px] font-bold text-[#0057FF] bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-0.5 rounded-full tabular-nums">
+                    ساعات حضور {effectiveDayWorkingHour.dayName}:{' '}
+                    {formatCustomerWorkingHourMinimal(effectiveDayWorkingHour)}
+                  </span>
+                ) : effectiveDayWorkingHour && !effectiveDayWorkingHour.isOpen ? (
+                  <span className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full">
+                    {effectiveDayWorkingHour.dayName}: تعطیل (روز استراحت)
+                  </span>
+                ) : null}
+                {dayBreakLabel ? (
+                  <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full tabular-nums">
+                    ساعت استراحت: {dayBreakLabel} (بدون پذیرش)
+                  </span>
+                ) : null}
+              </div>
             </div>
+
+            {bookingStepError ? (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
+                {bookingStepError}
+              </div>
+            ) : null}
 
             {isLoadingSlots ? (
               <div className="py-5 flex items-center justify-center gap-2 text-xs text-[#475569]">
                 <Loader2 className="w-4 h-4 animate-spin text-[#0057FF]" />
                 <span>در حال دریافت زمان‌های آزاد...</span>
               </div>
-            ) : timeSlotOptions.length === 0 ? (
+            ) : effectiveDayWorkingHour && !effectiveDayWorkingHour.isOpen ? (
+              <div className="p-4 rounded-2xl bg-rose-50/70 border border-rose-200 text-center space-y-2">
+                <p className="text-xs font-extrabold text-rose-700">
+                  این روز به عنوان روز استراحت ({effectiveDayWorkingHour.dayName}) ثبت شده و امکان ثبت نوبت وجود ندارد.
+                </p>
+                {firstAvailableDaySlot ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBookingStepError('');
+                      updateBookingDraft({
+                        dateJalali: firstAvailableDaySlot.date,
+                        timeSlot: firstAvailableDaySlot.firstFreeTime || '',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white text-[11px] font-extrabold cursor-pointer transition-colors"
+                  >
+                    انتخاب اولین روز کاری آزاد ({firstAvailableDaySlot.dayLabel})
+                  </button>
+                ) : null}
+              </div>
+            ) : timeSlotOptions.filter((s) => s.available).length === 0 ? (
               <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] text-center text-xs text-[#475569]">
-                در این تاریخ ظرفیت خالی وجود ندارد. لطفاً روز دیگری را انتخاب کنید.
+                در این تاریخ ظرفیت خالی متناسب با مدت زمان خدمت وجود ندارد. لطفاً روز دیگری را انتخاب کنید.
               </div>
             ) : (
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
@@ -1637,6 +1764,7 @@ export const BookingStepPage: React.FC = () => {
                       disabled={!slot.available}
                       onClick={() => {
                         if (slot.available) {
+                          setBookingStepError('');
                           updateBookingDraft({ timeSlot: slot.time });
                         }
                       }}
@@ -1684,7 +1812,8 @@ export const BookingStepPage: React.FC = () => {
               <Button
                 variant="primary"
                 size="sm"
-                className="w-full sm:w-auto justify-center"
+                disabled={!canProceedToConfirm}
+                className="w-full sm:w-auto justify-center disabled:opacity-50 disabled:cursor-not-allowed"
                 onClick={handleProceedToConfirm}
               >
                 <span>ادامه به تایید نهایی</span>
@@ -1831,11 +1960,36 @@ export const BookingConfirmPage: React.FC = () => {
         }
       : undefined);
 
-  // محاسبه دقیق بیعانه اجباری (۲۰٪، ۳۰٪، ۵۰٪ یا ۱۰۰٪)، ۲٪ کارمزد درگاه زیبال و مالیات، و کمیسیون پلتفرم از کل خدمت
+  const resolvedLinkedSpecBizId =
+    bookingDraft.linkedSpecialistBusinessId ||
+    (specialist && 'linkedSpecialistBusinessId' in specialist
+      ? specialist.linkedSpecialistBusinessId
+      : undefined);
+  const linkedSpecBusiness = resolvedLinkedSpecBizId
+    ? businesses.find((b) => b.id === resolvedLinkedSpecBizId)
+    : undefined;
+  const settlementRouting = business
+    ? resolveAppointmentSettlementRouting({
+        bookingBusinessId: business.id,
+        selectedLinkedSpecialistBusinessId: resolvedLinkedSpecBizId,
+        affiliations,
+        hostBusinessName: business.name,
+      })
+    : null;
+  const settlementRecipientBiz =
+    (settlementRouting?.settlementRecipientBusinessId
+      ? businesses.find(
+          (b) => b.id === settlementRouting.settlementRecipientBusinessId
+        )
+      : undefined) ??
+    linkedSpecBusiness ??
+    business;
+
+  // محاسبه دقیق بیعانه اجباری (۲۰٪، ۳۰٪، ۵۰٪ یا ۱۰۰٪)، ۲٪ کارمزد درگاه زیبال و مالیات، و کمیسیون پلتفرم مطابق با مقصد واقعی تسویه
   const financialBreakdown = calculateBookingFinancialBreakdown({
     totalServicePriceToman: selectedServicesSummary.totalPriceToman,
-    depositPercent: business?.depositPercent,
-    business,
+    depositPercent: settlementRecipientBiz?.depositPercent ?? business?.depositPercent,
+    business: settlementRecipientBiz || business,
     commissionConfig: {
       maleCommissionPercent: paymentConfig.maleCommissionPercent,
       laserCommissionPercent: paymentConfig.laserCommissionPercent,
@@ -1854,8 +2008,10 @@ export const BookingConfirmPage: React.FC = () => {
   const salonNetDepositCreditedToman =
     financialBreakdown.salonNetDepositCreditedToman;
   const cancelPolicySummary = formatAppointmentCancellationPolicySummary(
-    business?.cancellationDeadlineHours,
-    business?.lateCancellationPenaltyPercent
+    settlementRecipientBiz?.cancellationDeadlineHours ??
+      business?.cancellationDeadlineHours,
+    settlementRecipientBiz?.lateCancellationPenaltyPercent ??
+      business?.lateCancellationPenaltyPercent
   );
   const hasEnoughWalletBalance =
     customerWalletBalanceToman >= totalOnlinePayableToman;
@@ -2120,6 +2276,34 @@ export const BookingConfirmPage: React.FC = () => {
     if (dataMode === 'real' && !authUser) {
       setFormError(
         'برای ثبت نهایی نوبت و پرداخت بیعانه، لطفاً ابتدا با شماره موبایل خود وارد شوید.'
+      );
+      return false;
+    }
+    const upcomingCalendar = getUpcomingJalaliDays(30);
+    const matchedCalDay = upcomingCalendar.find(
+      (d) =>
+        normalizeJalaliDateKey(d.dateJalali) ===
+        normalizeJalaliDateKey(bookingDraft.dateJalali)
+    );
+    const confirmDayWh = matchedCalDay
+      ? findWorkingHourForDay(business.workingHours, matchedCalDay.dayName)
+      : undefined;
+    const confirmDuration = Math.max(
+      15,
+      selectedServicesSummary.totalDurationMinutes || service.durationMinutes || 30
+    );
+    if (
+      !bookingDraft.timeSlot ||
+      (confirmDayWh &&
+        (!confirmDayWh.isOpen ||
+          !isTimeSlotWithinWorkingHours(
+            bookingDraft.timeSlot,
+            confirmDayWh,
+            confirmDuration
+          )))
+    ) {
+      setFormError(
+        'زمان انتخاب‌شده در ساعات استراحت یا روز تعطیل کسب‌وکار قرار دارد. لطفاً به مرحله انتخاب زمان برگردید و ساعت دیگری انتخاب کنید.'
       );
       return false;
     }
@@ -2510,6 +2694,14 @@ export const BookingConfirmPage: React.FC = () => {
                     {specialist.fullName}
                   </span>
                 </p>
+                {linkedSpecBusiness && settlementRouting ? (
+                  <p className="text-[11px] text-[#93C5FD] font-semibold leading-relaxed">
+                    محل مراجعه: {business.name} · تسویه بیعانه:{' '}
+                    {settlementRouting.settlementMode === 'HOST_SALON_PAYOUT'
+                      ? `حساب ${business.name}`
+                      : `مستقیم به حساب ${linkedSpecBusiness.ownerName || linkedSpecBusiness.name}`}
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -3834,17 +4026,33 @@ export const CustomerAppointmentsPage: React.FC = () => {
     isAppointmentOwnedByCustomer(a, authUser, bookingDraft)
   );
 
-  const upcomingList = myAppointments.filter(
-    (a) =>
-      a.status === AppointmentStatus.Confirmed ||
-      a.status === AppointmentStatus.Pending
-  );
-  const historyList = myAppointments.filter(
-    (a) =>
-      a.status === AppointmentStatus.Completed ||
-      a.status === AppointmentStatus.Cancelled ||
-      a.status === AppointmentStatus.NoShow
-  );
+  const upcomingList = myAppointments
+    .filter(
+      (a) =>
+        a.status === AppointmentStatus.Confirmed ||
+        a.status === AppointmentStatus.Pending
+    )
+    .sort((a, b) => {
+      const dateCmp = normalizeJalaliDateKey(a.dateJalali).localeCompare(
+        normalizeJalaliDateKey(b.dateJalali)
+      );
+      if (dateCmp !== 0) return dateCmp;
+      return parseTimeToMinutes(a.timeSlot) - parseTimeToMinutes(b.timeSlot);
+    });
+  const historyList = myAppointments
+    .filter(
+      (a) =>
+        a.status === AppointmentStatus.Completed ||
+        a.status === AppointmentStatus.Cancelled ||
+        a.status === AppointmentStatus.NoShow
+    )
+    .sort((a, b) => {
+      const dateCmp = normalizeJalaliDateKey(b.dateJalali).localeCompare(
+        normalizeJalaliDateKey(a.dateJalali)
+      );
+      if (dateCmp !== 0) return dateCmp;
+      return parseTimeToMinutes(b.timeSlot) - parseTimeToMinutes(a.timeSlot);
+    });
 
   const displayed = activeTab === 'upcoming' ? upcomingList : historyList;
 

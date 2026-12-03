@@ -693,6 +693,7 @@ export interface BusinessDashboardOverviewResult<
   todayCompletedCount: number;
   todayCancelledCount: number;
   upcomingFutureDaysCount: number;
+  upcomingFutureAppointments: TApt[];
   customersCount: number;
   loyaltyCounts: {
     bronze: number;
@@ -738,6 +739,7 @@ export function computeBusinessDashboardOverview<
       todayCompletedCount: 0,
       todayCancelledCount: 0,
       upcomingFutureDaysCount: 0,
+      upcomingFutureAppointments: [],
       customersCount: 0,
       loyaltyCounts: { bronze: 0, silver: 0, gold: 0 },
       todayRevenueToman: 0,
@@ -784,10 +786,11 @@ export function computeBusinessDashboardOverview<
     return elapsed >= SLA_OVERDUE_MS;
   }).length;
 
-  // ۲. نوبت‌های دقیقاً امروز (حذف لغوشده‌ها و مرتب‌سازی صعودی بر اساس ساعت)
+  // ۲. نوبت‌های دقیقاً امروز + نوبت‌های پیش‌رو روزهای آینده (حذف لغوشده‌ها و مرتب‌سازی صعودی بر اساس تاریخ و ساعت)
   let todayCancelledCount = 0;
   let upcomingFutureDaysCount = 0;
   const todayAppointmentsRaw: TApt[] = [];
+  const upcomingFutureRaw: TApt[] = [];
 
   for (const apt of bizAppointments) {
     const aptDateKey = normalizeDashboardJalaliDate(apt.dateJalali);
@@ -803,10 +806,23 @@ export function computeBusinessDashboardOverview<
       apt.status !== 'COMPLETED'
     ) {
       upcomingFutureDaysCount += 1;
+      upcomingFutureRaw.push(apt);
     }
   }
 
   const todayAppointments = todayAppointmentsRaw.sort((a, b) => {
+    const timeDiff =
+      parseDashboardTimeSlotMinutes(a.timeSlot) -
+      parseDashboardTimeSlotMinutes(b.timeSlot);
+    if (timeDiff !== 0) return timeDiff;
+    return String(a.id).localeCompare(String(b.id));
+  });
+
+  const upcomingFutureAppointments = upcomingFutureRaw.sort((a, b) => {
+    const dateDiff = normalizeDashboardJalaliDate(a.dateJalali).localeCompare(
+      normalizeDashboardJalaliDate(b.dateJalali)
+    );
+    if (dateDiff !== 0) return dateDiff;
     const timeDiff =
       parseDashboardTimeSlotMinutes(a.timeSlot) -
       parseDashboardTimeSlotMinutes(b.timeSlot);
@@ -937,6 +953,7 @@ export function computeBusinessDashboardOverview<
     todayCompletedCount,
     todayCancelledCount,
     upcomingFutureDaysCount,
+    upcomingFutureAppointments,
     customersCount: visitsByKey.size,
     loyaltyCounts: { bronze, silver, gold },
     todayRevenueToman: todayLogsTotal + todayAppointmentsRevenue,

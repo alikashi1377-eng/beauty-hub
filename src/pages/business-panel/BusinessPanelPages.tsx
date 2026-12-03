@@ -45,12 +45,19 @@ import {
   SpecialistItem,
 } from '../../types';
 import {
+  ALL_SERVICE_LINE_OPTIONS,
+  buildBusinessServiceLineOptions,
   CLINIC_SERVICE_LINE_OPTIONS,
+  computeSpecialistFinancialSync,
+  createCustomServiceLineSlug,
   getBusinessAllCategorySlugs,
   getBusinessTypeDisplayLabel,
   getServiceLineLabel,
+  hasValidIranianSheba,
+  isCustomServiceLineSlug,
   isHostCenterBusiness,
   normalizeBusinessCategorySlugs,
+  resolveBusinessDomainKitCategories,
   SPECIALIST_SERVICE_LINE_OPTIONS,
   WOMEN_SALON_SERVICE_LINE_OPTIONS,
 } from '../../utils/clinicAffiliationLogic';
@@ -59,6 +66,7 @@ import {
   HostTeamDashboardSummaryCard,
 } from '../../components/business/HostAffiliatedTeamHub';
 import { SpecialistAffiliationPanel } from '../../components/business/SpecialistAffiliationPanel';
+import { ServiceLineAssignmentCard } from '../../components/business/ServiceLineAssignmentCard';
 import {
   getMeaningfulServiceDescription,
   sanitizeServiceAddons,
@@ -79,12 +87,14 @@ import {
   SAMPLE_CATEGORIES,
 } from '../../mocks/sampleData';
 import {
+  findWorkingHourForDay,
   formatDurationMinutes,
   formatMinutesToPersianTime,
   formatNumericInputWithCommas,
   formatPriceToman,
   formatServicePriceDisplay,
   formatServicePriceShort,
+  formatWorkingHourBreakLabel,
   formatWorkingHourDisplay,
   getAppointmentStatusMeta,
   getPlanStaffLimitCount,
@@ -413,6 +423,8 @@ export const BusinessDashboardPage: React.FC = () => {
   const {
     isLoadingInitialData,
     currentBusiness,
+    businesses,
+    affiliations,
     appointments,
     services,
     specialists,
@@ -422,6 +434,8 @@ export const BusinessDashboardPage: React.FC = () => {
     activePlanId,
     dailyIncomeLogs,
     updateBusinessProfile,
+    updateSpecialist,
+    updateAffiliationSettings,
     updateAppointmentStatus,
     createManualAppointment,
     settleAppointmentInPerson,
@@ -460,6 +474,7 @@ export const BusinessDashboardPage: React.FC = () => {
     business: currentBiz,
     services: bizServicesList,
     specialists: bizSpecialistsList,
+    affiliations,
     gallery: bizGalleryList,
     plans,
   });
@@ -566,6 +581,75 @@ export const BusinessDashboardPage: React.FC = () => {
         onShowToast={showToast}
       />
 
+      {currentBiz && isHostCenterBusiness(currentBiz) ? (
+        <div className="mt-4">
+          <ServiceLineAssignmentCard
+            business={currentBiz}
+            services={bizServicesList}
+            internalSpecialists={specialists}
+            affiliations={affiliations}
+            allBusinesses={businesses}
+            compact
+            onToggleInternalSpecialistLine={(sp, lineSlug, lineLabel) => {
+              const cur = sp.specialties || [];
+              const hasLine =
+                cur.includes(lineSlug) ||
+                cur.includes(lineLabel) ||
+                cur.some((item) => getServiceLineLabel(item) === lineLabel);
+              const nextSpecs = hasLine
+                ? cur.filter(
+                    (item) =>
+                      item !== lineSlug &&
+                      item !== lineLabel &&
+                      getServiceLineLabel(item) !== lineLabel
+                  )
+                : [...cur, isCustomServiceLineSlug(lineSlug) ? lineSlug : lineLabel];
+              updateSpecialist(sp.id, {
+                specialties: nextSpecs,
+              });
+              showToast(
+                hasLine
+                  ? `لاین «${lineLabel}» از ${sp.fullName} برداشته شد.`
+                  : `لاین «${lineLabel}» به ${sp.fullName} اختصاص یافت ✓`
+              );
+            }}
+            onToggleAffiliatedSpecialistLine={(aff, lineSlug) => {
+              const cur = aff.allowedCategorySlugs || [];
+              const hasLine = cur.includes(lineSlug);
+              const nextAllowed = hasLine
+                ? cur.filter((s) => s !== lineSlug)
+                : [...cur, lineSlug];
+              void updateAffiliationSettings({
+                affiliationId: aff.id,
+                actorBusinessId: currentBiz.id,
+                patch: { allowedCategorySlugs: nextAllowed },
+              });
+              showToast(
+                hasLine
+                  ? `لاین «${getServiceLineLabel(lineSlug)}» از ${aff.specialistName} برداشته شد.`
+                  : `لاین «${getServiceLineLabel(lineSlug)}» به ${aff.specialistName} اختصاص یافت ✓`
+              );
+            }}
+            onAddCustomLineToBusiness={(newSlug, label) => {
+              const existing = getBusinessAllCategorySlugs(currentBiz);
+              if (existing.includes(newSlug)) {
+                showToast(`لاین «${label}» قبلاً در لیست شما وجود دارد.`, 'warning');
+                return;
+              }
+              const normalized = normalizeBusinessCategorySlugs(
+                currentBiz.categorySlug,
+                [...existing, newSlug]
+              );
+              updateBusinessProfile(currentBiz.id, {
+                categorySlug: normalized.primaryCategorySlug,
+                categorySlugs: normalized.categorySlugs,
+              });
+              showToast(`لاین دلخواه «${label}» اضافه شد ✓ حالا متخصص آن را انتخاب کنید.`);
+            }}
+          />
+        </div>
+      ) : null}
+
       <InPersonSettlementModal
         appointment={settlingApt}
         business={currentBiz ?? undefined}
@@ -600,6 +684,7 @@ export const BusinessCalendarPage: React.FC = () => {
   const {
     currentBusiness,
     businesses,
+    affiliations,
     appointments,
     services,
     specialists,
@@ -635,24 +720,78 @@ export const BusinessCalendarPage: React.FC = () => {
   );
 
   const normalizeDateKey = (raw?: string) =>
-    toPersianDigits(String(raw || '').trim());
-  const normalizeTimeKey = (raw?: string) =>
-    toPersianDigits(String(raw || '').trim());
+    toPersianDigits(normalizeJalaliDateKey(String(raw || '').trim()));
+  const normalizeTimeKey = (raw?: string) => {
+    const mins = parseTimeToMinutes(String(raw || '').trim());
+    return mins >= 0
+      ? formatMinutesToPersianTime(mins)
+      : toPersianDigits(String(raw || '').trim());
+  };
+
+  const activeHostAffiliations = useMemo(
+    () =>
+      currentBiz
+        ? affiliations.filter(
+            (a) => a.hostBusinessId === currentBiz.id && a.status === 'ACTIVE'
+          )
+        : [],
+    [affiliations, currentBiz]
+  );
 
   const bizAppointments = currentBiz
     ? appointments.filter(
         (a) =>
           a.businessId === currentBiz.id ||
           a.businessSlug === currentBiz.slug ||
-          (currentBiz.name && a.businessName === currentBiz.name)
+          (currentBiz.name && a.businessName === currentBiz.name) ||
+          a.hostBusinessId === currentBiz.id ||
+          (a.affiliationId &&
+            activeHostAffiliations.some((aff) => aff.id === a.affiliationId))
       )
     : [];
   const bizSpecialistsRaw = currentBiz
     ? specialists.filter((s) => s.businessId === currentBiz.id)
     : [];
+  const affiliatedCalendarCols: SpecialistItem[] = activeHostAffiliations
+    .map((aff) => {
+      const specBiz = aff.specialistBusinessId
+        ? businesses.find((b) => b.id === aff.specialistBusinessId)
+        : undefined;
+      if (!specBiz) return null;
+      return {
+        id: `aff-spec-${specBiz.id}`,
+        businessId: currentBiz?.id || '',
+        slug: specBiz.slug,
+        fullName: specBiz.ownerName || specBiz.name || aff.specialistName,
+        roleTitle: `${aff.roleTitle || specBiz.typeLabel || 'متخصص همکار'} (مستقل)`,
+        experienceYears: 3,
+        rating: specBiz.rating || 5,
+        reviewCount: specBiz.reviewCount || 0,
+        specialties: aff.allowedCategorySlugs || [],
+        bio: specBiz.shortDescription || '',
+        avatarUrl: specBiz.avatarUrl,
+        isIndependent: true,
+        isActive: true,
+        linkedSpecialistBusinessId: specBiz.id,
+      } as SpecialistItem;
+    })
+    .filter((item): item is SpecialistItem => Boolean(item));
+
+  const mergedCalendarSpecialists: SpecialistItem[] = [
+    ...bizSpecialistsRaw,
+    ...affiliatedCalendarCols.filter(
+      (ac) =>
+        !bizSpecialistsRaw.some(
+          (sp) =>
+            sp.linkedSpecialistBusinessId &&
+            sp.linkedSpecialistBusinessId === ac.linkedSpecialistBusinessId
+        )
+    ),
+  ];
+
   const calendarStaffList: SpecialistItem[] =
-    bizSpecialistsRaw.length > 0
-      ? bizSpecialistsRaw
+    mergedCalendarSpecialists.length > 0
+      ? mergedCalendarSpecialists
       : [
           {
             id: 'owner-default-col',
@@ -710,16 +849,16 @@ export const BusinessCalendarPage: React.FC = () => {
   const dayAppointments = useMemo(
     () =>
       bizAppointments.filter(
-        (a) => normalizeDateKey(a.dateJalali) === normalizeDateKey(currentDay?.date)
+        (a) =>
+          normalizeJalaliDateKey(a.dateJalali) ===
+          normalizeJalaliDateKey(currentDay?.date)
       ),
     [bizAppointments, currentDay]
   );
 
   const dayWorkingHour = useMemo(() => {
     if (!currentBiz?.workingHours || !currentDay) return undefined;
-    return currentBiz.workingHours.find(
-      (w) => w.dayName.trim() === (currentDay.dayName || '').trim()
-    );
+    return findWorkingHourForDay(currentBiz.workingHours, currentDay.dayName);
   }, [currentBiz, currentDay]);
 
   const timeSlots = useMemo(() => {
@@ -775,16 +914,21 @@ export const BusinessCalendarPage: React.FC = () => {
     sp: SpecialistItem,
     colIndex: number
   ): boolean => {
-    if (calendarStaffList.length === 1) return true;
+    if (calendarStaffList.length === 1 && staffFilter === 'ALL') return true;
     const directMatch =
       apt.specialistId === sp.id ||
+      (sp.linkedSpecialistBusinessId &&
+        apt.businessId === sp.linkedSpecialistBusinessId) ||
       (apt.specialistName &&
         sp.fullName &&
         apt.specialistName.trim() === sp.fullName.trim());
     if (directMatch) return true;
+    if (staffFilter !== 'ALL') return false;
     const matchesAnyStaff = calendarStaffList.some(
       (staff) =>
         apt.specialistId === staff.id ||
+        (staff.linkedSpecialistBusinessId &&
+          apt.businessId === staff.linkedSpecialistBusinessId) ||
         (apt.specialistName &&
           staff.fullName &&
           apt.specialistName.trim() === staff.fullName.trim())
@@ -948,6 +1092,27 @@ export const BusinessCalendarPage: React.FC = () => {
               <ChevronLeft className="w-4 h-4" />
             </Button>
           </div>
+
+          {dayWorkingHour ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span
+                className={`px-2.5 py-1 rounded-xl font-extrabold tabular-nums ${
+                  dayWorkingHour.isOpen
+                    ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                }`}
+              >
+                {dayWorkingHour.isOpen
+                  ? `ساعات حضور: ${formatWorkingHourDisplay(dayWorkingHour)}`
+                  : `روز استراحت و تعطیل (${dayWorkingHour.dayName})`}
+              </span>
+              {formatWorkingHourBreakLabel(dayWorkingHour) ? (
+                <span className="px-2.5 py-1 rounded-xl font-bold bg-amber-50 text-amber-800 border border-amber-200 tabular-nums">
+                  ساعت استراحت: {formatWorkingHourBreakLabel(dayWorkingHour)}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-[minmax(0,1fr)_auto] sm:flex sm:items-center gap-2">
             <select
@@ -1734,6 +1899,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
   const {
     currentBusiness,
     businesses,
+    affiliations,
     appointments,
     services,
     specialists,
@@ -1776,7 +1942,17 @@ export const BusinessAppointmentsPage: React.FC = () => {
     [customers, currentBiz]
   );
 
-  // ایزوله‌سازی کامل چندمستاجری (Multi-Tenant): فقط نوبت‌ها و متخصصان متعلق به همین کسب‌وکار نمایش داده شوند
+  const activeHostAffs = useMemo(
+    () =>
+      currentBiz
+        ? affiliations.filter(
+            (a) => a.hostBusinessId === currentBiz.id && a.status === 'ACTIVE'
+          )
+        : [],
+    [affiliations, currentBiz]
+  );
+
+  // ایزوله‌سازی کامل چندمستاجری + همگام‌سازی نوبت‌های متخصصان همکار ثبت‌شده تحت این مجموعه
   const bizAppointments = useMemo(
     () =>
       currentBiz
@@ -1784,31 +1960,83 @@ export const BusinessAppointmentsPage: React.FC = () => {
             (a) =>
               a.businessId === currentBiz.id ||
               a.businessSlug === currentBiz.slug ||
-              (currentBiz.name && a.businessName === currentBiz.name)
+              (currentBiz.name && a.businessName === currentBiz.name) ||
+              a.hostBusinessId === currentBiz.id ||
+              (a.affiliationId &&
+                activeHostAffs.some((aff) => aff.id === a.affiliationId))
           )
         : [],
-    [appointments, currentBiz]
+    [appointments, currentBiz, activeHostAffs]
   );
 
-  const bizSpecialists = useMemo(
-    () =>
-      currentBiz
-        ? specialists.filter((sp) => sp.businessId === currentBiz.id)
-        : [],
-    [specialists, currentBiz]
-  );
+  const bizSpecialists = useMemo(() => {
+    if (!currentBiz) return [];
+    const internal = specialists.filter((sp) => sp.businessId === currentBiz.id);
+    const affiliated = activeHostAffs
+      .map((aff) => {
+        const specBiz = aff.specialistBusinessId
+          ? businesses.find((b) => b.id === aff.specialistBusinessId)
+          : undefined;
+        if (!specBiz) return null;
+        return {
+          id: `aff-spec-${specBiz.id}`,
+          businessId: currentBiz.id,
+          slug: specBiz.slug,
+          fullName: specBiz.ownerName || specBiz.name || aff.specialistName,
+          roleTitle: aff.roleTitle || 'متخصص همکار',
+          experienceYears: 3,
+          rating: specBiz.rating || 5,
+          reviewCount: specBiz.reviewCount || 0,
+          specialties: aff.allowedCategorySlugs || [],
+          bio: '',
+          isIndependent: true,
+          isActive: true,
+          linkedSpecialistBusinessId: specBiz.id,
+        } as SpecialistItem;
+      })
+      .filter((x): x is SpecialistItem => Boolean(x));
+    return [
+      ...internal,
+      ...affiliated.filter(
+        (af) =>
+          !internal.some(
+            (sp) => sp.fullName.trim() === af.fullName.trim()
+          )
+      ),
+    ];
+  }, [specialists, currentBiz, activeHostAffs, businesses]);
 
   const uniqueDates = Array.from(
     new Set(bizAppointments.map((a) => a.dateJalali).filter(Boolean))
   );
 
-  const filtered = bizAppointments.filter((a) => {
-    const matchStatus = statusFilter === 'ALL' || a.status === statusFilter;
-    const matchStaff =
-      staffFilter === 'ALL' || a.specialistName === staffFilter;
-    const matchDate = dateFilter === 'ALL' || a.dateJalali === dateFilter;
-    return matchStatus && matchStaff && matchDate;
-  });
+  const filtered = bizAppointments
+    .filter((a) => {
+      const matchStatus = statusFilter === 'ALL' || a.status === statusFilter;
+      const matchedSpec =
+        staffFilter === 'ALL'
+          ? null
+          : bizSpecialists.find(
+              (sp) => sp.fullName === staffFilter || sp.id === staffFilter
+            );
+      const matchStaff =
+        staffFilter === 'ALL' ||
+        a.specialistName === staffFilter ||
+        a.specialistId === staffFilter ||
+        (matchedSpec?.linkedSpecialistBusinessId &&
+          a.businessId === matchedSpec.linkedSpecialistBusinessId);
+      const matchDate =
+        dateFilter === 'ALL' ||
+        normalizeJalaliDateKey(a.dateJalali) === normalizeJalaliDateKey(dateFilter);
+      return matchStatus && matchStaff && matchDate;
+    })
+    .sort((a, b) => {
+      const dateCmp = normalizeJalaliDateKey(b.dateJalali).localeCompare(
+        normalizeJalaliDateKey(a.dateJalali)
+      );
+      if (dateCmp !== 0) return dateCmp;
+      return parseTimeToMinutes(a.timeSlot) - parseTimeToMinutes(b.timeSlot);
+    });
 
   return (
     <div>
@@ -2512,112 +2740,13 @@ export const BusinessServicesPage: React.FC = () => {
   } = usePrototypeData();
   const currentBiz = currentBusiness;
 
-  // تشخیص دقیق حوزه تخصصی کسب‌وکار تا فقط کیت مربوط به همان حوزه نمایش داده شود
-  const detectedPrimaryCategory = React.useMemo(() => {
-    const slug = (currentBiz?.categorySlug || '').toLowerCase();
-    const label = `${currentBiz?.typeLabel || ''} ${currentBiz?.name || ''} ${currentBiz?.shortDescription || ''}`;
-    if (
-      slug.includes('laser') ||
-      label.includes('لیزر') ||
-      currentBiz?.targetGender === 'BOTH'
-    ) {
-      return 'لیزر موهای زائد';
-    }
-    if (
-      slug.includes('massage') ||
-      slug.includes('spa') ||
-      label.includes('ماساژ') ||
-      label.includes('اسپا')
-    ) {
-      return 'ماساژ و مراقبت بدن';
-    }
-    if (
-      slug.includes('skin') ||
-      slug.includes('facial') ||
-      label.includes('پوست') ||
-      label.includes('فیشیال') ||
-      label.includes('فیشال') ||
-      label.includes('اسکین') ||
-      label.includes('پاکسازی')
-    ) {
-      return 'پوست و فیشیال';
-    }
-    if (
-      slug.includes('barber') ||
-      slug.includes('men') ||
-      currentBiz?.type === 'MEN_BARBERSHOP' ||
-      label.includes('مردانه') ||
-      label.includes('پیرایش')
-    ) {
-      return 'پیرایش و استایل مردانه';
-    }
-    if (
-      slug.includes('nail') ||
-      label.includes('ناخن') ||
-      label.includes('مانیکور') ||
-      label.includes('پدیکور')
-    ) {
-      return 'کاشت و طراحی ناخن';
-    }
-    if (
-      slug.includes('makeup') ||
-      slug.includes('bridal') ||
-      label.includes('میکاپ') ||
-      label.includes('عروس') ||
-      label.includes('گریم')
-    ) {
-      return 'میکاپ و عروس';
-    }
-    if (
-      slug.includes('lash') ||
-      slug.includes('brow') ||
-      label.includes('مژه') ||
-      label.includes('ابرو') ||
-      label.includes('فیبروز') ||
-      label.includes('لیفت')
-    ) {
-      return 'مژه و ابرو';
-    }
-    return 'مو و رنگ';
-  }, [currentBiz]);
-
-  // کیت هوشمند چندلاینی: تمام لاین‌های فعال سالن/کلینیک قابل انتخاب هستند
-  const slugToKitCategoryName = (slug: string): string => {
-    switch (slug) {
-      case 'laser-hair-removal':
-        return 'لیزر موهای زائد';
-      case 'skin-facial':
-        return 'پوست و فیشیال';
-      case 'nail-services':
-        return 'کاشت و طراحی ناخن';
-      case 'lash-brow':
-        return 'مژه و ابرو';
-      case 'bridal-makeup':
-        return 'میکاپ و عروس';
-      case 'massage-spa':
-        return 'ماساژ و مراقبت بدن';
-      case 'men-barber':
-      case 'men-grooming':
-        return 'پیرایش و استایل مردانه';
-      case 'injectables-filler':
-        return 'تزریقات زیبایی و فیلر';
-      case 'rejuvenation-hifu':
-        return 'جوانسازی و هایفو';
-      case 'hair-transplant':
-        return 'کاشت و تقویت مو';
-      default:
-        return 'مو و رنگ';
-    }
-  };
-
-  const availableKitCategories = React.useMemo(() => {
-    const slugs = currentBiz ? getBusinessAllCategorySlugs(currentBiz) : [];
-    const mapped = slugs.map(slugToKitCategoryName);
-    const merged = Array.from(
-      new Set([detectedPrimaryCategory, ...mapped].filter(Boolean))
-    );
-    return merged.length > 0 ? merged : [detectedPrimaryCategory];
-  }, [currentBiz, detectedPrimaryCategory]);
+  // تشخیص دقیق و انحصاری حوزه‌ها و لاین‌های انتخاب‌شده خود کسب‌وکار (بدون نمایش حوزه‌های نامرتبط)
+  const resolvedDomainKit = React.useMemo(
+    () => resolveBusinessDomainKitCategories(currentBiz),
+    [currentBiz]
+  );
+  const detectedPrimaryCategory = resolvedDomainKit.primaryCategory;
+  const availableKitCategories = resolvedDomainKit.allowedCategories;
 
   const [selectedKitCategory, setSelectedKitCategory] = useState<string>(
     detectedPrimaryCategory
@@ -3321,20 +3450,6 @@ export const BusinessServicesPage: React.FC = () => {
     ...CLINIC_EXTRA_PRESETS,
   ].filter((p) => p.domainCategory === activeKitCategory);
 
-  const allKitDomains = [
-    'پوست و فیشیال',
-    'لیزر موهای زائد',
-    'تزریقات زیبایی و فیلر',
-    'جوانسازی و هایفو',
-    'کاشت و تقویت مو',
-    'ماساژ و مراقبت بدن',
-    'مو و رنگ',
-    'کاشت و طراحی ناخن',
-    'میکاپ و عروس',
-    'مژه و ابرو',
-    'پیرایش و استایل مردانه',
-  ];
-
   return (
     <div className="space-y-4">
       {!servicesPageCompletion.isReadyForPublicShowcase &&
@@ -3809,22 +3924,47 @@ export const BusinessServicesPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            /* حالت ۳: سایر حوزه‌های تخصصی (مو و رنگ، ناخن، میکاپ، مژه و ابرو، پیرایش مردانه) */
+            /* حالت ۳: سایر حوزه‌های تخصصی و لاین‌های دلخواه ثبت‌شده توسط کسب‌وکار */
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#334155]">
-                  پکیج‌ها و خدمات پیشنهادی ویژه لاین «{activeKitCategory}»:
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleBulkAddOtherDomainPresets(activeKitCategory)
-                  }
-                  className="px-3 py-1.5 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white text-xs font-extrabold cursor-pointer transition-colors"
-                >
-                  + افزودن یکجای همه پکیج‌های «{activeKitCategory}»
-                </button>
-              </div>
+              {activeOtherDomainPresets.length > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#334155]">
+                    پکیج‌ها و خدمات پیشنهادی ویژه لاین «{activeKitCategory}»:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleBulkAddOtherDomainPresets(activeKitCategory)
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white text-xs font-extrabold cursor-pointer transition-colors"
+                  >
+                    + افزودن یکجای همه پکیج‌های «{activeKitCategory}»
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF]/70 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <p className="text-xs sm:text-sm font-black text-[#061138]">
+                      لاین اختصاصی «{activeKitCategory}»
+                    </p>
+                    <p className="text-[11px] text-[#475569]">
+                      این لاین را به صورت دلخواه تعریف کرده‌اید؛ می‌توانید خدمات و تعرفه‌های اختصاصی آن را مستقیماً اضافه کنید.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      openAddModal('SINGLE');
+                      setCategory(activeKitCategory);
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ افزودن خدمت در لاین «{activeKitCategory}»</span>
+                  </Button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {activeOtherDomainPresets.map((preset) => {
@@ -4503,10 +4643,9 @@ export const BusinessServicesPage: React.FC = () => {
         {(() => {
           const categoryOptions = Array.from(
             new Set([
+              ...availableKitCategories,
               ...uniqueCats,
-              activeKitCategory,
               ...(category ? [category] : []),
-              ...allKitDomains,
             ])
           ).filter(Boolean);
           const commitCustomCategory = () => {
@@ -5068,6 +5207,8 @@ export const BusinessStaffPage: React.FC = () => {
     setActivePlanId,
     addSpecialist,
     updateSpecialist,
+    updateAffiliationSettings,
+    updateBusinessProfile,
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
@@ -5085,19 +5226,48 @@ export const BusinessStaffPage: React.FC = () => {
         : 0,
     [affiliations, currentBiz]
   );
+  const hostAffiliatedActiveCount = useMemo(
+    () =>
+      currentBiz
+        ? affiliations.filter(
+            (a) =>
+              a.hostBusinessId === currentBiz.id &&
+              (a.status === 'ACTIVE' || a.status === 'INVITED_BY_HOST')
+          ).length
+        : 0,
+    [affiliations, currentBiz]
+  );
   const [staffHubTab, setStaffHubTab] = useState<'affiliated' | 'internal'>(
-    'internal'
+    () =>
+      isCurrentHostCenter &&
+      (incomingAffRequestsCount > 0 || hostAffiliatedActiveCount > 0)
+        ? 'affiliated'
+        : 'internal'
   );
   const [modalOpen, setModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<SpecialistItem | null>(null);
   const [fullName, setFullName] = useState('');
   const [roleTitle, setRoleTitle] = useState('');
   const [specialtiesText, setSpecialtiesText] = useState('');
+  const [selectedInternalLineSlugs, setSelectedInternalLineSlugs] = useState<
+    string[]
+  >([]);
   const [staffAvatarUrl, setStaffAvatarUrl] = useState('');
   const [staffBio, setStaffBio] = useState('');
   const [staffExperienceYears, setStaffExperienceYears] = useState('4');
   const [upgradeModalPlan, setUpgradeModalPlan] =
     useState<CheckoutItemPayload | null>(null);
+
+  const hostLineOptionsForInternal = useMemo(() => {
+    if (!currentBiz) return [];
+    const activeLines = buildBusinessServiceLineOptions(currentBiz, services);
+    if (activeLines.length > 0) return activeLines;
+    return ALL_SERVICE_LINE_OPTIONS.slice(0, 6).map((opt) => ({
+      categorySlug: opt.categorySlug,
+      label: opt.label,
+      isCustom: false,
+    }));
+  }, [currentBiz, services]);
 
   const staffLimitCount = getPlanStaffLimitCount(
     currentBiz?.subscriptionPlan || activePlanId
@@ -5116,6 +5286,7 @@ export const BusinessStaffPage: React.FC = () => {
     business: currentBiz,
     services,
     specialists,
+    affiliations,
   });
   const nextStepFromStaff = resolveNextOnboardingStepHref({
     business: currentBiz,
@@ -5129,6 +5300,11 @@ export const BusinessStaffPage: React.FC = () => {
     setFullName('');
     setRoleTitle('');
     setSpecialtiesText('');
+    setSelectedInternalLineSlugs(
+      hostLineOptionsForInternal.length === 1
+        ? [hostLineOptionsForInternal[0].categorySlug]
+        : []
+    );
     setStaffAvatarUrl('');
     setStaffBio('');
     setStaffExperienceYears('');
@@ -5139,7 +5315,22 @@ export const BusinessStaffPage: React.FC = () => {
     setEditingStaff(sp);
     setFullName(sp.fullName);
     setRoleTitle(sp.roleTitle);
-    setSpecialtiesText(sp.specialties.join('، '));
+    const matchedSlugs = ALL_SERVICE_LINE_OPTIONS.filter(
+      (opt) =>
+        sp.specialties.includes(opt.label) ||
+        sp.specialties.includes(opt.categorySlug)
+    ).map((o) => o.categorySlug);
+    setSelectedInternalLineSlugs(matchedSlugs);
+    setSpecialtiesText(
+      sp.specialties
+        .filter(
+          (s) =>
+            !ALL_SERVICE_LINE_OPTIONS.some(
+              (o) => o.label === s || o.categorySlug === s
+            )
+        )
+        .join('، ')
+    );
     setStaffAvatarUrl(sp.avatarUrl || currentBiz?.avatarUrl || '');
     setStaffBio(sp.bio || '');
     setStaffExperienceYears(String(sp.experienceYears || 4));
@@ -5149,10 +5340,14 @@ export const BusinessStaffPage: React.FC = () => {
   const handleSaveStaff = (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim() || !roleTitle.trim()) return;
-    const specs = specialtiesText
+    const lineLabels = selectedInternalLineSlugs.map((slug) =>
+      getServiceLineLabel(slug)
+    );
+    const customSpecs = specialtiesText
       .split(/[,،]/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const specs = Array.from(new Set([...lineLabels, ...customSpecs]));
     const parsedExp = Math.max(
       1,
       Math.min(60, Number(toEnglishDigitsClient(staffExperienceYears)) || 4)
@@ -5275,6 +5470,70 @@ export const BusinessStaffPage: React.FC = () => {
             پرسنل داخلی ({toPersianDigits(effectiveStaffList.length)})
           </button>
         </div>
+      ) : null}
+
+      {isCurrentHostCenter && currentBiz ? (
+        <ServiceLineAssignmentCard
+          business={currentBiz}
+          services={services.filter((s) => s.businessId === currentBiz.id)}
+          internalSpecialists={specialists}
+          affiliations={affiliations}
+          allBusinesses={businesses}
+          onToggleInternalSpecialistLine={(sp, lineSlug, lineLabel) => {
+            const cur = sp.specialties || [];
+            const hasLine =
+              cur.includes(lineSlug) ||
+              cur.includes(lineLabel) ||
+              cur.some((item) => getServiceLineLabel(item) === lineLabel);
+            const nextSpecs = hasLine
+              ? cur.filter(
+                  (item) =>
+                    item !== lineSlug &&
+                    item !== lineLabel &&
+                    getServiceLineLabel(item) !== lineLabel
+                )
+              : [...cur, isCustomServiceLineSlug(lineSlug) ? lineSlug : lineLabel];
+            updateSpecialist(sp.id, { specialties: nextSpecs });
+            showToast(
+              hasLine
+                ? `لاین «${lineLabel}» از ${sp.fullName} برداشته شد.`
+                : `لاین «${lineLabel}» به ${sp.fullName} اختصاص یافت ✓`
+            );
+          }}
+          onToggleAffiliatedSpecialistLine={(aff, lineSlug) => {
+            const cur = aff.allowedCategorySlugs || [];
+            const hasLine = cur.includes(lineSlug);
+            const nextAllowed = hasLine
+              ? cur.filter((s) => s !== lineSlug)
+              : [...cur, lineSlug];
+            void updateAffiliationSettings({
+              affiliationId: aff.id,
+              actorBusinessId: currentBiz.id,
+              patch: { allowedCategorySlugs: nextAllowed },
+            });
+            showToast(
+              hasLine
+                ? `لاین «${getServiceLineLabel(lineSlug)}» از ${aff.specialistName} برداشته شد.`
+                : `لاین «${getServiceLineLabel(lineSlug)}» به ${aff.specialistName} اختصاص یافت ✓`
+            );
+          }}
+          onAddCustomLineToBusiness={(newSlug, label) => {
+            const existing = getBusinessAllCategorySlugs(currentBiz);
+            if (existing.includes(newSlug)) {
+              showToast(`لاین «${label}» قبلاً در لیست شما وجود دارد.`, 'warning');
+              return;
+            }
+            const normalized = normalizeBusinessCategorySlugs(
+              currentBiz.categorySlug,
+              [...existing, newSlug]
+            );
+            updateBusinessProfile(currentBiz.id, {
+              categorySlug: normalized.primaryCategorySlug,
+              categorySlugs: normalized.categorySlugs,
+            });
+            showToast(`لاین دلخواه «${label}» اضافه شد ✓`);
+          }}
+        />
       ) : null}
 
       <EasyCheckoutModal
@@ -5485,6 +5744,44 @@ export const BusinessStaffPage: React.FC = () => {
             </FormField>
           </div>
 
+          {isCurrentHostCenter && hostLineOptionsForInternal.length > 0 ? (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-extrabold text-[#061138]">
+                لاین‌های خدماتی این پرسنل در مجموعه
+              </label>
+              <p className="text-[11px] text-slate-500">
+                مشتری وقتی یک لاین خدماتی را انتخاب می‌کند، فقط پرسنل و متخصصان همان لاین نمایش داده می‌شوند.
+              </p>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {hostLineOptionsForInternal.map((opt) => {
+                  const active = selectedInternalLineSlugs.includes(
+                    opt.categorySlug
+                  );
+                  return (
+                    <button
+                      key={opt.categorySlug}
+                      type="button"
+                      onClick={() =>
+                        setSelectedInternalLineSlugs((prev) =>
+                          prev.includes(opt.categorySlug)
+                            ? prev.filter((s) => s !== opt.categorySlug)
+                            : [...prev, opt.categorySlug]
+                        )
+                      }
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                        active
+                          ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                          : 'border-slate-200 bg-slate-50 text-slate-600'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <FormField id="stf-exp" label="سابقه کار (سال)">
               <Input
@@ -5499,7 +5796,7 @@ export const BusinessStaffPage: React.FC = () => {
             <div className="sm:col-span-2">
               <FormField
                 id="stf-specs"
-                label="مهارت‌ها و خدمات (با ویرگول جدا کنید)"
+                label="سایر مهارت‌ها (اختیاری - با ویرگول جدا کنید)"
               >
                 <Input
                   id="stf-specs"
@@ -7922,6 +8219,13 @@ export const BusinessProfileEditPage: React.FC = () => {
   );
   const [savedNotice, setSavedNotice] = useState(false);
   const [stepValidationError, setStepValidationError] = useState('');
+  const [customLineInput, setCustomLineInput] = useState('');
+  // جلوگیری از انتخاب تکراری لاین‌ها در مرحله تکمیل پروفایل وقتی قبلاً در ثبت‌نام انتخاب شده‌اند
+  const [showLineEditor, setShowLineEditor] = useState<boolean>(
+    () =>
+      !currentBiz ||
+      getBusinessAllCategorySlugs(currentBiz).length === 0
+  );
 
   const toggleProfileServiceLine = (slug: string) => {
     setSelectedCategorySlugs((prev) => {
@@ -7931,6 +8235,18 @@ export const BusinessProfileEditPage: React.FC = () => {
       }
       return [...prev, slug];
     });
+  };
+
+  const handleAddProfileCustomLine = () => {
+    const slug = createCustomServiceLineSlug(customLineInput);
+    if (!slug) {
+      showToast('نام لاین دلخواه باید حداقل ۲ حرف باشد.', 'warning');
+      return;
+    }
+    setSelectedCategorySlugs((prev) =>
+      prev.includes(slug) ? prev : [...prev, slug]
+    );
+    setCustomLineInput('');
   };
 
   useEffect(() => {
@@ -8275,94 +8591,187 @@ export const BusinessProfileEditPage: React.FC = () => {
             />
           </FormField>
 
-          {/* نوع مجموعه و انتخاب چندگانه لاین‌های فعال */}
+          {/* نوع مجموعه و لاین‌های فعال (نمایش خلاصه و بدون تکرار اگر در ثبت‌نام انتخاب شده باشد) */}
           <div className="pt-3 border-t border-slate-200 space-y-3">
-            <div className="space-y-1.5">
-              <label className="block text-xs font-extrabold text-[#061138]">
-                نوع مجموعه زیبایی
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {[
-                  { val: BusinessType.WomenSalon, label: 'سالن بانوان' },
-                  { val: BusinessType.BeautyClinic, label: 'کلینیک زیبایی' },
-                  { val: BusinessType.MenBarbershop, label: 'پیرایش آقایان' },
-                  {
-                    val: BusinessType.IndependentSpecialist,
-                    label: 'متخصص زیبایی',
-                  },
-                ].map((opt) => (
-                  <button
-                    key={opt.val}
-                    type="button"
-                    onClick={() => setBusinessType(opt.val)}
-                    className={`rounded-xl border py-2 px-2.5 text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
-                      businessType === opt.val
-                        ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
-                    }`}
+            <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-extrabold text-[#061138] block">
+                    نوع مجموعه و لاین‌های انتخاب‌شده در ثبت‌نام
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {getBusinessTypeDisplayLabel(businessType)} ·{' '}
+                    {toPersianDigits(selectedCategorySlugs.length)} لاین فعال (نیازی به انتخاب مجدد نیست)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLineEditor((prev) => !prev)}
+                  className="px-3 py-1.5 rounded-xl border border-[#CBD5E1] bg-white hover:border-[#0057FF] text-xs font-extrabold text-[#0057FF] transition cursor-pointer whitespace-nowrap"
+                >
+                  {showLineEditor ? 'بستن ویرایش لاین‌ها' : 'ویرایش یا افزودن لاین'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {selectedCategorySlugs.map((slug) => (
+                  <span
+                    key={slug}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#BFDBFE] text-[11px] font-extrabold text-[#061138]"
                   >
-                    {opt.label}
-                  </button>
+                    <span>{getServiceLineLabel(slug)}</span>
+                    {isCustomServiceLineSlug(slug) ? (
+                      <span className="text-[10px] text-violet-700 font-bold">
+                        (دلخواه)
+                      </span>
+                    ) : null}
+                  </span>
                 ))}
               </div>
             </div>
 
-            {businessType !== BusinessType.MenBarbershop ? (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
+            {showLineEditor ? (
+              <div className="space-y-3 rounded-2xl border border-[#BFDBFE] bg-white p-3.5">
+                <div className="space-y-1.5">
                   <label className="block text-xs font-extrabold text-[#061138]">
-                    لاین‌های خدماتی فعال (امکان انتخاب چندگانه)
+                    نوع مجموعه زیبایی
                   </label>
-                  <span className="text-xs font-bold text-[#0057FF] tabular-nums">
-                    {toPersianDigits(selectedCategorySlugs.length)} لاین فعال
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {(businessType === BusinessType.BeautyClinic
-                    ? CLINIC_SERVICE_LINE_OPTIONS
-                    : businessType === BusinessType.IndependentSpecialist
-                      ? SPECIALIST_SERVICE_LINE_OPTIONS
-                      : WOMEN_SALON_SERVICE_LINE_OPTIONS
-                  ).map((lineOpt) => {
-                    const active = selectedCategorySlugs.includes(
-                      lineOpt.categorySlug
-                    );
-                    return (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      { val: BusinessType.WomenSalon, label: 'سالن بانوان' },
+                      { val: BusinessType.BeautyClinic, label: 'کلینیک زیبایی' },
+                      { val: BusinessType.MenBarbershop, label: 'پیرایش آقایان' },
+                      {
+                        val: BusinessType.IndependentSpecialist,
+                        label: 'متخصص زیبایی',
+                      },
+                    ].map((opt) => (
                       <button
-                        key={lineOpt.categorySlug}
+                        key={opt.val}
                         type="button"
-                        onClick={() =>
-                          toggleProfileServiceLine(lineOpt.categorySlug)
-                        }
-                        className={`flex items-center justify-between gap-1.5 rounded-xl border py-2 px-3 text-xs font-bold transition cursor-pointer text-right ${
-                          active
+                        onClick={() => setBusinessType(opt.val)}
+                        className={`rounded-xl border py-2 px-2.5 text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+                          businessType === opt.val
                             ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
                             : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
                         }`}
                       >
-                        <span className="truncate">{lineOpt.label}</span>
-                        {active ? (
-                          <Check className="w-3.5 h-3.5 shrink-0 text-[#0057FF]" />
-                        ) : null}
+                        {opt.label}
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ) : null}
 
-            {businessType === BusinessType.BeautyClinic ? (
-              <FormField
-                id="prof-medical-license"
-                label="شماره پروانه بهره‌برداری یا کد نظام پزشکی (اختیاری)"
-              >
-                <Input
-                  id="prof-medical-license"
-                  value={medicalLicenseNumber}
-                  onChange={(e) => setMedicalLicenseNumber(e.target.value)}
-                  placeholder="در صورت تمایل شماره پروانه یا کد نظام پزشکی را وارد کنید"
-                />
-              </FormField>
+                {businessType !== BusinessType.MenBarbershop ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-extrabold text-[#061138]">
+                        لاین‌های خدماتی فعال (امکان انتخاب چندگانه)
+                      </label>
+                      <span className="text-xs font-bold text-[#0057FF] tabular-nums">
+                        {toPersianDigits(selectedCategorySlugs.length)} لاین فعال
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {(businessType === BusinessType.BeautyClinic
+                        ? CLINIC_SERVICE_LINE_OPTIONS
+                        : businessType === BusinessType.IndependentSpecialist
+                          ? SPECIALIST_SERVICE_LINE_OPTIONS
+                          : WOMEN_SALON_SERVICE_LINE_OPTIONS
+                      ).map((lineOpt) => {
+                        const active = selectedCategorySlugs.includes(
+                          lineOpt.categorySlug
+                        );
+                        return (
+                          <button
+                            key={lineOpt.categorySlug}
+                            type="button"
+                            onClick={() =>
+                              toggleProfileServiceLine(lineOpt.categorySlug)
+                            }
+                            className={`flex items-center justify-between gap-1.5 rounded-xl border py-2 px-3 text-xs font-bold transition cursor-pointer text-right ${
+                              active
+                                ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                                : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                            }`}
+                          >
+                            <span className="truncate">{lineOpt.label}</span>
+                            {active ? (
+                              <Check className="w-3.5 h-3.5 shrink-0 text-[#0057FF]" />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* افزودن دستی لاین دلخواه در ویرایش پروفایل */}
+                <div className="space-y-1.5 pt-1">
+                  <label className="block text-xs font-extrabold text-[#061138]">
+                    افزودن لاین دلخواه به صورت دستی
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={customLineInput}
+                      onChange={(e) => setCustomLineInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddProfileCustomLine();
+                        }
+                      }}
+                      placeholder="نام لاین جدید (مثلاً: بافت مو، تتو، اسکالپ...)"
+                    />
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={handleAddProfileCustomLine}
+                      className="shrink-0 whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>افزودن</span>
+                    </Button>
+                  </div>
+                  {selectedCategorySlugs.some((s) => isCustomServiceLineSlug(s)) ? (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {selectedCategorySlugs
+                        .filter((s) => isCustomServiceLineSlug(s))
+                        .map((cSlug) => (
+                          <span
+                            key={cSlug}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#0057FF]/40 bg-[#EFF6FF] px-2.5 py-1 text-xs font-extrabold text-[#0057FF]"
+                          >
+                            <span>{getServiceLineLabel(cSlug)}</span>
+                            <button
+                              type="button"
+                              onClick={() => toggleProfileServiceLine(cSlug)}
+                              aria-label={`حذف لاین ${getServiceLineLabel(cSlug)}`}
+                              className="hover:text-rose-600 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </span>
+                        ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                {businessType === BusinessType.BeautyClinic ? (
+                  <FormField
+                    id="prof-medical-license"
+                    label="شماره پروانه بهره‌برداری یا کد نظام پزشکی (اختیاری)"
+                  >
+                    <Input
+                      id="prof-medical-license"
+                      value={medicalLicenseNumber}
+                      onChange={(e) => setMedicalLicenseNumber(e.target.value)}
+                      placeholder="در صورت تمایل شماره پروانه یا کد نظام پزشکی را وارد کنید"
+                    />
+                  </FormField>
+                ) : null}
+              </div>
             ) : null}
           </div>
 
@@ -10248,6 +10657,8 @@ export const BusinessAnalyticsPage: React.FC = () => {
   const {
     currentBusiness,
     businesses,
+    specialists,
+    affiliations,
     appointments,
     customers,
     reviews,
@@ -10278,6 +10689,8 @@ export const BusinessAnalyticsPage: React.FC = () => {
   const [showSettlementReport, setShowSettlementReport] = React.useState(false);
   const [showBulkLogs, setShowBulkLogs] = React.useState(false);
   const [showAllBulkLogs, setShowAllBulkLogs] = React.useState(false);
+  const [selectedFinanceSpecialistKey, setSelectedFinanceSpecialistKey] =
+    React.useState<string>('ALL');
   const [settleStatusFilter, setSettleStatusFilter] = React.useState<
     'ALL' | 'UNSETTLED' | 'SETTLED'
   >('ALL');
@@ -10308,13 +10721,34 @@ export const BusinessAnalyticsPage: React.FC = () => {
     ? reviews.filter((r) => r.businessId === currentBiz.id)
     : [];
 
+  const specialistFinancialSync = React.useMemo(
+    () =>
+      currentBiz
+        ? computeSpecialistFinancialSync({
+            hostBusinessId: currentBiz.id,
+            hostBusinessSlug: currentBiz.slug,
+            hostBusinessName: currentBiz.name,
+            appointments,
+            internalSpecialists: specialists,
+            affiliations,
+            allBusinesses: businesses,
+          })
+        : { rows: [], syncedAppointments: [] },
+    [currentBiz, appointments, specialists, affiliations, businesses]
+  );
+
+  // فقط نوبت‌هایی که تسویه بیعانه آن‌ها به حساب خود همین کسب‌وکار است در کیف پول سالن محاسبه می‌شوند
   const bizAppointments = currentBiz
-    ? appointments.filter(
-        (a) =>
+    ? appointments.filter((a) => {
+        const belongsDirectly =
           a.businessId === currentBiz.id ||
           a.businessSlug === currentBiz.slug ||
-          a.businessName === currentBiz.name
-      )
+          a.businessName === currentBiz.name;
+        const settledToHost =
+          a.hostBusinessId === currentBiz.id &&
+          a.settlementRecipientBusinessId === currentBiz.id;
+        return belongsDirectly || settledToHost;
+      })
     : [];
   const bizCustomers = currentBiz
     ? customers.filter((c) => !c.businessId || c.businessId === currentBiz.id)
@@ -10642,6 +11076,123 @@ export const BusinessAnalyticsPage: React.FC = () => {
           </button>
         </Card>
       </div>
+
+      {/* همگام‌سازی دقیق نوبت و اطلاعات مالی به تفکیک هر متخصص (داخلی و همکار مستقل) */}
+      {specialistFinancialSync.rows.length > 0 ? (
+        <Card
+          className="border-[#BFDBFE] bg-white space-y-3.5"
+          data-testid="specialist-financial-sync-card"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-black text-[#061138]">
+                عملکرد و تفکیک مالی دقیق به ازای هر متخصص
+              </h2>
+              <p className="text-[11px] text-[#475569] mt-0.5">
+                نوبت‌ها، بیعانه‌های آنلاین و سهم هر متخصص به صورت مجزا همگام‌سازی می‌شود (بیعانه متخصص مستقل جدا از کیف پول سالن نگهداری می‌شود).
+              </p>
+            </div>
+            <select
+              aria-label="فیلتر گزارش مالی بر اساس متخصص"
+              value={selectedFinanceSpecialistKey}
+              onChange={(e) => setSelectedFinanceSpecialistKey(e.target.value)}
+              className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs font-extrabold text-[#061138] focus:border-[#0057FF] focus:outline-none"
+            >
+              <option value="ALL">
+                همه متخصصان ({toPersianDigits(specialistFinancialSync.rows.length)})
+              </option>
+              {specialistFinancialSync.rows.map((row) => (
+                <option key={row.specialistKey} value={row.specialistKey}>
+                  {row.displayName}{' '}
+                  {row.kind === 'AFFILIATED' ? '(متخصص مستقل)' : '(داخلی)'}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {specialistFinancialSync.rows
+              .filter(
+                (r) =>
+                  selectedFinanceSpecialistKey === 'ALL' ||
+                  r.specialistKey === selectedFinanceSpecialistKey
+              )
+              .map((row) => (
+                <div
+                  key={row.specialistKey}
+                  className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-black text-[#061138] truncate">
+                        {row.displayName}
+                      </p>
+                      <p className="text-[11px] text-[#64748B] truncate">
+                        {row.roleTitle}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${
+                        row.kind === 'AFFILIATED' &&
+                        row.settlementMode === 'INDEPENDENT_PAYOUT'
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : row.kind === 'AFFILIATED'
+                            ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                            : 'bg-slate-100 text-slate-700 border border-slate-200'
+                      }`}
+                    >
+                      {row.kind === 'AFFILIATED'
+                        ? row.settlementMode === 'INDEPENDENT_PAYOUT'
+                          ? 'تسویه مستقل متخصص'
+                          : `حساب سالن (${toPersianDigits(row.commissionPercent)}٪)`
+                        : 'پرسنل داخلی'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-xl bg-white border border-[#E2E8F0] p-2">
+                      <span className="text-[10px] text-[#64748B] block">
+                        کل نوبت‌ها
+                      </span>
+                      <span className="text-xs font-black text-[#061138] tabular-nums">
+                        {toPersianDigits(row.totalAppointmentsCount)}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-white border border-[#E2E8F0] p-2">
+                      <span className="text-[10px] text-[#64748B] block">
+                        ارزش خدمات
+                      </span>
+                      <span className="text-[11px] font-black text-[#0057FF] tabular-nums">
+                        {row.totalServiceVolumeToman > 0
+                          ? formatPriceToman(row.totalServiceVolumeToman)
+                          : '۰ تومان'}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-white border border-[#E2E8F0] p-2">
+                      <span className="text-[10px] text-[#64748B] block">
+                        بیعانه آنلاین
+                      </span>
+                      <span className="text-[11px] font-black text-[#059669] tabular-nums">
+                        {row.onlineDepositToman > 0
+                          ? formatPriceToman(row.onlineDepositToman)
+                          : '۰ تومان'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {row.kind === 'AFFILIATED' &&
+                  row.settlementMode === 'HOST_SALON_PAYOUT' &&
+                  row.estimatedHostCommissionToman > 0 ? (
+                    <p className="text-[11px] font-bold text-[#1E3A8A] bg-[#EFF6FF] rounded-xl px-2.5 py-1.5 tabular-nums">
+                      سهم درصدی برآوردی مجموعه ({toPersianDigits(row.commissionPercent)}٪):{' '}
+                      {formatPriceToman(row.estimatedHostCommissionToman)}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+          </div>
+        </Card>
+      ) : null}
 
       {/* بخش گزارش روزانه برداشت‌ها و تسویه‌های شبا (نوار کشویی جمع‌وجور) */}
       <div className="rounded-3xl border border-[#E6E0F5] bg-white shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)]">
@@ -11798,9 +12349,8 @@ export const BusinessSubscriptionPage: React.FC = () => {
     .toUpperCase()
     .replace(/[^0-9]/g, '')
     .slice(0, 24);
-  const isBankSetupDone =
-    (cleanCardDigits.length === 16 || cleanShebaDigits.length === 24) &&
-    Boolean(bankAccountHolder.trim());
+  const isShebaValid = hasValidIranianSheba(bankShebaNumber);
+  const isBankSetupDone = isShebaValid && Boolean(bankAccountHolder.trim());
 
   const bizNonCancelledApts = appointments.filter(
     (a) =>
@@ -11818,21 +12368,21 @@ export const BusinessSubscriptionPage: React.FC = () => {
     e.preventDefault();
     setValidationError('');
 
-    if (cleanCardDigits.length === 0 && cleanShebaDigits.length === 0) {
+    if (cleanShebaDigits.length === 0) {
       const msg =
-        'هنوز «شماره کارت بانکی ۱۶ رقمی» یا «شماره شبا ۲۴ رقمی» را وارد نکرده‌اید. لطفاً حداقل یکی از این دو را جهت واریز بیعانه‌ها تکمیل کنید.';
+        'ثبت «شماره شبا ۲۴ رقمی ایران» برای تکمیل مرحله ۵ و تسویه هفتگی بیعانه‌ها الزامی است.';
+      setValidationError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+    if (cleanShebaDigits.length !== 24) {
+      const msg = `شماره شبا ناقص است (باید دقیقاً ۲۴ رقم عددی بعد از IR باشد، اما ${toPersianDigits(cleanShebaDigits.length)} رقم وارد شده است).`;
       setValidationError(msg);
       showToast(msg, 'warning');
       return;
     }
     if (cleanCardDigits.length > 0 && cleanCardDigits.length !== 16) {
       const msg = `شماره کارت بانکی ناقص است (باید ۱۶ رقم باشد، اما ${toPersianDigits(cleanCardDigits.length)} رقم وارد شده است).`;
-      setValidationError(msg);
-      showToast(msg, 'warning');
-      return;
-    }
-    if (cleanShebaDigits.length > 0 && cleanShebaDigits.length !== 24) {
-      const msg = `شماره شبا ناقص است (باید ۲۴ رقم عددی بعد از IR باشد، اما ${toPersianDigits(cleanShebaDigits.length)} رقم وارد شده است).`;
       setValidationError(msg);
       showToast(msg, 'warning');
       return;

@@ -17,9 +17,11 @@ import {
   SpecialistItem,
 } from '../../types';
 import {
+  findWorkingHourForDay,
   formatDurationMinutes,
   formatNumericInputWithCommas,
   formatPriceToman,
+  formatWorkingHourBreakLabel,
   getUpcomingJalaliDays,
   isValidIranMobile,
   normalizeIranMobileInput,
@@ -76,6 +78,7 @@ interface ManualAppointmentModalProps {
     autoReminderEnabled: boolean;
     reminderOffsetsHours?: number[];
     sendConfirmationSmsNow?: boolean;
+    allowOutsideHours?: boolean;
   }) => Promise<{ ok: boolean; appointment?: AppointmentItem; error?: string }>;
   onSuccess?: (appointment: AppointmentItem) => void;
 }
@@ -214,10 +217,13 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
 
   const dayWorkingHour = useMemo(() => {
     if (!business?.workingHours || !selectedDayMeta) return undefined;
-    return business.workingHours.find(
-      (w) => w.dayName.trim() === selectedDayMeta.dayName.trim()
-    );
+    return findWorkingHourForDay(business.workingHours, selectedDayMeta.dayName);
   }, [business, selectedDayMeta]);
+
+  const dayBreakLabel = useMemo(
+    () => formatWorkingHourBreakLabel(dayWorkingHour),
+    [dayWorkingHour]
+  );
 
   const selectedSpecialist = useMemo(
     () =>
@@ -382,6 +388,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
         reminderOffsetsHours: activeReminderPreset.offsets,
         sendConfirmationSmsNow:
           sendConfirmationSmsNow && isValidIranMobile(cleanPhone),
+        allowOutsideHours,
       });
 
       if (!res.ok) {
@@ -752,6 +759,12 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
               </span>
             ) : null}
           </div>
+
+          {dayBreakLabel && dayWorkingHour?.isOpen !== false ? (
+            <div className="px-3 py-1.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[11px] font-bold text-[#92400E] tabular-nums">
+              ساعت استراحت {selectedDayMeta?.dayName}: {dayBreakLabel} (خارج از بازه پذیرش)
+            </div>
+          ) : null}
 
           {dayWorkingHour && !dayWorkingHour.isOpen && !allowOutsideHours ? (
             <div className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-wrap items-center justify-between gap-2 text-xs">

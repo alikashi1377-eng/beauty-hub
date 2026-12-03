@@ -8,16 +8,22 @@ import {
   User,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
+import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import { toPersianDigits } from '../../utils/formatters';
 
 export const PublicMobileBottomNav: React.FC = () => {
   const location = useLocation();
   const pathname = location.pathname;
-  const { authUser, appointments, openAuthModal } = usePrototypeData();
+  const { authUser, appointments, bookingDraft, openAuthModal } =
+    usePrototypeData();
 
-  const activeAppointmentsCount = appointments.filter(
-    (apt) => apt.status === 'CONFIRMED' || apt.status === 'PENDING'
-  ).length;
+  const activeAppointmentsCount = authUser
+    ? appointments.filter(
+        (apt) =>
+          (apt.status === 'CONFIRMED' || apt.status === 'PENDING') &&
+          matchAppointmentOwnedByCustomer(apt, authUser, bookingDraft)
+      ).length
+    : 0;
 
   const navItems = [
     {

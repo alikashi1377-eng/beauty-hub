@@ -583,6 +583,9 @@ export const realApiClient = {
     depositPaidToman?: number;
     paymentMethod?: 'GATEWAY' | 'WALLET';
     paymentTrackingCode?: string;
+    isManualBooking?: boolean;
+    allowOutsideWorkingHours?: boolean;
+    sendConfirmationSmsNow?: boolean;
   }): Promise<{ item: AppointmentItem }> {
     return requestJson<{ ok: boolean; item: AppointmentItem }>(
       '/api/v1/appointments',
@@ -956,6 +959,7 @@ export const realApiClient = {
     ok: boolean;
     mode: 'mock' | 'real';
     item: BusinessSpecialistAffiliation | null;
+    smsDispatched?: boolean;
   }> {
     return requestJson('/api/v1/affiliations', {
       method: 'POST',
@@ -966,7 +970,14 @@ export const realApiClient = {
   async updateAffiliation(
     affiliationId: string,
     payload: {
-      action?: 'ACCEPT' | 'DECLINE' | 'PAUSE' | 'RESUME' | 'REMOVE';
+      action?:
+        | 'ACCEPT'
+        | 'DECLINE'
+        | 'PAUSE'
+        | 'RESUME'
+        | 'REMOVE'
+        | 'APPROVE_SETTLEMENT'
+        | 'REJECT_SETTLEMENT';
       actorBusinessId?: string;
       specialistBusinessId?: string;
       settlementMode?: AffiliationSettlementMode;

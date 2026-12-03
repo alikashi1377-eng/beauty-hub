@@ -156,9 +156,9 @@ export const BusinessDashboardOverview: React.FC<
     [currentBiz, bizAppointments, activePlanId]
   );
 
-  // کنترل‌های اسکیل‌پذیری برنامه امروز (برای مدیریت راحت ۱۰ تا ۳۰+ نوبت)
+  // کنترل‌های اسکیل‌پذیری برنامه امروز و نوبت‌های پیش‌رو (برای مدیریت راحت ۱۰ تا ۳۰+ نوبت)
   const [todayFilterTab, setTodayFilterTab] = useState<
-    'ALL' | 'UPCOMING' | 'DONE'
+    'ALL' | 'UPCOMING' | 'FUTURE' | 'DONE'
   >('ALL');
   const [selectedStaffFilter, setSelectedStaffFilter] = useState<string>('ALL');
   const [todaySearch, setTodaySearch] = useState<string>('');
@@ -175,9 +175,33 @@ export const BusinessDashboardOverview: React.FC<
     nextStatus: AppointmentStatus;
   } | null>(null);
 
+  const effectiveScheduleSource = useMemo(() => {
+    if (todayFilterTab === 'FUTURE') {
+      return overview.upcomingFutureAppointments;
+    }
+    if (
+      todayFilterTab === 'ALL' &&
+      overview.todayAppointments.length === 0 &&
+      overview.upcomingFutureAppointments.length > 0
+    ) {
+      return overview.upcomingFutureAppointments;
+    }
+    return overview.todayAppointments;
+  }, [
+    todayFilterTab,
+    overview.todayAppointments,
+    overview.upcomingFutureAppointments,
+  ]);
+
+  const isShowingFutureList =
+    todayFilterTab === 'FUTURE' ||
+    (todayFilterTab === 'ALL' &&
+      overview.todayAppointments.length === 0 &&
+      overview.upcomingFutureAppointments.length > 0);
+
   const filteredTodayAppointments = useMemo(() => {
     const q = todaySearch.trim().toLowerCase();
-    return overview.todayAppointments.filter((apt) => {
+    return effectiveScheduleSource.filter((apt) => {
       if (
         selectedStaffFilter !== 'ALL' &&
         apt.specialistName !== selectedStaffFilter
@@ -189,13 +213,13 @@ export const BusinessDashboardOverview: React.FC<
       if (todayFilterTab === 'UPCOMING' && isDone) return false;
       if (todayFilterTab === 'DONE' && !isDone) return false;
       if (q) {
-        const hay = `${apt.customerName} ${apt.serviceTitle} ${apt.specialistName} ${apt.timeSlot}`.toLowerCase();
+        const hay = `${apt.customerName} ${apt.serviceTitle} ${apt.specialistName} ${apt.dateJalali} ${apt.timeSlot}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [
-    overview.todayAppointments,
+    effectiveScheduleSource,
     selectedStaffFilter,
     todayFilterTab,
     todaySearch,
@@ -517,23 +541,27 @@ export const BusinessDashboardOverview: React.FC<
             </div>
           </div>
 
-          {/* کنترل‌های فیلتر و جست‌وجو برای روزهای شلوغ */}
-          {overview.todayTotalCount > 0 ? (
+          {/* کنترل‌های فیلتر و جست‌وجو برای امروز و نوبت‌های پیش‌رو */}
+          {overview.todayTotalCount > 0 || overview.upcomingFutureDaysCount > 0 ? (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div
                 role="tablist"
-                aria-label="فیلتر وضعیت نوبت‌های امروز"
-                className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] self-start"
+                aria-label="فیلتر وضعیت نوبت‌های امروز و پیش‌رو"
+                className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] self-start overflow-x-auto max-w-full no-scrollbar"
               >
                 {(
                   [
                     {
                       id: 'ALL',
-                      label: `همه (${toPersianDigits(overview.todayTotalCount)})`,
+                      label: `امروز (${toPersianDigits(overview.todayTotalCount)})`,
+                    },
+                    {
+                      id: 'FUTURE',
+                      label: `نوبت‌های پیش‌رو (${toPersianDigits(overview.upcomingFutureDaysCount)})`,
                     },
                     {
                       id: 'UPCOMING',
-                      label: `پیش‌رو (${toPersianDigits(
+                      label: `باقی‌مانده امروز (${toPersianDigits(
                         overview.todayTotalCount - overview.todayCompletedCount
                       )})`,
                     },
@@ -547,13 +575,19 @@ export const BusinessDashboardOverview: React.FC<
                     key={tab.id}
                     type="button"
                     role="tab"
-                    aria-selected={todayFilterTab === tab.id}
+                    aria-selected={
+                      tab.id === 'FUTURE'
+                        ? isShowingFutureList
+                        : todayFilterTab === tab.id && !isShowingFutureList
+                    }
                     onClick={() => {
                       setTodayFilterTab(tab.id);
                       setShowAllToday(false);
                     }}
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                      todayFilterTab === tab.id
+                      (tab.id === 'FUTURE'
+                        ? isShowingFutureList
+                        : todayFilterTab === tab.id && !isShowingFutureList)
                         ? 'bg-white text-[#061138] shadow-2xs'
                         : 'text-[#64748B] hover:text-[#061138]'
                     }`}
@@ -563,15 +597,15 @@ export const BusinessDashboardOverview: React.FC<
                 ))}
               </div>
 
-              {overview.todayTotalCount > INITIAL_TODAY_LIMIT ? (
+              {effectiveScheduleSource.length > INITIAL_TODAY_LIMIT ? (
                 <div className="relative flex-1 sm:max-w-[220px]">
                   <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="search"
                     value={todaySearch}
                     onChange={(e) => setTodaySearch(e.target.value)}
-                    placeholder="جست‌وجو در نوبت‌های امروز..."
-                    aria-label="جست‌وجو در نوبت‌های امروز"
+                    placeholder="جست‌وجو در نوبت‌ها..."
+                    aria-label="جست‌وجو در نوبت‌ها"
                     className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] pr-8 pl-3 py-1.5 text-xs text-[#061138] placeholder:text-[#94A3B8] focus:bg-white focus:border-[#0057FF] focus:outline-none"
                   />
                 </div>
@@ -582,43 +616,40 @@ export const BusinessDashboardOverview: React.FC<
           {filteredTodayAppointments.length === 0 ? (
             <div className="py-6 px-4 rounded-xl bg-[#F8FAFC] border border-dashed border-[#CBD5E1] text-center space-y-2">
               <p className="text-xs sm:text-sm font-extrabold text-[#061138]">
-                {overview.todayTotalCount === 0
-                  ? 'برای امروز نوبتی ثبت نشده است'
+                {overview.todayTotalCount === 0 && overview.upcomingFutureDaysCount === 0
+                  ? 'برای امروز و روزهای آینده نوبتی ثبت نشده است'
                   : 'نوبتی با این فیلتر یافت نشد'}
               </p>
               {overview.todayTotalCount === 0 &&
-              overview.upcomingFutureDaysCount > 0 ? (
-                <p className="text-xs text-[#475569] tabular-nums">
-                  {toPersianDigits(overview.upcomingFutureDaysCount)} نوبت فعال
-                  برای روزهای آینده ثبت شده است.{' '}
-                  <Link
-                    to="/app/calendar"
-                    className="font-extrabold text-[#0057FF] hover:underline"
-                  >
-                    مشاهده در تقویم ←
-                  </Link>
-                </p>
-              ) : overview.todayTotalCount === 0 ? (
-                <p className="text-[11px] text-[#64748B]">
-                  می‌توانید نوبت‌های تلفنی و حضوری را همین حالا ثبت کنید.
-                </p>
-              ) : null}
-              {overview.todayTotalCount === 0 ? (
-                <div className="pt-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={onOpenManualBooking}
-                  >
-                    <CalendarPlus className="w-3.5 h-3.5" />
-                    <span>ثبت اولین نوبت امروز</span>
-                  </Button>
-                </div>
+              overview.upcomingFutureDaysCount === 0 ? (
+                <>
+                  <p className="text-[11px] text-[#64748B]">
+                    می‌توانید نوبت‌های تلفنی و حضوری را همین حالا ثبت کنید.
+                  </p>
+                  <div className="pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onOpenManualBooking}
+                    >
+                      <CalendarPlus className="w-3.5 h-3.5" />
+                      <span>ثبت اولین نوبت</span>
+                    </Button>
+                  </div>
+                </>
               ) : null}
             </div>
           ) : (
             <div className="space-y-2.5">
+              {isShowingFutureList && overview.todayTotalCount === 0 ? (
+                <div className="px-3 py-2 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-[11px] font-bold text-[#1E3A8A] flex items-center justify-between gap-2">
+                  <span>نمایش نوبت‌های پیش‌رو در روزهای آینده</span>
+                  <span className="tabular-nums font-extrabold">
+                    {toPersianDigits(filteredTodayAppointments.length)} نوبت
+                  </span>
+                </div>
+              ) : null}
               <div
                 className={`divide-y divide-[#F1F5F9] ${
                   showAllToday && filteredTodayAppointments.length > INITIAL_TODAY_LIMIT
@@ -631,6 +662,7 @@ export const BusinessDashboardOverview: React.FC<
                     apt.status === AppointmentStatus.Completed ||
                     Boolean(apt.inPersonSettled);
                   const isPending = apt.status === AppointmentStatus.Pending;
+                  const isManual = apt.bookingSource === 'MANUAL';
 
                   return (
                     <div
@@ -638,20 +670,27 @@ export const BusinessDashboardOverview: React.FC<
                       className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          className={`w-14 py-1.5 rounded-xl text-center text-xs font-black tabular-nums shrink-0 ${
-                            isDone
-                              ? 'bg-[#F1F5F9] text-[#64748B]'
-                              : isPending
-                                ? 'bg-[#FEF3C7] text-[#B45309]'
-                                : 'bg-[#061138] text-[#00E5FF]'
-                          }`}
-                        >
-                          {toPersianDigits(apt.timeSlot)}
-                        </span>
+                        <div className="flex flex-col items-center shrink-0 gap-0.5">
+                          <span
+                            className={`w-14 py-1.5 rounded-xl text-center text-xs font-black tabular-nums ${
+                              isDone
+                                ? 'bg-[#F1F5F9] text-[#64748B]'
+                                : isPending
+                                  ? 'bg-[#FEF3C7] text-[#B45309]'
+                                  : 'bg-[#061138] text-[#00E5FF]'
+                            }`}
+                          >
+                            {toPersianDigits(apt.timeSlot)}
+                          </span>
+                          {isShowingFutureList ? (
+                            <span className="text-[9px] font-extrabold text-[#475569] tabular-nums">
+                              {toPersianDigits(apt.dateJalali)}
+                            </span>
+                          ) : null}
+                        </div>
 
                         <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                             <p className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
                               {apt.customerName}
                             </p>
@@ -676,6 +715,11 @@ export const BusinessDashboardOverview: React.FC<
                                   ? 'انجام‌شده'
                                   : 'تاییدشده'}
                             </span>
+                            {isManual ? (
+                              <span className="text-[10px] font-extrabold text-[#7C3AED] bg-[#F5F3FF] border border-[#DDD6FE] px-1.5 py-0.5 rounded-md whitespace-nowrap">
+                                ثبت دستی
+                              </span>
+                            ) : null}
                           </div>
                           <p className="text-[11px] text-[#64748B] truncate">
                             {apt.serviceTitle}

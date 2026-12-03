@@ -31,10 +31,16 @@ import {
 const TIMETO_HERO_SPA_WEBP_URL = '/assets/beauty/timeto-hero-spa.webp';
 import { IRAN_CITIES, ISFAHAN_NEIGHBORHOODS } from '../../mocks/sampleData';
 import { BusinessType } from '../../types';
-import { doesBusinessMatchCategorySlug } from '../../utils/clinicAffiliationLogic';
+import {
+  buildSearchQuickSuggestions,
+  buildSmartSearchCategories,
+  computeCenterTypeCounts,
+  doesBusinessMatchSearchCategory,
+  extractSearchNeighborhoods,
+  filterAndSortSearchBusinesses,
+} from '../../utils/searchDiscoveryLogic';
 import {
   computeFairRotationScore,
-  filterBusinesses,
   formatPriceToman,
   SortOption,
   toPersianDigits,
@@ -71,8 +77,9 @@ const CATEGORY_ICON_MAP: Record<string, React.ReactNode> = {
 export { HomePage } from './HomePage';
 
 
-/** ۲. صفحه جست‌وجوی هوشمند سالن و متخصص (/search) */
+/** ۲. صفحه جست‌وجوی هوشمند سالن، کلینیک و متخصص (/search) */
 export const SearchPage: React.FC = () => {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     businesses,
@@ -90,9 +97,14 @@ export const SearchPage: React.FC = () => {
     searchParams.get('category') ?? 'ALL'
   );
   const [typeFilter, setTypeFilter] = useState<BusinessType | 'ALL'>('ALL');
-  const [maxPrice, setMaxPrice] = useState<number>(10000000);
+  const [neighborhoodFilter, setNeighborhoodFilter] = useState<string>('ALL');
+  const [minServices, setMinServices] = useState<number>(0);
+  const [verifiedOnly, setVerifiedOnly] = useState<boolean>(false);
+  const [topRatedOnly, setTopRatedOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<SortOption>('recommended');
-  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchBoxRef = React.useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const qParam = searchParams.get('q');
@@ -101,69 +113,18 @@ export const SearchPage: React.FC = () => {
     if (catParam !== null) setCategoryFilter(catParam);
   }, [searchParams]);
 
-  // جست‌وجوی هوشمند: علاوه بر نام سالن، اگر نام خدمت یا متخصص با عبارت جست‌وجو همخوانی داشت سالن مربوطه هم برگردانده شود
-  const normalizedQ = query.trim().toLowerCase();
-  const businessIdsMatchingServicesOrStaff = React.useMemo(() => {
-    if (!normalizedQ) return new Set<string>();
-    const ids = new Set<string>();
-    services.forEach((s) => {
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
       if (
-        s.title.toLowerCase().includes(normalizedQ) ||
-        s.category.toLowerCase().includes(normalizedQ)
+        searchBoxRef.current &&
+        !searchBoxRef.current.contains(event.target as Node)
       ) {
-        ids.add(s.businessId);
+        setSearchFocused(false);
       }
-    });
-    specialists.forEach((sp) => {
-      if (
-        sp.fullName.toLowerCase().includes(normalizedQ) ||
-        sp.roleTitle.toLowerCase().includes(normalizedQ) ||
-        sp.specialties.some((item) => item.toLowerCase().includes(normalizedQ))
-      ) {
-        ids.add(sp.businessId);
-      }
-    });
-    return ids;
-  }, [normalizedQ, services, specialists]);
-
-  // اگر کاربر دسته‌بندی خاصی انتخاب کرد، سالن‌ها و متخصصانی که یا دسته‌شان آن است یا خدمتی/تخصصی در آن دسته دارند نمایش داده شوند
-  const businessIdsMatchingSelectedCategory = React.useMemo(() => {
-    if (categoryFilter === 'ALL') return null;
-    const ids = new Set<string>();
-    const isLaserCat = categoryFilter === 'laser-hair-removal';
-    const isMassageCat = categoryFilter === 'massage-spa';
-    services.forEach((s) => {
-      if (
-        s.categorySlug === categoryFilter ||
-        (isLaserCat &&
-          (s.title.includes('لیزر') || (s.category || '').includes('لیزر'))) ||
-        (isMassageCat &&
-          (s.title.includes('ماساژ') ||
-            s.title.includes('اسپا') ||
-            (s.category || '').includes('ماساژ')))
-      ) {
-        ids.add(s.businessId);
-      }
-    });
-    specialists.forEach((sp) => {
-      if (
-        (isLaserCat &&
-          (sp.roleTitle.includes('لیزر') ||
-            sp.fullName.includes('لیزر') ||
-            sp.specialties.some((item) => item.includes('لیزر')))) ||
-        (isMassageCat &&
-          (sp.roleTitle.includes('ماساژ') ||
-            sp.roleTitle.includes('اسپا') ||
-            sp.fullName.includes('ماساژ') ||
-            sp.specialties.some(
-              (item) => item.includes('ماساژ') || item.includes('اسپا')
-            )))
-      ) {
-        ids.add(sp.businessId);
-      }
-    });
-    return ids;
-  }, [categoryFilter, services, specialists]);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
 
   const publicReadyBusinesses = React.useMemo(() => {
     return businesses.filter((b) =>
@@ -175,55 +136,117 @@ export const SearchPage: React.FC = () => {
     return new Set(publicReadyBusinesses.flatMap((b) => [b.id, b.slug]));
   }, [publicReadyBusinesses]);
 
-  const baseFiltered = filterBusinesses(publicReadyBusinesses, {
-    query: '',
-    type: typeFilter,
-    city: 'ALL',
-    neighborhood: 'ALL',
-    categorySlug: 'ALL',
-    maxPriceToman: maxPrice,
-    minRating: 0,
-    sortBy,
-  }).filter((b) => {
-    if (categoryFilter === 'ALL') return true;
-    const isLaserCat = categoryFilter === 'laser-hair-removal';
-    const isMassageCat = categoryFilter === 'massage-spa';
-    const hasLaserKeyword =
-      isLaserCat &&
-      ((b.name || '').includes('لیزر') ||
-        (b.typeLabel || '').includes('لیزر') ||
-        (b.shortDescription || '').includes('لیزر'));
-    const hasMassageKeyword =
-      isMassageCat &&
-      ((b.name || '').includes('ماساژ') ||
-        (b.name || '').includes('اسپا') ||
-        (b.typeLabel || '').includes('ماساژ') ||
-        (b.shortDescription || '').includes('ماساژ'));
-    return (
-      doesBusinessMatchCategorySlug(b, categoryFilter) ||
-      hasLaserKeyword ||
-      hasMassageKeyword ||
-      Boolean(businessIdsMatchingSelectedCategory?.has(b.id))
-    );
-  });
+  // استخراج محله‌های واقعی مراکز فعال
+  const availableNeighborhoods = React.useMemo(
+    () => extractSearchNeighborhoods(publicReadyBusinesses),
+    [publicReadyBusinesses]
+  );
 
-  const filtered = normalizedQ
-    ? baseFiltered.filter(
-        (b) =>
-          (b.name || '').toLowerCase().includes(normalizedQ) ||
-          (b.neighborhood || '').toLowerCase().includes(normalizedQ) ||
-          (b.shortDescription || '').toLowerCase().includes(normalizedQ) ||
-          (b.typeLabel || '').toLowerCase().includes(normalizedQ) ||
-          businessIdsMatchingServicesOrStaff.has(b.id)
-      )
-    : baseFiltered;
+  // مرتب‌سازی هوشمند نوار لاین‌های خدماتی (اولویت با دسته‌هایی که واقعاً مرکز فعال دارند + لاین‌های سفارشی)
+  const smartCategories = React.useMemo(
+    () =>
+      buildSmartSearchCategories(
+        categories,
+        publicReadyBusinesses,
+        services,
+        specialists
+      ),
+    [categories, publicReadyBusinesses, services, specialists]
+  );
 
+  // شمارش زنده مراکز به تفکیک نوع مرکز با لحاظ سایر فیلترها
+  const centerTypeCounts = React.useMemo(
+    () =>
+      computeCenterTypeCounts(publicReadyBusinesses, services, specialists, {
+        query,
+        categorySlug: categoryFilter,
+        neighborhood: neighborhoodFilter,
+        minServices,
+        verifiedOnly,
+        topRatedOnly,
+      }),
+    [
+      publicReadyBusinesses,
+      services,
+      specialists,
+      query,
+      categoryFilter,
+      neighborhoodFilter,
+      minServices,
+      verifiedOnly,
+      topRatedOnly,
+    ]
+  );
+
+  // فیلتر و مرتب‌سازی جامع و خدمت‌محور (بدون فیلتر قیمت)
+  const finalFiltered = React.useMemo(
+    () =>
+      filterAndSortSearchBusinesses({
+        businesses: publicReadyBusinesses,
+        services,
+        specialists,
+        filters: {
+          query,
+          categorySlug: categoryFilter,
+          type: typeFilter,
+          neighborhood: neighborhoodFilter,
+          minServices,
+          verifiedOnly,
+          topRatedOnly,
+          sortBy,
+        },
+      }),
+    [
+      publicReadyBusinesses,
+      services,
+      specialists,
+      query,
+      categoryFilter,
+      typeFilter,
+      neighborhoodFilter,
+      minServices,
+      verifiedOnly,
+      topRatedOnly,
+      sortBy,
+    ]
+  );
+
+  // پیشنهادهای سریع هوشمند (محبوب‌ترین خدمات/محله‌ها در حالت خالی و تطابق زنده هنگام تایپ)
+  const quickSuggestions = React.useMemo(
+    () =>
+      buildSearchQuickSuggestions({
+        query,
+        businesses: publicReadyBusinesses,
+        services,
+        specialists,
+        neighborhoods: availableNeighborhoods,
+      }),
+    [
+      query,
+      publicReadyBusinesses,
+      services,
+      specialists,
+      availableNeighborhoods,
+    ]
+  );
+
+  // متخصصان همخوان با جست‌وجو یا لاین انتخاب‌شده
+  const normalizedQ = query.trim().toLowerCase();
   const matchedSpecialistsInSearch = React.useMemo(() => {
     if (!normalizedQ && categoryFilter === 'ALL') return [];
-    const isLaserCat = categoryFilter === 'laser-hair-removal';
-    const isMassageCat = categoryFilter === 'massage-spa';
+    const matchingBizMap = new Map(
+      publicReadyBusinesses.map((b) => [b.id, b])
+    );
     return specialists.filter((sp) => {
       if (sp.isActive === false || !publicReadyBusinessIds.has(sp.businessId)) {
+        return false;
+      }
+      const hostBiz = matchingBizMap.get(sp.businessId);
+      if (
+        neighborhoodFilter !== 'ALL' &&
+        hostBiz &&
+        !(hostBiz.neighborhood || '').includes(neighborhoodFilter)
+      ) {
         return false;
       }
       const matchesQ =
@@ -233,229 +256,549 @@ export const SearchPage: React.FC = () => {
         sp.specialties.some((s) => s.toLowerCase().includes(normalizedQ));
       if (!matchesQ) return false;
       if (categoryFilter === 'ALL') return true;
-      if (isLaserCat) {
-        return (
-          sp.roleTitle.includes('لیزر') ||
-          sp.fullName.includes('لیزر') ||
-          sp.specialties.some((s) => s.includes('لیزر')) ||
-          Boolean(businessIdsMatchingSelectedCategory?.has(sp.businessId))
-        );
-      }
-      if (isMassageCat) {
-        return (
-          sp.roleTitle.includes('ماساژ') ||
-          sp.roleTitle.includes('اسپا') ||
-          sp.fullName.includes('ماساژ') ||
-          sp.specialties.some(
-            (s) => s.includes('ماساژ') || s.includes('اسپا')
-          ) ||
-          Boolean(businessIdsMatchingSelectedCategory?.has(sp.businessId))
-        );
-      }
-      return Boolean(businessIdsMatchingSelectedCategory?.has(sp.businessId));
+      return hostBiz
+        ? doesBusinessMatchSearchCategory(
+            hostBiz,
+            categoryFilter,
+            services,
+            specialists
+          )
+        : false;
     });
   }, [
     normalizedQ,
     categoryFilter,
+    neighborhoodFilter,
     specialists,
+    publicReadyBusinesses,
     publicReadyBusinessIds,
-    businessIdsMatchingSelectedCategory,
+    services,
   ]);
+
+  const advancedFiltersCount =
+    (neighborhoodFilter !== 'ALL' ? 1 : 0) +
+    (minServices > 0 ? 1 : 0) +
+    (verifiedOnly ? 1 : 0) +
+    (topRatedOnly ? 1 : 0);
+
+  const hasActiveFilters =
+    Boolean(query.trim()) ||
+    categoryFilter !== 'ALL' ||
+    typeFilter !== 'ALL' ||
+    advancedFiltersCount > 0;
 
   const handleResetFilters = () => {
     setQuery('');
     setTypeFilter('ALL');
     setCategoryFilter('ALL');
-    setMaxPrice(10000000);
+    setNeighborhoodFilter('ALL');
+    setMinServices(0);
+    setVerifiedOnly(false);
+    setTopRatedOnly(false);
     setSortBy('recommended');
     setSearchParams({});
   };
 
-  const finalFiltered = filtered;
-  const hasActiveFilters =
-    Boolean(query.trim()) ||
-    categoryFilter !== 'ALL' ||
-    typeFilter !== 'ALL' ||
-    maxPrice < 10000000;
+  const selectedCategoryTitle = React.useMemo(() => {
+    if (categoryFilter === 'ALL') return '';
+    return (
+      smartCategories.find((c) => c.slug === categoryFilter)?.title ||
+      categoryFilter
+    );
+  }, [categoryFilter, smartCategories]);
+
+  const CENTER_TYPE_TABS: Array<{ id: BusinessType | 'ALL'; label: string }> = [
+    { id: 'ALL', label: 'همه مراکز' },
+    { id: BusinessType.WomenSalon, label: 'سالن بانوان' },
+    { id: BusinessType.BeautyClinic, label: 'کلینیک زیبایی' },
+    { id: BusinessType.MenBarbershop, label: 'پیرایش آقایان' },
+    { id: BusinessType.IndependentSpecialist, label: 'متخصصان مستقل' },
+  ];
+
+  const SORT_OPTIONS: Array<{ id: SortOption; label: string }> = [
+    { id: 'recommended', label: 'پیشنهادی' },
+    { id: 'services_desc', label: 'بیشترین خدمات' },
+    { id: 'rating_desc', label: 'بالاترین امتیاز' },
+    { id: 'reviews_desc', label: 'پرنظرترین' },
+  ];
 
   return (
     <div className="space-y-4">
-      {/* ۱. باکس جست‌وجوی بالا با آیکون مینیمال فیلتر در کنار آن */}
-      <div className="bg-white p-3 sm:p-3.5 rounded-3xl border border-[#CBD5E1] shadow-xs space-y-3">
-        <div className="flex items-center gap-2">
-          <div className="flex-1 flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-[#F3F6FC] border border-[#CBD5E1] focus-within:border-[#0057FF] focus-within:bg-white transition-colors">
+      {/* ۱. باکس جست‌وجوی هوشمند + سوئیچر مستقیم نوع مرکز + پنل فیلترهای کاربردی (بدون فیلتر قیمت) */}
+      <div
+        ref={searchBoxRef}
+        data-testid="search-discovery-header"
+        className="bg-white p-3 sm:p-4 rounded-2xl border border-[#CBD5E1] shadow-xs space-y-3"
+      >
+        <div className="relative flex items-center gap-2">
+          <div className="flex-1 flex items-center gap-2.5 px-3.5 min-h-[44px] rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] focus-within:border-[#0057FF] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#0057FF]/10 transition-all">
             <Search className="w-4 h-4 text-[#0057FF] shrink-0" />
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="جست‌وجوی سالن، کلینیک زیبایی، متخصص یا خدمت..."
-              aria-label="جست‌وجوی سالن، کلینیک زیبایی، متخصص یا خدمت"
-              className="w-full text-xs sm:text-sm font-medium text-[#061138] placeholder:text-[#64748B] bg-transparent focus:outline-none"
+              onFocus={() => setSearchFocused(true)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setSearchFocused(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setSearchFocused(false);
+              }}
+              placeholder="جست‌وجوی خدمت، سالن، کلینیک یا محله..."
+              aria-label="جست‌وجوی خدمت، سالن، کلینیک زیبایی، متخصص یا محله"
+              className="w-full py-2 text-xs sm:text-sm font-medium text-[#061138] placeholder:text-[#64748B] bg-transparent focus:outline-none"
             />
             {query ? (
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                aria-label="پاک کردن جست‌وجو"
-                className="p-1 rounded-full hover:bg-[#E2E8F0] text-[#64748B] cursor-pointer"
+                aria-label="پاک کردن عبارت جست‌وجو"
+                className="p-1.5 rounded-lg hover:bg-[#E2E8F0] text-[#64748B] cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             ) : null}
           </div>
 
-          {/* دکمه آیکونی فیلتر قیمت و نوع مرکز */}
+          {/* دکمه واضح فیلترها با شمارنده فیلتر فعال */}
           <button
             type="button"
-            onClick={() => setMobileFilterOpen((p) => !p)}
-            aria-label="فیلتر نتایج"
-            title="فیلتر سقف تعرفه و نوع مرکز"
-            className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-              mobileFilterOpen || maxPrice < 10000000 || typeFilter !== 'ALL'
+            onClick={() => {
+              setFiltersOpen((p) => !p);
+              setSearchFocused(false);
+            }}
+            aria-expanded={filtersOpen}
+            aria-controls="search-advanced-filters-panel"
+            data-testid="search-filters-toggle-btn"
+            className={`min-h-[44px] px-3.5 rounded-xl border inline-flex items-center justify-center gap-2 shrink-0 text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer ${
+              filtersOpen || advancedFiltersCount > 0
                 ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-2xs'
-                : 'bg-[#F8FAFC] text-[#061138] border-[#CBD5E1] hover:border-[#0057FF]'
+                : 'bg-white text-[#061138] border-[#CBD5E1] hover:border-[#0057FF] hover:text-[#0057FF]'
             }`}
           >
-            <SlidersHorizontal className="w-4 h-4" />
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span>فیلترها</span>
+            {advancedFiltersCount > 0 ? (
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[#0057FF] text-[10px] font-black tabular-nums">
+                {toPersianDigits(advancedFiltersCount)}
+              </span>
+            ) : null}
           </button>
+
+          {/* منوی پیشنهادهای سریع و زنده بر اساس خدمات، محله‌ها و مراکز واقعی */}
+          {searchFocused && quickSuggestions.length > 0 ? (
+            <div
+              data-testid="search-quick-suggestions"
+              className="absolute left-0 right-0 top-[calc(100%+6px)] z-30 bg-white rounded-2xl border border-[#CBD5E1] shadow-lg p-2.5 space-y-1.5"
+            >
+              <div className="flex items-center justify-between px-2 pt-0.5 pb-1 text-[11px] font-bold text-[#64748B]">
+                <span>
+                  {query.trim()
+                    ? 'نتایج سریع مرتبط'
+                    : 'جست‌وجوهای پرتقاضا و محله‌های فعال'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSearchFocused(false)}
+                  className="text-[#64748B] hover:text-[#061138] cursor-pointer"
+                >
+                  بستن
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                {quickSuggestions.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setSearchFocused(false);
+                      if (item.profilePath) {
+                        navigate(item.profilePath);
+                        return;
+                      }
+                      if (item.neighborhoodValue) {
+                        setNeighborhoodFilter(item.neighborhoodValue);
+                        return;
+                      }
+                      setQuery(item.queryValue);
+                    }}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-[#F1F5F9] text-right transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {item.kind === 'neighborhood' ? (
+                        <MapPin className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                      ) : item.kind === 'specialist' ? (
+                        <UserCheck className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                      ) : (
+                        <Search className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                      )}
+                      <span className="text-xs font-bold text-[#061138] truncate">
+                        {item.label}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-[#64748B] shrink-0 tabular-nums">
+                      {toPersianDigits(item.sublabel)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
 
-        {/* پنل تاشو و مینیمال فیلتر (بدون امتیاز و بدون نام محله) */}
-        {mobileFilterOpen ? (
-          <div className="pt-3 border-t border-[#E2E8F0] grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs font-bold text-[#475569] ml-1">
-                نوع مرکز:
-              </span>
-              {[
-                { id: 'ALL', label: 'همه مراکز' },
-                { id: BusinessType.WomenSalon, label: 'سالن بانوان' },
-                { id: BusinessType.BeautyClinic, label: 'کلینیک زیبایی' },
-                { id: BusinessType.MenBarbershop, label: 'پیرایش آقایان' },
-                { id: BusinessType.IndependentSpecialist, label: 'متخصصان' },
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTypeFilter(item.id as BusinessType | 'ALL')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
-                    typeFilter === item.id
-                      ? 'bg-[#0057FF] text-white'
-                      : 'bg-[#F8FAFC] text-[#334155] border border-[#CBD5E1]'
+        {/* نوار انتخاب مستقیم نوع مرکز (بدون نیاز به باز کردن منوی مخفی) */}
+        <div
+          role="group"
+          aria-label="فیلتر نوع مرکز"
+          className="flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] overflow-x-auto no-scrollbar"
+        >
+          {CENTER_TYPE_TABS.map((tab) => {
+            const count = centerTypeCounts[tab.id] ?? 0;
+            const isSelected = typeFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => setTypeFilter(tab.id)}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                  isSelected
+                    ? 'bg-white text-[#0057FF] shadow-2xs'
+                    : count === 0
+                    ? 'text-[#94A3B8] hover:text-[#475569]'
+                    : 'text-[#475569] hover:text-[#061138]'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`text-[11px] font-bold tabular-nums ${
+                    isSelected ? 'text-[#0057FF]/80' : 'text-[#64748B]'
                   }`}
                 >
-                  {item.label}
+                  ({toPersianDigits(count)})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* پنل فیلترهای کاربردی (محله، تعداد خدمات فعال، تاییدشده و امتیاز بالا — جایگزین فیلتر قیمت) */}
+        {filtersOpen ? (
+          <div
+            id="search-advanced-filters-panel"
+            data-testid="search-advanced-filters-panel"
+            className="pt-3 border-t border-[#E2E8F0] grid grid-cols-1 lg:grid-cols-3 gap-4 items-start"
+          >
+            {/* ۱. فیلتر محدوده / محله */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-extrabold text-[#061138]">
+                  محدوده و محله
+                </span>
+                {neighborhoodFilter !== 'ALL' ? (
+                  <button
+                    type="button"
+                    onClick={() => setNeighborhoodFilter('ALL')}
+                    className="text-[11px] font-bold text-[#0057FF] hover:underline cursor-pointer"
+                  >
+                    همه محله‌ها
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  aria-pressed={neighborhoodFilter === 'ALL'}
+                  onClick={() => setNeighborhoodFilter('ALL')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                    neighborhoodFilter === 'ALL'
+                      ? 'bg-[#0057FF] text-white'
+                      : 'bg-[#F8FAFC] text-[#334155] border border-[#CBD5E1] hover:border-[#0057FF]'
+                  }`}
+                >
+                  همه محله‌ها
                 </button>
-              ))}
+                {availableNeighborhoods.map((nb) => {
+                  const isActive = neighborhoodFilter === nb.name;
+                  return (
+                    <button
+                      key={nb.name}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() =>
+                        setNeighborhoodFilter(isActive ? 'ALL' : nb.name)
+                      }
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[#0057FF] text-white'
+                          : 'bg-[#F8FAFC] text-[#334155] border border-[#CBD5E1] hover:border-[#0057FF]'
+                      }`}
+                    >
+                      <span>{nb.name}</span>
+                      <span
+                        className={`text-[10px] tabular-nums ${
+                          isActive ? 'text-white/85' : 'text-[#64748B]'
+                        }`}
+                      >
+                        ({toPersianDigits(nb.count)})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-[#475569]">سقف تعرفه پایه:</span>
-                <span className="font-extrabold text-[#0057FF] tabular-nums">
-                  {maxPrice >= 10000000
-                    ? 'بدون محدودیت قیمت'
-                    : `تا ${formatPriceToman(maxPrice)}`}
-                </span>
+            {/* ۲. فیلتر تنوع و تعداد خدمات فعال */}
+            <div className="space-y-2">
+              <span className="block text-xs font-extrabold text-[#061138]">
+                حداقل تعداد خدمات فعال
+              </span>
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] flex-wrap">
+                {[
+                  { value: 0, label: 'همه' },
+                  { value: 2, label: '۲+ خدمت' },
+                  { value: 3, label: '۳+ خدمت' },
+                  { value: 4, label: '۴+ خدمت' },
+                ].map((opt) => {
+                  const isActive = minServices === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => setMinServices(opt.value)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer tabular-nums ${
+                        isActive
+                          ? 'bg-white text-[#0057FF] shadow-2xs'
+                          : 'text-[#475569] hover:text-[#061138]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
-              <input
-                id="filter-price"
-                type="range"
-                min={250000}
-                max={10000000}
-                step={250000}
-                value={maxPrice}
-                onChange={(e) => setMaxPrice(Number(e.target.value))}
-                className="w-full accent-[#0057FF] cursor-pointer"
-              />
+            </div>
+
+            {/* ۳. فیلترهای سریع کیفیت و اعتبار */}
+            <div className="space-y-2">
+              <span className="block text-xs font-extrabold text-[#061138]">
+                اولویت‌های انتخاب
+              </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  aria-pressed={verifiedOnly}
+                  onClick={() => setVerifiedOnly((v) => !v)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border whitespace-nowrap transition-colors cursor-pointer ${
+                    verifiedOnly
+                      ? 'bg-[#ECFDF5] text-[#047857] border-[#10B981]'
+                      : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:border-[#0057FF]'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>فقط مراکز تاییدشده</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={topRatedOnly}
+                  onClick={() => setTopRatedOnly((v) => !v)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border whitespace-nowrap transition-colors cursor-pointer ${
+                    topRatedOnly
+                      ? 'bg-[#FFFBEB] text-[#B45309] border-[#F59E0B]'
+                      : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:border-[#0057FF]'
+                  }`}
+                >
+                  <Star className="w-3.5 h-3.5 shrink-0" />
+                  <span>امتیاز ۴.۸ به بالا</span>
+                </button>
+              </div>
             </div>
           </div>
         ) : null}
       </div>
 
-      {/* ۲. نوار افقی و مینیمال دسته‌بندی خدمات (با آیکون و نوشته و اسکرول افقی، بالای کارت‌ها و پروفایل‌ها) */}
-      <div className="flex items-center gap-2 overflow-x-auto py-1 no-scrollbar">
+      {/* ۲. نوار افقی هوشمند لاین‌های خدماتی (مراکز دارای سرویس فعال در اولویت + شمارنده شفاف) */}
+      <div
+        role="group"
+        aria-label="لاین‌های خدماتی"
+        data-testid="search-service-lines-strip"
+        className="flex items-center gap-2 overflow-x-auto py-0.5 no-scrollbar"
+      >
         <button
           type="button"
-          onClick={() => {
-            setCategoryFilter('ALL');
-            setTypeFilter('ALL');
-          }}
-          className={`px-3.5 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap cursor-pointer transition-all inline-flex items-center gap-1.5 border shrink-0 ${
+          aria-pressed={categoryFilter === 'ALL'}
+          onClick={() => setCategoryFilter('ALL')}
+          className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap cursor-pointer transition-all inline-flex items-center gap-1.5 border shrink-0 ${
             categoryFilter === 'ALL'
               ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-2xs'
-              : 'bg-white border-[#CBD5E1] text-[#334155] hover:border-[#0057FF]'
+              : 'bg-white border-[#CBD5E1] text-[#334155] hover:border-[#0057FF] hover:text-[#0057FF]'
           }`}
         >
-          <Sparkles
-            className={`w-3.5 h-3.5 ${
-              categoryFilter === 'ALL' ? 'text-white' : 'text-[#0057FF]'
+          <span>همه لاین‌ها</span>
+          <span
+            className={`text-[11px] font-bold tabular-nums ${
+              categoryFilter === 'ALL' ? 'text-white/85' : 'text-[#64748B]'
             }`}
-          />
-          <span>همه خدمات</span>
+          >
+            ({toPersianDigits(publicReadyBusinesses.length)})
+          </span>
         </button>
 
-        {categories.map((cat) => {
+        {smartCategories.map((cat) => {
           const isSelected = categoryFilter === cat.slug;
+          const isEmpty = cat.count === 0;
           return (
             <button
-              key={cat.id}
+              key={cat.slug}
               type="button"
-              onClick={() => setCategoryFilter(cat.slug)}
-              className={`px-3.5 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap cursor-pointer transition-all inline-flex items-center gap-1.5 border shrink-0 ${
+              aria-pressed={isSelected}
+              onClick={() => setCategoryFilter(isSelected ? 'ALL' : cat.slug)}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap cursor-pointer transition-all inline-flex items-center gap-1.5 border shrink-0 ${
                 isSelected
                   ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-2xs'
-                  : 'bg-white border-[#CBD5E1] text-[#334155] hover:border-[#0057FF]'
+                  : isEmpty
+                  ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#94A3B8] hover:border-[#CBD5E1] hover:text-[#475569]'
+                  : 'bg-white border-[#CBD5E1] text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF]'
               }`}
             >
-              <span className="w-4 h-4 rounded-full bg-white/95 flex items-center justify-center shrink-0">
-                {CATEGORY_ICON_MAP[cat.iconName] ?? (
-                  <Sparkles className="w-3 h-3 text-[#0057FF]" />
-                )}
-              </span>
               <span>{cat.title}</span>
+              {cat.count > 0 ? (
+                <span
+                  className={`text-[11px] font-bold tabular-nums ${
+                    isSelected ? 'text-white/85' : 'text-[#64748B]'
+                  }`}
+                >
+                  {toPersianDigits(cat.count)}
+                </span>
+              ) : null}
             </button>
           );
         })}
       </div>
 
-      {/* ۳. نمایش تعداد مراکز فعال (سمت راست) و آیکون کوچک مرتب‌سازی (سمت چپ) + لیست کارت‌ها */}
+      {/* ۳. نوار وضعیت نتایج + فیلترهای فعال + مرتب‌سازی خدمت‌محور + کارت‌ها */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between gap-2 px-1 text-xs text-[#64748B]">
-          <div className="flex items-center gap-2">
-            <span>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5 text-xs text-[#64748B]">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[#475569]">
               نمایش{' '}
               <strong className="font-extrabold text-[#061138] tabular-nums">
                 {toPersianDigits(finalFiltered.length)}
               </strong>{' '}
               مرکز فعال
             </span>
+
+            {/* برچسب‌های قابل حذف تک‌تک برای فیلترهای فعال */}
+            {categoryFilter !== 'ALL' ? (
+              <button
+                type="button"
+                onClick={() => setCategoryFilter('ALL')}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0057FF] hover:text-[#061138] cursor-pointer"
+              >
+                <span>لاین: {selectedCategoryTitle}</span>
+                <X className="w-3 h-3" />
+              </button>
+            ) : null}
+            {neighborhoodFilter !== 'ALL' ? (
+              <button
+                type="button"
+                onClick={() => setNeighborhoodFilter('ALL')}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0057FF] hover:text-[#061138] cursor-pointer"
+              >
+                <span>محله: {neighborhoodFilter}</span>
+                <X className="w-3 h-3" />
+              </button>
+            ) : null}
+            {minServices > 0 ? (
+              <button
+                type="button"
+                onClick={() => setMinServices(0)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0057FF] hover:text-[#061138] cursor-pointer tabular-nums"
+              >
+                <span>{toPersianDigits(minServices)}+ خدمت فعال</span>
+                <X className="w-3 h-3" />
+              </button>
+            ) : null}
+            {verifiedOnly ? (
+              <button
+                type="button"
+                onClick={() => setVerifiedOnly(false)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#047857] hover:text-[#061138] cursor-pointer"
+              >
+                <span>مراکز تاییدشده</span>
+                <X className="w-3 h-3" />
+              </button>
+            ) : null}
+            {topRatedOnly ? (
+              <button
+                type="button"
+                onClick={() => setTopRatedOnly(false)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#B45309] hover:text-[#061138] cursor-pointer"
+              >
+                <span>امتیاز ۴.۸+</span>
+                <X className="w-3 h-3" />
+              </button>
+            ) : null}
             {hasActiveFilters ? (
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="font-extrabold text-[#0057FF] hover:underline cursor-pointer"
+                className="text-[11px] font-extrabold text-[#475569] hover:text-[#0057FF] underline underline-offset-4 cursor-pointer"
               >
-                پاک کردن فیلترها ✕
+                پاک کردن همه
               </button>
             ) : null}
           </div>
 
-          {/* آیکون کوچک و انتخابگر مینیمال مرتب‌سازی در سمت چپ */}
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-[#CBD5E1] text-[#061138] shadow-2xs">
-            <ArrowUpDown className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
-            <select
-              id="sort-select"
+          {/* کنترل مرتب‌سازی خدمت‌محور (سگمنت ۱-کلیکی در دسکتاپ + انتخابگر جمع‌وجور در موبایل) */}
+          <div data-testid="search-sort-control" className="shrink-0">
+            <div
+              role="group"
               aria-label="مرتب‌سازی نتایج"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortOption)}
-              className="bg-transparent text-[11px] sm:text-xs font-extrabold text-[#061138] focus:outline-none cursor-pointer"
+              className="hidden md:inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-[#CBD5E1] shadow-2xs"
             >
-              <option value="recommended">پیشنهادی</option>
-              <option value="rating_desc">محبوب‌ترین</option>
-              <option value="price_asc">مناسب‌ترین قیمت</option>
-            </select>
+              <span className="inline-flex items-center gap-1 px-2 text-[11px] font-bold text-[#64748B]">
+                <ArrowUpDown className="w-3.5 h-3.5 text-[#0057FF]" />
+                <span>مرتب‌سازی:</span>
+              </span>
+              {SORT_OPTIONS.map((opt) => {
+                const isSelected = sortBy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setSortBy(opt.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#0057FF] text-white'
+                        : 'text-[#334155] hover:bg-[#F1F5F9] hover:text-[#061138]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="md:hidden inline-flex items-center gap-1.5 px-2.5 min-h-[38px] rounded-xl bg-white border border-[#CBD5E1] text-[#061138] shadow-2xs">
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+              <select
+                id="sort-select"
+                aria-label="مرتب‌سازی نتایج"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                className="bg-transparent text-xs font-extrabold text-[#061138] focus:outline-none cursor-pointer"
+              >
+                <option value="recommended">پیشنهادی</option>
+                <option value="services_desc">بیشترین تنوع خدمات</option>
+                <option value="rating_desc">بالاترین امتیاز</option>
+                <option value="reviews_desc">پرنظرترین مراکز</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -485,7 +828,7 @@ export const SearchPage: React.FC = () => {
         {finalFiltered.length === 0 ? (
           <EmptyState
             title="مرکزی مطابق با فیلترهای انتخابی شما یافت نشد"
-            description="پیشنهاد می‌کنیم روی «همه خدمات» کلیک کنید تا تمام مراکز فعال نمایش داده شوند."
+            description="با برداشتن یکی از فیلترها یا انتخاب «همه لاین‌ها» می‌توانید تمام مراکز فعال را ببینید."
             actionLabel="نمایش همه مراکز"
             onAction={handleResetFilters}
           />

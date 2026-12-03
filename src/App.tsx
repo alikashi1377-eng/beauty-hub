@@ -20,6 +20,7 @@ import {
 import { AppLayout } from './layouts/AppLayout';
 import { HomePage } from './pages/public/HomePage';
 import { NotFoundState } from './components/ui/StateViews';
+import { AppUpdateBanner } from './components/ui/AppUpdateBanner';
 import { isChunkLoadError, lazyWithRetry } from './utils/lazyWithRetry';
 
 class AppErrorBoundary extends React.Component<
@@ -529,6 +530,7 @@ export default function App() {
             </Routes>
           </React.Suspense>
           </AppLayout>
+          <AppUpdateBanner />
         </BrowserRouter>
       </PrototypeDataProvider>
     </AppErrorBoundary>

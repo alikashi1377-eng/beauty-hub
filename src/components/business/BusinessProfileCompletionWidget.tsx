@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   BusinessItem,
+  BusinessSpecialistAffiliation,
   GalleryItem,
   ServiceItem,
   SpecialistItem,
@@ -22,6 +23,7 @@ import {
 } from '../../types';
 import { toPersianDigits } from '../../utils/formatters';
 import { isBusinessPubliclyVisible } from '../../utils/panelBusinessLogic';
+import { hasValidIranianSheba } from '../../utils/clinicAffiliationLogic';
 
 export interface ProfileCompletionStep {
   id:
@@ -78,10 +80,11 @@ export function computeBusinessProfileCompletion(params: {
   business: BusinessItem | null | undefined;
   services: ServiceItem[];
   specialists: SpecialistItem[];
+  affiliations?: BusinessSpecialistAffiliation[];
   gallery?: GalleryItem[];
   plans?: SubscriptionPlanItem[];
 }): BusinessProfileCompletionSummary {
-  const { business, services, specialists, plans = [] } = params;
+  const { business, services, specialists, affiliations = [], plans = [] } = params;
 
   const planName = business?.subscriptionPlan || 'پلن جامع و رایگان (کارمزدی)';
   const matchedPlan = plans.find((p) => p.name === planName);
@@ -147,17 +150,17 @@ export function computeBusinessProfileCompletion(params: {
   const hasWorkingHours =
     openDays.length > 0 && Boolean(business.workingHoursConfigured);
 
-  // ۴. معرفی متخصص سالن (۱۵٪ - الزامی)
-  const hasSpecialists = bizSpecialists.length >= 1;
+  // ۴. معرفی متخصص سالن یا همکاری فعال با متخصص مستقل (۱۵٪ - الزامی)
+  const activeAffiliatedCount = (affiliations || []).filter(
+    (a) => a.hostBusinessId === business.id && a.status === 'ACTIVE'
+  ).length;
+  const hasSpecialists = bizSpecialists.length >= 1 || activeAffiliatedCount >= 1;
 
-  // ۵. اطلاعات مالی (شماره کارت/شبا و درصد بیعانه جهت تسویه هفتگی) (۲۰٪ - الزامی)
-  const cleanCard = (business.bankCardNumber || '').replace(/\D/g, '');
-  const cleanSheba = (business.bankShebaNumber || '')
-    .replace(/^IR/i, '')
-    .replace(/\D/g, '');
-  const hasBankInfo = cleanCard.length >= 16 || cleanSheba.length >= 24;
-  const contractAccepted = Boolean(business.contractAccepted) || hasBankInfo;
-  const hasFinancialInfo = hasBankInfo;
+  // ۵. اطلاعات مالی: الزام دقیق ثبت شماره شبا ۲۴ رقمی معتبر ایران (تا بدون ثبت شبا هرگز تیک تکمیل نخورد) (۲۰٪ - الزامی)
+  const hasValidSheba = hasValidIranianSheba(business.bankShebaNumber);
+  const hasBankInfo = hasValidSheba;
+  const contractAccepted = Boolean(business.contractAccepted) && hasValidSheba;
+  const hasFinancialInfo = hasValidSheba;
 
   const steps: ProfileCompletionStep[] = [
     {
@@ -243,7 +246,7 @@ export function computeBusinessProfileCompletion(params: {
     planStaffLimitCount,
     recommendedServicesMin,
     activeServicesCount: bizServices.length,
-    activeSpecialistsCount: bizSpecialists.length,
+    activeSpecialistsCount: bizSpecialists.length + activeAffiliatedCount,
     openDaysCount: openDays.length,
     steps,
     incompleteSteps,

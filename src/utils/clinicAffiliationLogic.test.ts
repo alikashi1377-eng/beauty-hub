@@ -11,11 +11,21 @@ import {
   SubscriptionStatus,
 } from '../types';
 import {
+  buildAffiliationInviteShareMessage,
+  buildBusinessServiceLineOptions,
   computeHostAffiliatedTeamMetrics,
+  computeSpecialistFinancialSync,
+  createCustomServiceLineSlug,
   doesBusinessMatchCategorySlug,
+  getServiceLineLabel,
+  hasValidIranianSheba,
+  isCustomServiceLineSlug,
   normalizeBusinessCategorySlugs,
+  resolveAffiliationFinancialUpdate,
   resolveAppointmentSettlementRouting,
+  resolveBusinessDomainKitCategories,
   resolveHostVisibleSpecialists,
+  resolveSettlementProposalDecision,
   validateAffiliationTransition,
 } from './clinicAffiliationLogic';
 
@@ -380,4 +390,269 @@ describe('Dual-Path Booking Specialists & Settlement Routing', () => {
       550000
     );
   });
+
+  it('scopes internal staff services to their assigned service lines only', () => {
+    const laserSrv: ServiceItem = {
+      id: 'srv-laser-1',
+      businessId: 'biz-clinic-1',
+      categorySlug: 'laser-hair-removal',
+      title: 'لیزر فول‌بادی',
+      category: 'لیزر موهای زائد',
+      durationMinutes: 45,
+      priceToman: 800000,
+      description: '',
+      isActive: true,
+    };
+    const facialClinicSrv: ServiceItem = {
+      id: 'srv-clinic-facial',
+      businessId: 'biz-clinic-1',
+      categorySlug: 'skin-facial',
+      title: 'فیشیال پایه کلینیک',
+      category: 'پوست و فیشیال',
+      durationMinutes: 60,
+      priceToman: 600000,
+      description: '',
+      isActive: true,
+    };
+    const visible = resolveHostVisibleSpecialists({
+      hostBusinessId: 'biz-clinic-1',
+      internalSpecialists: [internalStaff],
+      affiliations: [],
+      allBusinesses: [clinic],
+      allServices: [laserSrv, facialClinicSrv],
+      filterCategorySlug: 'laser-hair-removal',
+    });
+    assert.equal(visible.length, 1);
+    assert.deepEqual(
+      visible[0].services.map((s) => s.id),
+      ['srv-laser-1']
+    );
+  });
 });
+
+describe('Invite Share Message & Specialist Financial Consent', () => {
+  it('builds a clean Persian invite message with host slug link', () => {
+    const { inviteUrl, messageText } = buildAffiliationInviteShareMessage({
+      hostBusinessName: 'کلینیک زیبایی رزا',
+      hostBusinessSlug: 'roza-beauty-clinic',
+      specialistName: 'دکتر سارا راد',
+      settlementMode: 'HOST_SALON_PAYOUT',
+      commissionPercent: 25,
+      origin: 'https://timeto24.ir',
+    });
+    assert.equal(
+      inviteUrl,
+      'https://timeto24.ir/login?role=BUSINESS_OWNER&inviteHost=roza-beauty-clinic'
+    );
+    assert.ok(messageText.includes('کلینیک زیبایی رزا'));
+    assert.ok(messageText.includes('25٪'));
+    assert.ok(messageText.includes(inviteUrl));
+  });
+
+  it('requires specialist consent before host switches active specialist to salon payout or increases commission', () => {
+    const switchedToHost = resolveAffiliationFinancialUpdate({
+      current: {
+        status: 'ACTIVE',
+        settlementMode: 'INDEPENDENT_PAYOUT',
+        commissionPercent: 0,
+      },
+      nextSettlementMode: 'HOST_SALON_PAYOUT',
+      nextCommissionPercent: 30,
+      nowIso: '2026-01-01T10:00:00.000Z',
+    });
+    assert.equal(switchedToHost.requiresSpecialistConsent, true);
+    assert.equal(switchedToHost.settlementMode, 'INDEPENDENT_PAYOUT');
+    assert.equal(switchedToHost.commissionPercent, 0);
+    assert.deepEqual(switchedToHost.pendingSettlementProposal, {
+      settlementMode: 'HOST_SALON_PAYOUT',
+      commissionPercent: 30,
+      requestedAtIso: '2026-01-01T10:00:00.000Z',
+    });
+
+    const approved = resolveSettlementProposalDecision({
+      current: {
+        settlementMode: switchedToHost.settlementMode,
+        commissionPercent: switchedToHost.commissionPercent,
+        pendingSettlementProposal: switchedToHost.pendingSettlementProposal,
+      },
+      decision: 'APPROVE_SETTLEMENT',
+    });
+    assert.equal(approved.settlementMode, 'HOST_SALON_PAYOUT');
+    assert.equal(approved.commissionPercent, 30);
+    assert.equal(approved.pendingSettlementProposal, null);
+
+    // Reducing commission or switching to independent payout applies immediately
+    const reduced = resolveAffiliationFinancialUpdate({
+      current: {
+        status: 'ACTIVE',
+        settlementMode: 'HOST_SALON_PAYOUT',
+        commissionPercent: 30,
+      },
+      nextSettlementMode: 'HOST_SALON_PAYOUT',
+      nextCommissionPercent: 20,
+    });
+    assert.equal(reduced.requiresSpecialistConsent, false);
+    assert.equal(reduced.commissionPercent, 20);
+    assert.equal(reduced.pendingSettlementProposal, null);
+  });
+});
+
+describe('Custom Service Lines, Strict Domain Matching, IBAN Check & Specialist Sync', () => {
+  it('creates custom service lines cleanly, deduplicates preset matches, and exposes them in business line options', () => {
+    const customSlug = createCustomServiceLineSlug('  بافت   مو تخصصی ');
+    assert.equal(customSlug, 'custom:بافت مو تخصصی');
+    assert.equal(isCustomServiceLineSlug(customSlug), true);
+    assert.equal(getServiceLineLabel(customSlug), 'بافت مو تخصصی');
+
+    // Existing preset label maps back to canonical slug instead of duplicating
+    assert.equal(createCustomServiceLineSlug('لیزر موهای زائد'), 'laser-hair-removal');
+    assert.equal(createCustomServiceLineSlug('ا'), '');
+
+    const biz = makeBiz({
+      categorySlug: 'nail-services',
+      categorySlugs: ['nail-services', customSlug],
+    });
+    const opts = buildBusinessServiceLineOptions(biz);
+    assert.equal(opts.length, 2);
+    assert.equal(opts[0].categorySlug, 'nail-services');
+    assert.equal(opts[0].isCustom, false);
+    assert.equal(opts[1].categorySlug, customSlug);
+    assert.equal(opts[1].label, 'بافت مو تخصصی');
+    assert.equal(opts[1].isCustom, true);
+  });
+
+  it('strictly scopes domain kit categories to selected business lines (never forcing laser on BOTH gender or hair on custom lines)', () => {
+    const clinicNoLaser = makeBiz({
+      type: BusinessType.BeautyClinic,
+      targetGender: 'BOTH',
+      categorySlug: 'skin-facial',
+      categorySlugs: ['skin-facial', 'custom:اسکالپ سر'],
+    });
+    const resolved = resolveBusinessDomainKitCategories(clinicNoLaser);
+    assert.deepEqual(resolved.allowedCategories, ['پوست و فیشیال', 'اسکالپ سر']);
+    assert.equal(resolved.allowedCategories.includes('لیزر موهای زائد'), false);
+    assert.equal(resolved.allowedCategories.includes('مو و رنگ'), false);
+    assert.deepEqual(resolved.customLineLabels, ['اسکالپ سر']);
+  });
+
+  it('validates strict 24-digit Iranian IBAN (rejecting empty, short, or card-only values)', () => {
+    assert.equal(hasValidIranianSheba(''), false);
+    assert.equal(hasValidIranianSheba(undefined), false);
+    assert.equal(hasValidIranianSheba('6037991812345678'), false);
+    assert.equal(hasValidIranianSheba('IR12345'), false);
+    assert.equal(hasValidIranianSheba('IR123456789012345678901234'), true);
+    assert.equal(hasValidIranianSheba('IR۱۲۳۴۵۶۷۸۹۰۱۲۳۴۵۶۷۸۹۰۱۲۳۴'), true);
+  });
+
+  it('syncs appointments and financial totals accurately per specialist (internal vs affiliated independent vs host payout)', () => {
+    const hostClinic = makeBiz({
+      id: 'biz-host-sync',
+      slug: 'host-sync',
+      name: 'کلینیک هماهنگ',
+    });
+    const indieBiz = makeBiz({
+      id: 'biz-indie-sync',
+      slug: 'indie-sync',
+      name: 'دکتر مریم ناصری',
+      ownerName: 'مریم ناصری',
+      type: BusinessType.IndependentSpecialist,
+    });
+    const internalSp: SpecialistItem = {
+      id: 'sp-int-sync',
+      businessId: 'biz-host-sync',
+      slug: 'sp-int',
+      fullName: 'الهام رضایی',
+      roleTitle: 'اپراتور لیزر',
+      experienceYears: 4,
+      rating: 4.9,
+      reviewCount: 10,
+      specialties: ['laser-hair-removal'],
+      bio: '',
+      isIndependent: false,
+      isActive: true,
+    };
+    const aff: BusinessSpecialistAffiliation = {
+      id: 'aff-sync-1',
+      hostBusinessId: 'biz-host-sync',
+      specialistBusinessId: 'biz-indie-sync',
+      specialistPhone: '09131112233',
+      specialistName: 'مریم ناصری',
+      status: 'ACTIVE',
+      initiatedBy: 'HOST',
+      settlementMode: 'INDEPENDENT_PAYOUT',
+      commissionPercent: 0,
+      allowedCategorySlugs: ['skin-facial'],
+      showAffiliationPublicly: true,
+      createdAtJalali: '۱۴۰۵/۰۹/۰۱',
+      updatedAtIso: '2026-01-01T00:00:00.000Z',
+    };
+    const apts: AppointmentItem[] = [
+      {
+        id: 'apt-int-1',
+        referenceCode: 'T-301',
+        businessId: 'biz-host-sync',
+        businessSlug: 'host-sync',
+        businessName: hostClinic.name,
+        customerName: 'آوا',
+        customerPhoneMasked: '0913***1111',
+        serviceId: 'srv-1',
+        serviceTitle: 'لیزر فول‌بادی',
+        specialistId: 'sp-int-sync',
+        specialistName: 'الهام رضایی',
+        dateJalali: '1405/09/10',
+        timeSlot: '10:00',
+        durationMinutes: 45,
+        priceToman: 800000,
+        depositPaidToman: 200000,
+        status: AppointmentStatus.Confirmed,
+      },
+      {
+        id: 'apt-aff-1',
+        referenceCode: 'T-302',
+        businessId: 'biz-indie-sync',
+        businessSlug: 'indie-sync',
+        businessName: indieBiz.name,
+        hostBusinessId: 'biz-host-sync',
+        affiliationId: 'aff-sync-1',
+        settlementMode: 'INDEPENDENT_PAYOUT',
+        settlementRecipientBusinessId: 'biz-indie-sync',
+        customerName: 'سارا',
+        customerPhoneMasked: '0913***2222',
+        serviceId: 'srv-2',
+        serviceTitle: 'فیشیال تخصصی',
+        specialistId: 'aff-spec-biz-indie-sync',
+        specialistName: 'مریم ناصری',
+        dateJalali: '1405/09/10',
+        timeSlot: '11:00',
+        durationMinutes: 60,
+        priceToman: 1200000,
+        depositPaidToman: 360000,
+        status: AppointmentStatus.Completed,
+      },
+    ];
+
+    const sync = computeSpecialistFinancialSync({
+      hostBusinessId: 'biz-host-sync',
+      hostBusinessSlug: 'host-sync',
+      hostBusinessName: hostClinic.name,
+      appointments: apts,
+      internalSpecialists: [internalSp],
+      affiliations: [aff],
+      allBusinesses: [hostClinic, indieBiz],
+    });
+
+    assert.equal(sync.rows.length, 2);
+    const affRow = sync.rows.find((r) => r.kind === 'AFFILIATED')!;
+    const intRow = sync.rows.find((r) => r.kind === 'INTERNAL')!;
+
+    assert.equal(affRow.totalAppointmentsCount, 1);
+    assert.equal(affRow.specialistOwnDepositToman, 360000);
+    assert.equal(affRow.hostAccountDepositToman, 0);
+
+    assert.equal(intRow.totalAppointmentsCount, 1);
+    assert.equal(intRow.hostAccountDepositToman, 200000);
+    assert.equal(intRow.specialistOwnDepositToman, 0);
+  });
+});
+
+

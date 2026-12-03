@@ -1,8 +1,9 @@
-import {createRoot} from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { dispatchTimetoUpdateAvailable } from './components/ui/AppUpdateBanner';
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+if (typeof window !== 'undefined') {
   const isPreviewOrIframe =
     import.meta.env.DEV ||
     window.self !== window.top ||
@@ -10,54 +11,96 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1';
 
-  if (isPreviewOrIframe) {
-    navigator.serviceWorker
-      .getRegistrations()
-      .then((registrations) => {
-        for (const registration of registrations) {
-          void registration.unregister().catch(() => {});
-        }
-      })
-      .catch(() => {});
-  } else {
-    let refreshing = false;
+  // ۱. بررسی زنده نسخه سرور (/api/v1/app-version) جهت اطلاع‌رسانی خودکار بروزرسانی به تمام کاربران
+  let initialServerVersion: string | null = null;
+  const checkServerAppVersion = async () => {
+    try {
+      const res = await fetch('/api/v1/app-version', {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { version?: string };
+      const nextVersion = String(data?.version || '').trim();
+      if (!nextVersion) return;
+      if (!initialServerVersion) {
+        initialServerVersion = nextVersion;
+        return;
+      }
+      if (nextVersion !== initialServerVersion) {
+        dispatchTimetoUpdateAvailable({
+          reason: 'version',
+          version: nextVersion,
+        });
+      }
+    } catch {
+      // offline or unreachable — skip silently
+    }
+  };
 
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) return;
-      refreshing = true;
-      window.location.reload();
-    });
+  void checkServerAppVersion();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void checkServerAppVersion();
+    }
+  });
+  window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void checkServerAppVersion();
+    }
+  }, 5 * 60 * 1000);
 
-    window.addEventListener('load', () => {
+  // ۲. مدیریت Service Worker برای PWA در محیط تولید
+  if ('serviceWorker' in navigator) {
+    if (isPreviewOrIframe) {
       navigator.serviceWorker
-        .register('/sw.js', { updateViaCache: 'none' })
-        .then((registration) => {
-          if (registration.waiting) {
-            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        .getRegistrations()
+        .then((registrations) => {
+          for (const registration of registrations) {
+            void registration.unregister().catch(() => {});
           }
-          registration.addEventListener('updatefound', () => {
-            const newWorker = registration.installing;
-            if (!newWorker) return;
-            newWorker.addEventListener('statechange', () => {
-              if (
-                newWorker.state === 'installed' &&
-                navigator.serviceWorker.controller
-              ) {
-                newWorker.postMessage({ type: 'SKIP_WAITING' });
+        })
+        .catch(() => {});
+    } else {
+      let refreshing = false;
+
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (refreshing) return;
+        refreshing = true;
+        window.location.reload();
+      });
+
+      window.addEventListener('load', () => {
+        navigator.serviceWorker
+          .register('/sw.js', { updateViaCache: 'none' })
+          .then((registration) => {
+            if (registration.waiting) {
+              dispatchTimetoUpdateAvailable({ reason: 'sw' });
+            }
+            registration.addEventListener('updatefound', () => {
+              const newWorker = registration.installing;
+              if (!newWorker) return;
+              newWorker.addEventListener('statechange', () => {
+                if (
+                  newWorker.state === 'installed' &&
+                  navigator.serviceWorker.controller
+                ) {
+                  dispatchTimetoUpdateAvailable({ reason: 'sw' });
+                }
+              });
+            });
+
+            document.addEventListener('visibilitychange', () => {
+              if (document.visibilityState === 'visible') {
+                void registration.update().catch(() => {});
               }
             });
+          })
+          .catch(() => {
+            // Service worker registration optional in restricted contexts
           });
-
-          document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
-              void registration.update().catch(() => {});
-            }
-          });
-        })
-        .catch(() => {
-          // Service worker registration optional in restricted contexts
-        });
-    });
+      });
+    }
   }
 }
 

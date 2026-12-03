@@ -501,6 +501,10 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
       aria-modal="true"
       aria-label={title}
       data-testid="profile-photo-crop-modal"
+      data-no-swipe="true"
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
       className="fixed inset-0 z-[80] flex items-center justify-center bg-[#02081D]/85 backdrop-blur-md p-3 sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onCancel();
@@ -910,7 +914,13 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
   const activeCoverPreviewUrl = coverValue || coverSourceUrl || '';
 
   return (
-    <div className="p-4 sm:p-5 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] space-y-5">
+    <div
+      data-no-swipe="true"
+      data-testid="profile-photo-uploader-root"
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      className="p-4 sm:p-5 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] space-y-5"
+    >
       {/* بخش ۱: آپلود و پیش‌نمایش تصویر اصلی */}
       <div
         className={`flex flex-col ${

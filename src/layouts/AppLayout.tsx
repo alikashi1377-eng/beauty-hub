@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { Bell } from 'lucide-react';
+import { Bell, HelpCircle } from 'lucide-react';
 import { PublicHeader } from '../components/navigation/PublicHeader';
 import { PublicFooter } from '../components/navigation/PublicFooter';
 import { PublicMobileBottomNav } from '../components/navigation/PublicMobileBottomNav';
@@ -33,6 +33,7 @@ import {
 
 import { BusinessSidebar } from '../components/navigation/BusinessSidebar';
 import { AdminSidebar } from '../components/navigation/AdminSidebar';
+import { BusinessSelfServeHelpDrawer } from '../components/business/BusinessSelfServeHelpDrawer';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 
 const TimetoAuthModal = lazyWithRetry(() =>
@@ -50,6 +51,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const navigate = useNavigate();
   const pathname = location.pathname;
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [helpDrawerOpen, setHelpDrawerOpen] = useState(false);
   const [touchStartCoords, setTouchStartCoords] = useState<{
     x: number;
     y: number;
@@ -67,6 +69,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     selectPreviewBusiness,
     services,
     specialists,
+    affiliations,
     gallery,
     plans,
     appointments,
@@ -93,10 +96,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         business: currentBusiness,
         services,
         specialists,
+        affiliations,
         gallery,
         plans,
       }),
-    [currentBusiness, services, specialists, gallery, plans]
+    [currentBusiness, services, specialists, affiliations, gallery, plans]
   );
 
   // کش وضعیت تکمیل پروفایل هر کسب‌وکار برای جلوگیری از پرش ۱ تا ۲ ثانیه‌ای به Onboarding هنگام رفرش صفحه
@@ -165,11 +169,21 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       ? pathname
       : (activeBusinessGroup?.defaultPath ?? '/app');
 
+  // غیرفعال‌سازی کامل سوایپ روی صفحه پروفایل (عکس پروفایل/بنر/نقشه) و صفحات گام‌های راه‌اندازی تا دست کاربر اشتباهاً مرحله را عوض نکند
+  const isSwipeDisabledRoute =
+    pathname === '/app/profile' ||
+    pathname === '/app/gallery' ||
+    location.search.includes('setup=1');
+
   const handleMainTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (isSwipeDisabledRoute) {
+      setTouchStartCoords(null);
+      return;
+    }
     const targetEl = e.target as HTMLElement | null;
     if (
       targetEl?.closest(
-        'input, select, textarea, [data-no-swipe="true"], .no-scrollbar'
+        'input, select, textarea, button, label, img, canvas, [data-no-swipe="true"], .no-scrollbar'
       )
     ) {
       setTouchStartCoords(null);
@@ -186,6 +200,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     routeList: string[],
     currentRoute: string
   ) => {
+    if (isSwipeDisabledRoute) {
+      setTouchStartCoords(null);
+      return;
+    }
     const t = e.changedTouches[0];
     if (!touchStartCoords || !t) return;
     const nextRoute = resolveAdjacentTabBySwipe(
@@ -265,23 +283,51 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                   جابه‌جایی ۱-کلیکی بین بخش‌های مختلف سامانه:
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] text-slate-300 hidden sm:inline">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full pb-0.5">
+                <span className="text-[10px] text-slate-300 hidden sm:inline whitespace-nowrap">
                   سالن فعال در پنل کسب‌وکار:
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectPreviewBusiness('biz-preview-roza-clinic');
+                    navigate('/app/staff');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    currentBusiness?.id === 'biz-preview-roza-clinic'
+                      ? 'bg-emerald-500 text-white'
+                      : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                  }`}
+                >
+                  کلینیک رزا (تست تیم)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectPreviewBusiness('biz-preview-dr-sara');
+                    navigate('/app/profile');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    currentBusiness?.id === 'biz-preview-dr-sara'
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                  }`}
+                >
+                  پنل دکتر سارا (همکار)
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     selectPreviewBusiness('biz-real-ayra');
                     if (!pathname.startsWith('/app')) navigate('/app');
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                     currentBusiness?.id === 'biz-real-ayra'
                       ? 'bg-[#8B5CF6] text-white'
                       : 'bg-white/10 text-slate-200 hover:bg-white/20'
                   }`}
                 >
-                  پنل مرکز لیزر آیرا
+                  مرکز لیزر آیرا
                 </button>
                 <button
                   type="button"
@@ -289,18 +335,18 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                     selectPreviewBusiness('biz-real-jazini');
                     if (!pathname.startsWith('/app')) navigate('/app');
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                     currentBusiness?.id === 'biz-real-jazini'
                       ? 'bg-[#0057FF] text-white'
                       : 'bg-white/10 text-slate-200 hover:bg-white/20'
                   }`}
                 >
-                  پنل امیرحسین جزینی
+                  امیرحسین جزینی
                 </button>
                 <button
                   type="button"
                   onClick={() => setPreviewBarCollapsed((prev) => !prev)}
-                  className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 cursor-pointer"
+                  className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {previewBarCollapsed ? 'نمایش دکمه‌ها ▾' : 'جمع کردن ▴'}
                 </button>
@@ -312,6 +358,14 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                 {[
                   { to: '/', label: '🏠 ویترین اصلی' },
                   {
+                    to: '/salon/roza-beauty-clinic',
+                    label: '🏥 ویترین کلینیک رزا (رزرو ۲ مسیره)',
+                  },
+                  {
+                    to: '/pro/dr-sara-rad',
+                    label: '👩‍⚕️ پروفایل مستقل دکتر سارا',
+                  },
+                  {
                     to: '/salon/ayra-laser-isfahan',
                     label: '✨ پروفایل و خدمات آیرا',
                   },
@@ -319,17 +373,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                     to: '/salon/amirhossein-jazini-barber',
                     label: '💈 پروفایل امیرحسین جزینی',
                   },
-                  {
-                    to: '/booking/ayra-laser-isfahan',
-                    label: '📅 رزرو نوبت (انتخاب خدمات)',
-                  },
                   { to: '/app', label: '📊 پیشخوان کسب‌وکار' },
-                  {
-                    to: '/app/services',
-                    label: '✂️ مدیریت خدمات (بازه‌ای/پایه)',
-                  },
+                  { to: '/app/staff', label: '👥 تیم متخصصان و دعوت‌نامه' },
                   { to: '/app/calendar', label: '🕒 تقویم هوشمند نوبت‌ها' },
-                  { to: '/app/appointments', label: '📋 لیست رزروهای سالن' },
                   { to: '/me/appointments', label: '👤 نوبت‌های من (مشتری)' },
                   { to: '/admin', label: '🛡️ پنل مدیریت کلان' },
                 ].map((item) => {
@@ -378,22 +424,41 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
               {/* منوی پروفایل و خروج در سمت راست برای دسترسی راحت‌تر کاربران راست‌دست */}
               <BusinessAvatarProfileMenu />
 
-              {/* دکمه اعلان‌ها در سمت چپ */}
-              <button
-                type="button"
-                onClick={() => setNotificationsOpen(true)}
-                aria-label="اعلان‌های پنل کسب‌وکار"
-                className="px-3 py-2 rounded-full border border-[#CBD5E1] text-[#334155] hover:bg-[#E0ECFF] hover:text-[#0057FF] cursor-pointer relative inline-flex items-center gap-1.5 transition-colors shrink-0"
-              >
-                <Bell className="w-4 h-4" />
-                {pendingCount > 0 ? (
-                  <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-black tabular-nums animate-pulse">
-                    {toPersianDigits(pendingCount)} اعلان جدید
-                  </span>
-                ) : null}
-              </button>
+              {/* دکمه راهنمای خودآموز + دکمه اعلان‌ها در سمت چپ */}
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setHelpDrawerOpen(true)}
+                  data-testid="business-help-guide-btn"
+                  aria-label="راهنمای سریع این صفحه"
+                  className="px-3 py-2 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] text-[#0057FF] hover:bg-[#0057FF] hover:text-white cursor-pointer inline-flex items-center gap-1.5 text-xs font-extrabold transition-colors shrink-0"
+                >
+                  <HelpCircle className="w-4 h-4" />
+                  <span className="hidden sm:inline">راهنمای این بخش</span>
+                  <span className="sm:hidden">راهنما</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNotificationsOpen(true)}
+                  aria-label="اعلان‌های پنل کسب‌وکار"
+                  className="px-3 py-2 rounded-full border border-[#CBD5E1] text-[#334155] hover:bg-[#E0ECFF] hover:text-[#0057FF] cursor-pointer relative inline-flex items-center gap-1.5 transition-colors shrink-0"
+                >
+                  <Bell className="w-4 h-4" />
+                  {pendingCount > 0 ? (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-black tabular-nums animate-pulse">
+                      {toPersianDigits(pendingCount)} اعلان جدید
+                    </span>
+                  ) : null}
+                </button>
+              </div>
             </div>
           </header>
+
+          <BusinessSelfServeHelpDrawer
+            isOpen={helpDrawerOpen}
+            onClose={() => setHelpDrawerOpen(false)}
+            completionSummary={businessProfileCompletion}
+          />
 
           {/* نوار هشدار فوری نوبت جدید برای صاحب کسب‌وکار — تا هیچ نوبتی فراموش نشود */}
           {pendingBusinessAppointments.length > 0 ? (

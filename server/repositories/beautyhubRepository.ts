@@ -49,6 +49,8 @@ import {
 } from '../../src/types';
 import {
   normalizeBusinessCategorySlugs,
+  resolveAffiliationFinancialUpdate,
+  resolveSettlementProposalDecision,
   validateAffiliationTransition,
 } from '../../src/utils/clinicAffiliationLogic';
 import { validateReviewContent } from '../../src/utils/reviewModeration';
@@ -2624,6 +2626,13 @@ function mergeBusinessRowWithExtra(
   const baseWorkingHours = Array.isArray(base.workingHours)
     ? base.workingHours
     : [];
+  const normalizeDayKey = (raw: unknown) =>
+    String(raw || '')
+      .trim()
+      .replace(/[\u200C\u200B\u0640\s]+/g, '')
+      .replace(/ي/g, 'ی')
+      .replace(/ك/g, 'ک');
+
   const mergedWorkingHours: WorkingHourItem[] =
     baseWorkingHours.length > 0
       ? baseWorkingHours.map((wh) => {
@@ -2631,16 +2640,17 @@ function mergeBusinessRowWithExtra(
             (ew) =>
               ew &&
               typeof ew === 'object' &&
-              String(ew.dayName || '').trim() === wh.dayName.trim()
+              normalizeDayKey(ew.dayName) === normalizeDayKey(wh.dayName)
           );
           if (matchedExtra) {
-            const hasBreak = Boolean(matchedExtra.hasBreak);
+            const isOpen =
+              matchedExtra.isOpen !== undefined
+                ? Boolean(matchedExtra.isOpen)
+                : wh.isOpen;
+            const hasBreak = isOpen && Boolean(matchedExtra.hasBreak);
             return {
               ...wh,
-              isOpen:
-                matchedExtra.isOpen !== undefined
-                  ? Boolean(matchedExtra.isOpen)
-                  : wh.isOpen,
+              isOpen,
               openTime:
                 typeof matchedExtra.openTime === 'string' &&
                 matchedExtra.openTime.trim()
@@ -2653,33 +2663,17 @@ function mergeBusinessRowWithExtra(
                   : wh.closeTime,
               hasBreak,
               secondOpenTime:
+                hasBreak &&
                 typeof matchedExtra.secondOpenTime === 'string' &&
                 matchedExtra.secondOpenTime.trim()
                   ? matchedExtra.secondOpenTime.trim()
-                  : hasBreak
-                    ? '۱۶:۰۰'
-                    : undefined,
+                  : undefined,
               secondCloseTime:
+                hasBreak &&
                 typeof matchedExtra.secondCloseTime === 'string' &&
                 matchedExtra.secondCloseTime.trim()
                   ? matchedExtra.secondCloseTime.trim()
-                  : hasBreak
-                    ? '۲۱:۰۰'
-                    : undefined,
-            };
-          }
-          const closeMins = parseTimeLabelToMinutes(wh.closeTime);
-          if (
-            wh.isOpen &&
-            closeMins !== null &&
-            closeMins >= 11 * 60 + 30 &&
-            closeMins <= 14 * 60 + 30
-          ) {
-            return {
-              ...wh,
-              hasBreak: true,
-              secondOpenTime: wh.secondOpenTime || '۱۶:۰۰',
-              secondCloseTime: wh.secondCloseTime || '۲۱:۰۰',
+                  : undefined,
             };
           }
           return wh;
@@ -5783,6 +5777,8 @@ export async function createAppointmentInDb(
     depositPaidToman?: number;
     paymentMethod?: 'GATEWAY' | 'WALLET';
     paymentTrackingCode?: string;
+    isManualBooking?: boolean;
+    allowOutsideWorkingHours?: boolean;
   }
 ): Promise<AppointmentItem> {
   const serviceIdRaw = (input.serviceId ?? '').trim();
@@ -5826,7 +5822,19 @@ export async function createAppointmentInDb(
       input.businessSlug || input.businessId
     );
 
-    if (biz.approvalStatus !== 'APPROVED') {
+    // راستی‌آزمایی سمت سرور برای نوبت دستی: صرفاً مدیر/مالک مجاز همان کسب‌وکار (یا ادمین کل) مجاز است
+    let isVerifiedManualBooking = false;
+    if (input.isManualBooking || input.allowOutsideWorkingHours) {
+      await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+        'OWNER',
+        'MANAGER',
+      ]);
+      isVerifiedManualBooking = Boolean(input.isManualBooking);
+    }
+    const allowOutsideHoursVerified =
+      isVerifiedManualBooking && Boolean(input.allowOutsideWorkingHours);
+
+    if (biz.approvalStatus !== 'APPROVED' && !isVerifiedManualBooking) {
       throw new Error('BUSINESS_NOT_APPROVED');
     }
 
@@ -5971,158 +5979,200 @@ export async function createAppointmentInDb(
       }
     }
 
-    // جلوگیری از ثبت نوبت برای تاریخ یا ساعت گذشته
-    if (startsAtDate.getTime() <= Date.now()) {
+    // جلوگیری از ثبت نوبت برای تاریخ یا ساعت گذشته (در نوبت دستی حضوری، ثبت در بازه روز جاری مجاز است)
+    const manualWalkinGraceMs = isVerifiedManualBooking
+      ? 12 * 60 * 60 * 1000
+      : 0;
+    if (startsAtDate.getTime() <= Date.now() - manualWalkinGraceMs) {
       throw new Error('APPOINTMENT_TIME_IN_PAST');
     }
 
-    const durationMinutes = Number(srv.duration_minutes);
+    const durationMinutes =
+      isVerifiedManualBooking &&
+      typeof input.durationMinutes === 'number' &&
+      Number.isFinite(input.durationMinutes) &&
+      input.durationMinutes >= 15
+        ? Math.round(input.durationMinutes)
+        : Number(srv.duration_minutes);
     const priceToman =
-      Number(input.priceToman) > 0 && Number(input.priceToman) > Number(srv.price_toman)
-        ? Number(input.priceToman)
-        : Number(srv.price_toman);
+      isVerifiedManualBooking &&
+      typeof input.priceToman === 'number' &&
+      Number.isFinite(input.priceToman) &&
+      input.priceToman >= 0
+        ? Math.round(input.priceToman)
+        : Number(input.priceToman) > 0 &&
+            Number(input.priceToman) > Number(srv.price_toman)
+          ? Number(input.priceToman)
+          : Number(srv.price_toman);
 
-    // بررسی سخت‌گیرانه ساعات کاری کسب‌وکار در روز انتخابی (نبود رکورد یا is_open=false به منزله تعطیلی است)
-    const { dayOfWeek, dayName } = jalaliDateToIranDayOfWeek(dateJalaliRaw);
-    const whRes = await client.query(
-      `
-      SELECT
-        is_open,
-        to_char(open_time, 'HH24:MI') AS open_str,
-        to_char(close_time, 'HH24:MI') AS close_str
-      FROM business_working_hours
-      WHERE business_id = $1 AND (day_of_week = $2 OR day_name = $3)
-      ORDER BY (day_of_week = $2) DESC
-      LIMIT 1
-      `,
-      [biz.id, dayOfWeek, dayName]
-    );
-    let whRow = whRes.rows[0];
-    if ((!whRes.rowCount || !whRow) && input.allowAutoCreateService) {
-      const totalWhRes = await client.query(
-        `SELECT COUNT(*)::int AS cnt FROM business_working_hours WHERE business_id = $1`,
-        [biz.id]
+    if (!allowOutsideHoursVerified) {
+      // بررسی سخت‌گیرانه ساعات کاری کسب‌وکار در روز انتخابی (نبود رکورد یا is_open=false به منزله تعطیلی است)
+      const { dayOfWeek, dayName } = jalaliDateToIranDayOfWeek(dateJalaliRaw);
+      const whRes = await client.query(
+        `
+        SELECT
+          is_open,
+          to_char(open_time, 'HH24:MI') AS open_str,
+          to_char(close_time, 'HH24:MI') AS close_str
+        FROM business_working_hours
+        WHERE business_id = $1 AND (day_of_week = $2 OR day_name = $3)
+        ORDER BY (day_of_week = $2) DESC
+        LIMIT 1
+        `,
+        [biz.id, dayOfWeek, dayName]
       );
-      if (Number(totalWhRes.rows[0]?.cnt ?? 0) === 0) {
-        whRow = {
-          is_open: true,
-          open_str: '08:00',
-          close_str: '22:00',
-        };
-      }
-    }
-    if (!whRow || !whRow.is_open) {
-      throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
-    }
-    const openMins = parseTimeLabelToMinutes(String(whRow.open_str || ''));
-    const closeMins = parseTimeLabelToMinutes(String(whRow.close_str || ''));
-    if (openMins === null || closeMins === null || closeMins <= openMins) {
-      throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
-    }
-
-    let hasBreak = false;
-    let secondOpenMins: number | null = null;
-    let secondCloseMins: number | null = null;
-
-    try {
-      const metaRes = await client.query(
-        `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
-        [biz.id]
-      );
-      const extraObj =
-        metaRes.rowCount &&
-        metaRes.rows[0]?.extra_json &&
-        typeof metaRes.rows[0].extra_json === 'object'
-          ? (metaRes.rows[0].extra_json as Record<string, unknown>)
-          : {};
-      if (Array.isArray(extraObj.workingHours)) {
-        const matchedDay = (
-          extraObj.workingHours as Array<Record<string, unknown>>
-        ).find(
-          (item) =>
-            item &&
-            typeof item === 'object' &&
-            String(item.dayName || '').trim() === dayName.trim()
+      let whRow = whRes.rows[0];
+      if ((!whRes.rowCount || !whRow) && input.allowAutoCreateService) {
+        const totalWhRes = await client.query(
+          `SELECT COUNT(*)::int AS cnt FROM business_working_hours WHERE business_id = $1`,
+          [biz.id]
         );
-        if (matchedDay && Boolean(matchedDay.hasBreak)) {
-          hasBreak = true;
-          secondOpenMins =
-            parseTimeLabelToMinutes(
-              String(matchedDay.secondOpenTime || '16:00')
-            ) ?? 960;
-          secondCloseMins =
-            parseTimeLabelToMinutes(
-              String(matchedDay.secondCloseTime || '21:00')
-            ) ?? 1260;
+        if (Number(totalWhRes.rows[0]?.cnt ?? 0) === 0) {
+          whRow = {
+            is_open: true,
+            open_str: '08:00',
+            close_str: '22:00',
+          };
         }
       }
-    } catch {
-      // ignore in mock test pools
-    }
+      if (!whRow || !whRow.is_open) {
+        throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
+      }
+      const openMins = parseTimeLabelToMinutes(String(whRow.open_str || ''));
+      const closeMins = parseTimeLabelToMinutes(String(whRow.close_str || ''));
+      if (openMins === null || closeMins === null || closeMins <= openMins) {
+        throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
+      }
 
-    // بازیابی هوشمند شیفت عصر در صورتی که ساعت پایان شیفت صبح بین ۱۱:۳۰ تا ۱۴:۳۰ ذخیره شده باشد
-    if (
-      !hasBreak &&
-      closeMins >= 11 * 60 + 30 &&
-      closeMins <= 14 * 60 + 30
-    ) {
-      hasBreak = true;
-      secondOpenMins = 16 * 60;
-      secondCloseMins = 21 * 60;
-    }
+      let isOpenForBooking = true;
+      let effectiveOpenMins = openMins;
+      let effectiveCloseMins = closeMins;
+      let hasBreak = false;
+      let secondOpenMins: number | null = null;
+      let secondCloseMins: number | null = null;
 
-    const inFirstShift =
-      slotStartMinutes >= openMins &&
-      slotStartMinutes + durationMinutes <= closeMins;
-    const inSecondShift =
-      hasBreak &&
-      secondOpenMins !== null &&
-      secondCloseMins !== null &&
-      secondCloseMins > secondOpenMins &&
-      slotStartMinutes >= secondOpenMins &&
-      slotStartMinutes + durationMinutes <= secondCloseMins;
+      const normalizeDayKey = (raw: unknown) =>
+        String(raw || '')
+          .trim()
+          .replace(/[\u200C\u200B\u0640\s]+/g, '')
+          .replace(/ي/g, 'ی')
+          .replace(/ك/g, 'ک');
 
-    if (!inFirstShift && !inSecondShift) {
-      throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
-    }
+      try {
+        const metaRes = await client.query(
+          `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
+          [biz.id]
+        );
+        const extraObj =
+          metaRes.rowCount &&
+          metaRes.rows[0]?.extra_json &&
+          typeof metaRes.rows[0].extra_json === 'object'
+            ? (metaRes.rows[0].extra_json as Record<string, unknown>)
+            : {};
+        if (Array.isArray(extraObj.workingHours)) {
+          const matchedDay = (
+            extraObj.workingHours as Array<Record<string, unknown>>
+          ).find(
+            (item) =>
+              item &&
+              typeof item === 'object' &&
+              normalizeDayKey(item.dayName) === normalizeDayKey(dayName)
+          );
+          if (matchedDay) {
+            if (matchedDay.isOpen !== undefined) {
+              isOpenForBooking = Boolean(matchedDay.isOpen);
+            }
+            const parsedOpen = parseTimeLabelToMinutes(
+              String(matchedDay.openTime || '')
+            );
+            const parsedClose = parseTimeLabelToMinutes(
+              String(matchedDay.closeTime || '')
+            );
+            if (parsedOpen !== null && parsedClose !== null && parsedClose > parsedOpen) {
+              effectiveOpenMins = parsedOpen;
+              effectiveCloseMins = parsedClose;
+            }
+            if (isOpenForBooking && Boolean(matchedDay.hasBreak)) {
+              const parsedS2Open = parseTimeLabelToMinutes(
+                String(matchedDay.secondOpenTime || '')
+              );
+              const parsedS2Close = parseTimeLabelToMinutes(
+                String(matchedDay.secondCloseTime || '')
+              );
+              if (
+                parsedS2Open !== null &&
+                parsedS2Close !== null &&
+                parsedS2Open >= effectiveCloseMins &&
+                parsedS2Close > parsedS2Open
+              ) {
+                hasBreak = true;
+                secondOpenMins = parsedS2Open;
+                secondCloseMins = parsedS2Close;
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore in mock test pools
+      }
 
-    // بررسی تعطیلات سالن، مرخصی متخصص و بازه‌های استثنای ساعتی در جدول business_time_exceptions
-    const exRes = await client.query<BusinessTimeExceptionRow>(
-      `
-      SELECT
-        id,
-        specialist_id,
-        is_closed_all_day,
-        to_char(start_time, 'HH24:MI') AS start_str,
-        to_char(end_time, 'HH24:MI') AS end_str,
-        reason
-      FROM business_time_exceptions
-      WHERE business_id = $1
-        AND exception_date = $2::date
-        AND (specialist_id IS NULL OR specialist_id = $3)
-      ORDER BY is_closed_all_day DESC, (specialist_id IS NULL) DESC, start_time ASC NULLS FIRST
-      `,
-      [biz.id, gregorianIsoDate, spc.id]
-    );
+      if (!isOpenForBooking) {
+        throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
+      }
 
-    const exceptions = evaluateDayTimeExceptions(
-      exRes.rows ?? [],
-      String(spc.id)
-    );
-    if (
-      exceptions.hasInvalidExceptionRow ||
-      exceptions.isBusinessClosedAllDay ||
-      exceptions.isSpecialistClosedAllDay
-    ) {
-      throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
-    }
-    const overlapsExceptionWindow = exceptions.partialWindows.some(
-      (w) =>
-        slotStartMinutes < w.endMins &&
-        slotStartMinutes + durationMinutes > w.startMins
-    );
-    if (overlapsExceptionWindow) {
-      throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
+      const inFirstShift =
+        slotStartMinutes >= effectiveOpenMins &&
+        slotStartMinutes + durationMinutes <= effectiveCloseMins;
+      const inSecondShift =
+        hasBreak &&
+        secondOpenMins !== null &&
+        secondCloseMins !== null &&
+        secondCloseMins > secondOpenMins &&
+        slotStartMinutes >= secondOpenMins &&
+        slotStartMinutes + durationMinutes <= secondCloseMins;
+
+      if (!inFirstShift && !inSecondShift) {
+        throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
+      }
+
+      // بررسی تعطیلات سالن، مرخصی متخصص و بازه‌های استثنای ساعتی در جدول business_time_exceptions
+      const exRes = await client.query<BusinessTimeExceptionRow>(
+        `
+        SELECT
+          id,
+          specialist_id,
+          is_closed_all_day,
+          to_char(start_time, 'HH24:MI') AS start_str,
+          to_char(end_time, 'HH24:MI') AS end_str,
+          reason
+        FROM business_time_exceptions
+        WHERE business_id = $1
+          AND exception_date = $2::date
+          AND (specialist_id IS NULL OR specialist_id = $3)
+        ORDER BY is_closed_all_day DESC, (specialist_id IS NULL) DESC, start_time ASC NULLS FIRST
+        `,
+        [biz.id, gregorianIsoDate, spc.id]
+      );
+
+      const exceptions = evaluateDayTimeExceptions(
+        exRes.rows ?? [],
+        String(spc.id)
+      );
+      if (
+        exceptions.hasInvalidExceptionRow ||
+        exceptions.isBusinessClosedAllDay ||
+        exceptions.isSpecialistClosedAllDay
+      ) {
+        throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
+      }
+      const overlapsExceptionWindow = exceptions.partialWindows.some(
+        (w) =>
+          slotStartMinutes < w.endMins &&
+          slotStartMinutes + durationMinutes > w.startMins
+      );
+      if (overlapsExceptionWindow) {
+        throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
+      }
     }
 
     const settingsRes = await client.query(
@@ -6253,7 +6303,43 @@ export async function createAppointmentInDb(
     }
 
     const maskedPhone = maskPhoneDisplay(normalizedPhone);
-    const referenceCode = `BH-${Math.floor(100000 + Math.random() * 899999)}`;
+    const referenceCode = isVerifiedManualBooking
+      ? `MN-${Math.floor(500000 + Math.random() * 499000)}`
+      : `BH-${Math.floor(100000 + Math.random() * 899999)}`;
+
+    // اتصال دقیق نوبت به شناسه کاربری واقعی مشتری (در نوبت دستی، هرگز شناسه مدیر سالن به عنوان customer_user_id ثبت نشود)
+    const cleanActorPhone = toEnglishDigits(actorUser.phone || '').replace(
+      /\D/g,
+      ''
+    );
+    let resolvedCustomerUserId: string | null =
+      !isVerifiedManualBooking || cleanActorPhone === normalizedPhone
+        ? actorUser.userId
+        : null;
+    if (isVerifiedManualBooking && cleanActorPhone !== normalizedPhone) {
+      try {
+        const custUserRes = await client.query(
+          `
+          SELECT id
+          FROM users
+          WHERE phone = $1
+             OR regexp_replace(translate(COALESCE(phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'), '\\D', '', 'g') = $1
+          ORDER BY created_at DESC
+          LIMIT 1
+          `,
+          [normalizedPhone]
+        );
+        if (custUserRes.rowCount && custUserRes.rows[0]?.id) {
+          resolvedCustomerUserId = String(custUserRes.rows[0].id);
+        }
+      } catch {
+        resolvedCustomerUserId = null;
+      }
+    }
+
+    const initialAppointmentStatus: AppointmentStatus = isVerifiedManualBooking
+      ? AppointmentStatus.Confirmed
+      : AppointmentStatus.Pending;
 
     const insertRes = await client.query(
       `
@@ -6298,8 +6384,8 @@ export async function createAppointmentInDb(
         $16::timestamptz,
         $16::timestamptz + ($8::smallint * INTERVAL '1 minute'),
         $16::timestamptz + (($8::smallint + $9::smallint) * INTERVAL '1 minute'),
-        'PENDING',
-        $17
+        $17,
+        $18
       )
       RETURNING
         id,
@@ -6313,10 +6399,12 @@ export async function createAppointmentInDb(
       [
         referenceCode,
         biz.id,
-        actorUser.userId,
+        resolvedCustomerUserId,
         srv.id,
         spc.id,
-        String(srv.title),
+        isVerifiedManualBooking && input.serviceTitle?.trim()
+          ? input.serviceTitle.trim()
+          : String(srv.title),
         priceToman,
         durationMinutes,
         bufferMinutes,
@@ -6327,6 +6415,7 @@ export async function createAppointmentInDb(
         dateJalaliRaw,
         timeSlotRaw,
         startsAtDate.toISOString(),
+        initialAppointmentStatus,
         input.customerNotes?.trim() || null,
       ]
     );
@@ -6342,9 +6431,16 @@ export async function createAppointmentInDb(
         changed_by_user_id,
         note
       )
-      VALUES ($1, NULL, 'PENDING', $2, 'ثبت رزرو آنلاین توسط مشتری (در انتظار تایید سالن)')
+      VALUES ($1, NULL, $2, $3, $4)
       `,
-      [aptRow.id, actorUser.userId]
+      [
+        aptRow.id,
+        initialAppointmentStatus,
+        actorUser.userId,
+        isVerifiedManualBooking
+          ? 'ثبت نوبت دستی توسط مدیر سالن (تایید قطعی)'
+          : 'ثبت رزرو آنلاین توسط مشتری (در انتظار تایید سالن)',
+      ]
     );
 
     await client.query(
@@ -7315,6 +7411,10 @@ export async function getCustomerPrivatePayloadInDb(
 ): Promise<CustomerPrivatePayload> {
   const client = await pool.connect();
   try {
+    const cleanActorPhone = toEnglishDigits(actorUser.phone || '').replace(
+      /\D/g,
+      ''
+    );
     const [aptRes, favRes, paymentMetaMap] = await Promise.all([
       client.query(
         `
@@ -7345,9 +7445,18 @@ export async function getCustomerPrivatePayloadInDb(
         JOIN specialists sp ON sp.id = a.specialist_id
         WHERE a.customer_user_id = $1
            OR a.customer_phone = $2
+           OR (
+             $3 <> ''
+             AND regexp_replace(
+               translate(COALESCE(a.customer_phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'),
+               '\\D',
+               '',
+               'g'
+             ) = $3
+           )
         ORDER BY a.service_starts_at DESC, a.created_at DESC
         `,
-        [actorUser.userId, actorUser.phone]
+        [actorUser.userId, actorUser.phone, cleanActorPhone]
       ),
       client.query(
         `
@@ -8335,12 +8444,19 @@ export async function getBusinessAvailabilityInDb(
     ) {
       isOpen = false;
     }
-    const openMins = parsedOpenMins ?? 570;
-    const closeMins = parsedCloseMins ?? 1170;
+    let openMins = parsedOpenMins ?? 570;
+    let closeMins = parsedCloseMins ?? 1170;
 
     let hasBreak = false;
     let secondOpenMins: number | null = null;
     let secondCloseMins: number | null = null;
+
+    const normalizeDayKey = (raw: unknown) =>
+      String(raw || '')
+        .trim()
+        .replace(/[\u200C\u200B\u0640\s]+/g, '')
+        .replace(/ي/g, 'ی')
+        .replace(/ك/g, 'ک');
 
     try {
       const metaRes = await client.query(
@@ -8360,33 +8476,44 @@ export async function getBusinessAvailabilityInDb(
           (item) =>
             item &&
             typeof item === 'object' &&
-            String(item.dayName || '').trim() === dayName.trim()
+            normalizeDayKey(item.dayName) === normalizeDayKey(dayName)
         );
-        if (matchedDay && Boolean(matchedDay.hasBreak)) {
-          hasBreak = true;
-          secondOpenMins =
-            parseTimeLabelToMinutes(
-              String(matchedDay.secondOpenTime || '16:00')
-            ) ?? 960;
-          secondCloseMins =
-            parseTimeLabelToMinutes(
-              String(matchedDay.secondCloseTime || '21:00')
-            ) ?? 1260;
+        if (matchedDay) {
+          if (matchedDay.isOpen !== undefined) {
+            isOpen = Boolean(matchedDay.isOpen);
+          }
+          const parsedOpen = parseTimeLabelToMinutes(
+            String(matchedDay.openTime || '')
+          );
+          const parsedClose = parseTimeLabelToMinutes(
+            String(matchedDay.closeTime || '')
+          );
+          if (parsedOpen !== null && parsedClose !== null && parsedClose > parsedOpen) {
+            openMins = parsedOpen;
+            closeMins = parsedClose;
+          }
+          if (isOpen && Boolean(matchedDay.hasBreak)) {
+            const parsedS2Open = parseTimeLabelToMinutes(
+              String(matchedDay.secondOpenTime || '')
+            );
+            const parsedS2Close = parseTimeLabelToMinutes(
+              String(matchedDay.secondCloseTime || '')
+            );
+            if (
+              parsedS2Open !== null &&
+              parsedS2Close !== null &&
+              parsedS2Open >= closeMins &&
+              parsedS2Close > parsedS2Open
+            ) {
+              hasBreak = true;
+              secondOpenMins = parsedS2Open;
+              secondCloseMins = parsedS2Close;
+            }
+          }
         }
       }
     } catch {
       // ignore in mock test pools
-    }
-
-    if (
-      !hasBreak &&
-      isOpen &&
-      closeMins >= 11 * 60 + 30 &&
-      closeMins <= 14 * 60 + 30
-    ) {
-      hasBreak = true;
-      secondOpenMins = 16 * 60;
-      secondCloseMins = 21 * 60;
     }
 
     // دریافت استثناهای زمانی سالن یا متخصص در آن تاریخ از جدول business_time_exceptions
@@ -10289,10 +10416,19 @@ export async function ensureClinicAndAffiliationSchema(
         commission_percent INTEGER NOT NULL DEFAULT 0,
         allowed_category_slugs JSONB NOT NULL DEFAULT '[]'::jsonb,
         show_affiliation_publicly BOOLEAN NOT NULL DEFAULT TRUE,
+        pending_settlement_proposal JSONB,
         created_at_jalali VARCHAR(32) NOT NULL DEFAULT '',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+    try {
+      await client.query(`
+        ALTER TABLE business_specialist_affiliations
+        ADD COLUMN IF NOT EXISTS pending_settlement_proposal JSONB
+      `);
+    } catch {
+      // ignore if column already exists or restricted
+    }
     clinicAffiliationSchemaEnsured = true;
   } catch {
     // ignore in minimal mock DBs
@@ -10310,6 +10446,31 @@ function mapAffiliationRow(
   const rawSettlement = String(
     row.settlement_mode || 'INDEPENDENT_PAYOUT'
   ) as AffiliationSettlementMode;
+  const rawProposal = row.pending_settlement_proposal as
+    | {
+        settlementMode?: unknown;
+        commissionPercent?: unknown;
+        requestedAtIso?: unknown;
+      }
+    | null
+    | undefined;
+  const pendingSettlementProposal =
+    rawProposal &&
+    typeof rawProposal === 'object' &&
+    (rawProposal.settlementMode === 'HOST_SALON_PAYOUT' ||
+      rawProposal.settlementMode === 'INDEPENDENT_PAYOUT')
+      ? {
+          settlementMode: rawProposal.settlementMode as AffiliationSettlementMode,
+          commissionPercent: Math.max(
+            0,
+            Math.min(100, Math.round(Number(rawProposal.commissionPercent) || 0))
+          ),
+          requestedAtIso: String(
+            rawProposal.requestedAtIso || new Date().toISOString()
+          ),
+        }
+      : null;
+
   return {
     id: String(row.id),
     hostBusinessId: String(row.host_business_id),
@@ -10332,6 +10493,7 @@ function mapAffiliationRow(
       0,
       Math.min(100, Math.round(Number(row.commission_percent) || 0))
     ),
+    pendingSettlementProposal,
     allowedCategorySlugs,
     showAffiliationPublicly:
       row.show_affiliation_publicly !== undefined
@@ -10342,6 +10504,35 @@ function mapAffiliationRow(
       ? new Date(String(row.updated_at)).toISOString()
       : new Date().toISOString(),
   };
+}
+
+export async function listUserManagedBusinessExternalIds(
+  poolOrClient: Pool | PoolClient,
+  actorUser: AuthenticatedUser | undefined
+): Promise<Set<string>> {
+  const result = new Set<string>();
+  if (!actorUser?.userId) return result;
+  try {
+    const cleanPhone = toEnglishDigits(actorUser.phone || '').replace(/\D/g, '');
+    const res = await poolOrClient.query(
+      `
+      SELECT DISTINCT b.id::text AS biz_uuid, b.external_id
+      FROM businesses b
+      LEFT JOIN business_members bm
+        ON bm.business_id = b.id AND bm.is_active = TRUE
+      WHERE bm.user_id = $1
+         OR ($2 <> '' AND REGEXP_REPLACE(COALESCE(b.phone_display, ''), '[^0-9]', '', 'g') = $2)
+      `,
+      [actorUser.userId, cleanPhone]
+    );
+    for (const row of res.rows as Array<{ biz_uuid?: string; external_id?: string }>) {
+      if (row.external_id) result.add(String(row.external_id));
+      if (row.biz_uuid) result.add(String(row.biz_uuid));
+    }
+  } catch {
+    // non-fatal
+  }
+  return result;
 }
 
 export async function listAffiliationsFromDb(
@@ -10361,6 +10552,7 @@ export async function listAffiliationsFromDb(
         status,
         settlement_mode,
         commission_percent,
+        pending_settlement_proposal,
         allowed_category_slugs,
         show_affiliation_publicly,
         created_at_jalali,
@@ -10506,7 +10698,14 @@ export async function updateAffiliationInDb(
   actorUser: AuthenticatedUser,
   affiliationId: string,
   input: {
-    action?: 'ACCEPT' | 'DECLINE' | 'PAUSE' | 'RESUME' | 'REMOVE';
+    action?:
+      | 'ACCEPT'
+      | 'DECLINE'
+      | 'PAUSE'
+      | 'RESUME'
+      | 'REMOVE'
+      | 'APPROVE_SETTLEMENT'
+      | 'REJECT_SETTLEMENT';
     actorBusinessId?: string;
     specialistBusinessId?: string;
     settlementMode?: AffiliationSettlementMode;
@@ -10573,13 +10772,32 @@ export async function updateAffiliationInDb(
     }
 
     let nextStatus: AffiliationStatus = current.status;
+    let nextSettlementMode: AffiliationSettlementMode = current.settlementMode;
+    let nextCommission = current.commissionPercent;
+    let nextPendingProposal = current.pendingSettlementProposal ?? null;
+
     const resolvedActorBusinessId =
       actorRole === 'HOST'
         ? current.hostBusinessId
         : current.specialistBusinessId ||
           input.specialistBusinessId ||
           `spec-phone-${current.specialistPhone}`;
-    if (input.action) {
+
+    if (
+      input.action === 'APPROVE_SETTLEMENT' ||
+      input.action === 'REJECT_SETTLEMENT'
+    ) {
+      if (actorRole !== 'SPECIALIST' && !actorUser.isPlatformAdmin) {
+        throw new Error('FORBIDDEN_BUSINESS_ACCESS');
+      }
+      const decided = resolveSettlementProposalDecision({
+        current,
+        decision: input.action,
+      });
+      nextSettlementMode = decided.settlementMode;
+      nextCommission = decided.commissionPercent;
+      nextPendingProposal = decided.pendingSettlementProposal;
+    } else if (input.action) {
       const transition = validateAffiliationTransition({
         actorBusinessId: resolvedActorBusinessId,
         affiliation: {
@@ -10615,20 +10833,35 @@ export async function updateAffiliationInDb(
       throw new Error('FORBIDDEN_BUSINESS_ACCESS');
     }
 
-    const nextSettlementMode: AffiliationSettlementMode =
-      input.settlementMode === 'HOST_SALON_PAYOUT' ||
-      input.settlementMode === 'INDEPENDENT_PAYOUT'
-        ? input.settlementMode
-        : current.settlementMode;
-    const nextCommission =
+    if (
+      input.settlementMode !== undefined ||
       input.commissionPercent !== undefined
-        ? Math.max(
-            0,
-            Math.min(100, Math.round(Number(input.commissionPercent) || 0))
-          )
-        : nextSettlementMode === 'INDEPENDENT_PAYOUT'
-          ? 0
-          : current.commissionPercent;
+    ) {
+      const requestedMode: AffiliationSettlementMode =
+        input.settlementMode === 'HOST_SALON_PAYOUT' ||
+        input.settlementMode === 'INDEPENDENT_PAYOUT'
+          ? input.settlementMode
+          : current.settlementMode;
+      const requestedCommission =
+        input.commissionPercent !== undefined
+          ? Math.max(
+              0,
+              Math.min(100, Math.round(Number(input.commissionPercent) || 0))
+            )
+          : requestedMode === 'INDEPENDENT_PAYOUT'
+            ? 0
+            : current.commissionPercent;
+
+      const resolvedFin = resolveAffiliationFinancialUpdate({
+        current,
+        nextSettlementMode: requestedMode,
+        nextCommissionPercent: requestedCommission,
+      });
+      nextSettlementMode = resolvedFin.settlementMode;
+      nextCommission = resolvedFin.commissionPercent;
+      nextPendingProposal = resolvedFin.pendingSettlementProposal;
+    }
+
     const nextAllowed = Array.isArray(input.allowedCategorySlugs)
       ? Array.from(
           new Set(
@@ -10655,6 +10888,7 @@ export async function updateAffiliationInDb(
         commission_percent = $5,
         allowed_category_slugs = $6::jsonb,
         show_affiliation_publicly = $7,
+        pending_settlement_proposal = $8::jsonb,
         updated_at = NOW()
       WHERE id = $1
       RETURNING *
@@ -10667,6 +10901,7 @@ export async function updateAffiliationInDb(
         nextCommission,
         JSON.stringify(nextAllowed),
         nextShowPublic,
+        nextPendingProposal ? JSON.stringify(nextPendingProposal) : null,
       ]
     );
     return mapAffiliationRow(updated.rows[0] as Record<string, unknown>);

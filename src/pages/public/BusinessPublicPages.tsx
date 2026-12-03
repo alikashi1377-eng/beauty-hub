@@ -38,7 +38,10 @@ import {
 } from '../../utils/clinicAffiliationLogic';
 import {
   formatCompactPriceToman,
+  findWorkingHourForDay,
   formatCustomerWorkingHourMinimal,
+  formatWorkingHourBreakLabel,
+  normalizePersianDayName,
   getUpcomingJalaliDays,
   normalizeIranMobileInput,
   toPersianDigits,
@@ -103,6 +106,8 @@ export const BusinessPublicProfileView: React.FC<{
   } = usePrototypeData();
 
   const [activeTab, setActiveTab] = useState<string>('services');
+  const [selectedPublicLineFilter, setSelectedPublicLineFilter] =
+    useState<string>('ALL');
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
   const [selectedServiceCategory, setSelectedServiceCategory] =
     useState<string>('ALL');
@@ -229,8 +234,9 @@ export const BusinessPublicProfileView: React.FC<{
 
   const todayJalaliDayName = getUpcomingJalaliDays(1)[0]?.dayName || 'شنبه';
   const todayWorkingHour =
-    business.workingHours.find((w) => w.dayName === todayJalaliDayName) ??
+    findWorkingHourForDay(business.workingHours, todayJalaliDayName) ??
     business.workingHours[0];
+  const todayBreakLabel = formatWorkingHourBreakLabel(todayWorkingHour);
 
   const bizSpecialists = isHostCenterBusiness(business)
     ? resolveHostVisibleSpecialists({
@@ -260,7 +266,27 @@ export const BusinessPublicProfileView: React.FC<{
           b.approvalStatus !== 'REJECTED'
       )
     : undefined;
-  const activeBusinessLineSlugs = getBusinessAllCategorySlugs(business);
+  const activeBusinessLineSlugs = Array.from(
+    new Set([
+      ...getBusinessAllCategorySlugs(business, bizServices),
+      ...bizSpecialists.flatMap((sp) =>
+        'allowedCategorySlugs' in sp && Array.isArray(sp.allowedCategorySlugs)
+          ? sp.allowedCategorySlugs
+          : []
+      ),
+    ])
+  );
+  const filteredLineSpecialists =
+    isHostCenterBusiness(business) && selectedPublicLineFilter !== 'ALL'
+      ? resolveHostVisibleSpecialists({
+          hostBusinessId: business.id,
+          internalSpecialists: specialists,
+          affiliations,
+          allBusinesses: businesses,
+          allServices: services,
+          filterCategorySlug: selectedPublicLineFilter,
+        })
+      : bizSpecialists;
   const profileBookingHref = buildSalonBookingTargetUrl({
     businessSlug: business.slug,
     selectedServiceIds: selectedProfileServiceIds,
@@ -1050,6 +1076,137 @@ export const BusinessPublicProfileView: React.FC<{
       {/* ۲. چیدمان دو ستونی: تب‌های کپسولی آیکون‌دار (با ادغام خدمات پرطرفدار و دسته‌بندی مستقیم داخل تعرفه‌ها) + ماژول چسبان رزرو */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
         <div className="lg:col-span-8 space-y-5">
+          {/* بخش انتخاب دو مسیره برای کلینیک‌ها و سالن‌های چندلاینه: مسیر ۱ (لاین خدماتی → متخصصان آن لاین) یا مسیر ۲ (انتخاب مستقیم متخصص) */}
+          {isHostCenterBusiness(business) &&
+          bizSpecialists.length > 0 &&
+          (activeBusinessLineSlugs.length > 1 || bizSpecialists.length > 1) ? (
+            <div className="rounded-3xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
+                    شروع سریع رزرو در {business.name}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    لاین خدماتی دلخواه را انتخاب کنید تا متخصصان همان بخش نمایش داده شوند، یا مستقیم از بین متخصصان انتخاب کنید.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPublicLineFilter('ALL');
+                    setActiveTab('staff');
+                  }}
+                  className="text-xs font-extrabold text-[#0057FF] hover:text-[#0044CC] cursor-pointer whitespace-nowrap"
+                >
+                  مشاهده همه متخصصان ({toPersianDigits(bizSpecialists.length)}) ←
+                </button>
+              </div>
+
+              {activeBusinessLineSlugs.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPublicLineFilter('ALL')}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                      selectedPublicLineFilter === 'ALL'
+                        ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    همه لاین‌ها ({toPersianDigits(bizSpecialists.length)})
+                  </button>
+                  {activeBusinessLineSlugs.map((lineSlug) => {
+                    const lineCount = resolveHostVisibleSpecialists({
+                      hostBusinessId: business.id,
+                      internalSpecialists: specialists,
+                      affiliations,
+                      allBusinesses: businesses,
+                      allServices: services,
+                      filterCategorySlug: lineSlug,
+                    }).length;
+                    const active = selectedPublicLineFilter === lineSlug;
+                    return (
+                      <button
+                        key={lineSlug}
+                        type="button"
+                        onClick={() => setSelectedPublicLineFilter(lineSlug)}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {getServiceLineLabel(lineSlug)} ({toPersianDigits(lineCount)})
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {filteredLineSpecialists.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 rounded-xl p-3">
+                  هنوز متخصصی برای این لاین فعال نشده است؛ می‌توانید از لاین‌های دیگر یا تب خدمات استفاده کنید.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {filteredLineSpecialists.slice(0, 6).map((sp) => {
+                    const bookParams = new URLSearchParams({
+                      specialist: sp.id,
+                      entry: 'specialist',
+                    });
+                    if (
+                      'linkedSpecialistBusinessId' in sp &&
+                      sp.linkedSpecialistBusinessId
+                    ) {
+                      bookParams.set(
+                        'linkedSpecBiz',
+                        sp.linkedSpecialistBusinessId
+                      );
+                    }
+                    const bookUrl = `/booking/${business.slug}?${bookParams.toString()}`;
+                    const spAvatar =
+                      sp.avatarUrl && sp.avatarUrl.trim()
+                        ? sp.avatarUrl
+                        : getSpecialistAvatarUrl(sp.fullName, sp.roleTitle);
+                    const servicesCount =
+                      'services' in sp && Array.isArray(sp.services)
+                        ? sp.services.length
+                        : bizServices.length;
+                    return (
+                      <div
+                        key={sp.id}
+                        className="rounded-2xl border border-slate-200 bg-slate-50/50 p-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <img
+                            src={spAvatar}
+                            alt={sp.fullName}
+                            className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
+                              {sp.fullName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {sp.roleTitle} · {toPersianDigits(servicesCount)} خدمت
+                            </p>
+                          </div>
+                        </div>
+                        <Link
+                          to={bookUrl}
+                          onClick={(e) => handleRequireAuthForBooking(e, bookUrl)}
+                          className="px-3 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors"
+                        >
+                          خدمات و تایم خالی
+                        </Link>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
+
           <Tabs
             activeTab={activeTab}
             onChange={setActiveTab}
@@ -1344,8 +1501,39 @@ export const BusinessPublicProfileView: React.FC<{
                   </button>
                 </div>
 
+                {isHostCenterBusiness(business) &&
+                activeBusinessLineSlugs.length > 1 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPublicLineFilter('ALL')}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                        selectedPublicLineFilter === 'ALL'
+                          ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      همه لاین‌ها
+                    </button>
+                    {activeBusinessLineSlugs.map((lineSlug) => (
+                      <button
+                        key={lineSlug}
+                        type="button"
+                        onClick={() => setSelectedPublicLineFilter(lineSlug)}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                          selectedPublicLineFilter === lineSlug
+                            ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        {getServiceLineLabel(lineSlug)}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {bizSpecialists.map((sp) => {
+                  {filteredLineSpecialists.map((sp) => {
                     const linkedBiz = sp.linkedSpecialistBusinessId
                       ? businesses.find(
                           (b) => b.id === sp.linkedSpecialistBusinessId
@@ -2159,43 +2347,64 @@ export const BusinessPublicProfileView: React.FC<{
               </button>
             </div>
 
-            {/* نمایش خلاصه و مینیمال وضعیت امروز */}
-            <div className="p-2.5 rounded-2xl bg-[#FAF8FF] border border-[#E6E0F5] flex items-center justify-between gap-2 text-xs">
-              <span className="font-bold text-[#6B6480]">
-                امروز ({todayWorkingHour?.dayName || todayJalaliDayName}):
-              </span>
-              <span
-                className={`font-extrabold tabular-nums ${
-                  todayWorkingHour?.isOpen ? 'text-[#10B981]' : 'text-rose-500'
-                }`}
-              >
-                {formatCustomerWorkingHourMinimal(todayWorkingHour)}
-              </span>
+            {/* نمایش دقیق ساعات حضور و استراحت امروز */}
+            <div className="p-2.5 rounded-2xl bg-[#FAF8FF] border border-[#E6E0F5] space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[#6B6480]">
+                  امروز ({todayWorkingHour?.dayName || todayJalaliDayName}):
+                </span>
+                <span
+                  className={`font-extrabold tabular-nums ${
+                    todayWorkingHour?.isOpen ? 'text-[#10B981]' : 'text-rose-500'
+                  }`}
+                >
+                  {formatCustomerWorkingHourMinimal(todayWorkingHour)}
+                </span>
+              </div>
+              {todayBreakLabel ? (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E6E0F5]/80 text-[11px]">
+                  <span className="font-semibold text-amber-700">ساعت استراحت:</span>
+                  <span className="font-bold text-amber-800 tabular-nums">
+                    {todayBreakLabel} (بدون پذیرش)
+                  </span>
+                </div>
+              ) : null}
             </div>
 
             {showFullWeeklyHours ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5 pt-1 text-xs">
                 {business.workingHours.map((wh, index) => {
-                  const isToday = wh.dayName === todayJalaliDayName;
+                  const isToday =
+                    normalizePersianDayName(wh.dayName) ===
+                    normalizePersianDayName(todayJalaliDayName);
+                  const breakLabel = formatWorkingHourBreakLabel(wh);
                   return (
                     <div
                       key={index}
-                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl ${
+                      className={`px-2.5 py-2 rounded-xl space-y-1 ${
                         isToday
                           ? 'bg-[#EDE9FE]/60 font-extrabold text-[#1E1B2E]'
                           : 'bg-[#FAF8FF] text-[#6B6480]'
                       }`}
                     >
-                      <span className="shrink-0">{wh.dayName}</span>
-                      <span
-                        className={`tabular-nums text-left ${
-                          wh.isOpen
-                            ? 'text-[#1E1B2E] font-bold'
-                            : 'text-rose-500 font-semibold'
-                        }`}
-                      >
-                        {formatCustomerWorkingHourMinimal(wh)}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="shrink-0">{wh.dayName}</span>
+                        <span
+                          className={`tabular-nums text-left ${
+                            wh.isOpen
+                              ? 'text-[#1E1B2E] font-bold'
+                              : 'text-rose-500 font-semibold'
+                          }`}
+                        >
+                          {formatCustomerWorkingHourMinimal(wh)}
+                        </span>
+                      </div>
+                      {breakLabel ? (
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-amber-700 font-semibold">
+                          <span>ساعت استراحت</span>
+                          <span className="tabular-nums">{breakLabel}</span>
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}

@@ -250,6 +250,57 @@ export const SpecialistAffiliationPanel: React.FC<
                   </div>
                 </div>
 
+                {/* تایید یا رد پیشنهاد تغییر شرایط مالی از سمت مدیر مجموعه */}
+                {aff.pendingSettlementProposal ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-xs font-extrabold text-amber-950">
+                        درخواست مدیر مجموعه برای تغییر شرایط مالی
+                      </p>
+                      <p className="text-[11px] text-amber-900 tabular-nums">
+                        پیشنهاد جدید:{' '}
+                        <strong>
+                          {aff.pendingSettlementProposal.settlementMode ===
+                          'HOST_SALON_PAYOUT'
+                            ? `واریز بیعانه به حساب مجموعه (${toPersianDigits(aff.pendingSettlementProposal.commissionPercent)}٪ سهم مجموعه)`
+                            : 'واریز مستقیم به حساب خودتان'}
+                        </strong>
+                        {' — '}بدون تایید شما اعمال نمی‌شود.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void respondToAffiliation({
+                            affiliationId: aff.id,
+                            actorBusinessId: specialistBusiness.id,
+                            action: 'APPROVE_SETTLEMENT',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>تایید شرایط جدید</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void respondToAffiliation({
+                            affiliationId: aff.id,
+                            actorBusinessId: specialistBusiness.id,
+                            action: 'REJECT_SETTLEMENT',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-rose-50 hover:text-rose-600 text-amber-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>رد پیشنهاد</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 {/* کلید اختیاری نمایش نام سالن/کلینیک در پروفایل عمومی متخصص */}
                 <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 min-w-0">

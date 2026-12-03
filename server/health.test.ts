@@ -711,6 +711,7 @@ test('getBootstrapPayload excludes private customer/appointment/CRM/campaign dat
   assert.equal('favoriteBusinessIds' in payloadRecord, false);
 
   assert.deepEqual(Object.keys(payloadRecord).sort(), [
+    'affiliations',
     'businesses',
     'categories',
     'gallery',

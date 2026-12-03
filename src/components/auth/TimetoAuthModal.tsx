@@ -10,6 +10,7 @@ import {
   Lock,
   MapPin,
   Phone,
+  Plus,
   RefreshCw,
   Scissors,
   Sparkles,
@@ -31,6 +32,7 @@ import {
   applyOtpDigitChange,
   AuthFlowScreen,
   createOtpSubmissionGuard,
+  extractOtpDigitsFromInput,
   generateSuggestedPassword,
   getSavedMemoryAccounts,
   OtpSubmissionGuardState,
@@ -47,6 +49,9 @@ import { TIMETO_LOGO_IMAGE_PATH } from '../ui/TimetoLogo';
 import { shouldAllowAuthModalOpen } from '../../utils/panelBusinessLogic';
 import {
   CLINIC_SERVICE_LINE_OPTIONS,
+  createCustomServiceLineSlug,
+  getServiceLineLabel,
+  isCustomServiceLineSlug,
   isHostCenterBusiness,
   SPECIALIST_SERVICE_LINE_OPTIONS,
   WOMEN_SALON_SERVICE_LINE_OPTIONS,
@@ -197,6 +202,8 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
   const [selectedCategorySlugs, setSelectedCategorySlugs] = useState<string[]>(
     defaultProviderSubType === 'SPECIALIST' ? ['nail-services'] : ['hair-color']
   );
+  const [customServiceLineInput, setCustomServiceLineInput] =
+    useState<string>('');
   const [medicalLicenseNumber, setMedicalLicenseNumber] = useState<string>('');
   const [requestedHostBusinessId, setRequestedHostBusinessId] =
     useState<string>('');
@@ -214,6 +221,29 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
       return [...prev, slug];
     });
   };
+
+  const handleAddCustomServiceLine = () => {
+    const slug = createCustomServiceLineSlug(customServiceLineInput);
+    if (!slug) {
+      setError('نام لاین دلخواه باید حداقل ۲ حرف باشد.');
+      return;
+    }
+    setError('');
+    setSelectedCategorySlugs((prev) =>
+      prev.includes(slug) ? prev : [...prev, slug]
+    );
+    if (providerSubType === 'SPECIALIST') {
+      setSpecialistSpecialty({
+        title: `متخصص ${getServiceLineLabel(slug)}`,
+        categorySlug: slug,
+      });
+    }
+    setCustomServiceLineInput('');
+  };
+
+  const customSelectedLineSlugs = selectedCategorySlugs.filter((s) =>
+    isCustomServiceLineSlug(s)
+  );
 
   const approvedHostCenters = businesses.filter(
     (b) =>
@@ -365,7 +395,12 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
     return () => window.clearInterval(timer);
   }, [screen, otpTimerSeconds]);
 
-  // فوکوس خودکار روی اولین خانه کد ۶ رقمی و خواندن خودکار پیامک دریافتی با WebOTP API
+  const handleUnifiedOtpChangeRef = useRef<(rawValue: string) => void>(() => {});
+  const handleVerifyOtpBoxesRef = useRef<
+    (explicitCode?: string, options?: { isAutoSubmit?: boolean }) => Promise<void>
+  >(async () => {});
+
+  // فوکوس خودکار روی فیلد کد ۶ رقمی + گوش‌دادن بومی به Autofill کیبورد موبایل (iOS/Android) و WebOTP API
   useEffect(() => {
     if (
       screen !== 'REGISTER_STEP_2_OTP' &&
@@ -380,6 +415,22 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
     const t = window.setTimeout(() => {
       otpInputsRef.current[0]?.focus();
     }, 80);
+
+    // گوش‌دادن مستقیم به رویدادهای بومی DOM (بسیاری از کیبوردهای iOS/Samsung/Gboard هنگام Autofill رویداد بومی input یا change می‌فرستند)
+    const otpEl = otpInputsRef.current[0];
+    const handleNativeDomInput = (ev: Event) => {
+      if (otpGuardRef.current.inFlight) return;
+      const target = ev.target as HTMLInputElement | null;
+      if (!target) return;
+      const cleanDomOtp = extractOtpDigitsFromInput(target.value, 6);
+      if (cleanDomOtp !== otpDigitsRef.current) {
+        handleUnifiedOtpChangeRef.current(target.value);
+      }
+    };
+    if (otpEl) {
+      otpEl.addEventListener('input', handleNativeDomInput);
+      otpEl.addEventListener('change', handleNativeDomInput);
+    }
 
     let abortController: AbortController | null = null;
     if (
@@ -396,9 +447,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
         } as CredentialRequestOptions)
         .then((credential) => {
           const otpCred = credential as { code?: string } | null;
-          const cleanCode = toEnglishDigitsClient(otpCred?.code || '')
-            .replace(/\D/g, '')
-            .slice(0, 6);
+          const cleanCode = extractOtpDigitsFromInput(otpCred?.code || '', 6);
           if (cleanCode.length === 6) {
             otpDigitsRef.current = cleanCode;
             setOtpDigits(cleanCode.split(''));
@@ -406,7 +455,9 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
               screen === 'REGISTER_STEP_2_OTP' ||
               screen === 'LOGIN_OTP_VERIFY'
             ) {
-              void handleVerifyOtpBoxes(cleanCode, { isAutoSubmit: true });
+              void handleVerifyOtpBoxesRef.current(cleanCode, {
+                isAutoSubmit: true,
+              });
             }
           }
         })
@@ -415,23 +466,25 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
         });
     }
 
-    // پایش مقدار DOM برای Autofill کیبورد iOS و اندروید (با استفاده از ref تا هیچ‌گاه حلقه تکراری ایجاد نشود)
+    // پایش مقدار DOM برای Autofill کیبورد موبایل در حالتی که سیستم‌عامل مقدار را بدون رویداد تزریق کند
     const autofillSyncInterval = window.setInterval(() => {
       if (otpGuardRef.current.inFlight) return;
-      const otpEl = otpInputsRef.current[0];
-      if (otpEl && otpEl.value) {
-        const cleanDomOtp = toEnglishDigitsClient(otpEl.value)
-          .replace(/\D/g, '')
-          .slice(0, 6);
+      const el = otpInputsRef.current[0];
+      if (el && el.value) {
+        const cleanDomOtp = extractOtpDigitsFromInput(el.value, 6);
         if (cleanDomOtp && cleanDomOtp !== otpDigitsRef.current) {
-          handleUnifiedOtpChange(cleanDomOtp);
+          handleUnifiedOtpChangeRef.current(el.value);
         }
       }
-    }, 300);
+    }, 250);
 
     return () => {
       window.clearTimeout(t);
       window.clearInterval(autofillSyncInterval);
+      if (otpEl) {
+        otpEl.removeEventListener('input', handleNativeDomInput);
+        otpEl.removeEventListener('change', handleNativeDomInput);
+      }
       if (abortController) {
         abortController.abort();
       }
@@ -676,12 +729,10 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
     }
   };
 
-  // ۴. مدیریت ورود یکپارچه کد ۶ رقمی OTP (پشتیبانی کامل از Auto-fill پیامک روی کیبورد موبایل بدون ارسال تکراری)
+  // ۴. مدیریت ورود یکپارچه کد ۶ رقمی OTP (پشتیبانی کامل از Auto-fill پیامک کیبورد موبایل، پیست متن کامل پیامک و تایپ دستی)
   const handleUnifiedOtpChange = (rawValue: string) => {
     setError('');
-    const clean = toEnglishDigitsClient(rawValue)
-      .replace(/\D/g, '')
-      .slice(0, 6);
+    const clean = extractOtpDigitsFromInput(rawValue, 6);
     otpDigitsRef.current = clean;
     const nextDigits = Array.from({ length: 6 }, (_, i) => clean[i] || '');
     setOtpDigits(nextDigits);
@@ -698,6 +749,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
       void handleVerifyOtpBoxes(clean, { isAutoSubmit: true });
     }
   };
+  handleUnifiedOtpChangeRef.current = handleUnifiedOtpChange;
 
   const handleOtpBoxChange = (index: number, rawValue: string) => {
     setError('');
@@ -800,6 +852,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
       setIsSubmitting(false);
     }
   };
+  handleVerifyOtpBoxesRef.current = handleVerifyOtpBoxes;
 
   const handleSendResetOtp = async (phoneOverride?: string) => {
     const cleanPhone = normalizeIranMobileInput(phoneOverride ?? phone);
@@ -1597,8 +1650,15 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                 </p>
               </div>
 
-              {/* ورودی مستقیم و استاندارد کد ۶ رقمی (کاملاً مرئی برای کارکرد ۱۰۰٪ Autofill پیامک کیبورد موبایل در اندروید و iOS) */}
-              <div className="space-y-2">
+              {/* ورودی مستقیم و استاندارد کد ۶ رقمی بدون maxLength محدودکننده تا Autofill کیبورد iOS/اندروید و پیست کامل پیامک بی‌نقص کار کند */}
+              <form
+                autoComplete="on"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleVerifyOtpBoxes();
+                }}
+                className="space-y-3"
+              >
                 <input
                   key="unified-otp-input"
                   ref={(el) => {
@@ -1608,14 +1668,19 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                   name="one-time-code"
                   type="text"
                   inputMode="numeric"
-                  pattern="[0-9]*"
                   autoComplete="one-time-code"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  enterKeyHint="done"
                   dir="ltr"
-                  maxLength={6}
                   value={otpDigits.join('')}
                   placeholder="• • • • • •"
                   aria-label="کد تایید ۶ رقمی پیامک"
                   onChange={(e) => handleUnifiedOtpChange(e.target.value)}
+                  onInput={(e) =>
+                    handleUnifiedOtpChange((e.target as HTMLInputElement).value)
+                  }
                   onPaste={(e) => {
                     const pasted = e.clipboardData.getData('text');
                     if (pasted) {
@@ -1625,26 +1690,25 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                   }}
                   className="w-full rounded-2xl border-2 border-[#0057FF] bg-[#EFF6FF]/60 py-3.5 px-4 text-center font-mono text-2xl font-black tracking-[0.55em] text-[#061138] placeholder:tracking-[0.35em] placeholder:text-slate-300 focus:border-[#0057FF] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#0057FF]/15"
                 />
-              </div>
 
-              {error ? (
-                <p className="rounded-xl bg-rose-50 px-3 py-2 text-center text-xs font-bold text-rose-600 border border-rose-200">
-                  {error}
-                </p>
-              ) : null}
+                {error ? (
+                  <p className="rounded-xl bg-rose-50 px-3 py-2 text-center text-xs font-bold text-rose-600 border border-rose-200">
+                    {error}
+                  </p>
+                ) : null}
 
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => void handleVerifyOtpBoxes()}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0057FF] py-3.5 px-5 text-sm font-black text-white shadow-[0_12px_26px_-8px_rgba(0,87,255,0.55)] transition hover:bg-[#0046CC] disabled:opacity-60 cursor-pointer"
-              >
-                {isSubmitting ? (
-                  <RefreshCw className="h-5 w-5 animate-spin" />
-                ) : (
-                  <span>تأیید و ادامه</span>
-                )}
-              </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0057FF] py-3.5 px-5 text-sm font-black text-white shadow-[0_12px_26px_-8px_rgba(0,87,255,0.55)] transition hover:bg-[#0046CC] disabled:opacity-60 cursor-pointer"
+                >
+                  {isSubmitting ? (
+                    <RefreshCw className="h-5 w-5 animate-spin" />
+                  ) : (
+                    <span>تأیید و ادامه</span>
+                  )}
+                </button>
+              </form>
 
               <div className="text-center text-xs font-bold text-slate-500">
                 {otpTimerSeconds > 0 ? (
@@ -2027,6 +2091,55 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                         );
                       })}
                     </div>
+
+                    {/* افزودن دستی لاین تخصصی دلخواه در صورت نبود در لیست */}
+                    <div className="pt-1 space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={customServiceLineInput}
+                          onChange={(e) =>
+                            setCustomServiceLineInput(e.target.value)
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomServiceLine();
+                            }
+                          }}
+                          placeholder="لاین شما در لیست نیست؟ دستی بنویسید (مثلاً بافت مو، حجامت...)"
+                          className="flex-1 min-w-0 rounded-xl border border-slate-200 bg-[#F8FAFC] py-2 px-3 text-right text-[11px] font-bold text-[#061138] placeholder:text-slate-400 focus:border-[#0057FF] focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomServiceLine}
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white py-2 px-3 text-[11px] font-extrabold transition cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>افزودن</span>
+                        </button>
+                      </div>
+                      {customSelectedLineSlugs.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {customSelectedLineSlugs.map((cSlug) => (
+                            <span
+                              key={cSlug}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#0057FF]/40 bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-extrabold text-[#0057FF]"
+                            >
+                              <span>{getServiceLineLabel(cSlug)}</span>
+                              <button
+                                type="button"
+                                onClick={() => toggleServiceLineSlug(cSlug)}
+                                aria-label={`حذف لاین ${getServiceLineLabel(cSlug)}`}
+                                className="hover:text-rose-600 cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
 
                   {approvedHostCenters.length > 0 ? (
@@ -2170,8 +2283,108 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                           );
                         })}
                       </div>
+
+                      {/* افزودن دستی لاین خدماتی دلخواه برای سالن یا کلینیک */}
+                      <div className="pt-1.5 space-y-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={customServiceLineInput}
+                            onChange={(e) =>
+                              setCustomServiceLineInput(e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddCustomServiceLine();
+                              }
+                            }}
+                            placeholder="لاین مورد نظر وجود ندارد؟ دستی وارد کنید (مثلاً تتو، بافت مو...)"
+                            className="flex-1 min-w-0 rounded-xl border border-slate-200 bg-[#F8FAFC] py-2 px-3 text-right text-[11px] font-bold text-[#061138] placeholder:text-slate-400 focus:border-[#0057FF] focus:bg-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddCustomServiceLine}
+                            className="inline-flex items-center gap-1 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white py-2 px-3 text-[11px] font-extrabold transition cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>افزودن</span>
+                          </button>
+                        </div>
+                        {customSelectedLineSlugs.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {customSelectedLineSlugs.map((cSlug) => (
+                              <span
+                                key={cSlug}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#0057FF]/40 bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-extrabold text-[#0057FF]"
+                              >
+                                <span>{getServiceLineLabel(cSlug)}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleServiceLineSlug(cSlug)}
+                                  aria-label={`حذف لاین ${getServiceLineLabel(cSlug)}`}
+                                  className="hover:text-rose-600 cursor-pointer"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
-                  ) : null}
+                  ) : (
+                    <div className="pt-1 space-y-1.5">
+                      <label className="block text-right text-[11px] font-extrabold text-slate-600">
+                        افزودن لاین دلخواه اضافی (اختیاری)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={customServiceLineInput}
+                          onChange={(e) =>
+                            setCustomServiceLineInput(e.target.value)
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomServiceLine();
+                            }
+                          }}
+                          placeholder="مثلاً: پاکسازی پوست، ماساژ، کاشت مو..."
+                          className="flex-1 min-w-0 rounded-xl border border-slate-200 bg-[#F8FAFC] py-2 px-3 text-right text-[11px] font-bold text-[#061138] placeholder:text-slate-400 focus:border-[#0057FF] focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomServiceLine}
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white py-2 px-3 text-[11px] font-extrabold transition cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>افزودن</span>
+                        </button>
+                      </div>
+                      {customSelectedLineSlugs.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {customSelectedLineSlugs.map((cSlug) => (
+                            <span
+                              key={cSlug}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#0057FF]/40 bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-extrabold text-[#0057FF]"
+                            >
+                              <span>{getServiceLineLabel(cSlug)}</span>
+                              <button
+                                type="button"
+                                onClick={() => toggleServiceLineSlug(cSlug)}
+                                aria-label={`حذف لاین ${getServiceLineLabel(cSlug)}`}
+                                className="hover:text-rose-600 cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
 
                   {salonType === BusinessType.BeautyClinic ? (
                     <div className="space-y-1">
@@ -2323,15 +2536,22 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                   )}
                 </div>
                 <input
+                  ref={(el) => {
+                    otpInputsRef.current[0] = el;
+                  }}
                   type="text"
                   inputMode="numeric"
-                  pattern="[0-9]*"
                   autoComplete="one-time-code"
-                  name="otp"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  name="one-time-code"
                   dir="ltr"
-                  maxLength={6}
                   value={otpDigits.join('')}
                   onChange={(e) => handleUnifiedOtpChange(e.target.value)}
+                  onInput={(e) =>
+                    handleUnifiedOtpChange((e.target as HTMLInputElement).value)
+                  }
                   onPaste={(e) => {
                     const pasted = e.clipboardData.getData('text');
                     if (pasted) {

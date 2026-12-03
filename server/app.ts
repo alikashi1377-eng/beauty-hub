@@ -418,6 +418,26 @@ export function createApiApp(
     }
   );
 
+  const appBuildVersion =
+    process.env.TIMETO_APP_VERSION ||
+    process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 10) ||
+    process.env.GIT_COMMIT_SHA?.slice(0, 10) ||
+    `v-${Date.now()}`;
+
+  app.get('/api/v1/app-version', (_req: Request, res: Response) => {
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0'
+    );
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({
+      ok: true,
+      version: appBuildVersion,
+      cacheVersion: 'timeto-pwa-v7',
+    });
+  });
+
   /** مسیریاب اصلی API نسخه ۱ متصل به PostgreSQL */
   app.use('/api/v1', createApiV1Router(customEnv, customPool));
 

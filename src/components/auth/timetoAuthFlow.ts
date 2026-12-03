@@ -5,6 +5,33 @@ import {
 } from '../../utils/formatters';
 import { BusinessType } from '../../types';
 
+/**
+ * استخراج دقیق کد تایید ۶ رقمی از ورودی کاربر، کلیپ‌بورد یا Autofill پیامک کیبورد موبایل:
+ * - تبدیل ارقام فارسی و عربی به انگلیسی و حذف کاراکترهای مخفی جهت‌نما (LTR/RTL/ZWNJ)
+ * - پشتیبانی از کدهای فاصله‌دار یا خط‌تیره‌دار (مثل «۱۲۳ ۴۵۶» یا «123-456»)
+ * - استخراج خودکار کد ۶ رقمی از متن کامل پیامک (بدون قاطی شدن با اعداد دیگر مثل «۲ دقیقه»)
+ */
+export function extractOtpDigitsFromInput(
+  rawValue: string,
+  expectedLength = 6
+): string {
+  const normalized = toEnglishDigitsClient(String(rawValue || '')).replace(
+    /[\u200c\u200d\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+    ''
+  );
+  // اگر متن کامل پیامک جای‌گذاری شده (دارای حروف غیرعددی)، ابتدا دقیقاً دنبال بلوک ۶ رقمی جداگانه بگرد
+  const spacedCodeMatch = normalized.match(/(?:^|[^\d])(\d{3})[\s\-–](\d{3})(?:[^\d]|$)/);
+  if (spacedCodeMatch && expectedLength === 6) {
+    return `${spacedCodeMatch[1]}${spacedCodeMatch[2]}`;
+  }
+  const exactTokenRegex = new RegExp(`(?:^|[^\\d])(\\d{${expectedLength}})(?:[^\\d]|$)`);
+  const exactTokenMatch = normalized.match(exactTokenRegex);
+  if (exactTokenMatch?.[1]) {
+    return exactTokenMatch[1];
+  }
+  return normalized.replace(/\D/g, '').slice(0, expectedLength);
+}
+
 export type AccountRoleChoice = 'CUSTOMER' | 'BUSINESS_OWNER';
 
 export type AuthFlowScreen =
