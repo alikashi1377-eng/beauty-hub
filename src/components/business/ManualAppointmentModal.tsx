@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
   CalendarPlus,
@@ -6,7 +6,6 @@ import {
   ChevronDown,
   Clock,
   Lock,
-  Search,
   UserPlus,
 } from 'lucide-react';
 import {
@@ -37,6 +36,7 @@ import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { FormField } from '../ui/FormField';
 import { Input, Textarea } from '../ui/Input';
+import { ClickPopover } from '../ui/ClickPopover';
 
 export interface ManualAppointmentPrefill {
   customerName?: string;
@@ -90,7 +90,7 @@ const REMINDER_PRESETS: Array<{
   label: string;
   offsets: number[];
 }> = [
-  { id: 'BOTH', label: '۲۴ ساعت و ۳ ساعت قبل', offsets: [24, 3] },
+  { id: 'BOTH', label: '۲۴ و ۳ ساعت قبل', offsets: [24, 3] },
   { id: '24H', label: '۲۴ ساعت قبل', offsets: [24] },
   { id: '3H', label: '۳ ساعت قبل', offsets: [3] },
 ];
@@ -109,7 +109,6 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
 }) => {
   const upcomingDays = useMemo(() => getUpcomingJalaliDays(60), []);
 
-  const [customerSearch, setCustomerSearch] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [selectedServiceId, setSelectedServiceId] = useState('');
@@ -138,11 +137,46 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     [services]
   );
 
-  // مقداردهی اولیه هنگام باز شدن مودال (پشتیبانی از کلیک روی بازه خالی تقویم یا دکمه «رزرو جلسه بعدی»)
+  // نگه داشتن آخرین مقادیر در ref تا رفرش‌های دوره‌ای پس‌زمینه هیچ‌وقت فرم در حال تایپ را پاک نکنند
+  const activeServicesRef = useRef(activeServices);
+  activeServicesRef.current = activeServices;
+  const specialistsRef = useRef(specialists);
+  specialistsRef.current = specialists;
+  const prefillRef = useRef(prefill);
+  prefillRef.current = prefill;
+
+  const wasOpenRef = useRef(false);
+  const lastPrefillKeyRef = useRef('');
+
+  const prefillKey = useMemo(
+    () => (prefill ? JSON.stringify(prefill) : ''),
+    [prefill]
+  );
+
+  // مقداردهی اولیه فقط هنگام باز شدن مودال (یا تغییر واقعی prefill) — کاملاً مقاوم در برابر رندر مجدد والد
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      lastPrefillKeyRef.current = '';
+      return;
+    }
+
+    const justOpened = !wasOpenRef.current;
+    const prefillChangedWhileOpen =
+      Boolean(prefillKey) && prefillKey !== lastPrefillKeyRef.current;
+
+    if (!justOpened && !prefillChangedWhileOpen) {
+      return;
+    }
+
+    wasOpenRef.current = true;
+    lastPrefillKeyRef.current = prefillKey;
+
+    const currentPrefill = prefillRef.current;
+    const currentServices = activeServicesRef.current;
+    const currentSpecialists = specialistsRef.current;
+
     setFormError('');
-    setCustomerSearch('');
     setShowOptionalExtra(false);
     setInPersonDepositInput('');
     setNotes('');
@@ -151,61 +185,88 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     setReminderPresetId('BOTH');
     setSendConfirmationSmsNow(true);
 
-    setCustomerName(prefill?.customerName || '');
-    setCustomerPhone(prefill?.customerPhone || '');
+    setCustomerName(currentPrefill?.customerName || '');
+    setCustomerPhone(currentPrefill?.customerPhone || '');
 
     const matchedService =
-      (prefill?.serviceId
-        ? activeServices.find((s) => s.id === prefill.serviceId)
+      (currentPrefill?.serviceId
+        ? currentServices.find((s) => s.id === currentPrefill.serviceId)
         : undefined) ??
-      (prefill?.serviceTitle
-        ? activeServices.find((s) => s.title === prefill.serviceTitle)
+      (currentPrefill?.serviceTitle
+        ? currentServices.find((s) => s.title === currentPrefill.serviceTitle)
         : undefined) ??
-      activeServices[0];
+      currentServices[0];
 
     if (matchedService) {
       setSelectedServiceId(matchedService.id);
       setCustomServiceTitle(matchedService.title);
       setDurationMinutes(
-        prefill?.durationMinutes || matchedService.durationMinutes || 45
+        currentPrefill?.durationMinutes || matchedService.durationMinutes || 45
       );
       setPriceInput(
         formatNumericInputWithCommas(
-          prefill?.priceToman ?? matchedService.priceToman ?? 0
+          currentPrefill?.priceToman ?? matchedService.priceToman ?? 0
         )
       );
     } else {
       setSelectedServiceId('CUSTOM');
-      setCustomServiceTitle(prefill?.serviceTitle || '');
-      setDurationMinutes(prefill?.durationMinutes || 45);
+      setCustomServiceTitle(currentPrefill?.serviceTitle || '');
+      setDurationMinutes(currentPrefill?.durationMinutes || 45);
       setPriceInput(
-        prefill?.priceToman ? formatNumericInputWithCommas(prefill.priceToman) : ''
+        currentPrefill?.priceToman
+          ? formatNumericInputWithCommas(currentPrefill.priceToman)
+          : ''
       );
     }
 
     const matchedSpec =
-      (prefill?.specialistId
-        ? specialists.find((sp) => sp.id === prefill.specialistId)
-        : undefined) ?? specialists[0];
+      (currentPrefill?.specialistId
+        ? currentSpecialists.find((sp) => sp.id === currentPrefill.specialistId)
+        : undefined) ?? currentSpecialists[0];
     setSelectedSpecialistId(matchedSpec?.id || '');
 
     let initialDate = upcomingDays[0]?.dateJalali || '';
-    if (prefill?.dateJalali) {
-      const norm = normalizeJalaliDateKey(prefill.dateJalali);
+    if (currentPrefill?.dateJalali) {
+      const norm = normalizeJalaliDateKey(currentPrefill.dateJalali);
       const found = upcomingDays.find(
         (d) => normalizeJalaliDateKey(d.dateJalali) === norm
       );
-      initialDate = found ? found.dateJalali : prefill.dateJalali;
-    } else if (typeof prefill?.dayOffset === 'number') {
+      initialDate = found ? found.dateJalali : currentPrefill.dateJalali;
+    } else if (typeof currentPrefill?.dayOffset === 'number') {
       const clampedIdx = Math.max(
         0,
-        Math.min(upcomingDays.length - 1, prefill.dayOffset)
+        Math.min(upcomingDays.length - 1, currentPrefill.dayOffset)
       );
       initialDate = upcomingDays[clampedIdx]?.dateJalali || initialDate;
     }
     setSelectedDateJalali(initialDate);
-    setSelectedTimeSlot(prefill?.timeSlot ? toPersianDigits(prefill.timeSlot) : '');
-  }, [isOpen, prefill, activeServices, specialists, upcomingDays]);
+    setSelectedTimeSlot(
+      currentPrefill?.timeSlot ? toPersianDigits(currentPrefill.timeSlot) : ''
+    );
+  }, [isOpen, prefillKey, upcomingDays]);
+
+  // اگر لیست خدمات یا متخصصان با تاخیر لود شد و هنوز انتخابی نشده بود، بدون دست زدن به اطلاعات تایپ‌شده مقدار پیش‌فرض بگذار
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!selectedSpecialistId && specialists.length > 0) {
+      setSelectedSpecialistId(specialists[0].id);
+    }
+  }, [isOpen, specialists, selectedSpecialistId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (
+      selectedServiceId === 'CUSTOM' &&
+      !customServiceTitle.trim() &&
+      activeServices.length > 0
+    ) {
+      const firstSrv = activeServices[0];
+      setSelectedServiceId(firstSrv.id);
+      setCustomServiceTitle(firstSrv.title);
+      setDurationMinutes(firstSrv.durationMinutes || 45);
+      setPriceInput(formatNumericInputWithCommas(firstSrv.priceToman || 0));
+    }
+  }, [isOpen, activeServices, selectedServiceId, customServiceTitle]);
 
   const selectedDayMeta = useMemo(() => {
     const norm = normalizeJalaliDateKey(selectedDateJalali);
@@ -278,18 +339,22 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     }
   }, [isOpen, slotOptions, selectedTimeSlot]);
 
-  const filteredCustomers = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
+  // فیلتر هوشمند مشتریان قبلی همزمان با تایپ در نام یا شماره موبایل (بدون نیاز به فیلد جست‌وجوی اضافی)
+  const suggestedCustomers = useMemo(() => {
+    if (customers.length === 0) return [];
+    const nameQ = customerName.trim().toLowerCase();
+    const phoneQ = normalizeIranMobileInput(customerPhone);
     const list = customers.filter((c) => {
-      if (!q) return true;
-      const phone = normalizeIranMobileInput(c.phone || c.phoneMasked || '');
-      return (
-        c.fullName.toLowerCase().includes(q) ||
-        phone.includes(normalizeIranMobileInput(q))
-      );
+      if (!nameQ && !phoneQ) return true;
+      const cPhone = normalizeIranMobileInput(c.phone || c.phoneMasked || '');
+      const matchesName = nameQ
+        ? c.fullName.toLowerCase().includes(nameQ)
+        : false;
+      const matchesPhone = phoneQ ? cPhone.includes(phoneQ) : false;
+      return matchesName || matchesPhone;
     });
     return list.slice(0, 6);
-  }, [customers, customerSearch]);
+  }, [customers, customerName, customerPhone]);
 
   const activeReminderPreset =
     REMINDER_PRESETS.find((p) => p.id === reminderPresetId) ??
@@ -345,7 +410,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
       !isValidIranMobile(cleanPhone)
     ) {
       setFormError(
-        'برای ارسال پیامک یادآور خودکار، شماره موبایل معتبر ۱۱ رقمی (مثلاً ۰۹۱۳۱۲۳۴۵۶۷) وارد کنید یا یادآور را غیرفعال کنید.'
+        'برای ارسال پیامک یادآور خودکار، شماره موبایل معتبر ۱۱ رقمی (مثلاً ۰۹۱۳۱۲۳۴۵۶۷) وارد کنید یا پیامک را غیرفعال نمایید.'
       );
       return;
     }
@@ -408,10 +473,9 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
   const quickDateShortcuts = [
     { label: 'امروز', offset: 0 },
     { label: 'فردا', offset: 1 },
-    { label: 'هفته بعد (+۷ روز)', offset: 7 },
+    { label: 'هفته بعد', offset: 7 },
     { label: '۲ هفته بعد', offset: 14 },
-    { label: '۳ هفته بعد', offset: 21 },
-    { label: 'ماه بعد (+۳۰ روز)', offset: 30 },
+    { label: 'ماه بعد', offset: 30 },
   ];
 
   const dayAppointmentCounts = useMemo(() => {
@@ -424,21 +488,60 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     return map;
   }, [appointments]);
 
+  const footerContent = (
+    <div className="w-full flex flex-wrap items-center justify-between gap-2.5">
+      <div className="text-[11px] font-bold text-[#475569] tabular-nums min-w-0 truncate">
+        {selectedSlotDetail?.available ? (
+          <span>
+            {selectedDayMeta?.dayName} {selectedDayMeta?.dayNumberPersian}{' '}
+            {selectedDayMeta?.monthNamePersian} · ساعت {selectedSlotDetail.time}{' '}
+            تا {selectedSlotDetail.endLabel}
+          </span>
+        ) : (
+          <span className="text-amber-700">یک ساعت آزاد انتخاب کنید</span>
+        )}
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onClose}
+          disabled={submitting}
+        >
+          انصراف
+        </Button>
+        <Button
+          type="submit"
+          form="manual-appointment-form"
+          variant="primary"
+          size="sm"
+          disabled={submitting || !selectedTimeSlot}
+          data-testid="manual-apt-submit-btn"
+        >
+          <Check className="w-4 h-4" />
+          <span>{submitting ? 'در حال ثبت...' : 'ثبت نوبت'}</span>
+        </Button>
+      </div>
+    </div>
+  );
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
       title={prefill?.modeTitle || 'ثبت نوبت دستی / جلسه بعدی مشتری'}
-      description="بازه انتخابی بلافاصله در تقویم سالن و صفحه رزرو آنلاین قفل می‌شود"
       size="lg"
+      footer={footerContent}
     >
       <form
         id="manual-appointment-form"
+        data-testid="manual-appointment-form"
         onSubmit={(e) => void handleSubmit(e)}
-        className="space-y-3"
+        className="space-y-4"
       >
-        {/* ۱. اطلاعات مشتری + انتخاب سریع از باشگاه مشتریان */}
-        <div className="space-y-2">
+        {/* ۱. مشخصات مشتری با پیشنهاد هوشمند مشتریان قبلی (بدون فیلد جست‌وجوی اضافی) */}
+        <section className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-extrabold text-[#1E1B2E] inline-flex items-center gap-1.5">
               <UserPlus className="w-3.5 h-3.5 text-[#0057FF]" />
@@ -446,65 +549,15 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
             </span>
             {customers.length > 0 ? (
               <span className="text-[11px] text-[#64748B]">
-                انتخاب سریع یا ورود مشتری جدید
+                تایپ کنید یا از مشتریان قبلی انتخاب کنید
               </span>
             ) : null}
           </div>
 
-          {customers.length > 0 ? (
-            <div className="space-y-1.5">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={customerSearch}
-                  onChange={(e) => setCustomerSearch(e.target.value)}
-                  placeholder="جستجو در مشتریان قبلی سالن (نام یا شماره)..."
-                  aria-label="جستجو در مشتریان قبلی سالن"
-                  className="w-full pr-8 pl-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#061138] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0057FF]"
-                />
-              </div>
-              {filteredCustomers.length > 0 ? (
-                <div
-                  data-no-swipe="true"
-                  className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
-                >
-                  {filteredCustomers.map((c) => {
-                    const cPhone = normalizeIranMobileInput(
-                      c.phone || c.phoneMasked || ''
-                    );
-                    const isPicked =
-                      customerName.trim() === c.fullName.trim() &&
-                      normalizeIranMobileInput(customerPhone) === cPhone;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          setCustomerName(c.fullName);
-                          if (isValidIranMobile(cPhone)) {
-                            setCustomerPhone(cPhone);
-                          }
-                        }}
-                        className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                          isPicked
-                            ? 'bg-[#0057FF] text-white border-[#0057FF]'
-                            : 'bg-white text-[#334155] border-[#E2E8F0] hover:border-[#0057FF]/50'
-                        }`}
-                      >
-                        {c.fullName}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <FormField
               id="manual-apt-customer-name"
-              label="نام و نام خانوادگی مشتری"
+              label="نام و نام خانوادگی"
               required
             >
               <Input
@@ -512,12 +565,13 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
                 placeholder="مثلاً: نیلوفر کاظمی"
+                autoComplete="off"
               />
             </FormField>
             <FormField
               id="manual-apt-customer-phone"
-              label="شماره موبایل (جهت پیامک یادآور)"
-              required={autoReminderEnabled}
+              label="شماره موبایل"
+              required={autoReminderEnabled || sendConfirmationSmsNow}
             >
               <Input
                 id="manual-apt-customer-phone"
@@ -528,171 +582,266 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                   setCustomerPhone(normalizeIranMobileInput(e.target.value))
                 }
                 placeholder="09131234567"
+                autoComplete="off"
               />
             </FormField>
           </div>
-        </div>
 
-        {/* ۲. خدمت، مدت زمان و متخصص */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-2 border-t border-[#E6E0F5]">
-          <div className={specialists.length > 1 ? 'sm:col-span-5' : 'sm:col-span-6'}>
-            <FormField id="manual-apt-service" label="انتخاب خدمت" required>
-              <div className="relative">
-                <select
-                  id="manual-apt-service"
-                  value={selectedServiceId}
-                  onChange={(e) => handleSelectService(e.target.value)}
-                  className="w-full h-10 pr-3 pl-8 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#1E1B2E] appearance-none truncate focus:outline-none focus:border-[#0057FF]"
-                >
-                  {activeServices.map((srv) => (
-                    <option key={srv.id} value={srv.id}>
-                      {srv.title} ({formatDurationMinutes(srv.durationMinutes)} ·{' '}
-                      {formatPriceToman(srv.priceToman)})
-                    </option>
-                  ))}
-                  <option value="CUSTOM">+ خدمت دلخواه / ترمیم ویژه</option>
-                </select>
-                <ChevronDown className="w-4 h-4 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-            </FormField>
-          </div>
+          {suggestedCustomers.length > 0 ? (
+            <div
+              data-no-swipe="true"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5"
+            >
+              <span className="text-[10px] font-bold text-[#64748B] shrink-0">
+                انتخاب سریع:
+              </span>
+              {suggestedCustomers.map((c) => {
+                const cPhone = normalizeIranMobileInput(
+                  c.phone || c.phoneMasked || ''
+                );
+                const isPicked =
+                  customerName.trim() === c.fullName.trim() &&
+                  normalizeIranMobileInput(customerPhone) === cPhone;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      setCustomerName(c.fullName);
+                      if (isValidIranMobile(cPhone)) {
+                        setCustomerPhone(cPhone);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                      isPicked
+                        ? 'bg-[#0057FF] text-white border-[#0057FF]'
+                        : 'bg-[#F8FAFC] text-[#334155] border-[#E2E8F0] hover:border-[#0057FF]/50 hover:bg-white'
+                    }`}
+                  >
+                    {c.fullName}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </section>
 
-          {specialists.length > 1 ? (
-            <div className="sm:col-span-4">
-              <FormField id="manual-apt-specialist" label="متخصص انجام‌دهنده">
+        {/* ۲. خدمت، متخصص، مدت و مبلغ در چیدمان متوازن */}
+        <section className="space-y-2.5 pt-3 border-t border-[#E2E8F0]">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <div
+              className={
+                specialists.length > 1 ? 'sm:col-span-7' : 'sm:col-span-6'
+              }
+            >
+              <FormField id="manual-apt-service" label="خدمت" required>
                 <div className="relative">
                   <select
-                    id="manual-apt-specialist"
-                    value={selectedSpecialistId}
-                    onChange={(e) => setSelectedSpecialistId(e.target.value)}
+                    id="manual-apt-service"
+                    value={selectedServiceId}
+                    onChange={(e) => handleSelectService(e.target.value)}
                     className="w-full h-10 pr-3 pl-8 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#1E1B2E] appearance-none truncate focus:outline-none focus:border-[#0057FF]"
                   >
-                    {specialists.map((sp) => (
-                      <option key={sp.id} value={sp.id}>
-                        {sp.fullName}
+                    {activeServices.map((srv) => (
+                      <option key={srv.id} value={srv.id}>
+                        {srv.title} ({formatDurationMinutes(srv.durationMinutes)}{' '}
+                        · {formatPriceToman(srv.priceToman)})
                       </option>
                     ))}
+                    <option value="CUSTOM">+ خدمت دلخواه / ترمیم ویژه</option>
                   </select>
                   <ChevronDown className="w-4 h-4 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
               </FormField>
             </div>
-          ) : null}
 
-          <div className={specialists.length > 1 ? 'sm:col-span-3' : 'sm:col-span-3'}>
-            <FormField id="manual-apt-duration" label="مدت اشغال تقویم">
-              <div className="relative">
-                <select
-                  id="manual-apt-duration"
-                  value={durationMinutes}
-                  onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                  className="w-full h-10 pr-3 pl-8 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#1E1B2E] tabular-nums appearance-none focus:outline-none focus:border-[#0057FF]"
-                >
-                  {DURATION_OPTIONS.map((m) => (
-                    <option key={m} value={m}>
-                      {formatDurationMinutes(m)}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-4 h-4 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            {specialists.length > 1 ? (
+              <div className="sm:col-span-5">
+                <FormField id="manual-apt-specialist" label="متخصص">
+                  <div className="relative">
+                    <select
+                      id="manual-apt-specialist"
+                      value={selectedSpecialistId}
+                      onChange={(e) => setSelectedSpecialistId(e.target.value)}
+                      className="w-full h-10 pr-3 pl-8 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#1E1B2E] appearance-none truncate focus:outline-none focus:border-[#0057FF]"
+                    >
+                      {specialists.map((sp) => (
+                        <option key={sp.id} value={sp.id}>
+                          {sp.fullName}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </FormField>
               </div>
-            </FormField>
+            ) : (
+              <>
+                <div className="sm:col-span-3">
+                  <FormField id="manual-apt-duration" label="مدت زمان">
+                    <div className="relative">
+                      <select
+                        id="manual-apt-duration"
+                        value={durationMinutes}
+                        onChange={(e) =>
+                          setDurationMinutes(Number(e.target.value))
+                        }
+                        className="w-full h-10 pr-3 pl-8 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#1E1B2E] tabular-nums appearance-none focus:outline-none focus:border-[#0057FF]"
+                      >
+                        {DURATION_OPTIONS.map((m) => (
+                          <option key={m} value={m}>
+                            {formatDurationMinutes(m)}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+                  </FormField>
+                </div>
+                <div className="sm:col-span-3">
+                  <FormField id="manual-apt-price" label="مبلغ (تومان)">
+                    <Input
+                      id="manual-apt-price"
+                      dir="ltr"
+                      inputMode="numeric"
+                      value={priceInput}
+                      onChange={(e) =>
+                        setPriceInput(
+                          formatNumericInputWithCommas(e.target.value)
+                        )
+                      }
+                      placeholder="450,000"
+                    />
+                  </FormField>
+                </div>
+              </>
+            )}
           </div>
 
-          {specialists.length <= 1 ? (
-            <div className="sm:col-span-3">
-              <FormField id="manual-apt-price" label="مبلغ خدمت (تومان)">
-                <Input
-                  id="manual-apt-price"
-                  dir="ltr"
-                  inputMode="numeric"
-                  value={priceInput}
-                  onChange={(e) =>
-                    setPriceInput(formatNumericInputWithCommas(e.target.value))
+          {specialists.length > 1 || selectedServiceId === 'CUSTOM' ? (
+            <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
+              {selectedServiceId === 'CUSTOM' ? (
+                <div
+                  className={
+                    specialists.length > 1
+                      ? 'col-span-2 sm:col-span-6'
+                      : 'col-span-2 sm:col-span-12'
                   }
-                  placeholder="450,000"
-                />
-              </FormField>
+                >
+                  <FormField
+                    id="manual-apt-custom-service"
+                    label="عنوان خدمت دلخواه"
+                    required
+                  >
+                    <Input
+                      id="manual-apt-custom-service"
+                      value={customServiceTitle}
+                      onChange={(e) => setCustomServiceTitle(e.target.value)}
+                      placeholder="مثلاً: ترمیم ناخن یا شارژ لیزر"
+                    />
+                  </FormField>
+                </div>
+              ) : null}
+
+              {specialists.length > 1 ? (
+                <>
+                  <div
+                    className={
+                      selectedServiceId === 'CUSTOM'
+                        ? 'col-span-1 sm:col-span-3'
+                        : 'col-span-1 sm:col-span-6'
+                    }
+                  >
+                    <FormField id="manual-apt-duration" label="مدت زمان">
+                      <div className="relative">
+                        <select
+                          id="manual-apt-duration"
+                          value={durationMinutes}
+                          onChange={(e) =>
+                            setDurationMinutes(Number(e.target.value))
+                          }
+                          className="w-full h-10 pr-3 pl-8 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#1E1B2E] tabular-nums appearance-none focus:outline-none focus:border-[#0057FF]"
+                        >
+                          {DURATION_OPTIONS.map((m) => (
+                            <option key={m} value={m}>
+                              {formatDurationMinutes(m)}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="w-4 h-4 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      </div>
+                    </FormField>
+                  </div>
+                  <div
+                    className={
+                      selectedServiceId === 'CUSTOM'
+                        ? 'col-span-1 sm:col-span-3'
+                        : 'col-span-1 sm:col-span-6'
+                    }
+                  >
+                    <FormField id="manual-apt-price-multi" label="مبلغ (تومان)">
+                      <Input
+                        id="manual-apt-price-multi"
+                        dir="ltr"
+                        inputMode="numeric"
+                        value={priceInput}
+                        onChange={(e) =>
+                          setPriceInput(
+                            formatNumericInputWithCommas(e.target.value)
+                          )
+                        }
+                        placeholder="450,000"
+                      />
+                    </FormField>
+                  </div>
+                </>
+              ) : null}
             </div>
           ) : null}
-        </div>
+        </section>
 
-        {selectedServiceId === 'CUSTOM' ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <FormField
-              id="manual-apt-custom-service"
-              label="عنوان خدمت دلخواه"
-              required
-            >
-              <Input
-                id="manual-apt-custom-service"
-                value={customServiceTitle}
-                onChange={(e) => setCustomServiceTitle(e.target.value)}
-                placeholder="مثلاً: ترمیم جلسه دوم ناخن یا شارژ لیزر"
-              />
-            </FormField>
-            {specialists.length > 1 ? (
-              <FormField id="manual-apt-price-multi" label="مبلغ خدمت (تومان)">
-                <Input
-                  id="manual-apt-price-multi"
-                  dir="ltr"
-                  inputMode="numeric"
-                  value={priceInput}
-                  onChange={(e) =>
-                    setPriceInput(formatNumericInputWithCommas(e.target.value))
-                  }
-                  placeholder="450,000"
-                />
-              </FormField>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* ۳. انتخاب تاریخ (تا ۶۰ روز آینده با میانبرهای جلسه بعدی) */}
-        <div className="space-y-2 pt-2 border-t border-[#E6E0F5]">
-          <div className="flex items-center justify-between gap-2">
+        {/* ۳. انتخاب روز و ساعت آزاد */}
+        <section className="space-y-3 pt-3 border-t border-[#E2E8F0]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-extrabold text-[#1E1B2E] inline-flex items-center gap-1.5">
-              <CalendarPlus className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>تاریخ جلسه</span>
+              <CalendarPlus className="w-3.5 h-3.5 text-[#0057FF]" />
+              <span>روز و ساعت نوبت</span>
             </span>
-            <span className="text-[11px] font-bold text-[#6D28D9] tabular-nums">
-              {selectedDayMeta?.fullLabel} ({selectedDateJalali})
-            </span>
-          </div>
 
-          {/* میانبرهای سریع رزرو جلسه بعدی (هفته بعد، دو هفته بعد، ماه بعد) */}
-          <div
-            data-no-swipe="true"
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
-          >
-            {quickDateShortcuts.map((sc) => {
-              const targetDay = upcomingDays[sc.offset];
-              if (!targetDay) return null;
-              const isSelected =
-                normalizeJalaliDateKey(selectedDateJalali) ===
-                normalizeJalaliDateKey(targetDay.dateJalali);
-              return (
-                <button
-                  key={sc.label}
-                  type="button"
-                  data-quick-date-offset={sc.offset}
-                  onClick={() => setSelectedDateJalali(targetDay.dateJalali)}
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                    isSelected
-                      ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
-                      : 'bg-[#FAF8FF] text-[#4C1D95] border-[#DDD6FE] hover:border-[#7C3AED]'
-                  }`}
-                >
-                  {sc.label}
-                </button>
-              );
-            })}
+            {/* میانبرهای سریع روز */}
+            <div
+              data-no-swipe="true"
+              className="flex items-center gap-1 overflow-x-auto no-scrollbar"
+            >
+              {quickDateShortcuts.map((sc) => {
+                const targetDay = upcomingDays[sc.offset];
+                if (!targetDay) return null;
+                const isSelected =
+                  normalizeJalaliDateKey(selectedDateJalali) ===
+                  normalizeJalaliDateKey(targetDay.dateJalali);
+                return (
+                  <button
+                    key={sc.label}
+                    type="button"
+                    data-quick-date-offset={sc.offset}
+                    onClick={() => setSelectedDateJalali(targetDay.dateJalali)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                      isSelected
+                        ? 'bg-[#061138] text-white border-[#061138]'
+                        : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:border-[#0057FF] hover:text-[#0057FF]'
+                    }`}
+                  >
+                    {sc.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* نوار افقی تقویم ۶۰ روز آینده */}
           <div
             data-no-swipe="true"
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
           >
             {upcomingDays.map((day) => {
               const normKey = normalizeJalaliDateKey(day.dateJalali);
@@ -704,20 +853,20 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                   key={day.dateJalali}
                   type="button"
                   onClick={() => setSelectedDateJalali(day.dateJalali)}
-                  className={`min-w-[66px] px-2 py-1.5 rounded-xl border text-center transition-all cursor-pointer shrink-0 ${
+                  className={`min-w-[62px] px-2 py-1.5 rounded-xl border text-center transition-all cursor-pointer shrink-0 ${
                     isSelected
                       ? 'bg-[#061138] text-white border-[#061138] shadow-xs'
-                      : 'bg-white text-[#1E1B2E] border-[#E2E8F0] hover:border-[#8B5CF6]'
+                      : 'bg-white text-[#1E1B2E] border-[#E2E8F0] hover:border-[#0057FF]'
                   }`}
                 >
                   <span
                     className={`block text-[10px] font-bold truncate ${
-                      isSelected ? 'text-white/80' : 'text-[#64748B]'
+                      isSelected ? 'text-white/75' : 'text-[#64748B]'
                     }`}
                   >
                     {day.dayName}
                   </span>
-                  <span className="block text-sm font-extrabold tabular-nums mt-0.5">
+                  <span className="block text-sm font-black tabular-nums mt-0.5">
                     {day.dayNumberPersian}
                   </span>
                   <span
@@ -730,7 +879,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                   {bookedCount > 0 ? (
                     <span
                       className={`block text-[9px] font-bold mt-0.5 tabular-nums ${
-                        isSelected ? 'text-[#FDE68A]' : 'text-[#7C3AED]'
+                        isSelected ? 'text-[#FDE68A]' : 'text-[#0057FF]'
                       }`}
                     >
                       {toPersianDigits(bookedCount)} نوبت
@@ -740,176 +889,181 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
               );
             })}
           </div>
-        </div>
 
-        {/* ۴. انتخاب ساعت بدون تداخل با تقویم آنلاین و حضوری */}
-        <div className="space-y-2 pt-2 border-t border-[#E6E0F5]">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-[#1E1B2E] inline-flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
-              <span>انتخاب ساعت آزاد</span>
-              <span className="text-[11px] font-bold text-[#64748B] tabular-nums">
-                ({toPersianDigits(availableSlotsCount)} بازه آزاد)
+          {/* انتخاب ساعت آزاد */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-[#475569] inline-flex items-center gap-1 tabular-nums">
+                <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
+                <span>
+                  ساعت‌های آزاد {selectedDayMeta?.dayName} ({toPersianDigits(availableSlotsCount)}{' '}
+                  بازه)
+                </span>
               </span>
-            </span>
-            {selectedSlotDetail?.available ? (
-              <span className="text-[11px] font-extrabold text-[#059669] tabular-nums">
-                بازه قفل‌شده: {selectedSlotDetail.time} تا{' '}
-                {selectedSlotDetail.endLabel}
-              </span>
-            ) : null}
-          </div>
-
-          {dayBreakLabel && dayWorkingHour?.isOpen !== false ? (
-            <div className="px-3 py-1.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[11px] font-bold text-[#92400E] tabular-nums">
-              ساعت استراحت {selectedDayMeta?.dayName}: {dayBreakLabel} (خارج از بازه پذیرش)
+              {dayBreakLabel && dayWorkingHour?.isOpen !== false ? (
+                <span className="text-[10px] font-bold text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 rounded-lg tabular-nums">
+                  استراحت: {dayBreakLabel}
+                </span>
+              ) : null}
             </div>
-          ) : null}
 
-          {dayWorkingHour && !dayWorkingHour.isOpen && !allowOutsideHours ? (
-            <div className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-bold text-[#92400E]">
-                روز {selectedDayMeta?.dayName} در ساعات کاری سالن تعطیل تنظیم شده است.
-              </span>
-              <button
-                type="button"
-                onClick={() => setAllowOutsideHours(true)}
-                className="px-2.5 py-1 rounded-lg bg-white border border-[#F59E0B] text-[#92400E] text-[11px] font-extrabold cursor-pointer hover:bg-[#FEF3C7]"
+            {dayWorkingHour && !dayWorkingHour.isOpen && !allowOutsideHours ? (
+              <div className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-[#92400E]">
+                  روز {selectedDayMeta?.dayName} تعطیل تنظیم شده است.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAllowOutsideHours(true)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-[#F59E0B] text-[#92400E] text-[11px] font-extrabold cursor-pointer hover:bg-[#FEF3C7]"
+                >
+                  ثبت نوبت ویژه در روز تعطیل
+                </button>
+              </div>
+            ) : (
+              <div
+                data-manual-slot-grid
+                className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 max-h-40 overflow-y-auto p-0.5"
               >
-                ثبت نوبت ویژه در روز تعطیل
-              </button>
-            </div>
-          ) : (
-            <div
-              data-manual-slot-grid
-              className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 max-h-36 overflow-y-auto p-1"
-            >
-              {slotOptions.map((slot) => {
-                const isSelected =
-                  slot.available && selectedTimeSlot === slot.time;
-                const isBooked = slot.reason === 'BOOKED';
-                return (
-                  <button
-                    key={slot.time}
-                    type="button"
-                    disabled={!slot.available}
-                    data-manual-slot={slot.time}
-                    data-slot-status={
-                      slot.available ? 'free' : isBooked ? 'booked' : 'outside'
-                    }
-                    title={
-                      isBooked && slot.conflictingAppointment
-                        ? `اشغال توسط ${slot.conflictingAppointment.customerName} (${slot.conflictingAppointment.serviceTitle})`
-                        : slot.reason === 'OUTSIDE_HOURS'
-                          ? 'مدت خدمت از ساعت پایان شیفت بیشتر است'
-                          : `انتخاب ساعت ${slot.time} تا ${slot.endLabel}`
-                    }
-                    onClick={() => {
-                      if (slot.available) setSelectedTimeSlot(slot.time);
-                    }}
-                    className={`px-2 py-2 rounded-xl border text-center transition-all tabular-nums ${
-                      isSelected
-                        ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-xs cursor-pointer'
-                        : slot.available
-                          ? 'bg-white text-[#1E1B2E] border-[#CBD5E1] hover:border-[#0057FF] hover:bg-[#EFF6FF] cursor-pointer'
-                          : isBooked
-                            ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA] cursor-not-allowed opacity-85'
-                            : 'bg-[#F1F5F9] text-[#94A3B8] border-[#E2E8F0] cursor-not-allowed opacity-65'
-                    }`}
-                  >
-                    <span className="block text-xs font-extrabold">
-                      {slot.time}
-                    </span>
-                    {isBooked ? (
-                      <span className="mt-0.5 inline-flex items-center justify-center gap-0.5 text-[9px] font-bold text-[#B91C1C] truncate max-w-full">
-                        <Lock className="w-2.5 h-2.5 shrink-0" />
-                        <span className="truncate">
-                          {slot.conflictingAppointment?.customerName.split(' ')[0] ||
-                            'رزرو شده'}
-                        </span>
-                      </span>
-                    ) : slot.reason === 'OUTSIDE_HOURS' ? (
-                      <span className="block text-[9px] mt-0.5">پایان شیفت</span>
-                    ) : (
-                      <span
-                        className={`block text-[9px] mt-0.5 ${
-                          isSelected ? 'text-white/85' : 'text-[#059669]'
-                        }`}
-                      >
-                        آزاد
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* ۵. یادآور خودکار پیامکی (تضمین ارسال حتی برای نوبت‌های هفته یا ماه آینده) */}
-        <div className="p-3 rounded-2xl bg-[#F8FAFF] border border-[#BFDBFE] space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={autoReminderEnabled}
-                onChange={(e) => setAutoReminderEnabled(e.target.checked)}
-                className="w-4 h-4 accent-[#0057FF] cursor-pointer"
-              />
-              <span className="text-xs font-extrabold text-[#061138] inline-flex items-center gap-1.5">
-                <BellRing className="w-3.5 h-3.5 text-[#0057FF]" />
-                <span>پیامک یادآور خودکار پیش از نوبت فعال باشد</span>
-              </span>
-            </label>
-          </div>
-
-          {autoReminderEnabled ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {REMINDER_PRESETS.map((preset) => {
-                  const active = reminderPresetId === preset.id;
+                {slotOptions.map((slot) => {
+                  const isSelected =
+                    slot.available && selectedTimeSlot === slot.time;
+                  const isBooked = slot.reason === 'BOOKED';
                   return (
                     <button
-                      key={preset.id}
+                      key={slot.time}
                       type="button"
-                      onClick={() => setReminderPresetId(preset.id)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer border ${
-                        active
-                          ? 'bg-[#0057FF] text-white border-[#0057FF]'
-                          : 'bg-white text-[#334155] border-[#CBD5E1] hover:border-[#0057FF]'
+                      disabled={!slot.available}
+                      data-manual-slot={slot.time}
+                      data-slot-status={
+                        slot.available ? 'free' : isBooked ? 'booked' : 'outside'
+                      }
+                      title={
+                        isBooked && slot.conflictingAppointment
+                          ? `اشغال توسط ${slot.conflictingAppointment.customerName} (${slot.conflictingAppointment.serviceTitle})`
+                          : slot.reason === 'OUTSIDE_HOURS'
+                            ? 'مدت خدمت از ساعت پایان شیفت بیشتر است'
+                            : `انتخاب ساعت ${slot.time} تا ${slot.endLabel}`
+                      }
+                      onClick={() => {
+                        if (slot.available) setSelectedTimeSlot(slot.time);
+                      }}
+                      className={`px-2 py-2 rounded-xl border text-center transition-all tabular-nums ${
+                        isSelected
+                          ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-xs cursor-pointer'
+                          : slot.available
+                            ? 'bg-white text-[#1E1B2E] border-[#CBD5E1] hover:border-[#0057FF] hover:bg-[#EFF6FF] cursor-pointer'
+                            : isBooked
+                              ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA] cursor-not-allowed opacity-80'
+                              : 'bg-[#F8FAFC] text-[#94A3B8] border-[#E2E8F0] cursor-not-allowed opacity-60'
                       }`}
                     >
-                      {preset.label}
+                      <span className="block text-xs font-extrabold">
+                        {slot.time}
+                      </span>
+                      {isBooked ? (
+                        <span className="mt-0.5 inline-flex items-center justify-center gap-0.5 text-[9px] font-bold text-[#B91C1C] truncate max-w-full">
+                          <Lock className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">
+                            {slot.conflictingAppointment?.customerName.split(
+                              ' '
+                            )[0] || 'رزرو شده'}
+                          </span>
+                        </span>
+                      ) : slot.reason === 'OUTSIDE_HOURS' ? (
+                        <span className="block text-[9px] mt-0.5">
+                          پایان شیفت
+                        </span>
+                      ) : (
+                        <span
+                          className={`block text-[9px] mt-0.5 ${
+                            isSelected ? 'text-white/85' : 'text-[#059669]'
+                          }`}
+                        >
+                          آزاد
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
-              <p className="text-[11px] font-bold text-[#1E40AF] leading-relaxed">
-                {reminderPreview.nextReminderLabel} — حتی اگر نوبت برای هفته یا ماه آینده باشد، سیستم به‌صورت خودکار یادآور را ارسال می‌کند.
-              </p>
+            )}
+          </div>
+        </section>
+
+        {/* ۴. تنظیمات پیامک و یادآور — فشرده با پاپ‌اور توضیح */}
+        <section className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoReminderEnabled}
+                  onChange={(e) => setAutoReminderEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-[#0057FF] cursor-pointer"
+                />
+                <span className="text-xs font-extrabold text-[#061138] inline-flex items-center gap-1">
+                  <BellRing className="w-3.5 h-3.5 text-[#0057FF]" />
+                  <span>یادآور خودکار پیامکی</span>
+                </span>
+              </label>
+              <ClickPopover
+                iconOnly
+                title="نحوه ارسال یادآور پیامکی"
+                tone="slate"
+              >
+                <p>{reminderPreview.nextReminderLabel}</p>
+                <p>
+                  حتی اگر نوبت برای هفته یا ماه آینده باشد، سیستم در موعد مقرر
+                  به‌صورت خودکار پیامک یادآور ارسال می‌کند.
+                </p>
+              </ClickPopover>
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-[#334155]">
+              <input
+                type="checkbox"
+                checked={sendConfirmationSmsNow}
+                onChange={(e) => setSendConfirmationSmsNow(e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#0057FF] cursor-pointer"
+              />
+              <span>ارسال پیامک تایید الان</span>
+            </label>
+          </div>
+
+          {autoReminderEnabled ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {REMINDER_PRESETS.map((preset) => {
+                const active = reminderPresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setReminderPresetId(preset.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer border ${
+                      active
+                        ? 'bg-[#0057FF] text-white border-[#0057FF]'
+                        : 'bg-white text-[#334155] border-[#CBD5E1] hover:border-[#0057FF]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
             </div>
           ) : null}
+        </section>
 
-          <label className="inline-flex items-center gap-2 pt-1 border-t border-[#DBEAFE] w-full cursor-pointer select-none text-[11px] font-bold text-[#334155]">
-            <input
-              type="checkbox"
-              checked={sendConfirmationSmsNow}
-              onChange={(e) => setSendConfirmationSmsNow(e.target.checked)}
-              className="w-3.5 h-3.5 accent-[#0057FF] cursor-pointer"
-            />
-            <span>ارسال پیامک تایید رزرو همین الان به شماره مشتری</span>
-          </label>
-        </div>
-
-        {/* ۶. گزینه‌های اختیاری (بیعانه حضوری / یادداشت) */}
+        {/* ۵. بیعانه حضوری و یادداشت (آکاردئون اختیاری) */}
         <div className="rounded-xl border border-[#E2E8F0] bg-white overflow-hidden">
           <button
             type="button"
             aria-expanded={showOptionalExtra}
+            data-testid="manual-apt-optional-toggle"
             onClick={() => setShowOptionalExtra((v) => !v)}
             className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
           >
-            <span>یادداشت جلسه یا بیعانه دریافتی حضوری (اختیاری)</span>
+            <span>بیعانه حضوری یا یادداشت جلسه (اختیاری)</span>
             <ChevronDown
               className={`w-4 h-4 transition-transform ${
                 showOptionalExtra ? 'rotate-180 text-[#0057FF]' : ''
@@ -917,10 +1071,10 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
             />
           </button>
           {showOptionalExtra ? (
-            <div className="px-3.5 pb-3.5 pt-2 border-t border-[#E2E8F0] space-y-2.5">
+            <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[#E2E8F0] grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <FormField
                 id="manual-apt-deposit"
-                label="بیعانه دریافتی حضوری / کارت‌به‌کارت (تومان — اختیاری)"
+                label="بیعانه دریافتی حضوری (تومان)"
               >
                 <Input
                   id="manual-apt-deposit"
@@ -935,13 +1089,13 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                   placeholder="0"
                 />
               </FormField>
-              <FormField id="manual-apt-notes" label="توضیحات یا کد رنگ / یادداشت">
+              <FormField id="manual-apt-notes" label="یادداشت یا کد رنگ">
                 <Textarea
                   id="manual-apt-notes"
-                  rows={2}
+                  rows={1}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="مثلاً: جلسه دوم شارژ لیزر یا فرمول رنگ موی مشتری..."
+                  placeholder="مثلاً: جلسه دوم شارژ لیزر..."
                 />
               </FormField>
             </div>
@@ -956,29 +1110,6 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
             {formError}
           </div>
         ) : null}
-
-        <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E6E0F5]">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onClose}
-            disabled={submitting}
-          >
-            انصراف
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            disabled={submitting || !selectedTimeSlot}
-          >
-            <Check className="w-4 h-4" />
-            <span>
-              {submitting ? 'در حال ثبت و قفل بازه...' : 'ثبت نوبت و قفل در تقویم'}
-            </span>
-          </Button>
-        </div>
       </form>
     </Modal>
   );

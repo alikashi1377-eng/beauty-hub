@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  Award,
   Calendar,
   CalendarPlus,
   Check,
@@ -9,6 +10,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronUp,
+  Clock,
+  Scissors,
   Search,
   Tag,
   Users,
@@ -90,6 +93,7 @@ export const BusinessDashboardOverview: React.FC<
 > = ({
   currentBiz,
   appointments,
+  services,
   specialists,
   customers,
   dailyIncomeLogs,
@@ -171,6 +175,20 @@ export const BusinessDashboardOverview: React.FC<
           })
         : null,
     [currentBiz?.id, bizAppointments, discountCodes]
+  );
+
+  const bizServicesCount = useMemo(
+    () =>
+      currentBiz
+        ? services.filter((s) => s.businessId === currentBiz.id).length
+        : 0,
+    [currentBiz, services]
+  );
+
+  const openDaysCount = useMemo(
+    () =>
+      (currentBiz?.workingHours || []).filter((d) => d.isOpen).length,
+    [currentBiz?.workingHours]
   );
 
   // کنترل‌های اسکیل‌پذیری برنامه امروز و نوبت‌های پیش‌رو (برای مدیریت راحت ۱۰ تا ۳۰+ نوبت)
@@ -1143,14 +1161,14 @@ export const BusinessDashboardOverview: React.FC<
         </section>
       </div>
 
-      {/* ۶. بخش‌های با اولویت پایین‌تر (پایین صفحه، جمع‌وجور و خلوت): خلاصه مالی + باشگاه مشتریان */}
+      {/* ۶. خلاصه مالی جمع‌وجور + دسترسی سریع و مینیمال به تنظیمات پرکاربرد */}
       <section
-        aria-label="گزارش خلاصه مالی و باشگاه مشتریان"
-        className="grid grid-cols-1 lg:grid-cols-12 gap-4"
+        aria-label="خلاصه مالی و دسترسی سریع تنظیمات"
+        className="space-y-3"
       >
         <div
           data-testid="dashboard-finance-summary"
-          className="lg:col-span-7 rounded-2xl bg-white border border-[#E2E8F0] p-4 flex flex-wrap items-center justify-between gap-4"
+          className="rounded-2xl bg-white border border-[#E2E8F0] px-4 py-3.5 flex flex-wrap items-center justify-between gap-4"
         >
           <div className="flex flex-wrap items-center gap-5 sm:gap-8">
             <div className="space-y-0.5">
@@ -1182,74 +1200,101 @@ export const BusinessDashboardOverview: React.FC<
         </div>
 
         <div
-          data-testid="dashboard-loyalty-summary"
-          className="lg:col-span-5 rounded-2xl bg-white border border-[#E2E8F0] p-4 flex flex-wrap items-center justify-between gap-3"
+          data-testid="dashboard-quick-settings-grid"
+          className="grid grid-cols-2 lg:grid-cols-4 gap-2.5"
         >
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-extrabold text-[#061138]">
-                باشگاه مشتریان
-              </span>
-              <ClickPopover
-                iconOnly
-                title="سطح‌بندی وفاداری مشتریان"
-                tone="violet"
-              >
-                <ul className="list-disc pr-4 space-y-1">
-                  <li>
-                    <strong>برنزی:</strong> ۱ تا ۲ نوبت مراجعه
-                  </li>
-                  <li>
-                    <strong>نقره‌ای:</strong> ۳ تا ۴ نوبت مراجعه
-                  </li>
-                  <li>
-                    <strong>طلایی VIP:</strong> ۵ نوبت و بیشتر
-                  </li>
-                </ul>
-              </ClickPopover>
-            </div>
-            <p className="text-[11px] font-bold text-[#475569] tabular-nums">
-              برنزی {toPersianDigits(overview.loyaltyCounts.bronze)} · نقره‌ای{' '}
-              {toPersianDigits(overview.loyaltyCounts.silver)} · طلایی VIP{' '}
-              {toPersianDigits(overview.loyaltyCounts.gold)}
-            </p>
-          </div>
-
           <Link
             to="/app/customers"
-            className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
+            data-testid="dashboard-loyalty-summary"
+            className="rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0057FF]/45 hover:bg-[#F8FAFC] p-3 sm:p-3.5 flex items-center justify-between gap-2 transition-colors group min-w-0"
           >
-            <span>مدیریت مشتریان</span>
-            <ChevronLeft className="w-3.5 h-3.5" />
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-[#F5F3FF] text-[#7C3AED] group-hover:bg-[#EDE9FE] flex items-center justify-center shrink-0 transition-colors">
+                <Award className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#061138] truncate">
+                  باشگاه مشتریان
+                </p>
+                <p className="text-[11px] font-medium text-[#64748B] truncate tabular-nums">
+                  {overview.loyaltyCounts.gold > 0
+                    ? `${toPersianDigits(overview.loyaltyCounts.gold)} طلایی VIP`
+                    : `${toPersianDigits(overview.customersCount)} عضو فعال`}
+                </p>
+              </div>
+            </div>
+            <ChevronLeft className="w-3.5 h-3.5 text-[#94A3B8] group-hover:text-[#0057FF] shrink-0 transition-colors" />
+          </Link>
+
+          <Link
+            to="/app/marketing?tab=discounts"
+            data-testid="dashboard-discount-promo-card"
+            className="rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0057FF]/45 hover:bg-[#F8FAFC] p-3 sm:p-3.5 flex items-center justify-between gap-2 transition-colors group min-w-0"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-[#EFF6FF] text-[#0057FF] group-hover:bg-[#DBEAFE] flex items-center justify-center shrink-0 transition-colors">
+                <Tag className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#061138] truncate">
+                  کدهای تخفیف
+                </p>
+                <p className="text-[11px] font-medium text-[#64748B] truncate tabular-nums">
+                  {discountOverview && discountOverview.activeCodesCount > 0
+                    ? `${toPersianDigits(discountOverview.activeCodesCount)} کد فعال`
+                    : 'ساخت و مدیریت کد'}
+                </p>
+              </div>
+            </div>
+            <ChevronLeft className="w-3.5 h-3.5 text-[#94A3B8] group-hover:text-[#0057FF] shrink-0 transition-colors" />
+          </Link>
+
+          <Link
+            to="/app/services"
+            data-testid="dashboard-services-shortcut"
+            className="rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0057FF]/45 hover:bg-[#F8FAFC] p-3 sm:p-3.5 flex items-center justify-between gap-2 transition-colors group min-w-0"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-[#ECFDF5] text-[#059669] group-hover:bg-[#D1FAE5] flex items-center justify-center shrink-0 transition-colors">
+                <Scissors className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#061138] truncate">
+                  خدمات و تعرفه‌ها
+                </p>
+                <p className="text-[11px] font-medium text-[#64748B] truncate tabular-nums">
+                  {bizServicesCount > 0
+                    ? `${toPersianDigits(bizServicesCount)} خدمت ثبت‌شده`
+                    : 'ثبت و ویرایش قیمت'}
+                </p>
+              </div>
+            </div>
+            <ChevronLeft className="w-3.5 h-3.5 text-[#94A3B8] group-hover:text-[#0057FF] shrink-0 transition-colors" />
+          </Link>
+
+          <Link
+            to="/app/hours"
+            data-testid="dashboard-hours-shortcut"
+            className="rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0057FF]/45 hover:bg-[#F8FAFC] p-3 sm:p-3.5 flex items-center justify-between gap-2 transition-colors group min-w-0"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-[#FFFBEB] text-[#D97706] group-hover:bg-[#FEF3C7] flex items-center justify-center shrink-0 transition-colors">
+                <Clock className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#061138] truncate">
+                  ساعات کاری
+                </p>
+                <p className="text-[11px] font-medium text-[#64748B] truncate tabular-nums">
+                  {openDaysCount > 0
+                    ? `${toPersianDigits(openDaysCount)} روز فعال در هفته`
+                    : 'تنظیم زمان حضور'}
+                </p>
+              </div>
+            </div>
+            <ChevronLeft className="w-3.5 h-3.5 text-[#94A3B8] group-hover:text-[#0057FF] shrink-0 transition-colors" />
           </Link>
         </div>
-
-        <Link
-          to="/app/marketing?tab=discounts"
-          data-testid="dashboard-discount-promo-card"
-          className="lg:col-span-12 rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#CBD5E1] hover:bg-[#F8FAFC] px-4 py-3 flex items-center justify-between gap-3 transition-colors group"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-8 h-8 rounded-xl bg-[#F1F5F9] text-[#475569] group-hover:bg-[#EEF2FF] group-hover:text-[#0057FF] flex items-center justify-center shrink-0 transition-colors">
-              <Tag className="w-4 h-4" />
-            </span>
-            <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span className="text-xs font-extrabold text-[#061138]">
-                کدهای تخفیف
-              </span>
-              <span className="text-[11px] font-medium text-[#64748B] truncate">
-                {discountOverview && discountOverview.activeCodesCount > 0
-                  ? `${toPersianDigits(discountOverview.activeCodesCount)} کد فعال · ${toPersianDigits(discountOverview.discountedBookingsCount)} نوبت با تخفیف`
-                  : 'ساخت و مدیریت تخفیف روی خدمات'}
-              </span>
-            </div>
-          </div>
-
-          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0057FF] group-hover:underline whitespace-nowrap shrink-0">
-            <span>تنظیمات کد تخفیف</span>
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </span>
-        </Link>
       </section>
     </div>
   );

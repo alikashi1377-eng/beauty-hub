@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link,
   useNavigate,
@@ -87,6 +87,11 @@ import {
   resolveAppointmentSettlementRouting,
   resolveHostVisibleSpecialists,
 } from '../../utils/clinicAffiliationLogic';
+import {
+  readPendingInviteHostSlug,
+  resolveEffectiveSpecialistWorkingHours,
+  savePendingInviteHostSlug,
+} from '../../utils/staffScheduleLogic';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -220,20 +225,42 @@ const BookingFlowStepIndicator: React.FC<{
 export const CustomerLoginPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { authUser, logoutUser } = usePrototypeData();
+  const { authUser, businesses, logoutUser } = usePrototypeData();
 
   const rawRedirect = searchParams.get('redirect') || '';
   const safeRedirectPath =
     rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
       ? rawRedirect
       : '';
+  const inviteHostParam = (searchParams.get('inviteHost') || '').trim();
+  const inviteHostSlug = inviteHostParam || readPendingInviteHostSlug();
+
+  useEffect(() => {
+    if (inviteHostParam) {
+      savePendingInviteHostSlug(inviteHostParam);
+    }
+  }, [inviteHostParam]);
+
+  const invitedHostBusiness = useMemo(
+    () =>
+      inviteHostSlug
+        ? businesses.find(
+            (b) =>
+              b.slug === inviteHostSlug || b.id === inviteHostSlug
+          ) || null
+        : null,
+    [businesses, inviteHostSlug]
+  );
+
   const roleParam = searchParams.get('role');
   const defaultRole =
-    roleParam === 'BUSINESS_OWNER' ? 'BUSINESS_OWNER' : 'CUSTOMER';
+    roleParam === 'BUSINESS_OWNER' || Boolean(inviteHostSlug)
+      ? 'BUSINESS_OWNER'
+      : 'CUSTOMER';
   const screenParam = searchParams.get('mode');
   const initialScreen =
     screenParam === 'register'
-      ? roleParam === 'BUSINESS_OWNER'
+      ? defaultRole === 'BUSINESS_OWNER'
         ? 'REGISTER_STEP_1_PHONE'
         : 'ROLE_PICKER'
       : 'LOGIN';
@@ -242,9 +269,13 @@ export const CustomerLoginPage: React.FC = () => {
     if (!authUser) return;
     const dest =
       safeRedirectPath ||
-      (authUser.roles.includes('BUSINESS_OWNER') ? '/app' : '/me');
+      (authUser.roles.includes('BUSINESS_OWNER')
+        ? '/app'
+        : inviteHostSlug
+          ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
+          : '/me');
     navigate(dest, { replace: true });
-  }, [authUser, safeRedirectPath, navigate]);
+  }, [authUser, safeRedirectPath, inviteHostSlug, navigate]);
 
   if (authUser) {
     return (
@@ -266,7 +297,11 @@ export const CustomerLoginPage: React.FC = () => {
               onClick={() =>
                 navigate(
                   safeRedirectPath ||
-                    (authUser.roles.includes('BUSINESS_OWNER') ? '/app' : '/me'),
+                    (authUser.roles.includes('BUSINESS_OWNER')
+                      ? '/app'
+                      : inviteHostSlug
+                        ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
+                        : '/me'),
                   { replace: true }
                 )
               }
@@ -289,11 +324,29 @@ export const CustomerLoginPage: React.FC = () => {
 
   return (
     <div className="max-w-lg mx-auto my-4 sm:my-8 space-y-4">
+      {inviteHostSlug ? (
+        <div
+          data-testid="login-invite-host-banner"
+          className="rounded-2xl border-2 border-[#0057FF]/35 bg-[#EFF6FF] p-4 space-y-1.5 text-right"
+        >
+          <p className="text-xs sm:text-sm font-black text-[#061138]">
+            دعوت‌نامه همکاری از طرف{' '}
+            <span className="text-[#0057FF]">
+              «{invitedHostBusiness?.name || 'مجموعه زیبایی میزبان'}»
+            </span>
+          </p>
+          <p className="text-[11px] font-semibold text-[#334155] leading-relaxed">
+            با همان شماره موبایلی که دعوت شده وارد شوید یا ثبت‌نام کنید تا به‌عنوان{' '}
+            <strong>متخصص زیبایی مستقل</strong> به تیم مجموعه متصل شوید و دعوت‌نامه را در پیشخوان خود تایید نمایید.
+          </p>
+        </div>
+      ) : null}
       <div className="rounded-[32px] border border-[#CBD5E1] bg-gradient-to-b from-[#EFF6FF] via-[#F8FAFC] to-white p-5 sm:p-8 shadow-[0_20px_50px_-20px_rgba(6,17,56,0.18)]">
         <TimetoUnifiedAuthCard
           initialScreen={initialScreen}
           defaultRole={defaultRole}
-          redirectTo={safeRedirectPath || undefined}
+          defaultProviderSubType={inviteHostSlug ? 'SPECIALIST' : 'SALON'}
+          redirectTo={safeRedirectPath || (inviteHostSlug ? '/app' : undefined)}
         />
       </div>
     </div>
@@ -636,13 +689,21 @@ export const BookingStepPage: React.FC = () => {
     );
   }
 
+  const selectedInternalSpecialistRecord =
+    !activeLinkedSpecialistBusiness && selectedSpecialist
+      ? specialists.find((sp) => sp.id === selectedSpecialist.id) ?? null
+      : null;
+  const effectiveBookingWorkingHours = resolveEffectiveSpecialistWorkingHours(
+    activeScheduleBusiness?.workingHours || business.workingHours,
+    selectedInternalSpecialistRecord
+  );
   const selectedDayIdx = Math.max(
     0,
     upcomingDays.findIndex((d) => d.date === bookingDraft.dateJalali)
   );
   const selectedDayObj = upcomingDays[selectedDayIdx] ?? upcomingDays[0];
   const dayWorkingHour = findWorkingHourForDay(
-    activeScheduleBusiness?.workingHours || business.workingHours,
+    effectiveBookingWorkingHours,
     selectedDayObj?.dayName
   );
 
@@ -782,7 +843,7 @@ export const BookingStepPage: React.FC = () => {
   // محاسبه ظرفیت آزاد ۱۴ روز آینده برای نمایش نشانگر سبز/تعطیل/تکمیل روی کارت هر روز و دکمه «پرش به اولین نوبت خالی»
   const upcomingDaysAvailability = upcomingDays.map((dayItem, idx) => {
     const wh = findWorkingHourForDay(
-      activeScheduleBusiness?.workingHours || business.workingHours,
+      effectiveBookingWorkingHours,
       dayItem.dayName
     );
     const normDayDate = toEnglishDigitsClient(String(dayItem.date || '')).trim();

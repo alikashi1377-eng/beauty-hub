@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createApiApp } from './server/app';
 import { loadServerEnv } from './server/config/env';
+import { startAppointmentReminderScheduler } from './server/services/appointmentReminderScheduler';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -286,6 +287,7 @@ async function startServer() {
     console.log(
       `[BeautyHub Server] Listening on http://0.0.0.0:${config.port} (env=${config.nodeEnv}, mode=${config.dataMode})`
     );
+    startAppointmentReminderScheduler(config);
   });
 }
 

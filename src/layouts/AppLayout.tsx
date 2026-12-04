@@ -160,6 +160,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const activeBusinessGroup = BUSINESS_PRIMARY_NAV_GROUPS.find((grp) =>
     grp.matchPaths.includes(pathname)
   );
+  const isNestedSettingsSubPage =
+    activeBusinessGroup?.id === 'more' && pathname !== '/app/more';
   const businessSwipeRouteIds =
     activeBusinessGroup && activeBusinessGroup.subTabs.length > 1
       ? activeBusinessGroup.subTabs.map((t) => t.to)
@@ -169,8 +171,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       ? pathname
       : (activeBusinessGroup?.defaultPath ?? '/app');
 
-  // غیرفعال‌سازی کامل سوایپ روی صفحه پروفایل (عکس پروفایل/بنر/نقشه) و صفحات گام‌های راه‌اندازی تا دست کاربر اشتباهاً مرحله را عوض نکند
+  // غیرفعال‌سازی سوایپ روی صفحه پروفایل/گالری، صفحات گام‌های راه‌اندازی و زیرصفحه‌های تنظیمات
   const isSwipeDisabledRoute =
+    isNestedSettingsSubPage ||
     pathname === '/app/profile' ||
     pathname === '/app/gallery' ||
     location.search.includes('setup=1');

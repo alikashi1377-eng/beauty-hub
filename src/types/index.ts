@@ -89,6 +89,8 @@ export interface SpecialistItem {
   avatarUrl?: string;
   /** شناسه کسب‌وکار مستقل متصل (در صورت همکاری متخصص دارای پنل مستقل با سالن/کلینیک) */
   linkedSpecialistBusinessId?: string;
+  /** ساعات حضور اختصاصی برای پرسنل داخلی (در صورت خالی بودن، از ساعات کاری کل سالن تبعیت می‌کند) */
+  customWorkingHours?: WorkingHourItem[];
 }
 
 export interface WorkingHourItem {

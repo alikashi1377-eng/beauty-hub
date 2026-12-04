@@ -20,6 +20,8 @@ export type SmsErrorCode =
   | 'SMS_PROVIDER_REJECTED'
   | 'SMS_DELIVERY_FAILED';
 
+export const DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID = '579348';
+
 export interface SmsConfig {
   provider: SmsProviderType;
   apiKey: string | null;
@@ -28,6 +30,7 @@ export interface SmsConfig {
   bookingOwnerTemplate?: string | null;
   bookingCustomerTemplate?: string | null;
   bookingCancelTemplate?: string | null;
+  reminderTemplate?: string | null;
   apiUrl: string | null;
 }
 
@@ -290,6 +293,9 @@ export function resolveSmsConfig(
   const rawBookingCancelTemplate = normalizeDigitsToEnglish(
     stripSurroundingQuotes(envSource.SMS_BOOKING_CANCEL_TEMPLATE)
   );
+  const rawReminderTemplate = normalizeDigitsToEnglish(
+    stripSurroundingQuotes(envSource.SMS_REMINDER_TEMPLATE)
+  );
   const rawApiUrl = stripSurroundingQuotes(envSource.SMS_API_URL);
 
   if (provider === 'melipayamak') {
@@ -303,6 +309,8 @@ export function resolveSmsConfig(
       bookingOwnerTemplate: rawBookingOwnerTemplate || null,
       bookingCustomerTemplate: rawBookingCustomerTemplate || null,
       bookingCancelTemplate: rawBookingCancelTemplate || null,
+      reminderTemplate:
+        rawReminderTemplate || DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
       apiUrl: rawApiUrl || extractedEndpoint || null,
     };
   }
@@ -315,6 +323,7 @@ export function resolveSmsConfig(
     bookingOwnerTemplate: rawBookingOwnerTemplate || null,
     bookingCustomerTemplate: rawBookingCustomerTemplate || null,
     bookingCancelTemplate: rawBookingCancelTemplate || null,
+    reminderTemplate: rawReminderTemplate || null,
     apiUrl: rawApiUrl || null,
   };
 }
@@ -339,6 +348,11 @@ function readPersistedSmsConfig(): SmsConfig | null {
           bookingOwnerTemplate: parsed.bookingOwnerTemplate || null,
           bookingCustomerTemplate: parsed.bookingCustomerTemplate || null,
           bookingCancelTemplate: parsed.bookingCancelTemplate || null,
+          reminderTemplate:
+            parsed.reminderTemplate ||
+            (parsed.provider === 'melipayamak'
+              ? DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID
+              : null),
           apiUrl: parsed.apiUrl || null,
         };
       }
@@ -378,6 +392,7 @@ export function setRuntimeSmsOverride(input: {
   bookingOwnerTemplate?: string | null;
   bookingCustomerTemplate?: string | null;
   bookingCancelTemplate?: string | null;
+  reminderTemplate?: string | null;
   apiUrl?: string | null;
 } | null): SmsConfig | null {
   if (!input) {
@@ -411,6 +426,11 @@ export function setRuntimeSmsOverride(input: {
         ''
     )
   );
+  const rawReminderTemplate = normalizeDigitsToEnglish(
+    stripSurroundingQuotes(
+      input.reminderTemplate ?? runtimeSmsOverride?.reminderTemplate ?? ''
+    )
+  );
   const rawUrl = stripSurroundingQuotes(input.apiUrl ?? '');
 
   if (provider === 'melipayamak') {
@@ -424,6 +444,8 @@ export function setRuntimeSmsOverride(input: {
       bookingOwnerTemplate: rawBookingOwner || null,
       bookingCustomerTemplate: rawBookingCustomer || null,
       bookingCancelTemplate: rawBookingCancel || null,
+      reminderTemplate:
+        rawReminderTemplate || DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
       apiUrl: rawUrl || extractedEndpoint || null,
     };
     writePersistedSmsConfig(runtimeSmsOverride);
@@ -438,6 +460,7 @@ export function setRuntimeSmsOverride(input: {
     bookingOwnerTemplate: rawBookingOwner || null,
     bookingCustomerTemplate: rawBookingCustomer || null,
     bookingCancelTemplate: rawBookingCancel || null,
+    reminderTemplate: rawReminderTemplate || null,
     apiUrl: rawUrl || null,
   };
   writePersistedSmsConfig(runtimeSmsOverride);
@@ -453,13 +476,23 @@ export function resolveEffectiveSmsConfig(baseConfig: SmsConfig): SmsConfig {
     runtimeSmsOverride = readPersistedSmsConfig();
   }
   if (!runtimeSmsOverride) {
+    if (
+      baseConfig.provider === 'melipayamak' &&
+      !baseConfig.reminderTemplate
+    ) {
+      return {
+        ...baseConfig,
+        reminderTemplate: DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
+      };
+    }
     return baseConfig;
   }
+  const effectiveProvider =
+    runtimeSmsOverride.provider !== 'disabled'
+      ? runtimeSmsOverride.provider
+      : baseConfig.provider;
   return {
-    provider:
-      runtimeSmsOverride.provider !== 'disabled'
-        ? runtimeSmsOverride.provider
-        : baseConfig.provider,
+    provider: effectiveProvider,
     apiKey: runtimeSmsOverride.apiKey || baseConfig.apiKey,
     sender: runtimeSmsOverride.sender || baseConfig.sender,
     template: runtimeSmsOverride.template || baseConfig.template,
@@ -475,6 +508,12 @@ export function resolveEffectiveSmsConfig(baseConfig: SmsConfig): SmsConfig {
       runtimeSmsOverride.bookingCancelTemplate ||
       baseConfig.bookingCancelTemplate ||
       null,
+    reminderTemplate:
+      runtimeSmsOverride.reminderTemplate ||
+      baseConfig.reminderTemplate ||
+      (effectiveProvider === 'melipayamak'
+        ? DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID
+        : null),
     apiUrl: runtimeSmsOverride.apiUrl || baseConfig.apiUrl,
   };
 }
@@ -942,11 +981,19 @@ export async function sendPatternSmsViaGateway(params: {
   args: string[];
   fallbackSingleArg: string;
   customTemplateId?: string | null;
+  strictDedicatedPattern?: boolean;
   config: SmsConfig;
   nodeEnv: 'development' | 'production' | 'test';
 }): Promise<SmsDeliveryResult> {
-  const { phone, args, fallbackSingleArg, customTemplateId, config, nodeEnv } =
-    params;
+  const {
+    phone,
+    args,
+    fallbackSingleArg,
+    customTemplateId,
+    strictDedicatedPattern = false,
+    config,
+    nodeEnv,
+  } = params;
 
   const trimmedCustomTemplate = stripSurroundingQuotes(
     customTemplateId ?? undefined
@@ -1023,17 +1070,19 @@ export async function sendPatternSmsViaGateway(params: {
       candidateBodyIds.push(customIdNum);
     }
   }
-  const mainTemplateClean = normalizeDigitsToEnglish(
-    stripSurroundingQuotes(config.template ?? undefined)
-  );
-  if (/^\d+$/.test(mainTemplateClean)) {
-    const mainIdNum = Number.parseInt(mainTemplateClean, 10);
-    if (
-      !Number.isNaN(mainIdNum) &&
-      mainIdNum > 0 &&
-      !candidateBodyIds.includes(mainIdNum)
-    ) {
-      candidateBodyIds.push(mainIdNum);
+  if (!strictDedicatedPattern || !hasDedicatedPattern) {
+    const mainTemplateClean = normalizeDigitsToEnglish(
+      stripSurroundingQuotes(config.template ?? undefined)
+    );
+    if (/^\d+$/.test(mainTemplateClean)) {
+      const mainIdNum = Number.parseInt(mainTemplateClean, 10);
+      if (
+        !Number.isNaN(mainIdNum) &&
+        mainIdNum > 0 &&
+        !candidateBodyIds.includes(mainIdNum)
+      ) {
+        candidateBodyIds.push(mainIdNum);
+      }
     }
   }
 
@@ -1045,21 +1094,28 @@ export async function sendPatternSmsViaGateway(params: {
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
     // لیست کاندیدهای آرایه args برای تطبیق خودکار با پترن‌های ۴، ۳، ۲ و ۱ متغیره در ملی‌پیامک:
-    const candidateArgsList: string[][] = [cleanArgs];
-    if (cleanArgs.length === 4) {
-      candidateArgsList.push([cleanArgs[0], cleanArgs[2], cleanArgs[3]]);
-      candidateArgsList.push([cleanArgs[0], cleanArgs[1], cleanArgs[2]]);
-      candidateArgsList.push([
-        cleanArgs[0],
-        `${cleanArgs[2]} ساعت ${cleanArgs[3]}`,
-      ]);
-      candidateArgsList.push([cleanArgs[0], cleanArgs[1]]);
+    const candidateArgsList: string[][] =
+      strictDedicatedPattern && hasDedicatedPattern ? [cleanArgs] : [cleanArgs];
+    if (!strictDedicatedPattern || !hasDedicatedPattern) {
+      if (cleanArgs.length === 4) {
+        candidateArgsList.push([cleanArgs[0], cleanArgs[2], cleanArgs[3]]);
+        candidateArgsList.push([cleanArgs[0], cleanArgs[1], cleanArgs[2]]);
+        candidateArgsList.push([
+          cleanArgs[0],
+          `${cleanArgs[2]} ساعت ${cleanArgs[3]}`,
+        ]);
+        candidateArgsList.push([cleanArgs[0], cleanArgs[1]]);
+      }
+      candidateArgsList.push([fallbackSingleArg]);
+      const compactSingle = fallbackSingleArg.trim().replace(/\s+/g, '-');
+      if (compactSingle && compactSingle !== fallbackSingleArg) {
+        candidateArgsList.push([compactSingle]);
+      }
     }
-    candidateArgsList.push([fallbackSingleArg]);
-    const compactSingle = fallbackSingleArg.trim().replace(/\s+/g, '-');
-    if (compactSingle && compactSingle !== fallbackSingleArg) {
-      candidateArgsList.push([compactSingle]);
-    }
+
+    let lastHttpStatus: number | undefined;
+    let lastProviderStatus: string | undefined;
+    let lastRecId: string | undefined;
 
     for (const targetBodyId of candidateBodyIds) {
       for (const candidateArgs of candidateArgsList) {
@@ -1097,7 +1153,35 @@ export async function sendPatternSmsViaGateway(params: {
             httpStatus: res.status,
           };
         }
+        lastHttpStatus = res.status;
+        lastProviderStatus = parsed?.status;
+        lastRecId = recIdStr || undefined;
       }
+    }
+
+    if (strictDedicatedPattern && hasDedicatedPattern) {
+      const errorCode = classifyMelipayamakFailure(
+        lastHttpStatus ?? 500,
+        lastProviderStatus ?? '',
+        lastRecId
+      );
+      logSmsGatewayFailure({
+        provider: 'melipayamak',
+        errorCode,
+        phone: cleanRecipient,
+        bodyId: candidateBodyIds[0],
+        httpStatus: lastHttpStatus,
+        providerStatus: lastProviderStatus,
+        apiKey: config.apiKey,
+        otpCode: '',
+      });
+      return {
+        sent: false,
+        provider: 'melipayamak',
+        errorCode,
+        providerStatusText: lastProviderStatus,
+        httpStatus: lastHttpStatus,
+      };
     }
 
     const cleanSender = stripSurroundingQuotes(config.sender ?? undefined);
@@ -1141,7 +1225,23 @@ export async function sendPatternSmsViaGateway(params: {
     }
 
     return sendWithSingleArgFallback();
-  } catch {
+  } catch (err) {
+    if (strictDedicatedPattern && hasDedicatedPattern) {
+      logSmsGatewayFailure({
+        provider: 'melipayamak',
+        errorCode: 'SMS_NETWORK_OR_TIMEOUT_ERROR',
+        phone: cleanRecipient,
+        bodyId: candidateBodyIds[0],
+        detail: err instanceof Error ? err.message : 'Network error',
+        apiKey: config.apiKey,
+        otpCode: '',
+      });
+      return {
+        sent: false,
+        provider: 'melipayamak',
+        errorCode: 'SMS_NETWORK_OR_TIMEOUT_ERROR',
+      };
+    }
     return sendWithSingleArgFallback();
   } finally {
     clearTimeout(timeout);

@@ -82,11 +82,20 @@ import {
 } from '../repositories/beautyhubRepository';
 import { validateCustomerWalletTxInput } from '../services/customerWalletLedger';
 import {
+  DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
   resolveEffectiveSmsConfig,
   sendCancellationNoticeSmsViaGateway,
   sendOtpSmsViaGateway,
   sendPatternSmsViaGateway,
 } from '../services/smsGateway';
+import {
+  buildReminderPatternArgs,
+  claimReminderDeliveryStage,
+  markReminderDeliveryMessageId,
+  normalizeIranMobileForReminder,
+  releaseReminderDeliveryClaim,
+  type AppointmentReminderStage,
+} from '../services/appointmentReminderScheduler';
 import { AppointmentStatus, ApprovalStatus } from '../../src/types';
 import { doesBusinessMatchCategorySlug } from '../../src/utils/clinicAffiliationLogic';
 
@@ -1991,7 +2000,10 @@ export function createApiV1Router(
         const effectiveSms = customEnv
           ? config.sms
           : resolveEffectiveSmsConfig(config.sms);
+        const pool = getOrCreatePool(config);
         const items: Array<{
+          appointmentId?: string;
+          stage?: AppointmentReminderStage;
           phone: string;
           customerName: string;
           businessName: string;
@@ -1999,27 +2011,64 @@ export function createApiV1Router(
           timeSlot: string;
         }> = Array.isArray(req.body?.items) ? req.body.items : [];
 
+        const reminderTemplateId =
+          effectiveSms.reminderTemplate ||
+          process.env.SMS_REMINDER_TEMPLATE ||
+          (effectiveSms.provider === 'melipayamak'
+            ? DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID
+            : null);
+
         let sentCount = 0;
         for (const item of items) {
-          const cleanPhone = String(item.phone || '')
-            .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-            .replace(/\D/g, '');
+          const cleanPhone = normalizeIranMobileForReminder(item.phone);
           if (!/^09\d{9}$/.test(cleanPhone)) continue;
+
+          const stage: AppointmentReminderStage | null =
+            item.stage === '3H' || item.stage === '24H' ? item.stage : null;
+          const shouldTrackDedup = Boolean(pool && item.appointmentId && stage);
+
+          if (shouldTrackDedup && pool && item.appointmentId && stage) {
+            const claimed = await claimReminderDeliveryStage(
+              pool,
+              item.appointmentId,
+              stage
+            ).catch(() => true);
+            if (!claimed) continue;
+          }
+
           if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
+            const args = buildReminderPatternArgs({
+              customerName: item.customerName || '',
+              businessName: item.businessName || '',
+              dateJalali: item.dateJalali || '',
+              timeSlot: item.timeSlot || '',
+            });
             const delivery = await sendPatternSmsViaGateway({
               phone: cleanPhone,
-              args: [
-                item.customerName || 'مراجع عزیز',
-                item.businessName || 'سالن زیبایی',
-                item.dateJalali || 'فردا',
-                item.timeSlot || '۱۰:۰۰',
-              ],
-              fallbackSingleArg: `یادآوری نوبت ${item.dateJalali} ساعت ${item.timeSlot}`,
-              customTemplateId: process.env.SMS_REMINDER_TEMPLATE,
+              args,
+              fallbackSingleArg: `یادآوری نوبت ${args[2]} ساعت ${args[3]}`,
+              customTemplateId: reminderTemplateId,
+              strictDedicatedPattern: true,
               config: effectiveSms,
               nodeEnv: config.nodeEnv,
             });
-            if (delivery.sent) sentCount += 1;
+            if (delivery.sent) {
+              sentCount += 1;
+              if (shouldTrackDedup && pool && item.appointmentId && stage) {
+                await markReminderDeliveryMessageId(
+                  pool,
+                  item.appointmentId,
+                  stage,
+                  delivery.providerMessageId ?? null
+                ).catch(() => undefined);
+              }
+            } else if (shouldTrackDedup && pool && item.appointmentId && stage) {
+              await releaseReminderDeliveryClaim(
+                pool,
+                item.appointmentId,
+                stage
+              ).catch(() => undefined);
+            }
           } else {
             sentCount += 1;
           }
@@ -2028,6 +2077,7 @@ export function createApiV1Router(
         res.status(200).json({
           ok: true,
           sentCount,
+          patternId: reminderTemplateId,
         });
       } catch (err) {
         handleRealModeRouteError(res, err);
@@ -4589,7 +4639,14 @@ export function createApiV1Router(
         });
 
         let smsDispatched = false;
-        if (direction === 'INVITED_BY_HOST' && /^09\d{9}$/.test(item.specialistPhone)) {
+        const inviteTemplateId = String(
+          process.env.SMS_AFFILIATION_INVITE_TEMPLATE || ''
+        ).trim();
+        if (
+          direction === 'INVITED_BY_HOST' &&
+          /^09\d{9}$/.test(item.specialistPhone) &&
+          inviteTemplateId
+        ) {
           try {
             const hostRow = await pool.query(
               `SELECT name FROM businesses WHERE external_id = $1 OR id::text = $1 LIMIT 1`,
@@ -4604,7 +4661,8 @@ export function createApiV1Router(
               phone: item.specialistPhone,
               args: [item.specialistName || 'همکار گرامی', hostName],
               fallbackSingleArg: `دعوت همکاری از طرف ${hostName} در تایم‌تو`,
-              customTemplateId: process.env.SMS_AFFILIATION_INVITE_TEMPLATE || undefined,
+              customTemplateId: inviteTemplateId,
+              strictDedicatedPattern: true,
               config: effectiveSms,
               nodeEnv: config.nodeEnv,
             }).catch(() => ({ sent: false }));

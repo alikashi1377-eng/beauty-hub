@@ -2,28 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  BarChart3,
-  CalendarClock,
   CalendarDays,
   Check,
   ChevronDown,
+  ChevronRight,
   ClipboardList,
   Copy,
-  CreditCard,
   ExternalLink,
   HelpCircle,
   Home,
-  Image,
   LayoutDashboard,
   LogOut,
-  Megaphone,
-  Scissors,
   Settings,
   Sparkles,
   Store,
-  UserCircle2,
   Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
@@ -44,13 +37,55 @@ export interface BusinessSubTabItem {
 }
 
 export interface BusinessPrimaryNavGroup {
-  id: 'dashboard' | 'bookings' | 'salon' | 'customers' | 'finance';
+  id: 'dashboard' | 'bookings' | 'customers' | 'more';
   label: string;
   defaultPath: string;
   matchPaths: string[];
   icon: React.ReactNode;
   subTabs: BusinessSubTabItem[];
 }
+
+export const SETTINGS_HUB_SUBPAGE_META: Record<
+  string,
+  { category: string; title: string }
+> = {
+  '/app/analytics': {
+    category: 'مالی و درآمد',
+    title: 'گزارش درآمد و دخل روزانه',
+  },
+  '/app/subscription': {
+    category: 'مالی و درآمد',
+    title: 'شبا، بیعانه و تسویه',
+  },
+  '/app/services': {
+    category: 'ویترین و خدمات',
+    title: 'خدمات و تعرفه‌ها',
+  },
+  '/app/staff': {
+    category: 'ویترین و خدمات',
+    title: 'متخصصان و تخصیص لاین',
+  },
+  '/app/working-hours': {
+    category: 'ویترین و خدمات',
+    title: 'روزها و ساعات کاری',
+  },
+  '/app/gallery': {
+    category: 'ویترین و خدمات',
+    title: 'گالری نمونه‌کار',
+  },
+  '/app/profile': {
+    category: 'ویترین و خدمات',
+    title: 'مشخصات و اطلاعات سالن',
+  },
+  '/app/marketing': {
+    category: 'بازاریابی و مشتریان',
+    title: 'تخفیف‌ها و پیامک مشتریان',
+  },
+  '/app/settings': {
+    category: 'تنظیمات و پشتیبانی',
+    title: 'تنظیمات، قوانین و تیکت',
+  },
+};
 
 export const BUSINESS_PRIMARY_NAV_GROUPS: BusinessPrimaryNavGroup[] = [
   {
@@ -81,88 +116,31 @@ export const BUSINESS_PRIMARY_NAV_GROUPS: BusinessPrimaryNavGroup[] = [
     ],
   },
   {
-    id: 'salon',
-    label: 'سالن من',
-    defaultPath: '/app/services',
+    id: 'customers',
+    label: 'مشتریان',
+    defaultPath: '/app/customers',
+    matchPaths: ['/app/customers'],
+    icon: <Users className="w-5 h-5" />,
+    subTabs: [],
+  },
+  {
+    id: 'more',
+    label: 'تنظیمات',
+    defaultPath: '/app/more',
     matchPaths: [
+      '/app/more',
+      '/app/analytics',
+      '/app/subscription',
       '/app/services',
       '/app/staff',
       '/app/working-hours',
       '/app/gallery',
       '/app/profile',
+      '/app/marketing',
       '/app/settings',
     ],
-    icon: <Store className="w-5 h-5" />,
-    subTabs: [
-      {
-        to: '/app/services',
-        label: 'خدمات و تعرفه‌ها',
-        icon: <Scissors className="w-4 h-4" />,
-      },
-      {
-        to: '/app/staff',
-        label: 'متخصصان سالن',
-        icon: <Users className="w-4 h-4" />,
-      },
-      {
-        to: '/app/working-hours',
-        label: 'روزها و ساعات کاری',
-        icon: <CalendarClock className="w-4 h-4" />,
-      },
-      {
-        to: '/app/gallery',
-        label: 'گالری نمونه‌کار',
-        icon: <Image className="w-4 h-4" />,
-      },
-      {
-        to: '/app/profile',
-        label: 'اطلاعات سالن',
-        icon: <Store className="w-4 h-4" />,
-      },
-      {
-        to: '/app/settings',
-        label: 'تنظیمات و قوانین',
-        icon: <Settings className="w-4 h-4" />,
-      },
-    ],
-  },
-  {
-    id: 'customers',
-    label: 'مشتریان',
-    defaultPath: '/app/customers',
-    matchPaths: ['/app/customers', '/app/marketing'],
-    icon: <Users className="w-5 h-5" />,
-    subTabs: [
-      {
-        to: '/app/customers',
-        label: 'پرونده و ثبت دستی مشتریان',
-        icon: <UserCircle2 className="w-4 h-4" />,
-      },
-      {
-        to: '/app/marketing',
-        label: 'پیامک و باشگاه مشتریان',
-        icon: <Megaphone className="w-4 h-4" />,
-      },
-    ],
-  },
-  {
-    id: 'finance',
-    label: 'مالی و تسویه',
-    defaultPath: '/app/analytics',
-    matchPaths: ['/app/analytics', '/app/subscription'],
-    icon: <Wallet className="w-5 h-5" />,
-    subTabs: [
-      {
-        to: '/app/analytics',
-        label: 'گزارش درآمد و دخل روزانه',
-        icon: <BarChart3 className="w-4 h-4" />,
-      },
-      {
-        to: '/app/subscription',
-        label: 'شبا، بیعانه و تسویه',
-        icon: <CreditCard className="w-4 h-4" />,
-      },
-    ],
+    icon: <Settings className="w-5 h-5" />,
+    subTabs: [],
   },
 ];
 
@@ -562,7 +540,35 @@ export const BusinessCategorySubTabs: React.FC = () => {
     return null;
   }
 
-  const activeGroup = resolveActiveBusinessGroup(location.pathname);
+  const normalizedPath = location.pathname.replace(/\/+$/, '') || '/app';
+  const activeGroup = resolveActiveBusinessGroup(normalizedPath);
+
+  // نوار بازگشت تمیز برای زیرصفحه‌های داخل بخش «تنظیمات و مدیریت» در موبایل
+  if (activeGroup.id === 'more' && normalizedPath !== '/app/more') {
+    const meta = SETTINGS_HUB_SUBPAGE_META[normalizedPath];
+    return (
+      <div
+        data-testid="mobile-settings-subpage-backbar"
+        aria-label="بازگشت به تنظیمات و مدیریت"
+        className="bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-3.5 sm:px-6 py-2 relative md:sticky md:top-[61px] z-10 lg:hidden"
+      >
+        <div className="max-w-[1140px] mx-auto flex items-center justify-between gap-2">
+          <Link
+            to="/app/more"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 -mr-1 rounded-xl text-xs font-extrabold text-[#0057FF] hover:bg-[#EFF6FF] active:bg-[#DBEAFE] transition-colors shrink-0"
+          >
+            <ChevronRight className="w-4 h-4" />
+            <span>بازگشت به تنظیمات</span>
+          </Link>
+          {meta ? (
+            <span className="text-[11px] font-bold text-[#475569] truncate">
+              {meta.title}
+            </span>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
 
   if (activeGroup.subTabs.length === 0) {
     return null;
@@ -571,16 +577,16 @@ export const BusinessCategorySubTabs: React.FC = () => {
   return (
     <div
       aria-label={`زیرمجموعه‌های بخش ${activeGroup.label}`}
-      className="bg-white/95 backdrop-blur-md border-b border-[#CBD5E1] px-3 sm:px-6 py-1.5 sm:py-2 relative md:sticky md:top-[61px] z-10 lg:hidden"
+      className="bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-3.5 sm:px-6 py-2 relative md:sticky md:top-[61px] z-10 lg:hidden"
     >
-      <div className="max-w-[1140px] mx-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+      <div className="max-w-[1140px] mx-auto grid grid-cols-2 gap-1.5">
         {activeGroup.subTabs.map((sub) => (
           <NavLink
             key={sub.to}
             to={sub.to}
             end={sub.end}
             className={({ isActive }) =>
-              `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition-all shrink-0 ${
+              `inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition-all ${
                 isActive
                   ? 'bg-[#0057FF] text-white shadow-[0_4px_12px_-3px_rgba(0,87,255,0.45)]'
                   : 'bg-[#F3F6FC] text-[#334155] border border-[#CBD5E1] hover:bg-[#E0ECFF] hover:text-[#0057FF]'
@@ -588,7 +594,7 @@ export const BusinessCategorySubTabs: React.FC = () => {
             }
           >
             {sub.icon}
-            <span>{sub.label}</span>
+            <span className="truncate">{sub.label}</span>
           </NavLink>
         ))}
       </div>
@@ -598,7 +604,7 @@ export const BusinessCategorySubTabs: React.FC = () => {
 
 /**
  * ۳. منوی نواری چسبان پایین صفحه (Sticky Bottom Navigation Bar)
- * در حین ویزارد ۵ مرحله‌ای، ۵ گام راه‌اندازی را با تیک سبز نمایش می‌دهد و پس از تکمیل، ۵ دسته اصلی پنل باز می‌شوند.
+ * ۴ تب پرکاربرد روزانه در موبایل: پیشخوان، نوبت‌ها، مشتریان و تنظیمات (هاب دسته‌بندی‌شده)
  */
 export const BusinessStickyBottomNav: React.FC = () => {
   const location = useLocation();
@@ -611,7 +617,8 @@ export const BusinessStickyBottomNav: React.FC = () => {
     plans,
   } = usePrototypeData();
 
-  const activeGroup = resolveActiveBusinessGroup(location.pathname);
+  const normalizedPath = location.pathname.replace(/\/+$/, '') || '/app';
+  const activeGroup = resolveActiveBusinessGroup(normalizedPath);
 
   const pendingCount = appointments.filter(
     (a) => a.status === AppointmentStatus.Pending
@@ -635,20 +642,25 @@ export const BusinessStickyBottomNav: React.FC = () => {
 
   return (
     <nav
+      data-testid="business-sticky-bottom-nav"
       aria-label="منوی چسبان پایین پنل کسب‌وکار"
-      className="fixed bottom-0 inset-x-0 z-30 lg:hidden bg-[#061138]/96 backdrop-blur-xl border-t-2 border-[#0057FF]/60 shadow-[0_-10px_32px_rgba(6,17,56,0.28)] px-2 sm:px-6 py-1.5"
+      className="fixed bottom-0 inset-x-0 z-30 lg:hidden bg-[#061138]/96 backdrop-blur-xl border-t-2 border-[#0057FF]/60 shadow-[0_-10px_32px_rgba(6,17,56,0.28)] px-2.5 sm:px-6 py-1.5"
     >
-      <div className="max-w-[760px] mx-auto grid grid-cols-5 gap-1">
+      <div className="max-w-[680px] mx-auto grid grid-cols-4 gap-1.5">
         {BUSINESS_PRIMARY_NAV_GROUPS.map((group) => {
           const isCurrentGroup = activeGroup.id === group.id;
-          const targetHref = isCurrentGroup
-            ? location.pathname
-            : group.defaultPath;
+          const targetHref =
+            group.id === 'more' && normalizedPath !== '/app/more'
+              ? '/app/more'
+              : isCurrentGroup
+                ? normalizedPath
+                : group.defaultPath;
 
           return (
             <Link
               key={group.id}
               to={targetHref}
+              data-testid={`mobile-nav-tab-${group.id}`}
               aria-current={isCurrentGroup ? 'page' : undefined}
               className={`relative flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-2xl transition-all ${
                 isCurrentGroup
@@ -669,7 +681,7 @@ export const BusinessStickyBottomNav: React.FC = () => {
                     {toPersianDigits(pendingCount)}
                   </span>
                 ) : null}
-                {group.id === 'salon' && incompleteSalonStepsCount > 0 ? (
+                {group.id === 'more' && incompleteSalonStepsCount > 0 ? (
                   <span
                     className={`absolute -top-1 -right-2 w-2.5 h-2.5 rounded-full border-2 ${
                       isCurrentGroup
@@ -679,7 +691,7 @@ export const BusinessStickyBottomNav: React.FC = () => {
                   />
                 ) : null}
               </div>
-              <span className="text-[10px] sm:text-xs font-extrabold truncate max-w-full">
+              <span className="text-[11px] sm:text-xs font-extrabold truncate max-w-full">
                 {group.label}
               </span>
             </Link>

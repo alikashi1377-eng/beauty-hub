@@ -5823,6 +5823,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           const mergedSpc: SpecialistItem = {
             ...res.item,
             avatarUrl: item.avatarUrl || res.item.avatarUrl,
+            customWorkingHours:
+              item.customWorkingHours !== undefined
+                ? item.customWorkingHours
+                : res.item.customWorkingHours,
           };
           setSpecialists((prev) => {
             const next = [mergedSpc, ...prev];
@@ -5864,6 +5868,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                       patch.avatarUrl !== undefined
                         ? patch.avatarUrl
                         : res.item.avatarUrl ?? sp.avatarUrl,
+                    customWorkingHours:
+                      patch.customWorkingHours !== undefined
+                        ? patch.customWorkingHours
+                        : res.item.customWorkingHours ?? sp.customWorkingHours,
                   }
                 : sp
             );
@@ -6654,6 +6662,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     const itemsPayload = upcoming.map((a) => ({
+      appointmentId: a.id,
       phone: a.customerPhone || a.customerPhoneMasked,
       customerName: a.customerName,
       businessName: a.businessName,
@@ -6751,6 +6760,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           body: JSON.stringify({
             items: [
               {
+                appointmentId: target.id,
                 phone: cleanPhone,
                 customerName: target.customerName,
                 businessName: target.businessName,
@@ -7155,23 +7165,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         return next;
       });
 
+      // در حالت real، زمان‌بند خودکار سمت سرور (۲۴ ساعته حتی در صورت بسته بودن پنل) ارسال پیامک یادآور را با پترن 579348 انجام می‌دهد
       if (dataMode === 'real') {
-        void fetch('/api/v1/appointments/send-reminders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            items: dueItems.map((d) => ({
-              phone: d.phone,
-              customerName: d.appointment.customerName,
-              businessName: d.appointment.businessName,
-              dateJalali: d.appointment.dateJalali,
-              timeSlot: d.appointment.timeSlot,
-            })),
-          }),
-        }).catch(() => undefined);
+        return;
       }
     };
+
+    if (dataMode === 'real') {
+      return undefined;
+    }
 
     const initialTimer = window.setTimeout(runDueRemindersCheck, 2500);
     const intervalId = window.setInterval(runDueRemindersCheck, 60_000);

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   Layers,
   Plus,
   Sparkles,
@@ -42,6 +43,7 @@ export interface ServiceLineAssignmentCardProps {
   ) => void;
   onAddCustomLineToBusiness?: (newSlug: string, label: string) => void;
   compact?: boolean;
+  defaultCollapsed?: boolean;
 }
 
 interface AssignableSpecialistEntry {
@@ -67,7 +69,9 @@ export const ServiceLineAssignmentCard: React.FC<
   onToggleAffiliatedSpecialistLine,
   onAddCustomLineToBusiness,
   compact = false,
+  defaultCollapsed = false,
 }) => {
+  const [isCardExpanded, setIsCardExpanded] = useState<boolean>(!defaultCollapsed);
   const [expandedLineSlug, setExpandedLineSlug] = useState<string | null>(null);
   const [newLineInput, setNewLineInput] = useState('');
 
@@ -160,31 +164,39 @@ export const ServiceLineAssignmentCard: React.FC<
 
   return (
     <Card
-      className="border-[#BFDBFE] bg-white space-y-4"
+      className="border-[#E2E8F0] bg-white space-y-3"
       data-testid="service-line-assignment-card"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2.5">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="w-8 h-8 rounded-xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center shrink-0">
-              <Layers className="w-4 h-4" />
-            </span>
-            <div>
-              <h2 className="text-sm sm:text-base font-black text-[#061138]">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <button
+          type="button"
+          onClick={() => setIsCardExpanded((prev) => !prev)}
+          aria-expanded={isCardExpanded}
+          className="flex items-center gap-2.5 min-w-0 text-right cursor-pointer group flex-1"
+        >
+          <span className="w-8 h-8 rounded-xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center shrink-0">
+            <Layers className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h2 className="text-xs sm:text-sm font-black text-[#061138] group-hover:text-[#0057FF] transition-colors">
                 تخصیص لاین‌های خدماتی به متخصصان
               </h2>
-              <p className="text-[11px] sm:text-xs text-[#475569] mt-0.5">
-                مشخص کنید هر لاین در ویترین نوبت‌دهی به کدام متخصص (داخلی یا همکار مستقل) متصل باشد.
-              </p>
+              {unassignedCount > 0 ? (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black tabular-nums">
+                  {toPersianDigits(unassignedCount)} لاین بدون متخصص
+                </span>
+              ) : null}
             </div>
+            <p className="text-[11px] text-[#64748B] truncate mt-0.5">
+              {toPersianDigits(lineOptions.length)} لاین ·{' '}
+              {toPersianDigits(assignableSpecialists.length)} متخصص فعال
+              {!isCardExpanded ? ' — برای مشاهده یا تغییر کلیک کنید' : ''}
+            </p>
           </div>
-        </div>
+        </button>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="px-2.5 py-1 rounded-xl bg-[#F1F5F9] text-[#061138] text-[11px] font-extrabold tabular-nums">
-            {toPersianDigits(lineOptions.length)} لاین ·{' '}
-            {toPersianDigits(assignableSpecialists.length)} متخصص
-          </span>
           {compact ? (
             <Link
               to="/app/staff"
@@ -193,10 +205,25 @@ export const ServiceLineAssignmentCard: React.FC<
               مدیریت تیم ←
             </Link>
           ) : null}
+          <button
+            type="button"
+            onClick={() => setIsCardExpanded((prev) => !prev)}
+            aria-label={isCardExpanded ? 'جمع کردن تخصیص لاین‌ها' : 'باز کردن تخصیص لاین‌ها'}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EFF6FF] text-[11px] font-extrabold text-[#334155] cursor-pointer transition-colors"
+          >
+            <span>{isCardExpanded ? 'جمع کردن' : 'مشاهده و تنظیم'}</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${
+                isCardExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
         </div>
       </div>
 
-      {assignableSpecialists.length === 0 ? (
+      {isCardExpanded ? (
+        <>
+          {assignableSpecialists.length === 0 ? (
         <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -390,6 +417,8 @@ export const ServiceLineAssignmentCard: React.FC<
             <span>افزودن لاین جدید</span>
           </Button>
         </div>
+      ) : null}
+        </>
       ) : null}
     </Card>
   );

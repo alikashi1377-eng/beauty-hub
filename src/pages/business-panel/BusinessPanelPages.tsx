@@ -34,6 +34,8 @@ import {
   BellRing,
   CalendarPlus,
   Tag,
+  UserPlus,
+  Wallet,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -44,6 +46,7 @@ import {
   ServiceAddonItem,
   ServiceItem,
   SpecialistItem,
+  WorkingHourItem,
 } from '../../types';
 import {
   ALL_SERVICE_LINE_OPTIONS,
@@ -83,6 +86,11 @@ import {
   LOYALTY_TIER_META,
   type LoyaltyTier,
 } from '../../utils/loyaltyTiers';
+import {
+  buildDefaultStaffWorkingHours,
+  getStaffScheduleSummaryLabel,
+} from '../../utils/staffScheduleLogic';
+import { SpecialistDashboardInviteBanner } from '../../components/business/SpecialistDashboardInviteBanner';
 import {
   CATEGORY_PACKAGE_STAGE_CHECKLISTS,
   FACIAL_SERVICE_PRESETS,
@@ -566,6 +574,11 @@ export const BusinessDashboardPage: React.FC = () => {
 
   return (
     <>
+      {currentBiz &&
+      currentBiz.type === BusinessType.IndependentSpecialist ? (
+        <SpecialistDashboardInviteBanner specialistBusiness={currentBiz} />
+      ) : null}
+
       {currentBiz && isHostCenterBusiness(currentBiz) ? (
         <div className="mb-4">
           <HostTeamDashboardSummaryCard hostBusiness={currentBiz} />
@@ -588,75 +601,6 @@ export const BusinessDashboardPage: React.FC = () => {
         onOpenSettlementModal={(apt) => setSettlingApt(apt)}
         onShowToast={showToast}
       />
-
-      {currentBiz && isHostCenterBusiness(currentBiz) ? (
-        <div className="mt-4">
-          <ServiceLineAssignmentCard
-            business={currentBiz}
-            services={bizServicesList}
-            internalSpecialists={specialists}
-            affiliations={affiliations}
-            allBusinesses={businesses}
-            compact
-            onToggleInternalSpecialistLine={(sp, lineSlug, lineLabel) => {
-              const cur = sp.specialties || [];
-              const hasLine =
-                cur.includes(lineSlug) ||
-                cur.includes(lineLabel) ||
-                cur.some((item) => getServiceLineLabel(item) === lineLabel);
-              const nextSpecs = hasLine
-                ? cur.filter(
-                    (item) =>
-                      item !== lineSlug &&
-                      item !== lineLabel &&
-                      getServiceLineLabel(item) !== lineLabel
-                  )
-                : [...cur, isCustomServiceLineSlug(lineSlug) ? lineSlug : lineLabel];
-              updateSpecialist(sp.id, {
-                specialties: nextSpecs,
-              });
-              showToast(
-                hasLine
-                  ? `لاین «${lineLabel}» از ${sp.fullName} برداشته شد.`
-                  : `لاین «${lineLabel}» به ${sp.fullName} اختصاص یافت ✓`
-              );
-            }}
-            onToggleAffiliatedSpecialistLine={(aff, lineSlug) => {
-              const cur = aff.allowedCategorySlugs || [];
-              const hasLine = cur.includes(lineSlug);
-              const nextAllowed = hasLine
-                ? cur.filter((s) => s !== lineSlug)
-                : [...cur, lineSlug];
-              void updateAffiliationSettings({
-                affiliationId: aff.id,
-                actorBusinessId: currentBiz.id,
-                patch: { allowedCategorySlugs: nextAllowed },
-              });
-              showToast(
-                hasLine
-                  ? `لاین «${getServiceLineLabel(lineSlug)}» از ${aff.specialistName} برداشته شد.`
-                  : `لاین «${getServiceLineLabel(lineSlug)}» به ${aff.specialistName} اختصاص یافت ✓`
-              );
-            }}
-            onAddCustomLineToBusiness={(newSlug, label) => {
-              const existing = getBusinessAllCategorySlugs(currentBiz);
-              if (existing.includes(newSlug)) {
-                showToast(`لاین «${label}» قبلاً در لیست شما وجود دارد.`, 'warning');
-                return;
-              }
-              const normalized = normalizeBusinessCategorySlugs(
-                currentBiz.categorySlug,
-                [...existing, newSlug]
-              );
-              updateBusinessProfile(currentBiz.id, {
-                categorySlug: normalized.primaryCategorySlug,
-                categorySlugs: normalized.categorySlugs,
-              });
-              showToast(`لاین دلخواه «${label}» اضافه شد ✓ حالا متخصص آن را انتخاب کنید.`);
-            }}
-          />
-        </div>
-      ) : null}
 
       <InPersonSettlementModal
         appointment={settlingApt}
@@ -5265,6 +5209,8 @@ export const BusinessStaffPage: React.FC = () => {
         : 'internal'
   );
   const [modalOpen, setModalOpen] = useState(false);
+  const [inviteSpecialistModalOpen, setInviteSpecialistModalOpen] =
+    useState(false);
   const [editingStaff, setEditingStaff] = useState<SpecialistItem | null>(null);
   const [fullName, setFullName] = useState('');
   const [roleTitle, setRoleTitle] = useState('');
@@ -5275,6 +5221,10 @@ export const BusinessStaffPage: React.FC = () => {
   const [staffAvatarUrl, setStaffAvatarUrl] = useState('');
   const [staffBio, setStaffBio] = useState('');
   const [staffExperienceYears, setStaffExperienceYears] = useState('4');
+  const [useCustomStaffSchedule, setUseCustomStaffSchedule] = useState(false);
+  const [customStaffHours, setCustomStaffHours] = useState<WorkingHourItem[]>(
+    () => buildDefaultStaffWorkingHours(currentBiz?.workingHours)
+  );
   const [upgradeModalPlan, setUpgradeModalPlan] =
     useState<CheckoutItemPayload | null>(null);
 
@@ -5315,9 +5265,9 @@ export const BusinessStaffPage: React.FC = () => {
     currentStepId: 'specialists',
   });
 
-  const openAdd = () => {
+  const openAdd = (prefillName?: string) => {
     setEditingStaff(null);
-    setFullName('');
+    setFullName(typeof prefillName === 'string' ? prefillName : '');
     setRoleTitle('');
     setSpecialtiesText('');
     setSelectedInternalLineSlugs(
@@ -5328,6 +5278,8 @@ export const BusinessStaffPage: React.FC = () => {
     setStaffAvatarUrl('');
     setStaffBio('');
     setStaffExperienceYears('');
+    setUseCustomStaffSchedule(false);
+    setCustomStaffHours(buildDefaultStaffWorkingHours(currentBiz?.workingHours));
     setModalOpen(true);
   };
 
@@ -5354,6 +5306,14 @@ export const BusinessStaffPage: React.FC = () => {
     setStaffAvatarUrl(sp.avatarUrl || currentBiz?.avatarUrl || '');
     setStaffBio(sp.bio || '');
     setStaffExperienceYears(String(sp.experienceYears || 4));
+    const hasCustom =
+      Array.isArray(sp.customWorkingHours) && sp.customWorkingHours.length > 0;
+    setUseCustomStaffSchedule(hasCustom);
+    setCustomStaffHours(
+      hasCustom
+        ? buildDefaultStaffWorkingHours(sp.customWorkingHours)
+        : buildDefaultStaffWorkingHours(currentBiz?.workingHours)
+    );
     setModalOpen(true);
   };
 
@@ -5374,6 +5334,9 @@ export const BusinessStaffPage: React.FC = () => {
     );
     const resolvedAvatar =
       staffAvatarUrl.trim() || currentBiz?.avatarUrl?.trim() || undefined;
+    const resolvedCustomHours = useCustomStaffSchedule
+      ? customStaffHours
+      : undefined;
 
     if (editingStaff) {
       updateSpecialist(editingStaff.id, {
@@ -5383,6 +5346,7 @@ export const BusinessStaffPage: React.FC = () => {
         experienceYears: parsedExp,
         bio: staffBio.trim() || editingStaff.bio,
         specialties: specs.length ? specs : editingStaff.specialties,
+        customWorkingHours: resolvedCustomHours ?? [],
       });
       setModalOpen(false);
     } else {
@@ -5400,6 +5364,9 @@ export const BusinessStaffPage: React.FC = () => {
         bio: staffBio.trim() || 'عضو تیم تخصصی مجموعه.',
         isIndependent: false,
         isActive: true,
+        ...(resolvedCustomHours
+          ? { customWorkingHours: resolvedCustomHours }
+          : {}),
       };
       addSpecialist(createdSpec);
       setModalOpen(false);
@@ -5449,46 +5416,109 @@ export const BusinessStaffPage: React.FC = () => {
         }
         subtitle={`پرسنل داخلی: ${toPersianDigits(
           effectiveStaffList.length
-        )} نفر`}
+        )} نفر${
+          isCurrentHostCenter
+            ? ` · متخصصان مستقل متصل: ${toPersianDigits(hostAffiliatedActiveCount)} نفر`
+            : ''
+        }`}
         actions={
-          staffHubTab === 'internal' || !isCurrentHostCenter ? (
-            <Button variant="primary" size="sm" onClick={openAdd}>
+          staffHubTab === 'affiliated' && isCurrentHostCenter ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setInviteSpecialistModalOpen(true)}
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>دعوت متخصص مستقل</span>
+            </Button>
+          ) : (
+            <Button variant="primary" size="sm" onClick={() => openAdd()}>
               <Plus className="w-4 h-4" />
               <span>افزودن پرسنل داخلی</span>
             </Button>
-          ) : null
+          )
         }
       />
 
       {isCurrentHostCenter && currentBiz ? (
-        <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5 max-w-xl">
+        <div
+          data-testid="staff-mode-selector"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+        >
           <button
             type="button"
-            onClick={() => setStaffHubTab('affiliated')}
-            className={`rounded-xl py-2.5 px-3 text-xs font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
-              staffHubTab === 'affiliated'
-                ? 'bg-white text-[#061138] border border-slate-200 shadow-2xs'
-                : 'text-slate-600 hover:text-[#061138]'
-            }`}
-          >
-            <span>متخصصان متصل (پنل مستقل)</span>
-            {incomingAffRequestsCount > 0 ? (
-              <span className="px-1.5 py-0.5 rounded-full bg-[#0057FF] text-white text-[10px] font-black tabular-nums">
-                {toPersianDigits(incomingAffRequestsCount)}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
+            data-testid="staff-tab-internal"
             onClick={() => setStaffHubTab('internal')}
-            className={`rounded-xl py-2.5 px-3 text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+            className={`rounded-2xl border p-3.5 text-right transition-all cursor-pointer flex items-start justify-between gap-2 ${
               staffHubTab === 'internal'
-                ? 'bg-white text-[#061138] border border-slate-200 shadow-2xs'
-                : 'text-slate-600 hover:text-[#061138]'
+                ? 'border-[#0057FF] bg-[#EFF6FF]/75 ring-1 ring-[#0057FF]/25'
+                : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
             }`}
           >
-            پرسنل داخلی ({toPersianDigits(effectiveStaffList.length)})
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs sm:text-sm font-black text-[#061138]">
+                  پرسنل داخلی سالن ({toPersianDigits(effectiveStaffList.length)})
+                </span>
+                {staffHubTab === 'internal' ? (
+                  <span className="w-2 h-2 rounded-full bg-[#0057FF] shrink-0" />
+                ) : null}
+              </div>
+              <p className="text-[11px] font-medium text-[#475569] leading-relaxed">
+                پنل جدا ندارد؛ نوبت‌ها، پیامک‌ها و تعرفه خدمات از همین پنل مدیریت می‌شود (با امکان تعیین روزهای حضور اختصاصی).
+              </p>
+            </div>
           </button>
+
+          <div
+            data-testid="staff-tab-affiliated"
+            className={`rounded-2xl border p-3.5 transition-all flex items-start justify-between gap-2.5 ${
+              staffHubTab === 'affiliated'
+                ? 'border-[#0057FF] bg-[#EFF6FF]/75 ring-1 ring-[#0057FF]/25'
+                : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setStaffHubTab('affiliated')}
+              className="space-y-1 min-w-0 flex-1 text-right cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-xs sm:text-sm font-black text-[#061138]">
+                  متخصصان مستقل (پنل و تقویم جدا)
+                </span>
+                {incomingAffRequestsCount > 0 ? (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#0057FF] text-white text-[10px] font-black tabular-nums">
+                    {toPersianDigits(incomingAffRequestsCount)} درخواست
+                  </span>
+                ) : staffHubTab === 'affiliated' ? (
+                  <span className="w-2 h-2 rounded-full bg-[#0057FF] shrink-0" />
+                ) : null}
+              </div>
+              <p className="text-[11px] font-medium text-[#475569] leading-relaxed">
+                همکارانی که خودشان پروفایل، تقویم و قیمت مستقل در تایم‌تو دارند و با دعوت شما به صفحه سالن متصل می‌شوند.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              data-testid="open-invite-specialist-icon-btn"
+              title="دعوت متخصص مستقل با شماره موبایل"
+              aria-label="دعوت متخصص مستقل با شماره موبایل"
+              onClick={() => {
+                setStaffHubTab('affiliated');
+                setInviteSpecialistModalOpen(true);
+              }}
+              className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+                staffHubTab === 'affiliated'
+                  ? 'border-[#0057FF] bg-[#0057FF] text-white hover:bg-[#0044CC]'
+                  : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#0057FF] hover:bg-[#EFF6FF] hover:border-[#0057FF]/40'
+              }`}
+            >
+              <UserPlus className="w-4 h-4" />
+              <span className="hidden sm:inline">دعوت</span>
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -5499,6 +5529,7 @@ export const BusinessStaffPage: React.FC = () => {
           internalSpecialists={specialists}
           affiliations={affiliations}
           allBusinesses={businesses}
+          defaultCollapsed
           onToggleInternalSpecialistLine={(sp, lineSlug, lineLabel) => {
             const cur = sp.specialties || [];
             const hasLine =
@@ -5571,7 +5602,17 @@ export const BusinessStaffPage: React.FC = () => {
       />
 
       {isCurrentHostCenter && currentBiz && staffHubTab === 'affiliated' ? (
-        <HostAffiliatedTeamHub hostBusiness={currentBiz} />
+        <HostAffiliatedTeamHub
+          hostBusiness={currentBiz}
+          isInviteModalOpen={inviteSpecialistModalOpen}
+          onOpenInviteModal={() => setInviteSpecialistModalOpen(true)}
+          onCloseInviteModal={() => setInviteSpecialistModalOpen(false)}
+          onSwitchToInternalAdd={(prefillName) => {
+            setInviteSpecialistModalOpen(false);
+            setStaffHubTab('internal');
+            openAdd(prefillName);
+          }}
+        />
       ) : (
         <>
           {isFreePlan ? (
@@ -5641,7 +5682,7 @@ export const BusinessStaffPage: React.FC = () => {
             title="یا متخصص جدیدی به تیم سالن اضافه کنید"
             description="اولین متخصص یا عضو تیم سالن خود را اضافه کنید تا مشتریان بتوانند هنگام رزرو آنلاین، متخصص دلخواهشان را انتخاب نمایند."
             actionLabel="افزودن متخصص با فرم کامل"
-            onAction={openAdd}
+            onAction={() => openAdd()}
           />
         </div>
       ) : (
@@ -5696,6 +5737,15 @@ export const BusinessStaffPage: React.FC = () => {
                       </span>
                     ))}
                   </div>
+                  {(() => {
+                    const schedSummary = getStaffScheduleSummaryLabel(sp);
+                    return (
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#475569] pt-0.5">
+                        <Clock className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                        <span>{schedSummary.label}</span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="pt-3.5 border-t border-[#E6E0F5] flex items-center justify-between text-xs">
@@ -5705,7 +5755,7 @@ export const BusinessStaffPage: React.FC = () => {
                   </span>
                   <Button variant="outline" size="sm" onClick={() => openEdit(sp)}>
                     <Edit3 className="w-3.5 h-3.5" />
-                    <span>ویرایش مشخصات و عکس</span>
+                    <span>ویرایش مشخصات و ساعات حضور</span>
                   </Button>
                 </div>
               </Card>
@@ -5837,6 +5887,127 @@ export const BusinessStaffPage: React.FC = () => {
             />
           </FormField>
 
+          {/* برنامه حضور اختصاصی پرسنل داخلی */}
+          <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-3">
+            <div className="space-y-1">
+              <p className="text-xs font-extrabold text-[#061138] flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
+                <span>روزها و ساعات حضور این پرسنل</span>
+              </p>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setUseCustomStaffSchedule(false)}
+                  className={`rounded-xl border px-3 py-2 text-[11px] font-extrabold transition cursor-pointer ${
+                    !useCustomStaffSchedule
+                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                      : 'border-[#CBD5E1] bg-white text-[#475569]'
+                  }`}
+                >
+                  هم‌زمان با ساعات سالن
+                </button>
+                <button
+                  type="button"
+                  data-testid="staff-custom-schedule-toggle"
+                  onClick={() => setUseCustomStaffSchedule(true)}
+                  className={`rounded-xl border px-3 py-2 text-[11px] font-extrabold transition cursor-pointer ${
+                    useCustomStaffSchedule
+                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                      : 'border-[#CBD5E1] bg-white text-[#475569]'
+                  }`}
+                >
+                  تعیین برنامه اختصاصی
+                </button>
+              </div>
+            </div>
+
+            {useCustomStaffSchedule ? (
+              <div className="space-y-1.5 pt-1">
+                {customStaffHours.map((day, idx) => (
+                  <div
+                    key={day.dayName}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs ${
+                      day.isOpen
+                        ? 'border-[#CBD5E1] bg-white'
+                        : 'border-[#E2E8F0] bg-[#F1F5F9]/70 opacity-75'
+                    }`}
+                  >
+                    <label className="inline-flex items-center gap-2 font-extrabold text-[#061138] cursor-pointer min-w-[82px]">
+                      <input
+                        type="checkbox"
+                        checked={day.isOpen}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setCustomStaffHours((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, isOpen: checked } : item
+                            )
+                          );
+                        }}
+                        className="rounded border-slate-300 text-[#0057FF] focus:ring-[#0057FF]"
+                      />
+                      <span>{day.dayName}</span>
+                    </label>
+
+                    {day.isOpen ? (
+                      <div className="flex items-center gap-1.5 tabular-nums">
+                        <select
+                          aria-label={`ساعت شروع ${day.dayName}`}
+                          value={day.openTime}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCustomStaffHours((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, openTime: val } : item
+                              )
+                            );
+                          }}
+                          className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 text-[11px] font-extrabold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none cursor-pointer"
+                        >
+                          {!STANDARD_WORKING_TIME_OPTIONS.includes(day.openTime) ? (
+                            <option value={day.openTime}>{day.openTime}</option>
+                          ) : null}
+                          {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
+                            <option key={`staff-open-${day.dayName}-${t}`} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="text-[11px] font-bold text-[#64748B]">تا</span>
+                        <select
+                          aria-label={`ساعت پایان ${day.dayName}`}
+                          value={day.closeTime}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCustomStaffHours((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, closeTime: val } : item
+                              )
+                            );
+                          }}
+                          className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 text-[11px] font-extrabold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none cursor-pointer"
+                        >
+                          {!STANDARD_WORKING_TIME_OPTIONS.includes(day.closeTime) ? (
+                            <option value={day.closeTime}>{day.closeTime}</option>
+                          ) : null}
+                          {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
+                            <option key={`staff-close-${day.dayName}-${t}`} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] font-bold text-[#94A3B8]">
+                        عدم حضور
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <Button
               variant="outline"
@@ -5846,7 +6017,7 @@ export const BusinessStaffPage: React.FC = () => {
               انصراف
             </Button>
             <Button type="submit" variant="primary" size="sm">
-              ذخیره اطلاعات و عکس متخصص
+              ذخیره اطلاعات متخصص
             </Button>
           </div>
         </form>
@@ -10841,13 +11012,31 @@ export const BusinessAnalyticsPage: React.FC = () => {
     currentBiz?.subscriptionPlan
   );
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  type AnalyticsMainTab = 'cashbox' | 'payouts' | 'reports' | 'reviews';
+  const rawTabParam = searchParams.get('tab');
+  const activeAnalyticsTab: AnalyticsMainTab =
+    rawTabParam === 'payouts' ||
+    rawTabParam === 'reports' ||
+    rawTabParam === 'reviews'
+      ? rawTabParam
+      : 'cashbox';
+  const setActiveAnalyticsTab = (nextTab: AnalyticsMainTab) => {
+    const next = new URLSearchParams(searchParams);
+    if (nextTab === 'cashbox') {
+      next.delete('tab');
+    } else {
+      next.set('tab', nextTab);
+    }
+    setSearchParams(next, { replace: true });
+  };
+
   // استیت ثبت سریع دخل روزانه یک‌جا (کارت‌خوان / نقد / کارت‌به‌کارت)
   const [bulkIncomeAmount, setBulkIncomeAmount] = React.useState('');
   const [bulkIncomeMethod, setBulkIncomeMethod] = React.useState<
     'POS_CARD' | 'CASH' | 'CARD_TO_CARD'
   >('POS_CARD');
   const [bulkIncomeNote, setBulkIncomeNote] = React.useState('');
-  const [showSettlementReport, setShowSettlementReport] = React.useState(false);
   const [showBulkLogs, setShowBulkLogs] = React.useState(false);
   const [showAllBulkLogs, setShowAllBulkLogs] = React.useState(false);
   const [selectedFinanceSpecialistKey, setSelectedFinanceSpecialistKey] =
@@ -11174,28 +11363,27 @@ export const BusinessAnalyticsPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-5">
       <PageHeader
-        kicker="مالی · حسابداری ۱۰۰٪ بیعانه (کارمزد ۰٪)، دخل روزانه و سیکل تسویه هفتگی شبا"
-        title="حسابداری دخل روزانه، بیعانه‌ها و گزارش تسویه هفتگی شبا"
-        subtitle="در تایم تو هیچ کارمزد درصدی از نوبت‌های شما کسر نمی‌شود (کارمزد ۰٪). ۱۰۰٪ بیعانه دریافتی مشتریان پس از انجام نوبت در سیکل هفتگی پایا (شنبه‌ها) به شبای شما واریز می‌شود."
+        title="مالی، دخل روزانه و تسویه شبا"
+        subtitle="کارمزد ۰٪ روی بیعانه‌ها · تسویه هفتگی شبا (شنبه‌ها)"
         routePattern="/app/analytics"
         breadcrumbs={[
           { label: 'پنل کسب‌وکار', href: '/app' },
-          { label: 'حسابداری و گزارش‌ها' },
+          { label: 'مالی و گزارش‌ها' },
         ]}
       />
 
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-5">
-        <Card className="!p-3 sm:!p-5 space-y-1 sm:space-y-2">
-          <p className="text-[11px] sm:text-xs font-bold text-[#6B6480] leading-snug">
-            <span className="sm:hidden">دریافتی واقعی سالن</span>
-            <span className="hidden sm:inline">کل دریافتی واقعی سالن (۱۰۰٪ بیعانه آنلاین + دریافتی حضوری)</span>
+      {/* نوار ۳ شاخص کلیدی مالی (همیشه در دید بالای صفحه) */}
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4">
+        <Card className="!p-3 sm:!p-4 space-y-1">
+          <p className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-snug">
+            کل دریافتی واقعی سالن
           </p>
-          <p className="text-base sm:text-2xl font-extrabold text-[#8B5CF6] tabular-nums">
+          <p className="text-base sm:text-xl font-black text-[#061138] tabular-nums">
             {totalRevenueToman > 0 ? formatPriceToman(totalRevenueToman) : '۰ تومان'}
           </p>
-          <p className="text-[10px] sm:text-xs text-[#64748B] font-semibold tabular-nums leading-relaxed">
+          <p className="text-[10px] sm:text-[11px] text-[#64748B] font-semibold tabular-nums leading-relaxed">
             آنلاین:{' '}
             {netSalonDepositsCreditedToman > 0
               ? formatPriceToman(netSalonDepositsCreditedToman)
@@ -11206,26 +11394,27 @@ export const BusinessAnalyticsPage: React.FC = () => {
               : '۰ تومان'}
           </p>
         </Card>
-        <Card className="!p-3 sm:!p-5 space-y-1 sm:space-y-2">
-          <p className="text-[11px] sm:text-xs font-bold text-[#6B6480] leading-snug">
-            <span className="sm:hidden">بیعانه‌های واریزی</span>
-            <span className="hidden sm:inline">کل بیعانه پایه واریزی مشتریان به کیف پول شما</span>
+
+        <Card className="!p-3 sm:!p-4 space-y-1">
+          <p className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-snug">
+            بیعانه‌های آنلاین واریزی
           </p>
-          <p className="text-base sm:text-2xl font-extrabold text-[#059669] tabular-nums">
+          <p className="text-base sm:text-xl font-black text-[#059669] tabular-nums">
             {onlineDepositsTotalToman > 0
               ? formatPriceToman(onlineDepositsTotalToman)
               : '۰ تومان'}
           </p>
-          <p className="text-[10px] sm:text-xs text-[#059669] font-bold tabular-nums">
-            کارمزد: ۰٪ · بازگشت: {toPersianDigits(repeatRatePct)}٪
+          <p className="text-[10px] sm:text-[11px] text-[#059669] font-bold tabular-nums">
+            کارمزد ۰٪ · بازگشت {toPersianDigits(repeatRatePct)}٪
           </p>
         </Card>
-        <Card className="col-span-2 md:col-span-1 !p-3 sm:!p-5 flex md:flex-col items-center md:items-stretch justify-between gap-2 sm:space-y-2">
-          <div className="space-y-0.5 sm:space-y-1 min-w-0">
-            <p className="text-[11px] sm:text-xs font-bold text-[#6B6480]">
+
+        <Card className="col-span-2 md:col-span-1 !p-3 sm:!p-4 flex items-center justify-between gap-2.5">
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-[11px] sm:text-xs font-bold text-[#64748B]">
               موجودی آزاد قابل تسویه شبا
             </p>
-            <p className="text-lg sm:text-2xl font-extrabold text-[#0057FF] tabular-nums">
+            <p className="text-base sm:text-xl font-black text-[#0057FF] tabular-nums">
               {releasableWalletToman > 0
                 ? formatPriceToman(releasableWalletToman)
                 : '۰ تومان'}
@@ -11240,12 +11429,174 @@ export const BusinessAnalyticsPage: React.FC = () => {
           <button
             type="button"
             onClick={triggerAnalyticsShebaPayout}
-            className="shrink-0 px-3 py-1.5 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white text-[11px] font-extrabold transition-colors cursor-pointer md:self-end"
+            className="shrink-0 px-3 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap"
           >
             تسویه شبا ←
           </button>
         </Card>
       </div>
+
+      {/* تب‌های اصلی بالای صفحه مالی (جلوگیری از اسکرول طولانی) */}
+      <div
+        role="tablist"
+        aria-label="بخش‌های صفحه مالی و گزارش‌ها"
+        data-testid="analytics-main-tabs"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 rounded-2xl bg-white border border-[#E2E8F0]"
+      >
+        {(
+          [
+            {
+              id: 'cashbox' as const,
+              label: 'دخل و تسویه حضوری',
+              mobileLabel: 'دخل و حضوری',
+              icon: Wallet,
+              badge:
+                unsettledAppointmentsCount > 0
+                  ? unsettledAppointmentsCount
+                  : null,
+            },
+            {
+              id: 'payouts' as const,
+              label: 'تسویه شبا',
+              mobileLabel: 'تسویه شبا',
+              icon: CreditCard,
+              badge: bizSettlements.length > 0 ? bizSettlements.length : null,
+            },
+            {
+              id: 'reports' as const,
+              label: 'گزارش‌ها و نمودار',
+              mobileLabel: 'گزارش و نمودار',
+              icon: TrendingUp,
+              badge: null,
+            },
+            {
+              id: 'reviews' as const,
+              label: 'دیدگاه‌ها',
+              mobileLabel: 'دیدگاه‌ها',
+              icon: MessageSquare,
+              badge: bizReviews.length > 0 ? bizReviews.length : null,
+            },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeAnalyticsTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`analytics-tab-${tab.id}`}
+              onClick={() => setActiveAnalyticsTab(tab.id)}
+              className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2.5 rounded-xl text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
+                isActive
+                  ? 'bg-[#0057FF] text-white shadow-xs'
+                  : 'text-[#475569] hover:text-[#061138] hover:bg-[#F8FAFC]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="sm:hidden">{tab.mobileLabel}</span>
+              <span className="hidden sm:inline">{tab.label}</span>
+              {tab.badge !== null ? (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                    isActive
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[#F1F5F9] text-[#475569]'
+                  }`}
+                >
+                  {toPersianDigits(tab.badge)}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ================= تب ۳: گزارش‌ها، نمودارها، تفکیک متخصصان و تخفیف‌ها ================= */}
+      {activeAnalyticsTab === 'reports' ? (
+        <div className="space-y-4">
+          <div
+            className={`grid grid-cols-1 lg:grid-cols-12 gap-4 ${
+              isFreePlan ? 'opacity-60 pointer-events-none select-none' : ''
+            }`}
+          >
+            <Card className="lg:col-span-7 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
+                  سهم خدمات و دخل روزانه از درآمد ماه
+                </h2>
+                {isFreePlan ? (
+                  <StatusBadge label="🔒 ویژه پلن حرفه‌ای" tone="warning" />
+                ) : null}
+              </div>
+              <div className="space-y-3.5">
+                {(popularBreakdown.length > 0
+                  ? popularBreakdown
+                  : [
+                      { name: 'خدمات اصلی مرکز (در انتظار اولین رزرو)', pct: 0, amount: 0 },
+                      { name: 'پکیج‌ها و خدمات مکمل', pct: 0, amount: 0 },
+                      { name: 'مراجعات حضوری و نوبت‌های آنلاین', pct: 0, amount: 0 },
+                    ]
+                ).map((item) => (
+                  <div key={item.name} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs gap-2">
+                      <span className="font-extrabold text-[#061138] truncate">
+                        {item.name}
+                      </span>
+                      <span className="tabular-nums text-[#64748B] font-semibold shrink-0">
+                        {toPersianDigits(item.pct)}٪ ({formatPriceToman(item.amount)})
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-[#EFF6FF] overflow-hidden">
+                      <div
+                        className="h-full bg-[#0057FF] rounded-full transition-all"
+                        style={{ width: `${Math.max(item.pct, 0)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            <Card className="lg:col-span-5 space-y-4 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
+                    روند ۶ ماهه درآمد سالن
+                  </h2>
+                  {isFreePlan ? (
+                    <StatusBadge label="🔒 ویژه پلن حرفه‌ای" tone="warning" />
+                  ) : null}
+                </div>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  نمودار درآمد ماهانه بر اساس نوبت‌های ثبت‌شده و دخل حضوری
+                </p>
+              </div>
+
+              <div className="h-40 pt-4 flex items-end justify-between gap-2 border-b border-[#E2E8F0] pb-2">
+                {monthlyTrend.map((m) => (
+                  <div
+                    key={m.month}
+                    className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"
+                  >
+                    <span className="text-[10px] font-bold text-[#64748B] tabular-nums">
+                      {m.label}
+                    </span>
+                    <div
+                      className="w-full max-w-[30px] rounded-t-lg bg-[#0057FF]"
+                      style={{
+                        height: `${Math.max(6, Math.min(100, m.value * 5))}%`,
+                      }}
+                    />
+                    <span className="text-[11px] font-semibold text-[#64748B]">
+                      {m.month}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
 
       {/* گزارش مالی کدهای تخفیف (همگام‌سازی خودکار با بیعانه و مبلغ خالص نوبت‌ها) */}
       <Card
@@ -11463,74 +11814,50 @@ export const BusinessAnalyticsPage: React.FC = () => {
           </div>
         </Card>
       ) : null}
+        </div>
+      ) : null}
 
-      {/* بخش گزارش روزانه برداشت‌ها و تسویه‌های شبا (نوار کشویی جمع‌وجور) */}
-      <div className="rounded-3xl border border-[#E6E0F5] bg-white shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)]">
-        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <button
-              type="button"
-              data-paya-report-toggle="true"
-              aria-expanded={showSettlementReport}
-              onClick={() => setShowSettlementReport((prev) => !prev)}
-              className="flex items-center gap-2.5 min-w-0 flex-1 text-right cursor-pointer group"
-            >
-              <div className="w-8 h-8 rounded-xl bg-[#F4F1FA] text-[#5B21B6] flex items-center justify-center shrink-0">
+      {/* ================= تب ۲: گزارش برداشت‌ها و تسویه‌های شبا ================= */}
+      {activeAnalyticsTab === 'payouts' ? (
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-4 border-b border-[#E2E8F0]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center shrink-0">
                 <CreditCard className="w-4 h-4" />
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <h2 className="text-sm font-black text-[#1E1433]">
-                    گزارش تسویه‌های شبا
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm sm:text-base font-black text-[#061138]">
+                    تسویه‌های شبا و کیف پول بیعانه
                   </h2>
-                  <span className="text-[11px] font-bold text-[#6E5C8A] tabular-nums">
-                    {bizSettlements.length > 0
-                      ? `${toPersianDigits(bizSettlements.length)} درخواست`
-                      : 'بدون درخواست'}
-                  </span>
+                  <ClickPopover
+                    iconOnly
+                    title="نحوه تسویه شبا و زمان آزادسازی بیعانه"
+                    tone="blue"
+                  >
+                    <p>
+                      ۱۰۰٪ بیعانه نوبت‌های انجام‌شده بدون کسر کارمزد در کیف پول شما آزاد می‌شود و پس از ثبت درخواست، در سیکل تسویه هفتگی پایا (شنبه‌ها) به شماره شبای ثبت‌شده شما واریز می‌گردد.
+                    </p>
+                  </ClickPopover>
                 </div>
-                <p className="text-[11px] text-[#7D6B99] mt-0.5 leading-5">
-                  سیکل پایا شنبه‌ها · قابل برداشت:{' '}
-                  <span className="font-extrabold text-[#1E1433] tabular-nums whitespace-nowrap">
-                    {releasableWalletToman > 0
-                      ? formatPriceToman(releasableWalletToman)
-                      : '۰ تومان'}
-                  </span>
+                <p className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                  سیکل پایا شنبه‌ها ·{' '}
+                  {bizSettlements.length > 0
+                    ? `${toPersianDigits(bizSettlements.length)} درخواست ثبت‌شده`
+                    : 'هنوز درخواستی ثبت نشده'}
                 </p>
               </div>
-            </button>
-            <ClickPopover
-              iconOnly
-              title="نحوه تسویه شبا و زمان آزادسازی بیعانه"
-              tone="blue"
+            </div>
+
+            <Link
+              to="/app/subscription"
+              className="text-xs font-extrabold text-[#0057FF] hover:underline whitespace-nowrap"
             >
-              <p>
-                ۱۰۰٪ بیعانه نوبت‌های انجام‌شده بدون کسر کارمزد در کیف پول شما آزاد می‌شود و پس از ثبت درخواست، در سیکل تسویه هفتگی پایا (شنبه‌ها) به شماره شبای ثبت‌شده شما واریز می‌گردد.
-              </p>
-            </ClickPopover>
+              تنظیمات شماره شبا ←
+            </Link>
           </div>
 
-          <button
-            type="button"
-            aria-expanded={showSettlementReport}
-            aria-label={
-              showSettlementReport
-                ? 'بستن گزارش تسویه‌های شبا'
-                : 'باز کردن گزارش تسویه‌های شبا'
-            }
-            onClick={() => setShowSettlementReport((prev) => !prev)}
-            className="w-8 h-8 rounded-xl border border-[#E6E0F5] bg-[#FAF8FF] hover:bg-[#F3EEFE] text-[#6E5C8A] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-          >
-            <ChevronDown
-              className={`w-4 h-4 transition-transform duration-200 ${
-                showSettlementReport ? 'rotate-180 text-[#5B21B6]' : ''
-              }`}
-            />
-          </button>
-        </div>
-
-        {showSettlementReport ? (
-          <div className="border-t border-[#F0EBF9] px-4 sm:px-5 py-4 space-y-4">
+          <div className="px-4 sm:px-5 py-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#FAF8FF] border border-[#EBE4F8] px-3.5 py-2.5">
               <div className="text-xs text-[#4C3B69]">
                 موجودی آزاد برای ثبت در سیکل شنبه:{' '}
@@ -11640,10 +11967,11 @@ export const BusinessAnalyticsPage: React.FC = () => {
               </div>
             )}
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
-      {/* بخش حسابداری دوحالته دریافتی‌های حضوری (حالت ۱: دخل روزانه یک‌جا | حالت ۲: تسویه حضوری نوبت‌ها) */}
+      {/* ================= تب ۱: دخل روزانه و تسویه حضوری نوبت‌ها ================= */}
+      {activeAnalyticsTab === 'cashbox' ? (
       <div
         className={`grid grid-cols-1 lg:grid-cols-12 gap-5 items-start ${
           isFreePlan ? 'opacity-65 pointer-events-none select-none' : ''
@@ -12115,6 +12443,7 @@ export const BusinessAnalyticsPage: React.FC = () => {
           )}
         </div>
       </div>
+      ) : null}
 
       {/* پاپ‌آپ تایید شماره شبا و کارت در صفحه مالی + گزینه دیگر به من نمایش نده */}
       {showAnalyticsShebaModal && currentBiz ? (
@@ -12234,7 +12563,8 @@ export const BusinessAnalyticsPage: React.FC = () => {
         </div>
       ) : null}
 
-      {/* بخش مدیریت دیدگاه‌ها و پاسخگویی به مشتریان — آکاردئونی و خلوت با پاپ‌اور راهنما */}
+      {/* ================= تب ۴: دیدگاه‌های مشتریان و پاسخگویی ================= */}
+      {activeAnalyticsTab === 'reviews' ? (
       <div className="rounded-3xl border border-[#E6E0F5] bg-white shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)] min-w-0">
         <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#EEF2F7] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -12460,88 +12790,7 @@ export const BusinessAnalyticsPage: React.FC = () => {
           </div>
         )}
       </div>
-
-      <div
-        className={`grid grid-cols-1 lg:grid-cols-12 gap-6 ${
-          isFreePlan ? 'opacity-60 pointer-events-none select-none' : ''
-        }`}
-      >
-        <Card className="lg:col-span-7 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-extrabold text-[#1E1B2E]">
-              سهم خدمات و دخل روزانه از درآمد ماه
-            </h2>
-            {isFreePlan ? (
-              <StatusBadge label="🔒 ویژه پلن حرفه‌ای" tone="warning" />
-            ) : null}
-          </div>
-          <div className="space-y-4">
-            {(popularBreakdown.length > 0
-              ? popularBreakdown
-              : [
-                  { name: 'خدمات اصلی مرکز (در انتظار اولین رزرو)', pct: 0, amount: 0 },
-                  { name: 'پکیج‌ها و خدمات مکمل', pct: 0, amount: 0 },
-                  { name: 'مراجعات حضوری و نوبت‌های آنلاین', pct: 0, amount: 0 },
-                ]
-            ).map((item) => (
-              <div key={item.name} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-extrabold text-[#1E1B2E]">
-                    {item.name}
-                  </span>
-                  <span className="tabular-nums text-[#6B6480] font-semibold">
-                    {toPersianDigits(item.pct)}٪ ({formatPriceToman(item.amount)})
-                  </span>
-                </div>
-                <div className="w-full h-2.5 rounded-full bg-[#F3EEFF] overflow-hidden">
-                  <div
-                    className="h-full bg-[#8B5CF6] rounded-full transition-all"
-                    style={{ width: `${Math.max(item.pct, 0)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-
-        <Card className="lg:col-span-5 space-y-4 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-[#1E1B2E]">
-                روند ۶ ماهه درآمد سالن
-              </h2>
-              {isFreePlan ? (
-                <StatusBadge label="🔒 ویژه پلن حرفه‌ای" tone="warning" />
-              ) : null}
-            </div>
-            <p className="text-xs text-[#6B6480] mt-0.5">
-              نمودار درآمد ماهانه بر اساس نوبت‌های ثبت‌شده و دخل حضوری
-            </p>
-          </div>
-
-          <div className="h-40 pt-4 flex items-end justify-between gap-2 border-b border-[#E6E0F5] pb-2">
-            {monthlyTrend.map((m) => (
-              <div
-                key={m.month}
-                className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"
-              >
-                <span className="text-[10px] font-bold text-[#6B6480] tabular-nums">
-                  {m.label}
-                </span>
-                <div
-                  className="w-full max-w-[30px] rounded-t-lg bg-[#8B5CF6]"
-                  style={{
-                    height: `${Math.max(6, Math.min(100, m.value * 5))}%`,
-                  }}
-                />
-                <span className="text-[11px] font-semibold text-[#6B6480]">
-                  {m.month}
-                </span>
-              </div>
-            ))}
-          </div>
-        </Card>
-      </div>
+      ) : null}
     </div>
   );
 };

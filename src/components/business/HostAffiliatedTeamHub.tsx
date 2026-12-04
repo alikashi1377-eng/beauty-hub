@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertCircle,
   Building2,
   Check,
   CheckCircle2,
@@ -21,8 +22,12 @@ import {
   AffiliationSettlementMode,
   BusinessItem,
   BusinessSpecialistAffiliation,
-  BusinessType,
 } from '../../types';
+import { Modal } from '../ui/Modal';
+import {
+  computeAutoFilledInviteFields,
+  findRegisteredSpecialistByPhone,
+} from '../../utils/staffScheduleLogic';
 import {
   ALL_SERVICE_LINE_OPTIONS,
   buildAffiliationInviteShareMessage,
@@ -38,20 +43,41 @@ import {
 
 interface HostAffiliatedTeamHubProps {
   hostBusiness: BusinessItem;
+  onSwitchToInternalAdd?: (prefillName?: string) => void;
+  isInviteModalOpen?: boolean;
+  onOpenInviteModal?: () => void;
+  onCloseInviteModal?: () => void;
 }
 
 export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
   hostBusiness,
+  onSwitchToInternalAdd,
+  isInviteModalOpen,
+  onOpenInviteModal,
+  onCloseInviteModal,
 }) => {
   const {
     affiliations,
     appointments,
     businesses,
+    services,
     inviteSpecialistByHost,
     respondToAffiliation,
     updateAffiliationSettings,
     showToast,
   } = usePrototypeData();
+
+  const [internalInviteOpen, setInternalInviteOpen] = useState(false);
+  const inviteModalOpen =
+    isInviteModalOpen !== undefined ? isInviteModalOpen : internalInviteOpen;
+  const openInviteModal = () => {
+    if (onOpenInviteModal) onOpenInviteModal();
+    else setInternalInviteOpen(true);
+  };
+  const closeInviteModal = () => {
+    if (onCloseInviteModal) onCloseInviteModal();
+    else setInternalInviteOpen(false);
+  };
 
   const [inviteName, setInviteName] = useState('');
   const [invitePhone, setInvitePhone] = useState('');
@@ -66,24 +92,47 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
   const [inviteLines, setInviteLines] = useState<string[]>(hostLineSlugs);
   const [isInviting, setIsInviting] = useState(false);
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
+  const lastAutoFilledBizIdRef = useRef<string | null>(null);
 
   const normalizedInvitePhone = useMemo(
     () => toEnglishDigitsClient(invitePhone).replace(/\D/g, ''),
     [invitePhone]
   );
 
-  const matchedRegisteredSpecialist = useMemo(() => {
-    if (!/^09\d{9}$/.test(normalizedInvitePhone)) return null;
-    return (
-      businesses.find((b) => {
-        if (b.type !== BusinessType.IndependentSpecialist) return false;
-        const p = toEnglishDigitsClient(
-          String(b.ownerPhone || b.phoneDisplay || '')
-        ).replace(/\D/g, '');
-        return p === normalizedInvitePhone;
-      }) || null
-    );
-  }, [businesses, normalizedInvitePhone]);
+  const matchedRegisteredSpecialist = useMemo(
+    () => findRegisteredSpecialistByPhone(businesses, normalizedInvitePhone),
+    [businesses, normalizedInvitePhone]
+  );
+
+  const matchedSpecialistServicesCount = useMemo(() => {
+    if (!matchedRegisteredSpecialist) return 0;
+    return services.filter((s) => s.businessId === matchedRegisteredSpecialist.id)
+      .length;
+  }, [matchedRegisteredSpecialist, services]);
+
+  // پر کردن خودکار اطلاعات متخصص به محض شناسایی شماره ثبت‌شده در سیستم
+  useEffect(() => {
+    if (matchedRegisteredSpecialist) {
+      if (lastAutoFilledBizIdRef.current !== matchedRegisteredSpecialist.id) {
+        const auto = computeAutoFilledInviteFields(
+          matchedRegisteredSpecialist,
+          hostLineSlugs
+        );
+        setInviteName(auto.name);
+        setInviteRoleTitle(auto.roleTitle);
+        setInviteLines(auto.allowedCategorySlugs);
+        lastAutoFilledBizIdRef.current = matchedRegisteredSpecialist.id;
+      }
+      return;
+    }
+
+    if (lastAutoFilledBizIdRef.current) {
+      lastAutoFilledBizIdRef.current = null;
+      setInviteName('');
+      setInviteRoleTitle('');
+      setInviteLines(hostLineSlugs);
+    }
+  }, [matchedRegisteredSpecialist, hostLineSlugs]);
 
   const handleCopyInviteLink = async (inv: BusinessSpecialistAffiliation) => {
     const { messageText } = buildAffiliationInviteShareMessage({
@@ -186,6 +235,8 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
         setInviteName('');
         setInvitePhone('');
         setInviteRoleTitle('');
+        lastAutoFilledBizIdRef.current = null;
+        closeInviteModal();
       }
     } finally {
       setIsInviting(false);
@@ -337,185 +388,240 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
         </div>
       ) : null}
 
-      {/* فرم دعوت متخصص جدید با شماره موبایل */}
-      <form
-        onSubmit={handleInviteSubmit}
-        className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4"
+      {/* مودال دعوت متخصص مستقل با شماره موبایل (بازشونده از آیکون کنار «متخصصان مستقل») */}
+      <Modal
+        isOpen={inviteModalOpen}
+        onClose={closeInviteModal}
+        title="دعوت متخصص مستقل با شماره موبایل"
+        size="lg"
       >
-        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div>
-            <h3 className="text-sm font-extrabold text-[#061138] flex items-center gap-2">
-              <UserPlus className="w-4 h-4 text-[#0057FF]" />
-              <span>دعوت متخصص همکار با شماره موبایل</span>
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              حتی اگر متخصص هنوز ثبت‌نام نکرده باشد، به محض ورود با این شماره دعوت‌نامه برایش نمایش داده می‌شود.
-            </p>
-          </div>
-        </div>
+        <form
+          onSubmit={handleInviteSubmit}
+          data-testid="invite-specialist-modal-form"
+          className="space-y-4"
+        >
+          <p className="text-xs text-slate-500 leading-relaxed">
+            شماره موبایل متخصص را وارد کنید؛ اگر در تایم‌تو پروفایل مستقل داشته باشد اطلاعاتش خودکار پر می‌شود، و اگر هنوز ثبت‌نام نکرده باشد لینک دعوت برایش ساخته می‌شود.
+          </p>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="space-y-1">
-            <label className="block text-xs font-bold text-slate-700">
-              شماره موبایل متخصص
-            </label>
-            <input
-              type="tel"
-              dir="ltr"
-              value={invitePhone}
-              onChange={(e) => setInvitePhone(e.target.value)}
-              placeholder="09123456789"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] text-left focus:border-[#0057FF] focus:bg-white focus:outline-none tabular-nums"
-              required
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label className="block text-xs font-bold text-slate-700">
+                شماره موبایل متخصص
+              </label>
+              <input
+                type="tel"
+                dir="ltr"
+                value={invitePhone}
+                onChange={(e) => setInvitePhone(e.target.value)}
+                placeholder="09123456789"
+                data-testid="invite-specialist-phone-input"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] text-left focus:border-[#0057FF] focus:bg-white focus:outline-none tabular-nums"
+                required
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-bold text-slate-700">
+                نام متخصص
+              </label>
+              <input
+                type="text"
+                value={inviteName}
+                onChange={(e) => setInviteName(e.target.value)}
+                placeholder="مثلاً دکتر سارا راد"
+                data-testid="invite-specialist-name-input"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
+                required
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-bold text-slate-700">
+                سمت یا عنوان تخصصی (اختیاری)
+              </label>
+              <input
+                type="text"
+                value={inviteRoleTitle}
+                onChange={(e) => setInviteRoleTitle(e.target.value)}
+                placeholder="مثلاً متخصص تزریقات و پوست"
+                data-testid="invite-specialist-role-input"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
+              />
+            </div>
           </div>
-          <div className="space-y-1">
-            <label className="block text-xs font-bold text-slate-700">
-              نام متخصص
-            </label>
-            <input
-              type="text"
-              value={inviteName}
-              onChange={(e) => setInviteName(e.target.value)}
-              placeholder="مثلاً دکتر سارا راد"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-              required
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="block text-xs font-bold text-slate-700">
-              سمت یا عنوان تخصصی (اختیاری)
-            </label>
-            <input
-              type="text"
-              value={inviteRoleTitle}
-              onChange={(e) => setInviteRoleTitle(e.target.value)}
-              placeholder="مثلاً متخصص تزریقات و پوست"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-            />
-          </div>
-        </div>
 
-        {/^09\d{9}$/.test(normalizedInvitePhone) ? (
-          matchedRegisteredSpecialist ? (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 text-emerald-900 font-bold">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  پروفایل مستقل «{matchedRegisteredSpecialist.name}» در تایم‌تو شناسایی شد — با ارسال دعوت، هم پیامک می‌رود و هم در پنل او نمایش داده می‌شود.
+          {/^09\d{9}$/.test(normalizedInvitePhone) ? (
+            matchedRegisteredSpecialist ? (
+              <div
+                data-testid="matched-specialist-preview-card"
+                className="rounded-xl border border-emerald-200 bg-emerald-50/75 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {matchedRegisteredSpecialist.avatarUrl ? (
+                    <img
+                      src={matchedRegisteredSpecialist.avatarUrl}
+                      alt={matchedRegisteredSpecialist.name}
+                      className="w-10 h-10 rounded-full object-cover border border-emerald-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-black text-sm flex items-center justify-center shrink-0">
+                      {(
+                        matchedRegisteredSpecialist.ownerName ||
+                        matchedRegisteredSpecialist.name ||
+                        'م'
+                      ).slice(0, 1)}
+                    </div>
+                  )}
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-emerald-950 font-black">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="truncate">
+                        {matchedRegisteredSpecialist.ownerName ||
+                          matchedRegisteredSpecialist.name}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-semibold text-emerald-800">
+                      پروفایل مستقل در تایم‌تو شناسایی شد و اطلاعات خودکار پر شد ·{' '}
+                      {matchedRegisteredSpecialist.city}
+                      {matchedSpecialistServicesCount > 0
+                        ? ` · ${toPersianDigits(matchedSpecialistServicesCount)} خدمت فعال`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-700 text-[11px] font-extrabold shrink-0">
+                  تایید فوری در پنل متخصص
                 </span>
               </div>
-              {!inviteName.trim() ? (
+            ) : (
+              <div
+                data-testid="unregistered-specialist-guidance"
+                className="rounded-2xl border border-amber-200 bg-amber-50/80 p-3.5 sm:p-4 space-y-3 text-right"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <p className="text-xs font-black text-amber-950">
+                      این شماره هنوز پروفایل مستقل در تایم‌تو ندارد
+                    </p>
+                    <p className="text-[11px] sm:text-xs font-medium text-amber-900/90 leading-relaxed">
+                      پس از ارسال دعوت، لینک اختصاصی ساخته می‌شود؛ اما تا زمانی که متخصص با همین شماره ثبت‌نام کند و دعوت را بپذیرد، در ویترین سالن نمایش داده نمی‌شود.
+                    </p>
+                  </div>
+                </div>
+                {onSwitchToInternalAdd ? (
+                  <div className="pt-2.5 border-t border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <span className="text-[11px] font-bold text-amber-900">
+                      می‌خواهید همین الان بدون نیاز به ثبت‌نامش قابل رزرو باشد؟
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="switch-to-internal-staff-btn"
+                      onClick={() => {
+                        closeInviteModal();
+                        onSwitchToInternalAdd(inviteName.trim() || undefined);
+                      }}
+                      className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-amber-950 text-xs font-extrabold hover:bg-amber-100/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      افزودن به‌عنوان پرسنل داخلی ←
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            )
+          ) : null}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">
+                مدل تسویه بیعانه برای این متخصص
+              </label>
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setInviteName(
-                      matchedRegisteredSpecialist.ownerName ||
-                        matchedRegisteredSpecialist.name
-                    );
-                    if (!inviteRoleTitle.trim()) {
-                      setInviteRoleTitle(
-                        matchedRegisteredSpecialist.typeLabel || ''
-                      );
-                    }
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-800 font-extrabold hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                  onClick={() => setInviteSettlementMode('INDEPENDENT_PAYOUT')}
+                  className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold text-right transition cursor-pointer ${
+                    inviteSettlementMode === 'INDEPENDENT_PAYOUT'
+                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                  }`}
                 >
-                  پر کردن خودکار نام
+                  حساب مستقل متخصص
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setInviteSettlementMode('HOST_SALON_PAYOUT')}
+                  className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold text-right transition cursor-pointer ${
+                    inviteSettlementMode === 'HOST_SALON_PAYOUT'
+                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                  }`}
+                >
+                  حساب مجموعه (درصدی)
+                </button>
+              </div>
+              {inviteSettlementMode === 'HOST_SALON_PAYOUT' ? (
+                <div className="flex items-center gap-2 pt-1">
+                  <label className="text-xs font-bold text-slate-600 whitespace-nowrap">
+                    سهم مجموعه (درصد):
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={inviteCommissionPercent}
+                    onChange={(e) => setInviteCommissionPercent(e.target.value)}
+                    className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#061138] tabular-nums focus:border-[#0057FF] focus:outline-none"
+                  />
+                  <span className="text-xs text-slate-500">درصد از کل خدمت</span>
+                </div>
               ) : null}
             </div>
-          ) : (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 font-semibold">
-              این شماره هنوز پروفایل متخصص ثبت نکرده است؛ پس از ثبت دعوت، پیامک + لینک اختصاصی آماده ارسال می‌شود تا به محض ورود متصل گردد.
-            </div>
-          )
-        ) : null}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-slate-700">
-              مدل تسویه بیعانه برای این متخصص
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setInviteSettlementMode('INDEPENDENT_PAYOUT')}
-                className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold text-right transition cursor-pointer ${
-                  inviteSettlementMode === 'INDEPENDENT_PAYOUT'
-                    ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                    : 'border-slate-200 bg-slate-50 text-slate-600'
-                }`}
-              >
-                حساب مستقل متخصص
-              </button>
-              <button
-                type="button"
-                onClick={() => setInviteSettlementMode('HOST_SALON_PAYOUT')}
-                className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold text-right transition cursor-pointer ${
-                  inviteSettlementMode === 'HOST_SALON_PAYOUT'
-                    ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                    : 'border-slate-200 bg-slate-50 text-slate-600'
-                }`}
-              >
-                حساب مجموعه (درصدی)
-              </button>
-            </div>
-            {inviteSettlementMode === 'HOST_SALON_PAYOUT' ? (
-              <div className="flex items-center gap-2 pt-1">
-                <label className="text-xs font-bold text-slate-600 whitespace-nowrap">
-                  سهم مجموعه (درصد):
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={inviteCommissionPercent}
-                  onChange={(e) => setInviteCommissionPercent(e.target.value)}
-                  className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#061138] tabular-nums focus:border-[#0057FF] focus:outline-none"
-                />
-                <span className="text-xs text-slate-500">درصد از کل خدمت</span>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">
+                لاین‌های مجاز در این مجموعه
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {lineOptionsToRender.map((opt) => {
+                  const active = inviteLines.includes(opt.categorySlug);
+                  return (
+                    <button
+                      key={opt.categorySlug}
+                      type="button"
+                      onClick={() => toggleInviteLine(opt.categorySlug)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                        active
+                          ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                          : 'border-slate-200 bg-slate-50 text-slate-600'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
-            ) : null}
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-slate-700">
-              لاین‌های مجاز در این مجموعه
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {lineOptionsToRender.map((opt) => {
-                const active = inviteLines.includes(opt.categorySlug);
-                return (
-                  <button
-                    key={opt.categorySlug}
-                    type="button"
-                    onClick={() => toggleInviteLine(opt.categorySlug)}
-                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
-                      active
-                        ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                        : 'border-slate-200 bg-slate-50 text-slate-600'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
             </div>
           </div>
-        </div>
 
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={isInviting}
-            className="px-4 py-2.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>ارسال دعوت‌نامه همکاری</span>
-          </button>
-        </div>
-      </form>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={closeInviteModal}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-bold cursor-pointer"
+            >
+              انصراف
+            </button>
+            <button
+              type="submit"
+              disabled={isInviting}
+              className="px-4 py-2.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>ارسال دعوت‌نامه همکاری</span>
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* فهرست متخصصان متصل (فعال و متوقف‌شده) + گزارش عملکرد فقط-خواندنی */}
       <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
@@ -526,16 +632,36 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
               تیم متخصصان متصل ({toPersianDigits(activeOrPausedAffiliations.length)})
             </span>
           </h3>
-          {outgoingInvites.length > 0 ? (
-            <span className="text-xs font-bold text-slate-500 tabular-nums">
-              {toPersianDigits(outgoingInvites.length)} دعوت در انتظار پذیرش
-            </span>
-          ) : null}
+          <div className="flex items-center gap-2">
+            {outgoingInvites.length > 0 ? (
+              <span className="text-xs font-bold text-slate-500 tabular-nums">
+                {toPersianDigits(outgoingInvites.length)} دعوت در انتظار پذیرش
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={openInviteModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] text-xs font-extrabold transition cursor-pointer whitespace-nowrap"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>دعوت متخصص</span>
+            </button>
+          </div>
         </div>
 
         {activeOrPausedAffiliations.length === 0 && outgoingInvites.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">
-            هنوز متخصص مستقلی به این مجموعه متصل نشده است. می‌توانید از فرم بالا متخصصان همکار خود را دعوت کنید.
+          <div className="p-8 text-center space-y-3">
+            <p className="text-xs text-slate-500">
+              هنوز متخصص مستقلی به این مجموعه متصل نشده است. با دکمه زیر یا آیکون کنار «متخصصان مستقل» دعوت‌نامه بفرستید.
+            </p>
+            <button
+              type="button"
+              onClick={openInviteModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold cursor-pointer transition"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>دعوت اولین متخصص مستقل</span>
+            </button>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">

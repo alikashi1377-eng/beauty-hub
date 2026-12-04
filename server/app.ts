@@ -208,6 +208,7 @@ export function createApiApp(
       bookingOwnerTemplate: effective.bookingOwnerTemplate ?? '',
       bookingCustomerTemplate: effective.bookingCustomerTemplate ?? '',
       bookingCancelTemplate: effective.bookingCancelTemplate ?? '',
+      reminderTemplate: effective.reminderTemplate ?? '',
       sender: effective.sender ?? '',
       apiUrl: effective.apiUrl ?? '',
     });
@@ -240,6 +241,10 @@ export function createApiApp(
         req.body?.bookingCancelTemplate !== undefined
           ? String(req.body.bookingCancelTemplate).trim()
           : undefined;
+      const reminderTemplateRaw =
+        req.body?.reminderTemplate !== undefined
+          ? String(req.body.reminderTemplate).trim()
+          : undefined;
       const senderRaw = String(req.body?.sender ?? '').trim();
 
       const config = customEnv ?? loadServerEnv();
@@ -264,6 +269,10 @@ export function createApiApp(
         bookingCancelTemplateRaw !== undefined
           ? bookingCancelTemplateRaw || null
           : currentEffective.bookingCancelTemplate ?? null;
+      const finalReminderTemplate =
+        reminderTemplateRaw !== undefined
+          ? reminderTemplateRaw || null
+          : currentEffective.reminderTemplate ?? null;
 
       if (providerRaw === 'melipayamak' && (!finalApiKey || !finalTemplate)) {
         res.status(400).json({
@@ -282,6 +291,7 @@ export function createApiApp(
         bookingOwnerTemplate: finalBookingOwnerTemplate,
         bookingCustomerTemplate: finalBookingCustomerTemplate,
         bookingCancelTemplate: finalBookingCancelTemplate,
+        reminderTemplate: finalReminderTemplate,
         sender: senderRaw || currentEffective.sender || null,
       });
 
@@ -294,6 +304,7 @@ export function createApiApp(
         bookingOwnerTemplate: updated?.bookingOwnerTemplate ?? '',
         bookingCustomerTemplate: updated?.bookingCustomerTemplate ?? '',
         bookingCancelTemplate: updated?.bookingCancelTemplate ?? '',
+        reminderTemplate: updated?.reminderTemplate ?? '',
         sender: updated?.sender ?? '',
         message:
           'تنظیمات درگاه ملی‌پیامک با موفقیت ذخیره و به صورت آنی روی سرور فعال شد.',

@@ -3780,6 +3780,10 @@ export async function getBootstrapPayload(
 
     const bizByExternalId = new Map<string, BusinessItem>();
     const spcAvatarsByBizId = new Map<string, Record<string, string>>();
+    const spcWorkingHoursByBizId = new Map<
+      string,
+      Record<string, WorkingHourItem[]>
+    >();
     for (const r of bizRes.rows) {
       const extId = String(r.external_id);
       const extraObj =
@@ -3793,6 +3797,15 @@ export async function getBootstrapPayload(
         spcAvatarsByBizId.set(
           extId,
           extraObj.specialistAvatars as Record<string, string>
+        );
+      }
+      if (
+        extraObj.specialistWorkingHours &&
+        typeof extraObj.specialistWorkingHours === 'object'
+      ) {
+        spcWorkingHoursByBizId.set(
+          extId,
+          extraObj.specialistWorkingHours as Record<string, WorkingHourItem[]>
         );
       }
     }
@@ -3811,12 +3824,19 @@ export async function getBootstrapPayload(
         const spId = String(r.external_id);
         const bizExtId = String(r.business_external_id);
         const savedAvatarMap = spcAvatarsByBizId.get(bizExtId);
+        const savedHoursMap = spcWorkingHoursByBizId.get(bizExtId);
         const parentBiz = bizByExternalId.get(bizExtId);
         const customSpAvatar =
           savedAvatarMap?.[spId] ||
           savedAvatarMap?.[String(r.slug)] ||
           parentBiz?.avatarUrl ||
           undefined;
+        const customSpHoursRaw =
+          savedHoursMap?.[spId] || savedHoursMap?.[String(r.slug)];
+        const customSpHours =
+          Array.isArray(customSpHoursRaw) && customSpHoursRaw.length > 0
+            ? customSpHoursRaw
+            : undefined;
         if (parentBiz && !parentBiz.avatarUrl && customSpAvatar) {
           parentBiz.avatarUrl = customSpAvatar;
         }
@@ -3838,6 +3858,7 @@ export async function getBootstrapPayload(
           isActive: Boolean(r.is_active),
           city: String(r.city),
           startingPriceToman: Number(r.starting_price_toman),
+          ...(customSpHours ? { customWorkingHours: customSpHours } : {}),
         };
       });
 
@@ -4532,6 +4553,28 @@ export async function createSpecialistInDb(
         // ignore in mock test schemas
       }
     }
+    if (Array.isArray(input.customWorkingHours) && input.customWorkingHours.length > 0) {
+      try {
+        await ensureExtendedMetaTables(client);
+        await client.query(
+          `
+          INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+          VALUES ($1, jsonb_build_object('specialistWorkingHours', jsonb_build_object($2::text, $3::jsonb)), NOW())
+          ON CONFLICT (business_id) DO UPDATE
+          SET extra_json = jsonb_set(
+                COALESCE(business_meta_ext.extra_json, '{}'::jsonb),
+                '{specialistWorkingHours}',
+                COALESCE(business_meta_ext.extra_json->'specialistWorkingHours', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb),
+                true
+              ),
+              updated_at = NOW()
+          `,
+          [biz.id, spExternalId, JSON.stringify(input.customWorkingHours)]
+        );
+      } catch {
+        // ignore in mock test schemas
+      }
+    }
     return {
       id: spExternalId,
       slug: String(row.slug),
@@ -4550,6 +4593,9 @@ export async function createSpecialistInDb(
       isActive: Boolean(row.is_active),
       city: String(row.city || biz.city),
       startingPriceToman: Number(row.starting_price_toman),
+      ...(Array.isArray(input.customWorkingHours) && input.customWorkingHours.length > 0
+        ? { customWorkingHours: input.customWorkingHours }
+        : {}),
     };
   } finally {
     client.release();
@@ -4677,6 +4723,45 @@ export async function updateSpecialistInDb(
         // ignore in mock test schemas
       }
     }
+    if (patch.customWorkingHours !== undefined) {
+      try {
+        await ensureExtendedMetaTables(client);
+        if (Array.isArray(patch.customWorkingHours) && patch.customWorkingHours.length > 0) {
+          await client.query(
+            `
+            INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+            VALUES ($1, jsonb_build_object('specialistWorkingHours', jsonb_build_object($2::text, $3::jsonb)), NOW())
+            ON CONFLICT (business_id) DO UPDATE
+            SET extra_json = jsonb_set(
+                  COALESCE(business_meta_ext.extra_json, '{}'::jsonb),
+                  '{specialistWorkingHours}',
+                  COALESCE(business_meta_ext.extra_json->'specialistWorkingHours', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb),
+                  true
+                ),
+                updated_at = NOW()
+            `,
+            [current.business_id, spExternalId, JSON.stringify(patch.customWorkingHours)]
+          );
+        } else {
+          await client.query(
+            `
+            UPDATE business_meta_ext
+            SET extra_json = jsonb_set(
+                  COALESCE(extra_json, '{}'::jsonb),
+                  '{specialistWorkingHours}',
+                  COALESCE(extra_json->'specialistWorkingHours', '{}'::jsonb) - $2::text,
+                  true
+                ),
+                updated_at = NOW()
+            WHERE business_id = $1
+            `,
+            [current.business_id, spExternalId]
+          );
+        }
+      } catch {
+        // ignore in mock test schemas
+      }
+    }
     return {
       id: spExternalId,
       slug: String(row.slug),
@@ -4695,6 +4780,9 @@ export async function updateSpecialistInDb(
       isActive: Boolean(row.is_active),
       city: String(row.city || current.business_city),
       startingPriceToman: Number(row.starting_price_toman),
+      ...(Array.isArray(patch.customWorkingHours) && patch.customWorkingHours.length > 0
+        ? { customWorkingHours: patch.customWorkingHours }
+        : {}),
     };
   } finally {
     client.release();
@@ -8659,10 +8747,28 @@ export async function getBusinessAvailabilityInDb(
         typeof metaRes.rows[0].extra_json === 'object'
           ? (metaRes.rows[0].extra_json as Record<string, unknown>)
           : {};
-      if (Array.isArray(extraObj.workingHours)) {
-        const matchedDay = (
-          extraObj.workingHours as Array<Record<string, unknown>>
-        ).find(
+      let effectiveWorkingHoursArr: Array<Record<string, unknown>> | null =
+        Array.isArray(extraObj.workingHours)
+          ? (extraObj.workingHours as Array<Record<string, unknown>>)
+          : null;
+      if (
+        specialistIdRaw &&
+        extraObj.specialistWorkingHours &&
+        typeof extraObj.specialistWorkingHours === 'object'
+      ) {
+        const spHoursMap = extraObj.specialistWorkingHours as Record<
+          string,
+          unknown
+        >;
+        const spCustom =
+          spHoursMap[specialistIdRaw.trim()] ??
+          (targetSpecialistUuid ? spHoursMap[targetSpecialistUuid] : undefined);
+        if (Array.isArray(spCustom) && spCustom.length > 0) {
+          effectiveWorkingHoursArr = spCustom as Array<Record<string, unknown>>;
+        }
+      }
+      if (effectiveWorkingHoursArr) {
+        const matchedDay = effectiveWorkingHoursArr.find(
           (item) =>
             item &&
             typeof item === 'object' &&

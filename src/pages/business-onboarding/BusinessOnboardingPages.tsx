@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   ArrowLeft,
@@ -53,6 +53,10 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 import { LocationMapPicker } from '../../components/ui/LocationMapPicker';
 import { EasyCheckoutModal } from '../../components/ui/EasyCheckoutModal';
 import { TimetoUnifiedAuthCard } from '../../components/auth/TimetoAuthModal';
+import {
+  readPendingInviteHostSlug,
+  savePendingInviteHostSlug,
+} from '../../utils/staffScheduleLogic';
 
 /** نوار پیشرفت افقی مینیمال و جمع‌وجور (بدون توضیحات اضافی بالای صفحه) */
 const OnboardingProgressHeader: React.FC<{
@@ -210,8 +214,10 @@ const OnboardingDraftSummarySidebar: React.FC<{ stepHint: string }> = ({
 /** ۱. ثبت‌نام اولیه کسب‌وکار (/business/register) */
 export const BusinessRegisterPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const {
     authUser,
+    businesses,
     currentBusiness,
     onboardingDraft,
     updateOnboardingDraft,
@@ -221,6 +227,36 @@ export const BusinessRegisterPage: React.FC = () => {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [registrationMode, setRegistrationMode] = useState<'fast' | 'wizard'>(
     'fast'
+  );
+
+  const inviteHostParam = (searchParams.get('inviteHost') || '').trim();
+  const inviteHostSlug = inviteHostParam || readPendingInviteHostSlug();
+
+  useEffect(() => {
+    if (inviteHostParam) {
+      savePendingInviteHostSlug(inviteHostParam);
+    }
+  }, [inviteHostParam]);
+
+  useEffect(() => {
+    if (
+      inviteHostSlug &&
+      onboardingDraft.businessType !== BusinessType.IndependentSpecialist
+    ) {
+      updateOnboardingDraft({
+        businessType: BusinessType.IndependentSpecialist,
+      });
+    }
+  }, [inviteHostSlug, onboardingDraft.businessType, updateOnboardingDraft]);
+
+  const invitedHostBusiness = useMemo(
+    () =>
+      inviteHostSlug
+        ? businesses.find(
+            (b) => b.slug === inviteHostSlug || b.id === inviteHostSlug
+          ) || null
+        : null,
+    [businesses, inviteHostSlug]
   );
 
   const effectiveCategories =
@@ -285,6 +321,23 @@ export const BusinessRegisterPage: React.FC = () => {
 
     return (
       <div className="max-w-lg mx-auto my-4 sm:my-8 space-y-4">
+        {inviteHostSlug ? (
+          <div
+            data-testid="register-invite-host-banner"
+            className="rounded-2xl border-2 border-[#0057FF]/35 bg-[#EFF6FF] p-4 space-y-1 text-right"
+          >
+            <p className="text-xs sm:text-sm font-black text-[#061138]">
+              دعوت‌نامه همکاری از طرف{' '}
+              <span className="text-[#0057FF]">
+                «{invitedHostBusiness?.name || 'مجموعه زیبایی میزبان'}»
+              </span>
+            </p>
+            <p className="text-[11px] font-semibold text-[#334155] leading-relaxed">
+              نوع حساب به‌صورت خودکار روی <strong>متخصص زیبایی مستقل</strong> تنظیم شده است. پس از تکمیل، دعوت‌نامه مجموعه در بالای پیشخوان شما نمایش داده می‌شود.
+            </p>
+          </div>
+        ) : null}
+
         {authUser ? (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs font-bold text-emerald-900 leading-relaxed">
             شما با شماره <span dir="ltr" className="font-mono font-black">{authUser.phone}</span> وارد شده‌اید؛ نیازی به ثبت‌نام مجدد شماره موبایل نیست. فقط مشخصات سالن یا تخصص خود را در فرم زیر ثبت کنید تا پیشخوان مدیریت شما بلافاصله فعال شود.
@@ -297,11 +350,14 @@ export const BusinessRegisterPage: React.FC = () => {
               authUser ? 'REGISTER_STEP_4_SALON' : 'REGISTER_STEP_1_PHONE'
             }
             defaultRole="BUSINESS_OWNER"
+            defaultProviderSubType={inviteHostSlug ? 'SPECIALIST' : 'SALON'}
             redirectTo="/app"
             promptReason={
-              authUser
-                ? 'تکمیل مشخصات سالن زیبایی یا پروفایل متخصص مستقل در ۱ گام و ورود مستقیم به پیشخوان مدیریت'
-                : 'ثبت یکپارچه سالن یا متخصص در ۴ گام کوتاه و ورود مستقیم به پیشخوان مدیریت کسب‌وکار'
+              inviteHostSlug
+                ? 'ساخت پروفایل متخصص زیبایی مستقل و اتصال خودکار به تیم مجموعه میزبان'
+                : authUser
+                  ? 'تکمیل مشخصات سالن زیبایی یا پروفایل متخصص مستقل در ۱ گام و ورود مستقیم به پیشخوان مدیریت'
+                  : 'ثبت یکپارچه سالن یا متخصص در ۴ گام کوتاه و ورود مستقیم به پیشخوان مدیریت کسب‌وکار'
             }
           />
         </div>
