@@ -33,6 +33,7 @@ import {
   Search,
   BellRing,
   CalendarPlus,
+  Tag,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -67,6 +68,11 @@ import {
 } from '../../components/business/HostAffiliatedTeamHub';
 import { SpecialistAffiliationPanel } from '../../components/business/SpecialistAffiliationPanel';
 import { ServiceLineAssignmentCard } from '../../components/business/ServiceLineAssignmentCard';
+import { DiscountCodesManager } from '../../components/business/DiscountCodesManager';
+import {
+  computeDiscountFinancialSummary,
+  type DiscountQuickPresetId,
+} from '../../utils/discountCodeLogic';
 import {
   getMeaningfulServiceDescription,
   sanitizeServiceAddons,
@@ -433,6 +439,7 @@ export const BusinessDashboardPage: React.FC = () => {
     plans,
     activePlanId,
     dailyIncomeLogs,
+    discountCodes,
     updateBusinessProfile,
     updateSpecialist,
     updateAffiliationSettings,
@@ -572,6 +579,7 @@ export const BusinessDashboardPage: React.FC = () => {
         specialists={specialists}
         customers={customers}
         dailyIncomeLogs={dailyIncomeLogs}
+        discountCodes={discountCodes}
         activePlanId={activePlanId}
         profileCompletion={profileCompletion}
         onUpdateBusinessProfile={updateBusinessProfile}
@@ -1597,6 +1605,11 @@ export const BusinessCalendarPage: React.FC = () => {
                             </div>
                             <p className="text-[11px] text-[#6B6480] truncate">
                               {apt.serviceTitle} • {formatPriceToman(apt.priceToman)}
+                              {apt.discountCode && (apt.discountAmountToman ?? 0) > 0 ? (
+                                <span className="mr-1.5 inline-block rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  کد {apt.discountCode}
+                                </span>
+                              ) : null}
                             </p>
                           </button>
                         );
@@ -3494,6 +3507,13 @@ export const BusinessServicesPage: React.FC = () => {
               <span className="sm:hidden">پکیج جدید</span>
               <span className="hidden sm:inline">ساخت پکیج چندمرحله‌ای</span>
             </Button>
+            <Link
+              to="/app/marketing?tab=discounts"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] sm:text-xs font-extrabold text-rose-700 hover:bg-rose-100 transition-colors"
+            >
+              <Tag className="w-3.5 h-3.5" />
+              <span>کدهای تخفیف</span>
+            </Link>
             <Button
               variant={kitPanelOpen ? 'secondary' : 'outline'}
               size="sm"
@@ -7443,9 +7463,16 @@ export const BusinessCustomersPage: React.FC = () => {
                                 {apt.timeSlot ? ` · ساعت ${toPersianDigits(apt.timeSlot)}` : ''}
                               </span>
                             </div>
-                            <span className="font-extrabold text-[#061138] tabular-nums shrink-0">
-                              {formatPriceToman(apt.priceToman)}
-                            </span>
+                            <div className="text-left shrink-0">
+                              <span className="font-extrabold text-[#061138] tabular-nums block">
+                                {formatPriceToman(apt.priceToman)}
+                              </span>
+                              {apt.discountCode && (apt.discountAmountToman ?? 0) > 0 ? (
+                                <span className="text-[10px] font-bold text-emerald-700 block">
+                                  کد {apt.discountCode} (-{formatPriceToman(apt.discountAmountToman!)})
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -9198,15 +9225,22 @@ export const BusinessWorkingHoursPage: React.FC = () => {
 
 /** ۱۰. تبلیغات، ارتقای جایگاه، پنل ارسال پیامک مشتریان و کمپین‌ها (/app/marketing) */
 export const BusinessMarketingPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     currentBusiness,
     businesses,
+    services,
+    appointments,
     customers,
     categories,
     plans,
     activePlanId,
     campaigns,
     addCampaign,
+    discountCodes,
+    addDiscountCode,
+    updateDiscountCode,
+    deleteDiscountCode,
     updateBusinessProfile,
     adPackages,
     paymentOrders,
@@ -9235,7 +9269,58 @@ export const BusinessMarketingPage: React.FC = () => {
     'SEARCH_TOP' | 'HOME_BANNER' | 'SMS_ADDON' | null
   >(null);
   const [showSmsHistory, setShowSmsHistory] = useState(false);
-  const [smsPanelTab, setSmsPanelTab] = useState<'SMS' | 'CAMPAIGNS'>('SMS');
+  const initialMarketingTab = (() => {
+    const t = String(searchParams.get('tab') || '').toLowerCase();
+    if (t === 'sms') return 'SMS' as const;
+    if (t === 'campaigns') return 'CAMPAIGNS' as const;
+    return 'DISCOUNTS' as const;
+  })();
+  const initialDiscountPreset = (() => {
+    const p = String(searchParams.get('preset') || '').toLowerCase();
+    if (
+      p === 'happy_hour' ||
+      p === 'winback' ||
+      p === 'instagram' ||
+      p === 'new_service'
+    ) {
+      return p as DiscountQuickPresetId;
+    }
+    return null;
+  })();
+  const [smsPanelTab, setSmsPanelTab] = useState<'DISCOUNTS' | 'SMS' | 'CAMPAIGNS'>(
+    initialMarketingTab
+  );
+  const bizServicesForDiscounts = React.useMemo(
+    () =>
+      currentBiz
+        ? services.filter((s) => s.businessId === currentBiz.id)
+        : [],
+    [services, currentBiz?.id]
+  );
+  const bizAppointmentsForDiscounts = React.useMemo(
+    () =>
+      currentBiz
+        ? appointments.filter(
+            (a) =>
+              a.businessId === currentBiz.id ||
+              a.businessSlug === currentBiz.slug
+          )
+        : [],
+    [appointments, currentBiz?.id, currentBiz?.slug]
+  );
+  const activeDiscountCodesCount = React.useMemo(
+    () =>
+      currentBiz
+        ? discountCodes.filter(
+            (c) =>
+              c.businessId === currentBiz.id &&
+              c.isActive &&
+              (!c.isTimeLimited || !c.expiresAtMs || c.expiresAtMs > Date.now()) &&
+              (!c.maxTotalUses || c.usedCount < c.maxTotalUses)
+          ).length
+        : 0,
+    [discountCodes, currentBiz?.id]
+  );
 
   const bizCustomers = React.useMemo(() => {
     if (!currentBiz) return customers;
@@ -9585,41 +9670,70 @@ export const BusinessMarketingPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* سوئیچ ۲ تب خلوت: ارسال پیامک | کمپین تخفیف */}
+              {/* سوئیچ ۳ تب منظم: کدهای تخفیف خدمات | ارسال پیامک | کمپین */}
               <div
-                className="grid grid-cols-2 gap-1 rounded-2xl bg-[#F4F0FC] border border-[#E6E0F5] p-1"
+                className="grid grid-cols-3 gap-1 rounded-2xl bg-[#F4F0FC] border border-[#E6E0F5] p-1"
                 role="tablist"
-                aria-label="بخش‌های پنل پیامک و کمپین مشتریان"
+                aria-label="بخش‌های پنل تخفیف، پیامک و کمپین مشتریان"
               >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={smsPanelTab === 'DISCOUNTS'}
+                  data-marketing-tab="DISCOUNTS"
+                  onClick={() => {
+                    setSmsPanelTab('DISCOUNTS');
+                    setSearchParams({ tab: 'discounts' }, { replace: true });
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer ${
+                    smsPanelTab === 'DISCOUNTS'
+                      ? 'bg-white text-[#1E1433] shadow-xs'
+                      : 'text-[#6E5C8A] hover:text-[#1E1433]'
+                  }`}
+                >
+                  <Tag className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                  <span className="truncate">کد تخفیف خدمات</span>
+                  {activeDiscountCodesCount > 0 ? (
+                    <span className="rounded-md bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-black text-rose-700 tabular-nums leading-none">
+                      {toPersianDigits(activeDiscountCodesCount)}
+                    </span>
+                  ) : null}
+                </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={smsPanelTab === 'SMS'}
                   data-marketing-tab="SMS"
-                  onClick={() => setSmsPanelTab('SMS')}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-3 text-xs font-extrabold transition-all cursor-pointer ${
+                  onClick={() => {
+                    setSmsPanelTab('SMS');
+                    setSearchParams({ tab: 'sms' }, { replace: true });
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer ${
                     smsPanelTab === 'SMS'
                       ? 'bg-white text-[#1E1433] shadow-xs'
                       : 'text-[#6E5C8A] hover:text-[#1E1433]'
                   }`}
                 >
                   <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                  <span>ارسال پیامک</span>
+                  <span className="truncate">ارسال پیامک</span>
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={smsPanelTab === 'CAMPAIGNS'}
                   data-marketing-tab="CAMPAIGNS"
-                  onClick={() => setSmsPanelTab('CAMPAIGNS')}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-3 text-xs font-extrabold transition-all cursor-pointer ${
+                  onClick={() => {
+                    setSmsPanelTab('CAMPAIGNS');
+                    setSearchParams({ tab: 'campaigns' }, { replace: true });
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer ${
                     smsPanelTab === 'CAMPAIGNS'
                       ? 'bg-white text-[#1E1433] shadow-xs'
                       : 'text-[#6E5C8A] hover:text-[#1E1433]'
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>ساخت کمپین تخفیف</span>
+                  <span className="truncate">کمپین تخفیف</span>
                   {campaigns.length > 0 ? (
                     <span className="rounded-md bg-[#EFF6FF] border border-[#BFDBFE] px-1.5 py-0.5 text-[10px] font-black text-[#0057FF] tabular-nums leading-none">
                       {toPersianDigits(campaigns.length)}
@@ -9629,7 +9743,53 @@ export const BusinessMarketingPage: React.FC = () => {
               </div>
             </div>
 
-            {smsPanelTab === 'SMS' ? (
+            {smsPanelTab === 'DISCOUNTS' && currentBiz ? (
+              <div className="p-4 sm:p-5">
+                <DiscountCodesManager
+                  businessId={currentBiz.id}
+                  businessName={currentBiz.name}
+                  services={bizServicesForDiscounts}
+                  discountCodes={discountCodes}
+                  appointments={bizAppointmentsForDiscounts}
+                  initialPresetId={initialDiscountPreset}
+                  onCreateCode={addDiscountCode}
+                  onUpdateCode={updateDiscountCode}
+                  onDeleteCode={deleteDiscountCode}
+                  onSendCodeViaSms={(codeItem, opts) => {
+                    const valueLabel =
+                      codeItem.discountType === 'PERCENT'
+                        ? `${toPersianDigits(codeItem.discountValue)}٪`
+                        : formatPriceToman(codeItem.discountValue);
+                    if (opts?.targetInactive) {
+                      const dormantIds = bizCustomers
+                        .slice()
+                        .sort((a, b) => (a.totalVisits || 0) - (b.totalVisits || 0))
+                        .slice(0, Math.max(2, Math.min(8, bizCustomers.length)))
+                        .map((c) => c.id);
+                      if (dormantIds.length > 0) {
+                        setSelectedCustomerIds(dormantIds);
+                      }
+                      setSmsTemplateTitle(`دعوت بازگشت با کد ${codeItem.code}`);
+                      setSmsMessageText(
+                        `مشتری گرامی ${currentBiz.name}، دلتنگ دیدار شما هستیم! هدیه ویژه ${valueLabel} تخفیف با کد ${codeItem.code} تا ۴۸ ساعت آینده برای رزرو آنلاین شما در تایم‌تو فعال شد.`
+                      );
+                    } else {
+                      setSmsTemplateTitle(`ارسال کد تخفیف ${codeItem.code}`);
+                      setSmsMessageText(
+                        `مشتری عزیز ${currentBiz.name}، کد تخفیف ${codeItem.code} با ${valueLabel} تخفیف برای رزرو آنلاین خدمات شما در تایم‌تو فعال شد.`
+                      );
+                    }
+                    setSmsPanelTab('SMS');
+                    setSearchParams({ tab: 'sms' }, { replace: true });
+                    showToast(
+                      opts?.targetInactive
+                        ? `پیامک بازگشت ۴۸ ساعته با کد ${codeItem.code} برای مشتریان قدیمی آماده شد ✓`
+                        : `متن پیامک با کد تخفیف ${codeItem.code} آماده شد؛ گیرندگان را انتخاب و ارسال کنید ✓`
+                    );
+                  }}
+                />
+              </div>
+            ) : smsPanelTab === 'SMS' ? (
               <>
             {/* نوار خلاصه سهمیه پیامک — یکدست و خلوت */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3.5 sm:px-5 sm:py-4 bg-[#FAFBFD] border-b border-[#EEF2F7] text-center">
@@ -10660,6 +10820,7 @@ export const BusinessAnalyticsPage: React.FC = () => {
     specialists,
     affiliations,
     appointments,
+    discountCodes,
     customers,
     reviews,
     replyToReview,
@@ -10836,6 +10997,15 @@ export const BusinessAnalyticsPage: React.FC = () => {
   ).length;
   const settledAppointmentsCount =
     activeOrDoneAppointments.length - unsettledAppointmentsCount;
+  const discountFinancialSummary = React.useMemo(
+    () =>
+      computeDiscountFinancialSummary({
+        businessId: currentBiz?.id || '',
+        appointments: activeOrDoneAppointments,
+        discountCodes,
+      }),
+    [currentBiz?.id, activeOrDoneAppointments, discountCodes]
+  );
 
   const filteredSettleAppointments = React.useMemo(() => {
     const q = settleSearchQuery.trim().toLowerCase();
@@ -11076,6 +11246,106 @@ export const BusinessAnalyticsPage: React.FC = () => {
           </button>
         </Card>
       </div>
+
+      {/* گزارش مالی کدهای تخفیف (همگام‌سازی خودکار با بیعانه و مبلغ خالص نوبت‌ها) */}
+      <Card
+        className="border-emerald-200/80 bg-white space-y-3"
+        data-testid="analytics-discount-financial-card"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm sm:text-base font-black text-[#061138] flex items-center gap-2">
+              <Tag className="w-4 h-4 text-rose-600" />
+              گزارش مالی کدهای تخفیف خدمات
+            </h2>
+            <p className="text-[11px] text-[#475569] mt-0.5">
+              مبلغ بیعانه آنلاین، الباقی قابل دریافت در سالن و گزارش مالی همه نوبت‌ها بر اساس مبلغ خالص پس از کسر کد تخفیف محاسبه می‌شود.
+            </p>
+          </div>
+          <Link
+            to="/app/marketing?tab=discounts"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100 transition-colors"
+          >
+            مدیریت کدهای تخفیف ←
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3">
+            <span className="text-[11px] font-bold text-stone-500 block">
+              نوبت‌های با کد تخفیف
+            </span>
+            <p className="mt-1 text-base font-extrabold text-stone-900 tabular-nums">
+              {toPersianDigits(discountFinancialSummary.discountedBookingsCount)}{' '}
+              <span className="text-[11px] font-semibold text-stone-500">نوبت</span>
+            </p>
+          </div>
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3">
+            <span className="text-[11px] font-bold text-stone-500 block">
+              جمع کل تخفیف‌های داده‌شده
+            </span>
+            <p className="mt-1 text-base font-extrabold text-rose-600 tabular-nums">
+              {discountFinancialSummary.totalDiscountGrantedToman > 0
+                ? formatPriceToman(discountFinancialSummary.totalDiscountGrantedToman)
+                : '۰ تومان'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3">
+            <span className="text-[11px] font-bold text-stone-500 block">
+              ارزش ناخالص (قبل تخفیف)
+            </span>
+            <p className="mt-1 text-base font-extrabold text-stone-700 tabular-nums">
+              {discountFinancialSummary.grossBeforeDiscountsToman > 0
+                ? formatPriceToman(discountFinancialSummary.grossBeforeDiscountsToman)
+                : '۰ تومان'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+            <span className="text-[11px] font-bold text-emerald-700 block">
+              ارزش خالص (پس از تخفیف)
+            </span>
+            <p className="mt-1 text-base font-extrabold text-emerald-800 tabular-nums">
+              {discountFinancialSummary.netAfterDiscountsToman > 0
+                ? formatPriceToman(discountFinancialSummary.netAfterDiscountsToman)
+                : '۰ تومان'}
+            </p>
+          </div>
+        </div>
+
+        {discountFinancialSummary.perCodeBreakdown.length > 0 ? (
+          <div className="space-y-2 pt-2 border-t border-stone-100">
+            <span className="text-[11px] font-extrabold text-stone-600 block">
+              عملکرد فروش به تفکیک هر کد تخفیف (سنجش تبلیغات و معرفی):
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {discountFinancialSummary.perCodeBreakdown.slice(0, 6).map((row) => (
+                <span
+                  key={row.code}
+                  className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-[11px] font-bold text-stone-800"
+                >
+                  <span dir="ltr" className="font-mono font-extrabold text-rose-700">
+                    {row.code}
+                  </span>
+                  {row.campaignSource ? (
+                    <span className="rounded-md bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                      {row.campaignSource}
+                    </span>
+                  ) : null}
+                  <span>{toPersianDigits(row.usedCount)} نوبت</span>
+                  <span className="text-stone-400">·</span>
+                  <span className="text-emerald-700">
+                    فروش خالص {formatPriceToman(row.netRevenueToman)}
+                  </span>
+                  <span className="text-stone-400">·</span>
+                  <span className="text-rose-700">
+                    تخفیف {formatPriceToman(row.discountGrantedToman)}
+                  </span>
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </Card>
 
       {/* همگام‌سازی دقیق نوبت و اطلاعات مالی به تفکیک هر متخصص (داخلی و همکار مستقل) */}
       {specialistFinancialSync.rows.length > 0 ? (

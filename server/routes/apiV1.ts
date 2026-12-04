@@ -28,6 +28,7 @@ import {
   createAppointmentInDb,
   createCampaignInDb,
   createCategoryInDb,
+  createDiscountCodeInDb,
   createGalleryItemInDb,
   createReviewInDb,
   createServiceInDb,
@@ -35,6 +36,7 @@ import {
   deleteAdminUserInDb,
   deleteAffiliationInDb,
   deleteBusinessPermanentlyInDb,
+  deleteDiscountCodeInDb,
   deleteGalleryItemInDb,
   deleteReviewInDb,
   ensureAppointmentFromNotifyBookingInDb,
@@ -49,6 +51,7 @@ import {
   getSharedPlatformState,
   getZibalOrdersFromDb,
   listAffiliationsFromDb,
+  listDiscountCodesFromDb,
   listUserManagedBusinessExternalIds,
   markBusinessNoticeReadInDb,
   onboardBusinessInDb,
@@ -63,6 +66,8 @@ import {
   syncRegisteredAccountsInDb,
   toggleFavoriteBusinessInDb,
   updateAdminUserInDb,
+  updateDiscountCodeInDb,
+  validateDiscountCodeInDb,
   updateAffiliationInDb,
   updateAppointmentStatusInDb,
   updateBusinessApprovalInDb,
@@ -4689,6 +4694,228 @@ export function createApiV1Router(
       }
     }
   );
+
+  // =========================================================================
+  // مدیریت کدهای تخفیف خدمات برای صاحب کسب‌وکار و اعتبارسنجی سمت سرور در پرداخت
+  // =========================================================================
+  router.get(
+    '/discount-codes',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', items: [] });
+        return;
+      }
+      if (!pool) return;
+      try {
+        const requestedBizId =
+          typeof req.query?.businessId === 'string'
+            ? req.query.businessId.trim()
+            : '';
+        const authUser = req.authUser!;
+        const isAdmin = Boolean(authUser.isPlatformAdmin);
+        const managedBizIds = isAdmin
+          ? new Set<string>()
+          : await listUserManagedBusinessExternalIds(pool, authUser);
+
+        const allItems = await listDiscountCodesFromDb(
+          pool,
+          requestedBizId || undefined
+        );
+        const items = isAdmin
+          ? allItems
+          : allItems.filter((c) => managedBizIds.has(c.businessId));
+
+        res.status(200).json({ ok: true, mode: 'real', items });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/discount-codes',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', item: null });
+        return;
+      }
+      if (!pool) return;
+      try {
+        const item = await createDiscountCodeInDb(pool, req.authUser!, {
+          businessId: String(req.body?.businessId || ''),
+          code: String(req.body?.code || ''),
+          title: String(req.body?.title || ''),
+          discountType: req.body?.discountType === 'FIXED' ? 'FIXED' : 'PERCENT',
+          discountValue: Number(req.body?.discountValue) || 0,
+          maxDiscountToman:
+            req.body?.maxDiscountToman !== undefined &&
+            req.body?.maxDiscountToman !== null
+              ? Number(req.body.maxDiscountToman)
+              : undefined,
+          minOrderToman:
+            req.body?.minOrderToman !== undefined &&
+            req.body?.minOrderToman !== null
+              ? Number(req.body.minOrderToman)
+              : undefined,
+          applyToAllServices:
+            req.body?.applyToAllServices !== undefined
+              ? Boolean(req.body.applyToAllServices)
+              : true,
+          applicableServiceIds: Array.isArray(req.body?.applicableServiceIds)
+            ? req.body.applicableServiceIds.map(String)
+            : [],
+          isTimeLimited: Boolean(req.body?.isTimeLimited),
+          startsAtMs:
+            req.body?.startsAtMs !== undefined && req.body?.startsAtMs !== null
+              ? Number(req.body.startsAtMs)
+              : undefined,
+          expiresAtMs:
+            req.body?.expiresAtMs !== undefined && req.body?.expiresAtMs !== null
+              ? Number(req.body.expiresAtMs)
+              : undefined,
+          maxTotalUses:
+            req.body?.maxTotalUses !== undefined && req.body?.maxTotalUses !== null
+              ? Number(req.body.maxTotalUses)
+              : undefined,
+          firstVisitOnly: Boolean(req.body?.firstVisitOnly),
+          validWeekdays: Array.isArray(req.body?.validWeekdays)
+            ? req.body.validWeekdays.map(Number)
+            : undefined,
+          validStartHour:
+            req.body?.validStartHour !== undefined &&
+            req.body?.validStartHour !== null
+              ? Number(req.body.validStartHour)
+              : undefined,
+          validEndHour:
+            req.body?.validEndHour !== undefined && req.body?.validEndHour !== null
+              ? Number(req.body.validEndHour)
+              : undefined,
+          campaignSource:
+            typeof req.body?.campaignSource === 'string'
+              ? req.body.campaignSource
+              : undefined,
+          isActive:
+            req.body?.isActive !== undefined ? Boolean(req.body.isActive) : true,
+          createdAtJalali: String(req.body?.createdAtJalali || ''),
+        });
+        res.status(201).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          err.message === 'DISCOUNT_CODE_ALREADY_EXISTS'
+        ) {
+          res.status(409).json({
+            ok: false,
+            errorCode: 'DISCOUNT_CODE_ALREADY_EXISTS',
+            message: 'این کد تخفیف قبلاً برای مجموعه شما ثبت شده است.',
+          });
+          return;
+        }
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.patch(
+    '/discount-codes/:id',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', item: null });
+        return;
+      }
+      if (!pool) return;
+      try {
+        const item = await updateDiscountCodeInDb(
+          pool,
+          req.authUser!,
+          String(req.params.id || ''),
+          req.body || {}
+        );
+        res.status(200).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.delete(
+    '/discount-codes/:id',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', deleted: true });
+        return;
+      }
+      if (!pool) return;
+      try {
+        const deleted = await deleteDiscountCodeInDb(
+          pool,
+          req.authUser!,
+          String(req.params.id || '')
+        );
+        res.status(200).json({ ok: true, mode: 'real', deleted });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post('/discount-codes/validate', async (req: Request, res: Response) => {
+    const { mode, pool } = await resolvePoolOrFail(res);
+    if (mode === 'mock') {
+      res.status(200).json({ ok: true, mode: 'mock', result: null });
+      return;
+    }
+    if (!pool) return;
+    try {
+      const businessId = String(req.body?.businessId || '').trim();
+      const code = String(req.body?.code || '').trim();
+      const selectedServices = Array.isArray(req.body?.selectedServices)
+        ? req.body.selectedServices
+        : [];
+      const customerPhone =
+        req.authUser?.phone ||
+        (typeof req.body?.customerPhone === 'string'
+          ? req.body.customerPhone
+          : undefined);
+      if (!businessId || !code) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_INPUT_PAYLOAD',
+          message: 'لطفاً کد تخفیف معتبر وارد کنید.',
+        });
+        return;
+      }
+      const result = await validateDiscountCodeInDb(pool, {
+        businessId,
+        code,
+        selectedServices,
+        addonsTotalToman:
+          req.body?.addonsTotalToman !== undefined
+            ? Number(req.body.addonsTotalToman) || 0
+            : 0,
+        customerPhone,
+        appointmentDateJalali:
+          typeof req.body?.appointmentDateJalali === 'string'
+            ? req.body.appointmentDateJalali
+            : undefined,
+        appointmentTimeSlot:
+          typeof req.body?.appointmentTimeSlot === 'string'
+            ? req.body.appointmentTimeSlot
+            : undefined,
+      });
+      res.status(200).json({ ok: true, mode: 'real', result });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
 
   return router;
 }

@@ -411,6 +411,12 @@ export interface AppointmentItem {
   timeSlot: string;
   durationMinutes: number;
   priceToman: number;
+  /** مبلغ اولیه خدمات پیش از اعمال کد تخفیف (در صورت استفاده از کد تخفیف) */
+  originalPriceToman?: number;
+  /** کد تخفیف اعمال‌شده روی این نوبت */
+  discountCode?: string;
+  /** مبلغ تخفیف کسرشده به تومان */
+  discountAmountToman?: number;
   depositPaidToman?: number;
   platformCommissionToman?: number;
   customerGatewayAndTaxFeeToman?: number;
@@ -510,6 +516,46 @@ export interface MarketingCampaignItem {
   createdAtJalali: string;
 }
 
+export type DiscountCodeType = 'PERCENT' | 'FIXED';
+
+export interface DiscountCodeItem {
+  id: string;
+  businessId: string;
+  code: string;
+  title: string;
+  discountType: DiscountCodeType;
+  /** برای درصدی: ۱ تا ۹۵، برای مبلغ ثابت: مبلغ به تومان */
+  discountValue: number;
+  /** سقف حداکثر تخفیف به تومان (اختیاری، مخصوص تخفیف درصدی) */
+  maxDiscountToman?: number;
+  /** حداقل مبلغ سفارش به تومان برای اعمال کد (اختیاری) */
+  minOrderToman?: number;
+  /** اگر true باشد روی تمام خدمات این کسب‌وکار اعمال می‌شود */
+  applyToAllServices: boolean;
+  /** لیست شناسه خدمات مجاز (وقتی applyToAllServices === false) */
+  applicableServiceIds: string[];
+  /** فعال بودن محدودیت زمانی با انقضای خودکار */
+  isTimeLimited: boolean;
+  startsAtMs?: number;
+  expiresAtMs?: number;
+  /** سقف کل دفعات استفاده مجاز (اختیاری) */
+  maxTotalUses?: number;
+  usedCount: number;
+  /** محدود به اولین مراجعه مشتری در این مجموعه (اختیاری) */
+  firstVisitOnly?: boolean;
+  /** روزهای مجاز هفته برای ساعات خلوت (۰=شنبه تا ۶=جمعه؛ خالی یعنی همه روزها) */
+  validWeekdays?: number[];
+  /** ساعت شروع مجاز نوبت برای ساعات خلوت (مثلاً ۹ به معنی ۰۹:۰۰) */
+  validStartHour?: number;
+  /** ساعت پایان مجاز نوبت برای ساعات خلوت (مثلاً ۱۴ به معنی ۱۴:۰۰) */
+  validEndHour?: number;
+  /** کانال یا هدف کد برای سنجش بازدهی تبلیغات (مثلاً اینستاگرام، معرفی دوستان، ساعات خلوت) */
+  campaignSource?: string;
+  isActive: boolean;
+  createdAtJalali: string;
+  createdAtMs: number;
+}
+
 export interface OnboardingDraft {
   businessType: BusinessType;
   businessName: string;
@@ -561,6 +607,9 @@ export interface BookingDraft {
   customerName: string;
   customerPhone: string;
   customerNotes: string;
+  discountCode?: string;
+  discountCodeId?: string;
+  discountAmountToman?: number;
   lastReferenceCode?: string;
 }
 

@@ -34,12 +34,17 @@ import {
   Upload,
   Search,
   X,
+  Tag,
 } from 'lucide-react';
 import {
   AppointmentItem,
   AppointmentStatus,
   TimeSlotAvailabilityItem,
 } from '../../types';
+import {
+  normalizeDiscountCode,
+  validateAndCalculateDiscount,
+} from '../../utils/discountCodeLogic';
 import {
   buildCustomerBookingTimeSlots,
   computeSelectedServicesSummary,
@@ -1494,224 +1499,160 @@ export const BookingStepPage: React.FC = () => {
         </Card>
       ) : null}
 
-      {/* گام ۳: انتخاب روز و ساعت مراجعه (مجهز به پرش خودکار تک‌متخصص، نشانگر ظرفیت هر روز و پرش به اولین نوبت خالی) */}
+      {/* گام ۳: انتخاب روز و ساعت مراجعه — اولویت دیداری مستقیم با تقویم روز و ساعت‌ها */}
       {activeStepIndicator === 3 ? (
-        <Card id="booking-step-3" className="rounded-3xl space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#CBD5E1] pb-3">
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-7 rounded-full bg-[#0057FF] text-white text-xs font-extrabold inline-flex items-center justify-center shrink-0">
-                {bizSpecialists.length <= 1 ? '۲' : '۳'}
-              </span>
-              <div>
-                <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
-                  انتخاب روز و ساعت مراجعه
-                </h2>
-                <p className="text-[11px] text-[#475569]">
-                  روز و ساعت دلخواه را انتخاب کنید تا وارد تب تایید نهایی شوید
-                </p>
-              </div>
+        <Card id="booking-step-3" className="rounded-3xl space-y-3.5">
+          {/* هدر فشرده تک‌خطی: عنوان + پرش سریع به اولین وقت خالی (فقط در صورت انتخاب نبودن آن) */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
+                انتخاب روز و ساعت
+              </h2>
+              {selectedDayObj ? (
+                <span className="text-xs font-semibold text-[#64748B] tabular-nums">
+                  {selectedDayObj.monthNamePersian} {selectedDayObj.yearPersian}
+                </span>
+              ) : null}
             </div>
 
-            <span className="px-3 py-1 rounded-full bg-[#EFF6FF] text-[#0057FF] text-xs font-extrabold tabular-nums">
-              {selectedDayObj ? selectedDayObj.fullLabel : bookingDraft.dateJalali} · ساعت{' '}
-              {bookingDraft.timeSlot}
-            </span>
-          </div>
-
-          {/* نوار نمایش متخصص انتخاب‌شده (در سالن‌های تک‌متخصصه مرحله ۲ خودکار رد شده و متخصص در اینجا نمایش داده می‌شود) */}
-          <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <UserCheck className="w-4 h-4 text-[#0057FF] shrink-0" />
-              <div className="min-w-0">
-                <span className="text-[#475569]">متخصص سرویس‌دهنده: </span>
-                <strong className="font-extrabold text-[#061138]">
-                  {selectedSpecialist?.fullName ||
-                    business.ownerName ||
-                    business.name}
-                </strong>
-                {selectedSpecialist?.roleTitle ? (
-                  <span className="text-[11px] text-[#64748B] mr-1.5">
-                    ({selectedSpecialist.roleTitle})
-                  </span>
-                ) : null}
-              </div>
-            </div>
-            {bizSpecialists.length > 1 ? (
+            {firstAvailableDaySlot &&
+            firstAvailableDaySlot.firstFreeTime &&
+            (bookingDraft.dateJalali !== firstAvailableDaySlot.date ||
+              bookingDraft.timeSlot !== firstAvailableDaySlot.firstFreeTime) ? (
               <button
                 type="button"
-                onClick={() => setActiveStepIndicator(2)}
-                className="px-2.5 py-1 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] text-[#0057FF] text-[11px] font-extrabold cursor-pointer transition-colors"
+                onClick={() => {
+                  setBookingStepError('');
+                  updateBookingDraft({
+                    dateJalali: firstAvailableDaySlot.date,
+                    timeSlot:
+                      firstAvailableDaySlot.firstFreeTime ||
+                      bookingDraft.timeSlot,
+                  });
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] text-[11px] font-extrabold cursor-pointer transition-colors tabular-nums whitespace-nowrap"
               >
-                تغییر متخصص
+                اولین وقت خالی: {firstAvailableDaySlot.dayLabel} ·{' '}
+                {firstAvailableDaySlot.firstFreeTime}
               </button>
-            ) : (
-              <span className="px-2.5 py-0.5 rounded-lg bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0] text-[10px] font-extrabold">
-                تک‌متخصص مجموعه · انتخاب خودکار ✓
-              </span>
-            )}
+            ) : null}
           </div>
 
-          {/* نوار هوشمند پرش ۱-کلیکی به اولین نوبت خالی */}
-          {firstAvailableDaySlot && firstAvailableDaySlot.firstFreeTime ? (
-            <div className="p-3 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" />
-                <span className="text-[#1E3A8A] font-bold">
-                  اولین نوبت خالی قابل رزرو:{' '}
-                  <strong className="font-black text-[#0057FF] tabular-nums">
-                    {firstAvailableDaySlot.dayLabel} ساعت{' '}
-                    {firstAvailableDaySlot.firstFreeTime}
-                  </strong>
-                </span>
-              </div>
-              {bookingDraft.dateJalali === firstAvailableDaySlot.date &&
-              bookingDraft.timeSlot === firstAvailableDaySlot.firstFreeTime ? (
-                <span className="px-2.5 py-1 rounded-xl bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0] text-[11px] font-extrabold">
-                  ✓ اولین نوبت خالی انتخاب شده است
-                </span>
-              ) : (
+          {/* ۱. نوار افقی روزهای ۲ هفته آینده — اولین بخش قابل مشاهده در صفحه */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+            {upcomingDays.map((dayItem, idx) => {
+              const isSelected = bookingDraft.dateJalali === dayItem.date;
+              const isFriday = dayItem.dayName === 'جمعه';
+              const dayAvail = upcomingDaysAvailability[idx];
+              const isDayOpen = dayAvail ? dayAvail.isOpen : true;
+              const freeCount = isDayOpen ? (dayAvail?.freeCount ?? 0) : 0;
+              return (
                 <button
+                  key={dayItem.date}
                   type="button"
-                  onClick={() =>
-                    updateBookingDraft({
-                      dateJalali: firstAvailableDaySlot.date,
-                      timeSlot: firstAvailableDaySlot.firstFreeTime || bookingDraft.timeSlot,
-                    })
+                  disabled={!isDayOpen}
+                  aria-disabled={!isDayOpen}
+                  title={
+                    !isDayOpen
+                      ? `${dayItem.dayName} روز استراحت و تعطیل کسب‌وکار است`
+                      : undefined
                   }
-                  className="px-3 py-1.5 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white text-[11px] font-extrabold cursor-pointer transition-colors shadow-2xs"
+                  onClick={() => {
+                    if (!isDayOpen) return;
+                    setBookingStepError('');
+                    updateBookingDraft({ dateJalali: dayItem.date });
+                  }}
+                  className={`w-[76px] sm:w-20 shrink-0 py-2 px-1.5 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-all tabular-nums ${
+                    !isDayOpen
+                      ? 'bg-rose-50/70 text-rose-400 border-rose-200 opacity-75 cursor-not-allowed'
+                      : isSelected
+                        ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-sm cursor-pointer'
+                        : freeCount > 0
+                          ? 'bg-white text-[#061138] border-[#CBD5E1] hover:border-[#0057FF] cursor-pointer'
+                          : 'bg-[#F8FAFC] text-[#94A3B8] border-[#E2E8F0] cursor-pointer'
+                  }`}
                 >
-                  ⚡ پرش به اولین نوبت خالی
-                </button>
-              )}
-            </div>
-          ) : null}
-
-          {/* نوار افقی روزهای ۲ هفته آینده با نشانگر زنده تعداد وقت‌های آزاد روی هر روز */}
-          <div className="space-y-1.5">
-            <span className="text-xs font-extrabold text-[#061138] block">
-              ۱. انتخاب روز ({selectedDayObj?.monthNamePersian} {selectedDayObj?.yearPersian}):
-            </span>
-            <div className="flex items-center gap-2 overflow-x-auto pb-1.5 no-scrollbar">
-              {upcomingDays.map((dayItem, idx) => {
-                const isSelected = bookingDraft.dateJalali === dayItem.date;
-                const isFriday = dayItem.dayName === 'جمعه';
-                const dayAvail = upcomingDaysAvailability[idx];
-                const isDayOpen = dayAvail ? dayAvail.isOpen : true;
-                const freeCount = isDayOpen ? (dayAvail?.freeCount ?? 0) : 0;
-                return (
-                  <button
-                    key={dayItem.date}
-                    type="button"
-                    disabled={!isDayOpen}
-                    aria-disabled={!isDayOpen}
-                    title={
+                  <span
+                    className={`text-[10px] font-bold ${
                       !isDayOpen
-                        ? `${dayItem.dayName} روز استراحت و تعطیل کسب‌وکار است`
-                        : undefined
-                    }
-                    onClick={() => {
-                      if (!isDayOpen) return;
-                      setBookingStepError('');
-                      updateBookingDraft({ dateJalali: dayItem.date });
-                    }}
-                    className={`w-20 sm:w-22 shrink-0 py-2 px-1.5 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-all tabular-nums ${
-                      !isDayOpen
-                        ? 'bg-rose-50/70 text-rose-400 border-rose-200 opacity-75 cursor-not-allowed'
+                        ? 'text-rose-500'
                         : isSelected
-                          ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-sm cursor-pointer'
-                          : freeCount > 0
-                            ? 'bg-white text-[#061138] border-[#CBD5E1] hover:border-[#0057FF] cursor-pointer'
-                            : 'bg-[#F8FAFC] text-[#94A3B8] border-[#E2E8F0] cursor-pointer'
+                          ? 'text-[#00E5FF]'
+                          : isFriday
+                            ? 'text-rose-500'
+                            : 'text-[#64748B]'
                     }`}
                   >
-                    <span
-                      className={`text-[10px] font-bold ${
-                        !isDayOpen
-                          ? 'text-rose-500'
-                          : isSelected
-                            ? 'text-[#00E5FF]'
-                            : isFriday
-                              ? 'text-rose-500'
-                              : 'text-[#64748B]'
-                      }`}
-                    >
-                      {idx === 0
-                        ? 'امروز'
-                        : idx === 1
-                          ? 'فردا'
-                          : dayItem.dayName}
-                    </span>
-                    <span className="text-sm sm:text-base font-black">
-                      {dayItem.dayNumberPersian}
-                    </span>
-                    <span
-                      className={`text-[9px] font-semibold ${
-                        !isDayOpen
-                          ? 'text-rose-400'
-                          : isSelected
-                            ? 'text-white/85'
-                            : 'text-[#64748B]'
-                      }`}
-                    >
-                      {dayItem.monthNamePersian}
-                    </span>
-                    <span
-                      className={`mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold ${
-                        !isDayOpen
-                          ? 'bg-rose-100 text-rose-600'
-                          : isSelected
-                            ? 'bg-white/20 text-white'
-                            : freeCount > 0
-                              ? 'bg-[#ECFDF5] text-[#059669]'
-                              : 'bg-[#F1F5F9] text-[#94A3B8]'
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          !isDayOpen
-                            ? 'bg-rose-500'
-                            : freeCount > 0
-                              ? isSelected
-                                ? 'bg-[#00E5FF]'
-                                : 'bg-[#10B981]'
-                              : 'bg-[#94A3B8]'
-                        }`}
-                      />
-                      <span>
-                        {!isDayOpen
-                          ? 'تعطیل'
+                    {idx === 0
+                      ? 'امروز'
+                      : idx === 1
+                        ? 'فردا'
+                        : dayItem.dayName}
+                  </span>
+                  <span className="text-sm sm:text-base font-black">
+                    {dayItem.dayNumberPersian}
+                  </span>
+                  <span
+                    className={`text-[9px] font-semibold ${
+                      !isDayOpen
+                        ? 'text-rose-400'
+                        : isSelected
+                          ? 'text-white/85'
+                          : 'text-[#64748B]'
+                    }`}
+                  >
+                    {dayItem.monthNamePersian}
+                  </span>
+                  <span
+                    className={`mt-0.5 text-[9px] font-extrabold ${
+                      !isDayOpen
+                        ? 'text-rose-600'
+                        : isSelected
+                          ? 'text-white/95'
                           : freeCount > 0
-                            ? `${toPersianDigits(freeCount)} آزاد`
-                            : 'تکمیل'}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                            ? 'text-[#059669]'
+                            : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    {!isDayOpen
+                      ? 'تعطیل'
+                      : freeCount > 0
+                        ? `${toPersianDigits(freeCount)} آزاد`
+                        : 'تکمیل'}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          {/* ساعت‌های قابل انتخاب (فقط زمان‌های حضور؛ نمایش شفاف ساعت حضور و ساعت استراحت) */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-extrabold text-[#061138] block">
-                ۲. انتخاب ساعت مراجعه:
+          {/* ۲. انتخاب ساعت مراجعه (بلافاصله زیر روزها، بدون نیاز به اسکرول) */}
+          <div className="space-y-2 pt-1 border-t border-[#E2E8F0]">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+              <span className="font-extrabold text-[#061138]">
+                ساعت مراجعه
               </span>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#475569] tabular-nums">
                 {effectiveDayWorkingHour && effectiveDayWorkingHour.isOpen ? (
-                  <span className="text-[11px] font-bold text-[#0057FF] bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-0.5 rounded-full tabular-nums">
-                    ساعات حضور {effectiveDayWorkingHour.dayName}:{' '}
-                    {formatCustomerWorkingHourMinimal(effectiveDayWorkingHour)}
+                  <span>
+                    ساعات حضور:{' '}
+                    <strong className="font-bold text-[#061138]">
+                      {formatCustomerWorkingHourMinimal(effectiveDayWorkingHour)}
+                    </strong>
                   </span>
                 ) : effectiveDayWorkingHour && !effectiveDayWorkingHour.isOpen ? (
-                  <span className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full">
+                  <span className="font-bold text-rose-700">
                     {effectiveDayWorkingHour.dayName}: تعطیل (روز استراحت)
                   </span>
                 ) : null}
                 {dayBreakLabel ? (
-                  <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full tabular-nums">
-                    ساعت استراحت: {dayBreakLabel} (بدون پذیرش)
-                  </span>
+                  <>
+                    <span className="text-[#CBD5E1]" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-amber-700 font-semibold">
+                      استراحت: {dayBreakLabel}
+                    </span>
+                  </>
                 ) : null}
               </div>
             </div>
@@ -1768,7 +1709,7 @@ export const BookingStepPage: React.FC = () => {
                           updateBookingDraft({ timeSlot: slot.time });
                         }
                       }}
-                      className={`px-3 py-2.5 rounded-xl text-xs tabular-nums border transition-all flex items-center justify-between ${
+                      className={`min-h-[42px] px-3 py-2 rounded-xl text-xs tabular-nums border transition-all flex items-center justify-between ${
                         !slot.available
                           ? 'bg-[#F1F5F9] text-[#94A3B8] border-[#E2E8F0] opacity-65 cursor-not-allowed line-through'
                           : isSelected
@@ -1789,6 +1730,39 @@ export const BookingStepPage: React.FC = () => {
                 })}
               </div>
             )}
+          </div>
+
+          {/* خلاصه تک‌خطی متخصص و زمان انتخابی — پایین تقویم، بدون مزاحمت برای انتخاب سریع */}
+          <div className="pt-2.5 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 text-xs text-[#475569]">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+              <UserCheck className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+              <span className="font-bold text-[#061138] truncate">
+                {selectedSpecialist?.fullName ||
+                  business.ownerName ||
+                  business.name}
+              </span>
+              <span className="text-[#CBD5E1]" aria-hidden="true">
+                ·
+              </span>
+              <span className="font-extrabold text-[#0057FF] tabular-nums">
+                {selectedDayObj
+                  ? selectedDayObj.fullLabel
+                  : bookingDraft.dateJalali}
+                {bookingDraft.timeSlot
+                  ? ` ساعت ${bookingDraft.timeSlot}`
+                  : ''}
+              </span>
+            </div>
+
+            {bizSpecialists.length > 1 ? (
+              <button
+                type="button"
+                onClick={() => setActiveStepIndicator(2)}
+                className="text-[11px] font-extrabold text-[#0057FF] hover:underline cursor-pointer shrink-0"
+              >
+                تغییر متخصص
+              </button>
+            ) : null}
           </div>
 
           <div className="max-lg:sticky max-lg:bottom-0 max-lg:z-30 max-sm:-mx-5 max-sm:-mb-5 sm:max-lg:-mx-6 sm:max-lg:-mb-6 max-lg:px-4 max-lg:py-2.5 max-lg:bg-white/95 max-lg:backdrop-blur-md max-lg:border-t max-lg:border-[#CBD5E1] max-lg:rounded-b-3xl max-lg:shadow-[0_-10px_24px_-8px_rgba(6,17,56,0.14)] lg:pt-3 lg:border-t lg:border-[#CBD5E1] grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2.5">
@@ -1839,6 +1813,8 @@ export const BookingConfirmPage: React.FC = () => {
     affiliations,
     services,
     specialists,
+    appointments,
+    discountCodes,
     bookingDraft,
     updateBookingDraft,
     updateBusinessProfile,
@@ -1855,6 +1831,30 @@ export const BookingConfirmPage: React.FC = () => {
   const [isVerifyingZibal, setIsVerifyingZibal] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'GATEWAY' | 'WALLET'>(
     'GATEWAY'
+  );
+  const [discountCodeInput, setDiscountCodeInput] = useState(
+    bookingDraft.discountCode || ''
+  );
+  const [isApplyingDiscount, setIsApplyingDiscount] = useState(false);
+  const [discountFeedback, setDiscountFeedback] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [appliedDiscount, setAppliedDiscount] = useState<{
+    code: string;
+    codeId?: string;
+    discountAmountToman: number;
+    eligibleSubtotalToman: number;
+    title?: string;
+  } | null>(() =>
+    bookingDraft.discountCode && (bookingDraft.discountAmountToman ?? 0) > 0
+      ? {
+          code: normalizeDiscountCode(bookingDraft.discountCode),
+          codeId: bookingDraft.discountCodeId,
+          discountAmountToman: bookingDraft.discountAmountToman || 0,
+          eligibleSubtotalToman: bookingDraft.discountAmountToman || 0,
+        }
+      : null
   );
 
   // لینک مستقیم درگاه زیبال (در صورتی که مرورگر داخل iframe پیش‌نمایش باشد و X-Frame-Options اجازه باز شدن در همان قاب را ندهد)
@@ -1985,9 +1985,207 @@ export const BookingConfirmPage: React.FC = () => {
     linkedSpecBusiness ??
     business;
 
-  // محاسبه دقیق بیعانه اجباری (۲۰٪، ۳۰٪، ۵۰٪ یا ۱۰۰٪)، ۲٪ کارمزد درگاه زیبال و مالیات، و کمیسیون پلتفرم مطابق با مقصد واقعی تسویه
+  const rawTotalServicePriceToman = selectedServicesSummary.totalPriceToman;
+  const effectiveDiscountAmountToman = appliedDiscount
+    ? Math.min(
+        rawTotalServicePriceToman,
+        Math.max(0, Math.round(appliedDiscount.discountAmountToman))
+      )
+    : 0;
+  const netServicePriceAfterDiscountToman = Math.max(
+    0,
+    rawTotalServicePriceToman - effectiveDiscountAmountToman
+  );
+
+  const addonsTotalForDiscount = selectedServicesSummary.selectedAddons.reduce(
+    (sum, ad) => sum + Math.max(0, Math.round(Number(ad.addon.priceToman) || 0)),
+    0
+  );
+
+  // اعتبارسنجی مجدد خودکار در صورت تغییر خدمات یا پایان مهلت کد تخفیف
+  useEffect(() => {
+    if (!appliedDiscount || !business) return;
+    const localMatch = discountCodes.find(
+      (c) =>
+        (c.businessId === business.id ||
+          (resolvedLinkedSpecBizId && c.businessId === resolvedLinkedSpecBizId)) &&
+        normalizeDiscountCode(c.code) === normalizeDiscountCode(appliedDiscount.code)
+    );
+    if (!localMatch) return;
+    const cleanPhone = normalizeIranMobileInput(
+      bookingDraft.customerPhone || authUser?.phone || ''
+    );
+    const servicePayload = selectedServicesSummary.services.map((s) => ({
+      id: s.id,
+      title: s.title,
+      priceToman: s.priceToman,
+    }));
+    const recheck = validateAndCalculateDiscount({
+      codeInput: appliedDiscount.code,
+      businessId: localMatch.businessId,
+      linkedSpecialistBusinessId: resolvedLinkedSpecBizId,
+      discountCodes,
+      selectedServices: servicePayload,
+      addonsTotalToman: addonsTotalForDiscount,
+      customerPhone: cleanPhone || undefined,
+      existingAppointments: appointments,
+      appointmentDateJalali: bookingDraft.dateJalali,
+      appointmentTimeSlot: bookingDraft.timeSlot,
+      nowMs: Date.now(),
+    });
+    if (!recheck.valid) {
+      setAppliedDiscount(null);
+      updateBookingDraft({
+        discountCode: undefined,
+        discountCodeId: undefined,
+        discountAmountToman: undefined,
+      });
+      setDiscountFeedback({
+        tone: 'error',
+        message: recheck.error || 'این کد تخفیف دیگر معتبر نیست.',
+      });
+    } else if (recheck.discountAmountToman !== appliedDiscount.discountAmountToman) {
+      setAppliedDiscount({
+        code: recheck.discountCode?.code || appliedDiscount.code,
+        codeId: recheck.discountCode?.id || appliedDiscount.codeId,
+        discountAmountToman: recheck.discountAmountToman,
+        eligibleSubtotalToman: recheck.eligibleSubtotalToman,
+        title: recheck.discountCode?.title,
+      });
+      updateBookingDraft({
+        discountCode: recheck.discountCode?.code || appliedDiscount.code,
+        discountCodeId: recheck.discountCode?.id || appliedDiscount.codeId,
+        discountAmountToman: recheck.discountAmountToman,
+      });
+    }
+  }, [
+    business?.id,
+    resolvedLinkedSpecBizId,
+    rawTotalServicePriceToman,
+    discountCodes,
+    bookingDraft.customerPhone,
+  ]);
+
+  const handleApplyDiscountCode = async () => {
+    if (!business) return;
+    const cleaned = normalizeDiscountCode(discountCodeInput);
+    if (!cleaned) {
+      setDiscountFeedback({
+        tone: 'error',
+        message: 'لطفاً کد تخفیف خود را وارد کنید.',
+      });
+      return;
+    }
+
+    setIsApplyingDiscount(true);
+    setDiscountFeedback(null);
+    const targetBizId = resolvedLinkedSpecBizId || business.id;
+    const serviceItemsPayload = selectedServicesSummary.services.map((s) => ({
+      id: s.id,
+      title: s.title,
+      priceToman: s.priceToman,
+    }));
+    const cleanPhone = normalizeIranMobileInput(
+      bookingDraft.customerPhone || authUser?.phone || ''
+    );
+
+    try {
+      let validationResult: {
+        valid: boolean;
+        error?: string;
+        discountCode?: { id?: string; code: string; title?: string };
+        discountAmountToman: number;
+        eligibleSubtotalToman: number;
+      } | null = null;
+
+      if (dataMode === 'real') {
+        try {
+          const apiRes = await realApiClient.validateDiscountCode({
+            businessId: targetBizId,
+            code: cleaned,
+            selectedServices: serviceItemsPayload,
+            addonsTotalToman: addonsTotalForDiscount,
+            customerPhone: cleanPhone || undefined,
+            appointmentDateJalali: bookingDraft.dateJalali,
+            appointmentTimeSlot: bookingDraft.timeSlot,
+          });
+          if (apiRes.mode === 'real' && apiRes.result) {
+            validationResult = apiRes.result;
+          }
+        } catch {
+          // fallback به بررسی محلی برای سالن‌های محلی یا تست
+        }
+      }
+
+      if (!validationResult) {
+        validationResult = validateAndCalculateDiscount({
+          codeInput: cleaned,
+          businessId: business.id,
+          linkedSpecialistBusinessId: resolvedLinkedSpecBizId,
+          discountCodes,
+          selectedServices: serviceItemsPayload,
+          addonsTotalToman: addonsTotalForDiscount,
+          customerPhone: cleanPhone || undefined,
+          existingAppointments: appointments,
+          appointmentDateJalali: bookingDraft.dateJalali,
+          appointmentTimeSlot: bookingDraft.timeSlot,
+          nowMs: Date.now(),
+        });
+      }
+
+      if (!validationResult.valid || validationResult.discountAmountToman <= 0) {
+        setAppliedDiscount(null);
+        updateBookingDraft({
+          discountCode: undefined,
+          discountCodeId: undefined,
+          discountAmountToman: undefined,
+        });
+        setDiscountFeedback({
+          tone: 'error',
+          message:
+            validationResult.error ||
+            'کد تخفیف واردشده معتبر نیست یا منقضی شده است.',
+        });
+        return;
+      }
+
+      const resolvedCode = validationResult.discountCode?.code || cleaned;
+      setAppliedDiscount({
+        code: resolvedCode,
+        codeId: validationResult.discountCode?.id,
+        discountAmountToman: validationResult.discountAmountToman,
+        eligibleSubtotalToman: validationResult.eligibleSubtotalToman,
+        title: validationResult.discountCode?.title,
+      });
+      updateBookingDraft({
+        discountCode: resolvedCode,
+        discountCodeId: validationResult.discountCode?.id,
+        discountAmountToman: validationResult.discountAmountToman,
+      });
+      setDiscountCodeInput(resolvedCode);
+      setDiscountFeedback({
+        tone: 'success',
+        message: `کد تخفیف ${resolvedCode} اعمال شد — ${formatPriceToman(validationResult.discountAmountToman)} از مبلغ کسر گردید ✓`,
+      });
+    } finally {
+      setIsApplyingDiscount(false);
+    }
+  };
+
+  const handleRemoveDiscountCode = () => {
+    setAppliedDiscount(null);
+    setDiscountCodeInput('');
+    setDiscountFeedback(null);
+    updateBookingDraft({
+      discountCode: undefined,
+      discountCodeId: undefined,
+      discountAmountToman: undefined,
+    });
+  };
+
+  // محاسبه دقیق بیعانه اجباری (۲۰٪، ۳۰٪، ۵۰٪ یا ۱۰۰٪)، ۲٪ کارمزد درگاه زیبال و مالیات، و کمیسیون پلتفرم بر اساس مبلغ خالص پس از کد تخفیف
   const financialBreakdown = calculateBookingFinancialBreakdown({
-    totalServicePriceToman: selectedServicesSummary.totalPriceToman,
+    totalServicePriceToman: netServicePriceAfterDiscountToman,
     depositPercent: settlementRecipientBiz?.depositPercent ?? business?.depositPercent,
     business: settlementRecipientBiz || business,
     commissionConfig: {
@@ -2327,6 +2525,51 @@ export const BookingConfirmPage: React.FC = () => {
     e.preventDefault();
     if (!validateCustomerFields()) return;
 
+    // بررسی مجدد لحظه‌ای انقضای کد تخفیف پیش از پرداخت
+    if (appliedDiscount) {
+      const localMatch = discountCodes.find(
+        (c) =>
+          (c.businessId === business.id ||
+            (resolvedLinkedSpecBizId && c.businessId === resolvedLinkedSpecBizId)) &&
+          normalizeDiscountCode(c.code) === normalizeDiscountCode(appliedDiscount.code)
+      );
+      if (
+        localMatch &&
+        localMatch.isTimeLimited &&
+        localMatch.expiresAtMs &&
+        Date.now() > localMatch.expiresAtMs
+      ) {
+        handleRemoveDiscountCode();
+        setFormError(
+          'مهلت استفاده از کد تخفیف شما لحظاتی قبل به پایان رسید و حذف شد. لطفاً مبلغ جدید را بررسی و دوباره اقدام کنید.'
+        );
+        return;
+      }
+    }
+
+    // اگر کل مبلغ خدمت با کد تخفیف ۱۰۰٪ پوشش داده شده باشد، بدون انتقال به درگاه ثبت شود
+    if (totalOnlinePayableToman === 0) {
+      setIsSubmitting(true);
+      setFormError('');
+      try {
+        await submitBooking({
+          depositPaidToman: 0,
+          paymentMethod: 'WALLET',
+          paymentTrackingCode: `DSC-${Math.floor(100000 + Math.random() * 900000)}`,
+        });
+        navigate('/booking/result');
+      } catch (err) {
+        setFormError(
+          err instanceof Error
+            ? err.message
+            : 'خطا در ثبت نوبت. لطفاً دوباره تلاش کنید.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     if (paymentMethod === 'WALLET') {
       if (!hasEnoughWalletBalance) {
         setFormError(
@@ -2447,7 +2690,17 @@ export const BookingConfirmPage: React.FC = () => {
                   : [],
             specialistId: bookingDraft.specialistId || specialist?.id,
             serviceTitle: selectedServicesSummary.combinedTitle || service.title,
-            servicePriceToman: selectedServicesSummary.totalPriceToman || service.priceToman,
+            servicePriceToman: netServicePriceAfterDiscountToman,
+            originalPriceToman:
+              effectiveDiscountAmountToman > 0
+                ? rawTotalServicePriceToman
+                : undefined,
+            discountCode: appliedDiscount?.code,
+            discountCodeId: appliedDiscount?.codeId,
+            discountAmountToman:
+              effectiveDiscountAmountToman > 0
+                ? effectiveDiscountAmountToman
+                : undefined,
             durationMinutes:
               selectedServicesSummary.totalDurationMinutes ||
               service.durationMinutes ||
@@ -2742,22 +2995,123 @@ export const BookingConfirmPage: React.FC = () => {
               ))}
             </ul>
 
+            {/* بخش اعمال کد تخفیف مشتری در صفحه پرداخت */}
+            <div className="pt-3 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="bk-discount-code"
+                  className="text-xs font-bold text-slate-200 flex items-center gap-1.5"
+                >
+                  <Tag className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>کد تخفیف دارید؟</span>
+                </label>
+                {appliedDiscount ? (
+                  <button
+                    type="button"
+                    onClick={handleRemoveDiscountCode}
+                    data-testid="booking-discount-remove-btn"
+                    className="text-[11px] font-bold text-rose-300 hover:text-rose-200 transition-colors cursor-pointer"
+                  >
+                    حذف کد
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  id="bk-discount-code"
+                  type="text"
+                  dir="ltr"
+                  value={discountCodeInput}
+                  onChange={(e) =>
+                    setDiscountCodeInput(normalizeDiscountCode(e.target.value))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleApplyDiscountCode();
+                    }
+                  }}
+                  placeholder="مثلاً TIMETO15"
+                  maxLength={32}
+                  data-testid="booking-discount-code-input"
+                  className="min-w-0 flex-1 w-full rounded-xl bg-white/[0.08] border border-white/15 px-3 py-2 text-xs sm:text-sm font-mono font-bold tracking-wider text-white placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white/[0.12] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={isApplyingDiscount}
+                  onClick={() => void handleApplyDiscountCode()}
+                  data-testid="booking-discount-apply-btn"
+                  className="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-slate-950 transition-colors cursor-pointer"
+                >
+                  {isApplyingDiscount ? 'بررسی...' : 'اعمال کد'}
+                </button>
+              </div>
+
+              {discountFeedback ? (
+                <p
+                  data-testid="booking-discount-feedback"
+                  className={`text-[11px] font-bold leading-relaxed ${
+                    discountFeedback.tone === 'success'
+                      ? 'text-emerald-300'
+                      : 'text-rose-300'
+                  }`}
+                >
+                  {discountFeedback.message}
+                </p>
+              ) : null}
+            </div>
+
             <div className="pt-3 border-t border-dashed border-white/12 space-y-2 text-xs">
               {selectedServicesSummary.services.length +
                 selectedServicesSummary.selectedAddons.length >
-              1 ? (
+                1 || effectiveDiscountAmountToman > 0 ? (
                 <div className="flex items-center justify-between gap-2 text-slate-300">
                   <span>جمع کل خدمات</span>
-                  <span className="font-bold text-slate-100 tabular-nums">
-                    {formatCompactPriceToman(
-                      selectedServicesSummary.totalPriceToman
-                    )}
+                  <span
+                    className={`font-bold tabular-nums ${
+                      effectiveDiscountAmountToman > 0
+                        ? 'text-slate-400 line-through'
+                        : 'text-slate-100'
+                    }`}
+                  >
+                    {formatCompactPriceToman(rawTotalServicePriceToman)}
                   </span>
                 </div>
               ) : null}
+              {effectiveDiscountAmountToman > 0 && appliedDiscount ? (
+                <>
+                  <div
+                    className="flex items-center justify-between gap-2 text-emerald-300"
+                    data-testid="booking-discount-deduction-row"
+                  >
+                    <span>
+                      کد تخفیف{' '}
+                      <strong dir="ltr" className="font-mono">
+                        {appliedDiscount.code}
+                      </strong>
+                    </span>
+                    <span className="font-extrabold tabular-nums">
+                      -{formatPriceToman(effectiveDiscountAmountToman)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-white">
+                    <span className="font-bold">مبلغ نهایی خدمات پس از تخفیف</span>
+                    <span
+                      className="font-extrabold tabular-nums"
+                      data-testid="booking-net-service-total"
+                    >
+                      {formatPriceToman(netServicePriceAfterDiscountToman)}
+                    </span>
+                  </div>
+                </>
+              ) : null}
               <div className="flex items-center justify-between gap-2 text-slate-300">
                 <span>بیعانه رزرو ({toPersianDigits(depositPercent)}٪)</span>
-                <span className="font-bold text-slate-100 tabular-nums">
+                <span
+                  className="font-bold text-slate-100 tabular-nums"
+                  data-testid="booking-deposit-amount"
+                >
                   {formatPriceToman(depositAmountToman)}
                 </span>
               </div>
@@ -3240,10 +3594,40 @@ export const BookingResultPage: React.FC = () => {
               {bookingDraft.customerName}
             </span>
           </div>
+          {latestAppointment?.discountCode &&
+          (latestAppointment.discountAmountToman ?? 0) > 0 ? (
+            <>
+              <div className="flex justify-between py-1.5 border-b border-[#CBD5E1]">
+                <span className="text-[#475569]">مبلغ اولیه خدمات:</span>
+                <span className="font-semibold text-[#64748B] line-through tabular-nums">
+                  {formatPriceToman(
+                    latestAppointment.originalPriceToman ??
+                      latestAppointment.priceToman +
+                        (latestAppointment.discountAmountToman ?? 0)
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between py-1.5 border-b border-[#CBD5E1]">
+                <span className="text-[#059669] font-bold">
+                  کد تخفیف ({latestAppointment.discountCode}):
+                </span>
+                <span className="font-extrabold text-[#059669] tabular-nums">
+                  -{formatPriceToman(latestAppointment.discountAmountToman!)}
+                </span>
+              </div>
+            </>
+          ) : null}
           <div className="flex justify-between py-1.5 border-b border-[#CBD5E1]">
-            <span className="text-[#475569]">جمع کل خدمات:</span>
+            <span className="text-[#475569]">
+              {latestAppointment?.discountCode
+                ? 'مبلغ نهایی خدمات (پس از تخفیف):'
+                : 'جمع کل خدمات:'}
+            </span>
             <span className="font-bold text-[#061138] tabular-nums">
-              {formatPriceToman(selectedServicesSummary.totalPriceToman)}
+              {formatPriceToman(
+                latestAppointment?.priceToman ??
+                  selectedServicesSummary.totalPriceToman
+              )}
             </span>
           </div>
           <div className="flex justify-between py-1.5 border-b border-[#CBD5E1]">
@@ -4158,8 +4542,20 @@ export const CustomerAppointmentsPage: React.FC = () => {
                 {selectedApt.dateJalali} ساعت {selectedApt.timeSlot}
               </span>
             </div>
+            {selectedApt.discountCode && (selectedApt.discountAmountToman ?? 0) > 0 ? (
+              <div className="flex justify-between py-1.5 border-b border-[#E6E0F5]">
+                <span className="text-[#059669] font-bold">
+                  کد تخفیف ({selectedApt.discountCode}):
+                </span>
+                <span className="font-extrabold text-[#059669] tabular-nums">
+                  -{formatPriceToman(selectedApt.discountAmountToman!)}
+                </span>
+              </div>
+            ) : null}
             <div className="flex justify-between py-1.5 border-b border-[#E6E0F5]">
-              <span className="text-[#6B6480]">مبلغ کل خدمت:</span>
+              <span className="text-[#6B6480]">
+                {selectedApt.discountCode ? 'مبلغ نهایی خدمت:' : 'مبلغ کل خدمت:'}
+              </span>
               <span className="font-bold text-[#8B5CF6] tabular-nums">
                 {formatPriceToman(selectedApt.priceToman)}
               </span>

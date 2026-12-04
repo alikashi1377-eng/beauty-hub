@@ -42,6 +42,10 @@ import {
   resolveAccurateJoinedJalali,
 } from '../utils/adminDateUtils';
 import {
+  normalizeDiscountCode,
+  validateAndCalculateDiscount,
+} from '../utils/discountCodeLogic';
+import {
   AdPackageItem,
   AdminNotificationItem,
   AdminNotificationSettings,
@@ -58,6 +62,7 @@ import {
   CategoryItem,
   CustomerRecord,
   CustomerWalletTransactionItem,
+  DiscountCodeItem,
   DailyIncomeLogItem,
   GalleryItem,
   MarketingCampaignItem,
@@ -436,6 +441,19 @@ interface PrototypeDataContextValue {
   deleteBusinessStory: (id: string) => void;
   campaigns: MarketingCampaignItem[];
   addCampaign: (item: Omit<MarketingCampaignItem, 'id'>) => void;
+  discountCodes: DiscountCodeItem[];
+  addDiscountCode: (
+    input: Omit<
+      DiscountCodeItem,
+      'id' | 'usedCount' | 'createdAtMs' | 'createdAtJalali'
+    >
+  ) => Promise<{ ok: boolean; item?: DiscountCodeItem; error?: string }>;
+  updateDiscountCode: (
+    id: string,
+    patch: Partial<DiscountCodeItem>
+  ) => Promise<boolean>;
+  deleteDiscountCode: (id: string) => Promise<boolean>;
+  recordDiscountCodeUsage: (codeOrId: string, businessId: string) => void;
   customers: CustomerRecord[];
   addCustomer: (input: {
     fullName: string;
@@ -1239,6 +1257,52 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     try {
       window.localStorage.setItem(
         'timeto_affiliations_v1',
+        JSON.stringify(list)
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const DISCOUNT_CODES_STORAGE_KEY = 'timeto_discount_codes_v1';
+  const [discountCodes, setDiscountCodes] = useState<DiscountCodeItem[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(DISCOUNT_CODES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    const defaultBizId = SAMPLE_BUSINESSES[0]?.id || 'biz-1';
+    const now = Date.now();
+    return [
+      {
+        id: 'dc-sample-welcome15',
+        businessId: defaultBizId,
+        code: 'TIMETO15',
+        title: 'تخفیف خوش‌آمدگویی خدمات منتخب',
+        discountType: 'PERCENT',
+        discountValue: 15,
+        maxDiscountToman: 250000,
+        applyToAllServices: true,
+        applicableServiceIds: [],
+        isTimeLimited: true,
+        expiresAtMs: now + 7 * 24 * 60 * 60 * 1000,
+        maxTotalUses: 30,
+        usedCount: 0,
+        firstVisitOnly: false,
+        isActive: true,
+        createdAtJalali: formatMsToJalaliPersian(now),
+        createdAtMs: now,
+      },
+    ];
+  });
+  const persistDiscountCodesLocal = (list: DiscountCodeItem[]) => {
+    try {
+      window.localStorage.setItem(
+        DISCOUNT_CODES_STORAGE_KEY,
         JSON.stringify(list)
       );
     } catch {
@@ -8997,11 +9061,88 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         throw new Error(msg);
       }
     }
-    const resolvedTotalServicePrice =
+    const resolvedRawTotalServicePrice =
       summary.totalPriceToman ||
       bizServices[0]?.priceToman ||
       effectiveOwnerBiz?.startingPriceToman ||
       400000;
+
+    let appliedDiscountCode: string | undefined;
+    let appliedDiscountCodeId: string | undefined;
+    let appliedDiscountAmountToman = 0;
+    const requestedDiscountCode = normalizeDiscountCode(
+      String(effectiveDraft.discountCode || '')
+    );
+    if (requestedDiscountCode) {
+      const cleanCustPhoneCheck = normalizeIranMobile(
+        effectiveDraft.customerPhone || authUser?.phone || ''
+      );
+      const hasPriorNonCancelledVisit = cleanCustPhoneCheck
+        ? appointments.some(
+            (a) =>
+              (a.businessId === finalAppointmentBizId ||
+                a.businessId === resolvedBizId) &&
+              a.status !== AppointmentStatus.Cancelled &&
+              normalizeIranMobile(a.customerPhone || a.customerPhoneMasked || '') ===
+                cleanCustPhoneCheck
+          )
+        : false;
+      const serviceItemsForDiscount =
+        summary.services.length > 0
+          ? summary.services.map((s) => ({
+              id: s.id,
+              title: s.title,
+              priceToman: s.priceToman,
+            }))
+          : [
+              {
+                id: primarySrv?.id || effectiveDraft.serviceId || 'srv',
+                title: primarySrv?.title || 'خدمت',
+                priceToman: resolvedRawTotalServicePrice,
+              },
+            ];
+      const discountCheck = validateAndCalculateDiscount({
+        codeInput: requestedDiscountCode,
+        businessId: finalAppointmentBizId,
+        discountCodes,
+        selectedServices: serviceItemsForDiscount,
+        customerPhone: cleanCustPhoneCheck || undefined,
+        existingAppointments: appointments,
+        appointmentDateJalali: effectiveDraft.dateJalali,
+        appointmentTimeSlot: effectiveDraft.timeSlot,
+        nowMs: Date.now(),
+      });
+      if (
+        discountCheck.valid &&
+        discountCheck.discountCode &&
+        discountCheck.discountAmountToman > 0
+      ) {
+        appliedDiscountCode = discountCheck.discountCode.code;
+        appliedDiscountCodeId = discountCheck.discountCode.id;
+        appliedDiscountAmountToman = discountCheck.discountAmountToman;
+      } else if (
+        typeof effectiveDraft.discountAmountToman === 'number' &&
+        effectiveDraft.discountAmountToman > 0 &&
+        !discountCodes.some(
+          (c) =>
+            c.businessId === finalAppointmentBizId &&
+            normalizeDiscountCode(c.code) === requestedDiscountCode
+        )
+      ) {
+        // در حالت سرور واقعی که کد در سرور اعتبارسنجی شده اما در کش محلی نیست
+        appliedDiscountCode = requestedDiscountCode;
+        appliedDiscountCodeId = effectiveDraft.discountCodeId;
+        appliedDiscountAmountToman = Math.min(
+          resolvedRawTotalServicePrice,
+          Math.round(effectiveDraft.discountAmountToman)
+        );
+      }
+    }
+
+    const resolvedTotalServicePrice = Math.max(
+      0,
+      resolvedRawTotalServicePrice - appliedDiscountAmountToman
+    );
     const bizSpecs = mergedSpecialists.filter(
       (sp) =>
         sp.businessId === finalAppointmentBizId ||
@@ -9045,7 +9186,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
     const resolvedBaseDepositToman =
-      paymentMeta?.depositPaidToman && paymentMeta.depositPaidToman > 0
+      paymentMeta?.depositPaidToman !== undefined &&
+      paymentMeta.depositPaidToman >= 0
         ? paymentMeta.depositPaidToman
         : financialBreakdown.baseDepositToman;
 
@@ -9111,6 +9253,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       timeSlot: effectiveDraft.timeSlot,
       durationMinutes: summary.totalDurationMinutes || 60,
       priceToman: resolvedTotalServicePrice,
+      ...(appliedDiscountAmountToman > 0
+        ? {
+            originalPriceToman: resolvedRawTotalServicePrice,
+            discountCode: appliedDiscountCode,
+            discountAmountToman: appliedDiscountAmountToman,
+          }
+        : {}),
       depositPaidToman: resolvedBaseDepositToman,
       platformCommissionToman: financialBreakdown.platformCommissionToman,
       customerGatewayAndTaxFeeToman:
@@ -9335,6 +9484,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
     setBookingDraft((prev) => ({ ...prev, lastReferenceCode: refCode }));
     triggerBookingNotification();
+    if (appliedDiscountCode && appliedDiscountAmountToman > 0) {
+      recordDiscountCodeUsage(
+        appliedDiscountCodeId || appliedDiscountCode,
+        finalAppointmentBizId
+      );
+    }
+    setBookingDraft((prev) => ({
+      ...prev,
+      discountCode: undefined,
+      discountCodeId: undefined,
+      discountAmountToman: undefined,
+    }));
     showToast(
       isAutoConfirmEnabled
         ? 'پرداخت بیعانه تایید شد و نوبت شما به صورت خودکار توسط سالن تایید نهایی گردید ✓'
@@ -9397,11 +9558,27 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       effectiveDraft.serviceIds ?? [],
       effectiveDraft.serviceId
     );
-    const resolvedSubmitServicePrice =
+    const resolvedSubmitRawPrice =
       summary.totalPriceToman ||
       bizServices[0]?.priceToman ||
       biz?.startingPriceToman ||
       400000;
+    const submitDiscountCode = normalizeDiscountCode(
+      String(effectiveDraft.discountCode || '')
+    );
+    const submitDiscountAmountToman =
+      submitDiscountCode &&
+      typeof effectiveDraft.discountAmountToman === 'number' &&
+      effectiveDraft.discountAmountToman > 0
+        ? Math.min(
+            resolvedSubmitRawPrice,
+            Math.round(effectiveDraft.discountAmountToman)
+          )
+        : 0;
+    const resolvedSubmitServicePrice = Math.max(
+      0,
+      resolvedSubmitRawPrice - submitDiscountAmountToman
+    );
 
     const bizSpecs = mergedSpecialists.filter(
       (sp) =>
@@ -9433,7 +9610,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       },
     });
     const resolvedSubmitDeposit =
-      paymentMeta?.depositPaidToman && paymentMeta.depositPaidToman > 0
+      paymentMeta?.depositPaidToman !== undefined &&
+      paymentMeta.depositPaidToman >= 0
         ? paymentMeta.depositPaidToman
         : submitBreakdown.baseDepositToman;
 
@@ -9447,6 +9625,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           serviceId: effectiveDraft.serviceId,
           serviceTitle: summary.combinedTitle || 'خدمات زیبایی',
           priceToman: resolvedSubmitServicePrice,
+          originalPriceToman:
+            submitDiscountAmountToman > 0 ? resolvedSubmitRawPrice : undefined,
+          discountCode: submitDiscountCode || undefined,
+          discountCodeId: effectiveDraft.discountCodeId,
+          discountAmountToman:
+            submitDiscountAmountToman > 0 ? submitDiscountAmountToman : undefined,
+          selectedServiceIds:
+            summary.selectedServices.length > 0
+              ? summary.selectedServices.map((s) => s.id)
+              : effectiveDraft.serviceIds,
           durationMinutes: summary.totalDurationMinutes || 60,
           allowAutoCreateService: true,
           specialistId:
@@ -9465,8 +9653,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         const cleanSubmitPhone = normalizeIranMobile(
           effectiveDraft.customerPhone || authUser?.phone || ''
         );
+        const finalAptPriceToman =
+          typeof res.item.priceToman === 'number' && res.item.priceToman >= 0
+            ? res.item.priceToman
+            : resolvedSubmitServicePrice;
         const pendingItem: AppointmentItem = {
           ...res.item,
+          priceToman: finalAptPriceToman,
+          originalPriceToman:
+            res.item.originalPriceToman ??
+            (submitDiscountAmountToman > 0 ? resolvedSubmitRawPrice : undefined),
+          discountCode: res.item.discountCode ?? (submitDiscountCode || undefined),
+          discountAmountToman:
+            res.item.discountAmountToman ??
+            (submitDiscountAmountToman > 0 ? submitDiscountAmountToman : undefined),
           customerPhone: cleanSubmitPhone || res.item.customerPhone,
           specialistName:
             res.item.specialistName &&
@@ -9484,6 +9684,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           createdAtMs: Date.now(),
           status: AppointmentStatus.Pending,
         };
+        if (pendingItem.discountCode && (pendingItem.discountAmountToman ?? 0) > 0) {
+          recordDiscountCodeUsage(
+            effectiveDraft.discountCodeId || pendingItem.discountCode,
+            resolvedBizId
+          );
+        }
         try {
           const raw =
             window.localStorage.getItem('timeto_my_booked_apt_ids_v1') || '[]';
@@ -9509,6 +9715,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         setBookingDraft((prev) => ({
           ...prev,
           lastReferenceCode: res.item.referenceCode,
+          discountCode: undefined,
+          discountCodeId: undefined,
+          discountAmountToman: undefined,
         }));
         showToast(
           'پرداخت بیعانه تایید شد، نوبت شما ثبت گردید و پیامک اطلاع‌رسانی برای تایید به مدیر سالن ارسال شد ✓'
@@ -10445,6 +10654,228 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       });
     }, [categories, services, businesses]);
 
+    useEffect(() => {
+      if (dataMode !== 'real' || !authUser) return;
+      let cancelled = false;
+      realApiClient
+        .fetchDiscountCodes(currentBusiness?.id)
+        .then((res) => {
+          if (cancelled || res.mode !== 'real' || !Array.isArray(res.items)) return;
+          setDiscountCodes((prev) => {
+            const byId = new Map<string, DiscountCodeItem>();
+            for (const item of res.items) {
+              byId.set(item.id, item);
+            }
+            for (const localItem of prev) {
+              if (
+                currentBusiness?.id &&
+                localItem.businessId !== currentBusiness.id &&
+                !byId.has(localItem.id)
+              ) {
+                byId.set(localItem.id, localItem);
+              }
+            }
+            const next = Array.from(byId.values()).sort(
+              (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+            );
+            persistDiscountCodesLocal(next);
+            return next;
+          });
+        })
+        .catch(() => {
+          // non-fatal when unauthenticated or local business
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [dataMode, authUser?.userId, currentBusiness?.id]);
+
+    const recordDiscountCodeUsage = (codeOrId: string, businessId: string) => {
+      const normalizedTarget = normalizeDiscountCode(codeOrId);
+      setDiscountCodes((prev) => {
+        const next = prev.map((c) => {
+          if (
+            c.id === codeOrId ||
+            (c.businessId === businessId &&
+              normalizeDiscountCode(c.code) === normalizedTarget)
+          ) {
+            return { ...c, usedCount: Math.max(0, c.usedCount) + 1 };
+          }
+          return c;
+        });
+        persistDiscountCodesLocal(next);
+        return next;
+      });
+    };
+
+    const addDiscountCode: PrototypeDataContextValue['addDiscountCode'] = async (
+      input
+    ) => {
+      const cleanCode = normalizeDiscountCode(input.code);
+      if (cleanCode.length < 3 || cleanCode.length > 32) {
+        const msg = 'کد تخفیف باید بین ۳ تا ۳۲ کاراکتر انگلیسی یا عدد باشد.';
+        showToast(msg, 'warning');
+        return { ok: false, error: msg };
+      }
+      if (
+        input.discountValue <= 0 ||
+        (input.discountType === 'PERCENT' && input.discountValue > 95)
+      ) {
+        const msg =
+          input.discountType === 'PERCENT'
+            ? 'درصد تخفیف باید بین ۱ تا ۹۵ باشد.'
+            : 'مبلغ تخفیف باید بیشتر از صفر باشد.';
+        showToast(msg, 'warning');
+        return { ok: false, error: msg };
+      }
+      if (
+        !input.applyToAllServices &&
+        (!input.applicableServiceIds || input.applicableServiceIds.length === 0)
+      ) {
+        const msg = 'حداقل یک خدمت برای اعمال این کد تخفیف انتخاب کنید.';
+        showToast(msg, 'warning');
+        return { ok: false, error: msg };
+      }
+      if (
+        input.isTimeLimited &&
+        (!input.expiresAtMs || input.expiresAtMs <= Date.now())
+      ) {
+        const msg = 'زمان پایان کد تخفیف باید در آینده باشد.';
+        showToast(msg, 'warning');
+        return { ok: false, error: msg };
+      }
+      const duplicate = discountCodes.some(
+        (c) =>
+          c.businessId === input.businessId &&
+          normalizeDiscountCode(c.code) === cleanCode
+      );
+      if (duplicate) {
+        const msg = 'این کد تخفیف قبلاً برای مجموعه شما تعریف شده است.';
+        showToast(msg, 'warning');
+        return { ok: false, error: msg };
+      }
+
+      const now = Date.now();
+      const createdAtJalali = formatMsToJalaliPersian(now);
+      const localItem: DiscountCodeItem = {
+        ...input,
+        id: `dc-${now}-${Math.floor(100 + Math.random() * 899)}`,
+        code: cleanCode,
+        title: input.title.trim() || `تخفیف ${cleanCode}`,
+        applicableServiceIds: input.applyToAllServices
+          ? []
+          : Array.from(new Set(input.applicableServiceIds)),
+        usedCount: 0,
+        createdAtJalali,
+        createdAtMs: now,
+      };
+
+      if (dataMode === 'real' && getSavedSessionToken()) {
+        try {
+          const res = await realApiClient.createDiscountCode({
+            businessId: localItem.businessId,
+            code: localItem.code,
+            title: localItem.title,
+            discountType: localItem.discountType,
+            discountValue: localItem.discountValue,
+            maxDiscountToman: localItem.maxDiscountToman,
+            minOrderToman: localItem.minOrderToman,
+            applyToAllServices: localItem.applyToAllServices,
+            applicableServiceIds: localItem.applicableServiceIds,
+            isTimeLimited: localItem.isTimeLimited,
+            startsAtMs: localItem.startsAtMs,
+            expiresAtMs: localItem.expiresAtMs,
+            maxTotalUses: localItem.maxTotalUses,
+            firstVisitOnly: localItem.firstVisitOnly,
+            isActive: localItem.isActive,
+            createdAtJalali,
+          });
+          if (res.item) {
+            setDiscountCodes((prev) => {
+              const next = [res.item!, ...prev.filter((x) => x.id !== res.item!.id)];
+              persistDiscountCodesLocal(next);
+              return next;
+            });
+            showToast(`کد تخفیف ${res.item.code} با موفقیت ثبت و فعال شد ✓`);
+            return { ok: true, item: res.item };
+          }
+        } catch (err) {
+          if (
+            err instanceof ApiClientError &&
+            err.errorCode === 'DISCOUNT_CODE_ALREADY_EXISTS'
+          ) {
+            showToast(err.message, 'warning');
+            return { ok: false, error: err.message };
+          }
+          // fallback به ثبت محلی برای کسب‌وکارهای تازه ثبت‌شده
+        }
+      }
+
+      setDiscountCodes((prev) => {
+        const next = [localItem, ...prev];
+        persistDiscountCodesLocal(next);
+        return next;
+      });
+      showToast(`کد تخفیف ${localItem.code} با موفقیت ثبت و فعال شد ✓`);
+      return { ok: true, item: localItem };
+    };
+
+    const updateDiscountCode: PrototypeDataContextValue['updateDiscountCode'] =
+      async (id, patch) => {
+        setDiscountCodes((prev) => {
+          const next = prev.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  ...patch,
+                  code:
+                    patch.code !== undefined
+                      ? normalizeDiscountCode(patch.code)
+                      : item.code,
+                }
+              : item
+          );
+          persistDiscountCodesLocal(next);
+          return next;
+        });
+
+        if (dataMode === 'real' && getSavedSessionToken()) {
+          try {
+            const res = await realApiClient.updateDiscountCode(id, patch);
+            if (res.item) {
+              setDiscountCodes((prev) => {
+                const next = prev.map((x) => (x.id === id ? res.item! : x));
+                persistDiscountCodesLocal(next);
+                return next;
+              });
+            }
+          } catch {
+            // keep optimistic update
+          }
+        }
+        showToast('تغییرات کد تخفیف ذخیره شد ✓');
+        return true;
+      };
+
+    const deleteDiscountCode: PrototypeDataContextValue['deleteDiscountCode'] =
+      async (id) => {
+        setDiscountCodes((prev) => {
+          const next = prev.filter((item) => item.id !== id);
+          persistDiscountCodesLocal(next);
+          return next;
+        });
+
+        if (dataMode === 'real' && getSavedSessionToken()) {
+          try {
+            await realApiClient.deleteDiscountCode(id);
+          } catch {
+            // ignore if only existed locally
+          }
+        }
+        showToast('کد تخفیف با موفقیت حذف شد.', 'info');
+        return true;
+      };
+
     return (
       <PrototypeDataContext.Provider
         value={{
@@ -10528,6 +10959,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           deleteBusinessStory,
           campaigns,
           addCampaign,
+          discountCodes,
+          addDiscountCode,
+          updateDiscountCode,
+          deleteDiscountCode,
+          recordDiscountCodeUsage,
           customers,
           addCustomer,
           addCustomersBulk,

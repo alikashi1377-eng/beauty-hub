@@ -1,6 +1,6 @@
 import React from 'react';
 
-export interface CardProps {
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   id?: string;
   children: React.ReactNode;
   className?: string;
@@ -14,6 +14,7 @@ export const Card: React.FC<CardProps> = ({
   className = '',
   padding = 'md',
   variant = 'default',
+  ...rest
 }) => {
   const paddingMap = {
     none: '',
@@ -37,6 +38,7 @@ export const Card: React.FC<CardProps> = ({
   return (
     <div
       id={id}
+      {...rest}
       className={`rounded-3xl border ${variantMap[resolvedVariant]} ${paddingMap[padding]} ${className}`}
     >
       {children}

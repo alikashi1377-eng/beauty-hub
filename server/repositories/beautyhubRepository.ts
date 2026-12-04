@@ -36,6 +36,8 @@ import {
   BusinessType,
   CategoryItem,
   CustomerRecord,
+  DiscountCodeItem,
+  DiscountCodeType,
   GalleryItem,
   MarketingCampaignItem,
   OnboardingDraft,
@@ -53,6 +55,10 @@ import {
   resolveSettlementProposalDecision,
   validateAffiliationTransition,
 } from '../../src/utils/clinicAffiliationLogic';
+import {
+  normalizeDiscountCode,
+  validateAndCalculateDiscount,
+} from '../../src/utils/discountCodeLogic';
 import { validateReviewContent } from '../../src/utils/reviewModeration';
 
 export type VisualTheme = 'rose' | 'slate' | 'emerald' | 'violet';
@@ -1630,6 +1636,9 @@ export interface AppointmentPaymentMetaRecord {
   paymentTrackingCode?: string;
   zibalTrackId?: string;
   priceToman?: number;
+  originalPriceToman?: number;
+  discountCode?: string;
+  discountAmountToman?: number;
   refundedToWalletToman?: number;
   cancellationPenaltyToman?: number;
   cancelledByRole?: 'CUSTOMER' | 'BUSINESS_OWNER';
@@ -1742,6 +1751,18 @@ export async function saveAppointmentPaymentMetaInDb(
         : {}),
       ...(typeof meta.priceToman === 'number' && Number.isFinite(meta.priceToman)
         ? { priceToman: Math.max(0, Math.round(meta.priceToman)) }
+        : {}),
+      ...(typeof meta.originalPriceToman === 'number' &&
+      Number.isFinite(meta.originalPriceToman)
+        ? { originalPriceToman: Math.max(0, Math.round(meta.originalPriceToman)) }
+        : {}),
+      ...(meta.discountCode
+        ? { discountCode: normalizeDiscountCode(String(meta.discountCode)) }
+        : {}),
+      ...(typeof meta.discountAmountToman === 'number' &&
+      Number.isFinite(meta.discountAmountToman) &&
+      meta.discountAmountToman > 0
+        ? { discountAmountToman: Math.max(0, Math.round(meta.discountAmountToman)) }
         : {}),
       ...(typeof meta.refundedToWalletToman === 'number' &&
       Number.isFinite(meta.refundedToWalletToman)
@@ -5779,6 +5800,11 @@ export async function createAppointmentInDb(
     paymentTrackingCode?: string;
     isManualBooking?: boolean;
     allowOutsideWorkingHours?: boolean;
+    originalPriceToman?: number;
+    discountCode?: string;
+    discountCodeId?: string;
+    discountAmountToman?: number;
+    selectedServiceIds?: string[];
   }
 ): Promise<AppointmentItem> {
   const serviceIdRaw = (input.serviceId ?? '').trim();
@@ -5994,16 +6020,126 @@ export async function createAppointmentInDb(
       input.durationMinutes >= 15
         ? Math.round(input.durationMinutes)
         : Number(srv.duration_minutes);
-    const priceToman =
+    const rawServiceBasePriceToman =
       isVerifiedManualBooking &&
       typeof input.priceToman === 'number' &&
       Number.isFinite(input.priceToman) &&
       input.priceToman >= 0
         ? Math.round(input.priceToman)
-        : Number(input.priceToman) > 0 &&
-            Number(input.priceToman) > Number(srv.price_toman)
-          ? Number(input.priceToman)
-          : Number(srv.price_toman);
+        : Number(input.originalPriceToman) > 0 &&
+            Number(input.originalPriceToman) >= Number(srv.price_toman)
+          ? Math.round(Number(input.originalPriceToman))
+          : Number(input.priceToman) > 0 &&
+              Number(input.priceToman) > Number(srv.price_toman)
+            ? Math.round(Number(input.priceToman))
+            : Number(srv.price_toman);
+
+    let verifiedDiscountCode: string | undefined;
+    let verifiedDiscountCodeId: string | undefined;
+    let verifiedDiscountAmountToman = 0;
+    let verifiedOriginalPriceToman: number | undefined;
+    let priceToman = rawServiceBasePriceToman;
+
+    const requestedDiscountCode = normalizeDiscountCode(
+      String(input.discountCode || '')
+    );
+    if (requestedDiscountCode && !isVerifiedManualBooking) {
+      await ensureDiscountCodesSchema(client);
+      const bizCodes = await listDiscountCodesFromDb(client, biz.externalId);
+      const selectedServiceIdList = Array.isArray(input.selectedServiceIds)
+        ? Array.from(
+            new Set(
+              input.selectedServiceIds
+                .map((s) => String(s || '').trim())
+                .filter(Boolean)
+            )
+          )
+        : [String(srv.external_id)];
+      let selectedServiceItems: Array<{ id: string; title: string; priceToman: number }> = [
+        {
+          id: String(srv.external_id),
+          title: String(srv.title || ''),
+          priceToman: Number(srv.price_toman) || rawServiceBasePriceToman,
+        },
+      ];
+      if (selectedServiceIdList.length > 1) {
+        const multiSrvRes = await client.query(
+          `
+          SELECT COALESCE(legacy_demo_id, id::text) AS external_id, title, price_toman
+          FROM services
+          WHERE business_id = $1
+            AND is_active = TRUE
+            AND (id::text = ANY($2::text[]) OR legacy_demo_id = ANY($2::text[]))
+          `,
+          [biz.id, selectedServiceIdList]
+        );
+        if (multiSrvRes.rowCount && multiSrvRes.rows.length > 0) {
+          selectedServiceItems = multiSrvRes.rows.map((r) => ({
+            id: String(r.external_id),
+            title: String(r.title || ''),
+            priceToman: Math.max(0, Number(r.price_toman) || 0),
+          }));
+        }
+      }
+      const priorVisitsRes = await client.query(
+        `
+        SELECT COUNT(*)::int AS cnt
+        FROM appointments
+        WHERE business_id = $1
+          AND status <> 'CANCELLED'
+          AND regexp_replace(
+            translate(COALESCE(customer_phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'),
+            '\\D',
+            '',
+            'g'
+          ) = $2
+        `,
+        [biz.id, normalizedPhone]
+      );
+      const priorVisitCount = Number(priorVisitsRes.rows[0]?.cnt ?? 0);
+      const existingPriorApts: AppointmentItem[] =
+        priorVisitCount > 0
+          ? [
+              {
+                id: 'prior-visit',
+                referenceCode: 'PRIOR',
+                businessId: biz.externalId,
+                businessSlug: biz.slug,
+                businessName: biz.name,
+                customerName,
+                customerPhone: normalizedPhone,
+                customerPhoneMasked: normalizedPhone,
+                serviceId: String(srv.external_id),
+                serviceTitle: String(srv.title),
+                specialistId: String(spc.external_id),
+                specialistName: String(spc.full_name),
+                dateJalali: dateJalaliRaw,
+                timeSlot: timeSlotRaw,
+                durationMinutes,
+                priceToman: 0,
+                status: AppointmentStatus.Completed,
+              },
+            ]
+          : [];
+      const validation = validateAndCalculateDiscount({
+        codeInput: requestedDiscountCode,
+        businessId: biz.externalId,
+        discountCodes: bizCodes,
+        selectedServices: selectedServiceItems,
+        customerPhone: normalizedPhone,
+        existingAppointments: existingPriorApts,
+        appointmentDateJalali: dateJalaliRaw,
+        appointmentTimeSlot: timeSlotRaw,
+        nowMs: Date.now(),
+      });
+      if (validation.valid && validation.discountCode && validation.discountAmountToman > 0) {
+        verifiedDiscountCode = validation.discountCode.code;
+        verifiedDiscountCodeId = validation.discountCode.id;
+        verifiedDiscountAmountToman = validation.discountAmountToman;
+        verifiedOriginalPriceToman = validation.originalTotalToman;
+        priceToman = validation.finalTotalToman;
+      }
+    }
 
     if (!allowOutsideHoursVerified) {
       // بررسی سخت‌گیرانه ساعات کاری کسب‌وکار در روز انتخابی (نبود رکورد یا is_open=false به منزله تعطیلی است)
@@ -6483,6 +6619,18 @@ export async function createAppointmentInDb(
       ]
     );
 
+    if (verifiedDiscountCodeId && verifiedDiscountAmountToman > 0) {
+      await client.query(
+        `
+        UPDATE business_discount_codes
+        SET used_count = used_count + 1, updated_at = NOW()
+        WHERE id = $1
+          AND (max_total_uses IS NULL OR used_count < max_total_uses)
+        `,
+        [verifiedDiscountCodeId]
+      );
+    }
+
     await client.query('COMMIT');
 
     let effectiveBizDepPct = 30;
@@ -6522,7 +6670,8 @@ export async function createAppointmentInDb(
     if (
       hasExplicitDeposit ||
       input.paymentMethod ||
-      input.paymentTrackingCode
+      input.paymentTrackingCode ||
+      verifiedDiscountCode
     ) {
       await saveAppointmentPaymentMetaInDb(
         client,
@@ -6532,6 +6681,13 @@ export async function createAppointmentInDb(
           paymentMethod: input.paymentMethod,
           paymentTrackingCode: input.paymentTrackingCode,
           priceToman,
+          ...(verifiedOriginalPriceToman
+            ? { originalPriceToman: verifiedOriginalPriceToman }
+            : {}),
+          ...(verifiedDiscountCode ? { discountCode: verifiedDiscountCode } : {}),
+          ...(verifiedDiscountAmountToman > 0
+            ? { discountAmountToman: verifiedDiscountAmountToman }
+            : {}),
         }
       );
     }
@@ -6552,6 +6708,13 @@ export async function createAppointmentInDb(
       timeSlot: String(aptRow.time_slot_label),
       durationMinutes,
       priceToman,
+      ...(verifiedOriginalPriceToman
+        ? { originalPriceToman: verifiedOriginalPriceToman }
+        : {}),
+      ...(verifiedDiscountCode ? { discountCode: verifiedDiscountCode } : {}),
+      ...(verifiedDiscountAmountToman > 0
+        ? { discountAmountToman: verifiedDiscountAmountToman }
+        : {}),
       depositPaidToman: resolvedDepositPaidToman,
       paymentMethod: input.paymentMethod,
       paymentTrackingCode: input.paymentTrackingCode,
@@ -7511,6 +7674,15 @@ export async function getCustomerPrivatePayloadInDb(
         timeSlot: String(r.time_slot_label),
         durationMinutes: Number(r.duration_minutes_snapshot),
         priceToman: rowPrice,
+        ...(typeof savedMeta.originalPriceToman === 'number' &&
+        savedMeta.originalPriceToman > rowPrice
+          ? { originalPriceToman: savedMeta.originalPriceToman }
+          : {}),
+        ...(savedMeta.discountCode ? { discountCode: savedMeta.discountCode } : {}),
+        ...(typeof savedMeta.discountAmountToman === 'number' &&
+        savedMeta.discountAmountToman > 0
+          ? { discountAmountToman: savedMeta.discountAmountToman }
+          : {}),
         depositPaidToman: computedDeposit,
         paymentMethod: savedMeta.paymentMethod,
         paymentTrackingCode: savedMeta.paymentTrackingCode,
@@ -7904,6 +8076,15 @@ export async function getBusinessWorkspacePayloadInDb(
         timeSlot: String(row.time_slot_label),
         durationMinutes: Number(row.duration_minutes_snapshot),
         priceToman: rowPrice,
+        ...(typeof savedMeta.originalPriceToman === 'number' &&
+        savedMeta.originalPriceToman > rowPrice
+          ? { originalPriceToman: savedMeta.originalPriceToman }
+          : {}),
+        ...(savedMeta.discountCode ? { discountCode: savedMeta.discountCode } : {}),
+        ...(typeof savedMeta.discountAmountToman === 'number' &&
+        savedMeta.discountAmountToman > 0
+          ? { discountAmountToman: savedMeta.discountAmountToman }
+          : {}),
         depositPaidToman: computedDeposit,
         paymentMethod: savedMeta.paymentMethod,
         paymentTrackingCode: savedMeta.paymentTrackingCode,
@@ -8292,6 +8473,15 @@ export async function getAdminOverviewPayloadInDb(
         timeSlot: String(r.time_slot_label),
         durationMinutes: Number(r.duration_minutes_snapshot),
         priceToman: rowPrice,
+        ...(typeof savedMeta.originalPriceToman === 'number' &&
+        savedMeta.originalPriceToman > rowPrice
+          ? { originalPriceToman: savedMeta.originalPriceToman }
+          : {}),
+        ...(savedMeta.discountCode ? { discountCode: savedMeta.discountCode } : {}),
+        ...(typeof savedMeta.discountAmountToman === 'number' &&
+        savedMeta.discountAmountToman > 0
+          ? { discountAmountToman: savedMeta.discountAmountToman }
+          : {}),
         depositPaidToman: exactDeposit,
         paymentMethod: savedMeta.paymentMethod,
         paymentTrackingCode: savedMeta.paymentTrackingCode,
@@ -10979,6 +11169,677 @@ export async function deleteAffiliationInDb(
     client.release();
   }
 }
+
+let discountCodesSchemaEnsured = false;
+
+export async function ensureDiscountCodesSchema(
+  client: PoolClient | Pool
+): Promise<void> {
+  if (discountCodesSchemaEnsured) return;
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS business_discount_codes (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        code VARCHAR(40) NOT NULL,
+        title VARCHAR(160) NOT NULL DEFAULT '',
+        type VARCHAR(16) NOT NULL DEFAULT 'PERCENT',
+        value INTEGER NOT NULL DEFAULT 10,
+        max_discount_toman INTEGER,
+        min_order_toman INTEGER,
+        applies_to_all_services BOOLEAN NOT NULL DEFAULT TRUE,
+        applicable_service_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        is_time_limited BOOLEAN NOT NULL DEFAULT FALSE,
+        starts_at_ms BIGINT,
+        expires_at_ms BIGINT,
+        max_total_uses INTEGER,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        first_visit_only BOOLEAN NOT NULL DEFAULT FALSE,
+        valid_weekdays JSONB NOT NULL DEFAULT '[]'::jsonb,
+        valid_start_hour INTEGER,
+        valid_end_hour INTEGER,
+        campaign_source VARCHAR(64) NOT NULL DEFAULT '',
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at_jalali VARCHAR(32) NOT NULL DEFAULT '',
+        created_at_ms BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await client.query(`
+      ALTER TABLE business_discount_codes
+      ADD COLUMN IF NOT EXISTS valid_weekdays JSONB NOT NULL DEFAULT '[]'::jsonb,
+      ADD COLUMN IF NOT EXISTS valid_start_hour INTEGER,
+      ADD COLUMN IF NOT EXISTS valid_end_hour INTEGER,
+      ADD COLUMN IF NOT EXISTS campaign_source VARCHAR(64) NOT NULL DEFAULT ''
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_business_discount_codes_biz_code
+      ON business_discount_codes (business_id, UPPER(code))
+    `);
+    discountCodesSchemaEnsured = true;
+  } catch {
+    // ignore in minimal mock DBs
+  }
+}
+
+function mapDiscountCodeRow(row: Record<string, unknown>): DiscountCodeItem {
+  const rawServiceIds = row.applicable_service_ids;
+  const applicableServiceIds = Array.isArray(rawServiceIds)
+    ? rawServiceIds.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  const rawWeekdays = row.valid_weekdays;
+  const validWeekdays = Array.isArray(rawWeekdays)
+    ? Array.from(
+        new Set(
+          rawWeekdays
+            .map((x) => Number(x))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+        )
+      ).sort((a, b) => a - b)
+    : [];
+  const rawType = String(row.type || 'PERCENT').toUpperCase();
+  const discountType: DiscountCodeType = rawType === 'FIXED' ? 'FIXED' : 'PERCENT';
+
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    code: normalizeDiscountCode(String(row.code || '')),
+    title: String(row.title || ''),
+    discountType,
+    discountValue: Math.max(0, Math.round(Number(row.value) || 0)),
+    maxDiscountToman:
+      row.max_discount_toman !== null && row.max_discount_toman !== undefined
+        ? Math.max(0, Math.round(Number(row.max_discount_toman) || 0))
+        : undefined,
+    minOrderToman:
+      row.min_order_toman !== null && row.min_order_toman !== undefined
+        ? Math.max(0, Math.round(Number(row.min_order_toman) || 0))
+        : undefined,
+    applyToAllServices:
+      row.applies_to_all_services !== undefined
+        ? Boolean(row.applies_to_all_services)
+        : true,
+    applicableServiceIds,
+    isTimeLimited: Boolean(row.is_time_limited),
+    startsAtMs:
+      row.starts_at_ms !== null && row.starts_at_ms !== undefined
+        ? Number(row.starts_at_ms)
+        : undefined,
+    expiresAtMs:
+      row.expires_at_ms !== null && row.expires_at_ms !== undefined
+        ? Number(row.expires_at_ms)
+        : undefined,
+    maxTotalUses:
+      row.max_total_uses !== null && row.max_total_uses !== undefined
+        ? Math.max(1, Math.round(Number(row.max_total_uses) || 1))
+        : undefined,
+    usedCount: Math.max(0, Math.round(Number(row.used_count) || 0)),
+    firstVisitOnly: Boolean(row.first_visit_only),
+    validWeekdays: validWeekdays.length > 0 ? validWeekdays : undefined,
+    validStartHour:
+      row.valid_start_hour !== null && row.valid_start_hour !== undefined
+        ? Math.max(0, Math.min(23, Math.round(Number(row.valid_start_hour))))
+        : undefined,
+    validEndHour:
+      row.valid_end_hour !== null && row.valid_end_hour !== undefined
+        ? Math.max(1, Math.min(24, Math.round(Number(row.valid_end_hour))))
+        : undefined,
+    campaignSource: String(row.campaign_source || '').trim() || undefined,
+    isActive: row.is_active !== undefined ? Boolean(row.is_active) : true,
+    createdAtJalali: String(row.created_at_jalali || ''),
+    createdAtMs: Number(row.created_at_ms) || Date.now(),
+  };
+}
+
+export async function listDiscountCodesFromDb(
+  poolOrClient: Pool | PoolClient,
+  businessId?: string
+): Promise<DiscountCodeItem[]> {
+  try {
+    await ensureDiscountCodesSchema(poolOrClient);
+    const cleanBiz = String(businessId || '').trim();
+    const res = cleanBiz
+      ? await poolOrClient.query(
+          `
+          SELECT *
+          FROM business_discount_codes
+          WHERE business_id = $1
+          ORDER BY created_at_ms DESC, updated_at DESC
+          `,
+          [cleanBiz]
+        )
+      : await poolOrClient.query(
+          `
+          SELECT *
+          FROM business_discount_codes
+          ORDER BY created_at_ms DESC, updated_at DESC
+          `
+        );
+    return res.rows.map((r) => mapDiscountCodeRow(r as Record<string, unknown>));
+  } catch {
+    return [];
+  }
+}
+
+export async function createDiscountCodeInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  input: Omit<DiscountCodeItem, 'id' | 'usedCount' | 'createdAtMs'>
+): Promise<DiscountCodeItem> {
+  const cleanCode = normalizeDiscountCode(String(input.code || ''));
+  const cleanTitle = String(input.title || '').trim().slice(0, 140);
+  const discountType: DiscountCodeType =
+    input.discountType === 'FIXED' ? 'FIXED' : 'PERCENT';
+  const rawVal = Math.round(Number(input.discountValue) || 0);
+
+  if (
+    !input.businessId ||
+    cleanCode.length < 3 ||
+    cleanCode.length > 32 ||
+    rawVal <= 0 ||
+    (discountType === 'PERCENT' && rawVal > 95)
+  ) {
+    throw new Error('INVALID_INPUT_PAYLOAD');
+  }
+
+  const client = await pool.connect();
+  try {
+    await ensureDiscountCodesSchema(client);
+    const biz = await resolveBusinessUuid(client, input.businessId);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+
+    const dupRes = await client.query(
+      `
+      SELECT id FROM business_discount_codes
+      WHERE business_id = $1 AND UPPER(code) = $2
+      LIMIT 1
+      `,
+      [biz.externalId, cleanCode]
+    );
+    if (dupRes.rowCount && dupRes.rows[0]) {
+      throw new Error('DISCOUNT_CODE_ALREADY_EXISTS');
+    }
+
+    const id = `dc-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const isTimeLimited = Boolean(input.isTimeLimited);
+    const expiresAtMs =
+      isTimeLimited &&
+      typeof input.expiresAtMs === 'number' &&
+      Number.isFinite(input.expiresAtMs) &&
+      input.expiresAtMs > 0
+        ? Math.round(input.expiresAtMs)
+        : null;
+    if (isTimeLimited && !expiresAtMs) {
+      throw new Error('INVALID_INPUT_PAYLOAD');
+    }
+    const startsAtMs =
+      isTimeLimited &&
+      typeof input.startsAtMs === 'number' &&
+      Number.isFinite(input.startsAtMs) &&
+      input.startsAtMs > 0
+        ? Math.round(input.startsAtMs)
+        : null;
+    const maxDiscountToman =
+      discountType === 'PERCENT' &&
+      typeof input.maxDiscountToman === 'number' &&
+      Number.isFinite(input.maxDiscountToman) &&
+      input.maxDiscountToman > 0
+        ? Math.round(input.maxDiscountToman)
+        : null;
+    const minOrderToman =
+      typeof input.minOrderToman === 'number' &&
+      Number.isFinite(input.minOrderToman) &&
+      input.minOrderToman > 0
+        ? Math.round(input.minOrderToman)
+        : null;
+    const maxTotalUses =
+      typeof input.maxTotalUses === 'number' &&
+      Number.isFinite(input.maxTotalUses) &&
+      input.maxTotalUses >= 1
+        ? Math.round(input.maxTotalUses)
+        : null;
+    const applyToAllServices = Boolean(input.applyToAllServices);
+    const applicableServiceIds = applyToAllServices
+      ? []
+      : Array.isArray(input.applicableServiceIds)
+        ? Array.from(
+            new Set(
+              input.applicableServiceIds
+                .map((s) => String(s || '').trim())
+                .filter(Boolean)
+            )
+          )
+        : [];
+    if (!applyToAllServices && applicableServiceIds.length === 0) {
+      throw new Error('INVALID_INPUT_PAYLOAD');
+    }
+
+    const validWeekdays = Array.isArray(input.validWeekdays)
+      ? Array.from(
+          new Set(
+            input.validWeekdays
+              .map((d) => Number(d))
+              .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+          )
+        ).sort((a, b) => a - b)
+      : [];
+    const validStartHour =
+      typeof input.validStartHour === 'number' &&
+      Number.isFinite(input.validStartHour) &&
+      input.validStartHour >= 0 &&
+      input.validStartHour <= 23
+        ? Math.round(input.validStartHour)
+        : null;
+    const validEndHour =
+      typeof input.validEndHour === 'number' &&
+      Number.isFinite(input.validEndHour) &&
+      validStartHour !== null &&
+      input.validEndHour > validStartHour &&
+      input.validEndHour <= 24
+        ? Math.round(input.validEndHour)
+        : null;
+    const campaignSource = String(input.campaignSource || '').trim().slice(0, 60);
+
+    const createdAtMs = Date.now();
+    const inserted = await client.query(
+      `
+      INSERT INTO business_discount_codes (
+        id,
+        business_id,
+        code,
+        title,
+        type,
+        value,
+        max_discount_toman,
+        min_order_toman,
+        applies_to_all_services,
+        applicable_service_ids,
+        is_time_limited,
+        starts_at_ms,
+        expires_at_ms,
+        max_total_uses,
+        used_count,
+        first_visit_only,
+        valid_weekdays,
+        valid_start_hour,
+        valid_end_hour,
+        campaign_source,
+        is_active,
+        created_at_jalali,
+        created_at_ms,
+        updated_at
+      )
+      VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb,
+        $11, $12, $13, $14, 0, $15, $16::jsonb, $17, $18, $19, $20, $21, $22, NOW()
+      )
+      RETURNING *
+      `,
+      [
+        id,
+        biz.externalId,
+        cleanCode,
+        cleanTitle || `کد تخفیف ${cleanCode}`,
+        discountType,
+        rawVal,
+        maxDiscountToman,
+        minOrderToman,
+        applyToAllServices,
+        JSON.stringify(applicableServiceIds),
+        isTimeLimited,
+        startsAtMs,
+        expiresAtMs,
+        maxTotalUses,
+        Boolean(input.firstVisitOnly),
+        JSON.stringify(validWeekdays),
+        validStartHour,
+        validEndHour,
+        campaignSource,
+        input.isActive !== undefined ? Boolean(input.isActive) : true,
+        String(input.createdAtJalali || '').trim(),
+        createdAtMs,
+      ]
+    );
+    return mapDiscountCodeRow(inserted.rows[0] as Record<string, unknown>);
+  } finally {
+    client.release();
+  }
+}
+
+export async function updateDiscountCodeInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  discountId: string,
+  patch: Partial<DiscountCodeItem>
+): Promise<DiscountCodeItem> {
+  const cleanId = String(discountId || '').trim();
+  if (!cleanId) throw new Error('INVALID_INPUT_PAYLOAD');
+
+  const client = await pool.connect();
+  try {
+    await ensureDiscountCodesSchema(client);
+    const existingRes = await client.query(
+      `SELECT * FROM business_discount_codes WHERE id = $1 LIMIT 1`,
+      [cleanId]
+    );
+    if (!existingRes.rowCount || !existingRes.rows[0]) {
+      throw new Error('DISCOUNT_CODE_NOT_FOUND');
+    }
+    const current = mapDiscountCodeRow(
+      existingRes.rows[0] as Record<string, unknown>
+    );
+    const biz = await resolveBusinessUuid(client, current.businessId);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+
+    const nextCode =
+      patch.code !== undefined
+        ? normalizeDiscountCode(String(patch.code))
+        : current.code;
+    const nextType: DiscountCodeType =
+      patch.discountType === 'FIXED' || patch.discountType === 'PERCENT'
+        ? patch.discountType
+        : current.discountType;
+    const nextValue =
+      patch.discountValue !== undefined
+        ? Math.round(Number(patch.discountValue) || 0)
+        : current.discountValue;
+    if (
+      nextCode.length < 3 ||
+      nextCode.length > 32 ||
+      nextValue <= 0 ||
+      (nextType === 'PERCENT' && nextValue > 95)
+    ) {
+      throw new Error('INVALID_INPUT_PAYLOAD');
+    }
+
+    const nextIsTimeLimited =
+      patch.isTimeLimited !== undefined
+        ? Boolean(patch.isTimeLimited)
+        : current.isTimeLimited;
+    const nextExpiresAtMs = nextIsTimeLimited
+      ? patch.expiresAtMs !== undefined
+        ? Number(patch.expiresAtMs) || null
+        : current.expiresAtMs ?? null
+      : null;
+    const nextStartsAtMs = nextIsTimeLimited
+      ? patch.startsAtMs !== undefined
+        ? Number(patch.startsAtMs) || null
+        : current.startsAtMs ?? null
+      : null;
+    const nextAppliesToAll =
+      patch.applyToAllServices !== undefined
+        ? Boolean(patch.applyToAllServices)
+        : current.applyToAllServices;
+    const nextServiceIds = nextAppliesToAll
+      ? []
+      : Array.isArray(patch.applicableServiceIds)
+        ? Array.from(
+            new Set(
+              patch.applicableServiceIds
+                .map((s) => String(s || '').trim())
+                .filter(Boolean)
+            )
+          )
+        : current.applicableServiceIds;
+
+    const nextValidWeekdays =
+      patch.validWeekdays !== undefined
+        ? Array.isArray(patch.validWeekdays)
+          ? Array.from(
+              new Set(
+                patch.validWeekdays
+                  .map((d) => Number(d))
+                  .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+              )
+            ).sort((a, b) => a - b)
+          : []
+        : current.validWeekdays || [];
+    const nextValidStartHour =
+      patch.validStartHour !== undefined
+        ? typeof patch.validStartHour === 'number' &&
+          Number.isFinite(patch.validStartHour) &&
+          patch.validStartHour >= 0 &&
+          patch.validStartHour <= 23
+          ? Math.round(patch.validStartHour)
+          : null
+        : current.validStartHour ?? null;
+    const nextValidEndHour =
+      patch.validEndHour !== undefined
+        ? typeof patch.validEndHour === 'number' &&
+          Number.isFinite(patch.validEndHour) &&
+          nextValidStartHour !== null &&
+          patch.validEndHour > nextValidStartHour &&
+          patch.validEndHour <= 24
+          ? Math.round(patch.validEndHour)
+          : null
+        : current.validEndHour ?? null;
+    const nextCampaignSource =
+      patch.campaignSource !== undefined
+        ? String(patch.campaignSource || '').trim().slice(0, 60)
+        : current.campaignSource || '';
+
+    const updated = await client.query(
+      `
+      UPDATE business_discount_codes
+      SET
+        code = $2,
+        title = $3,
+        type = $4,
+        value = $5,
+        max_discount_toman = $6,
+        min_order_toman = $7,
+        applies_to_all_services = $8,
+        applicable_service_ids = $9::jsonb,
+        is_time_limited = $10,
+        starts_at_ms = $11,
+        expires_at_ms = $12,
+        max_total_uses = $13,
+        first_visit_only = $14,
+        valid_weekdays = $15::jsonb,
+        valid_start_hour = $16,
+        valid_end_hour = $17,
+        campaign_source = $18,
+        is_active = $19,
+        updated_at = NOW()
+      WHERE id = $1
+      RETURNING *
+      `,
+      [
+        cleanId,
+        nextCode,
+        patch.title !== undefined
+          ? String(patch.title).trim().slice(0, 140)
+          : current.title,
+        nextType,
+        nextValue,
+        nextType === 'PERCENT'
+          ? patch.maxDiscountToman !== undefined
+            ? patch.maxDiscountToman && patch.maxDiscountToman > 0
+              ? Math.round(patch.maxDiscountToman)
+              : null
+            : current.maxDiscountToman ?? null
+          : null,
+        patch.minOrderToman !== undefined
+          ? patch.minOrderToman && patch.minOrderToman > 0
+            ? Math.round(patch.minOrderToman)
+            : null
+          : current.minOrderToman ?? null,
+        nextAppliesToAll,
+        JSON.stringify(nextServiceIds),
+        nextIsTimeLimited,
+        nextStartsAtMs,
+        nextExpiresAtMs,
+        patch.maxTotalUses !== undefined
+          ? patch.maxTotalUses && patch.maxTotalUses >= 1
+            ? Math.round(patch.maxTotalUses)
+            : null
+          : current.maxTotalUses ?? null,
+        patch.firstVisitOnly !== undefined
+          ? Boolean(patch.firstVisitOnly)
+          : Boolean(current.firstVisitOnly),
+        JSON.stringify(nextValidWeekdays),
+        nextValidStartHour,
+        nextValidEndHour,
+        nextCampaignSource,
+        patch.isActive !== undefined ? Boolean(patch.isActive) : current.isActive,
+      ]
+    );
+    return mapDiscountCodeRow(updated.rows[0] as Record<string, unknown>);
+  } finally {
+    client.release();
+  }
+}
+
+export async function deleteDiscountCodeInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  discountId: string
+): Promise<boolean> {
+  const cleanId = String(discountId || '').trim();
+  if (!cleanId) throw new Error('INVALID_INPUT_PAYLOAD');
+  const client = await pool.connect();
+  try {
+    await ensureDiscountCodesSchema(client);
+    const existingRes = await client.query(
+      `SELECT * FROM business_discount_codes WHERE id = $1 LIMIT 1`,
+      [cleanId]
+    );
+    if (!existingRes.rowCount || !existingRes.rows[0]) {
+      return false;
+    }
+    const current = mapDiscountCodeRow(
+      existingRes.rows[0] as Record<string, unknown>
+    );
+    const biz = await resolveBusinessUuid(client, current.businessId);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+    await client.query(`DELETE FROM business_discount_codes WHERE id = $1`, [
+      cleanId,
+    ]);
+    return true;
+  } finally {
+    client.release();
+  }
+}
+
+export async function validateDiscountCodeInDb(
+  pool: Pool,
+  input: {
+    businessId: string;
+    code: string;
+    selectedServices: Array<{ id: string; title?: string; priceToman?: number }>;
+    addonsTotalToman?: number;
+    customerPhone?: string;
+    appointmentDateJalali?: string;
+    appointmentTimeSlot?: string;
+  }
+) {
+  const client = await pool.connect();
+  try {
+    await ensureDiscountCodesSchema(client);
+    const biz = await resolveBusinessUuid(client, input.businessId);
+    const bizCodes = await listDiscountCodesFromDb(client, biz.externalId);
+    const reqIds = Array.isArray(input.selectedServices)
+      ? input.selectedServices.map((s) => String(s?.id || '').trim()).filter(Boolean)
+      : [];
+
+    let authoritativeServices: Array<{ id: string; title: string; priceToman: number }> = [];
+    if (reqIds.length > 0) {
+      const srvRes = await client.query(
+        `
+        SELECT COALESCE(legacy_demo_id, id::text) AS external_id, title, price_toman
+        FROM services
+        WHERE business_id = $1
+          AND is_active = TRUE
+          AND (id::text = ANY($2::text[]) OR legacy_demo_id = ANY($2::text[]))
+        `,
+        [biz.id, reqIds]
+      );
+      authoritativeServices = srvRes.rows.map((r) => ({
+        id: String(r.external_id),
+        title: String(r.title || ''),
+        priceToman: Math.max(0, Number(r.price_toman) || 0),
+      }));
+    }
+    if (authoritativeServices.length === 0 && Array.isArray(input.selectedServices)) {
+      authoritativeServices = input.selectedServices.map((s) => ({
+        id: String(s?.id || ''),
+        title: String(s?.title || ''),
+        priceToman: Math.max(0, Math.round(Number(s?.priceToman) || 0)),
+      }));
+    }
+
+    const cleanPhone = toEnglishDigits(String(input.customerPhone || '')).replace(
+      /\D/g,
+      ''
+    );
+    let existingPriorApts: AppointmentItem[] = [];
+    if (/^09\d{9}$/.test(cleanPhone)) {
+      const priorRes = await client.query(
+        `
+        SELECT COUNT(*)::int AS cnt
+        FROM appointments
+        WHERE business_id = $1
+          AND status <> 'CANCELLED'
+          AND regexp_replace(
+            translate(COALESCE(customer_phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'),
+            '\\D',
+            '',
+            'g'
+          ) = $2
+        `,
+        [biz.id, cleanPhone]
+      );
+      if (Number(priorRes.rows[0]?.cnt ?? 0) > 0) {
+        existingPriorApts = [
+          {
+            id: 'prior-visit',
+            referenceCode: 'PRIOR',
+            businessId: biz.externalId,
+            businessSlug: biz.slug,
+            businessName: biz.name,
+            customerName: 'مشتری',
+            customerPhone: cleanPhone,
+            customerPhoneMasked: cleanPhone,
+            serviceId: 'srv',
+            serviceTitle: 'خدمت',
+            specialistId: 'spc',
+            specialistName: 'متخصص',
+            dateJalali: '۱۴۰۵/۰۱/۰۱',
+            timeSlot: '۱۰:۰۰',
+            durationMinutes: 30,
+            priceToman: 0,
+            status: AppointmentStatus.Completed,
+          },
+        ];
+      }
+    }
+
+    return validateAndCalculateDiscount({
+      codeInput: input.code,
+      businessId: biz.externalId,
+      discountCodes: bizCodes,
+      selectedServices: authoritativeServices,
+      addonsTotalToman: input.addonsTotalToman ?? 0,
+      customerPhone: cleanPhone || undefined,
+      existingAppointments: existingPriorApts,
+      appointmentDateJalali: input.appointmentDateJalali,
+      appointmentTimeSlot: input.appointmentTimeSlot,
+      nowMs: Date.now(),
+    });
+  } finally {
+    client.release();
+  }
+}
+
 
 
 

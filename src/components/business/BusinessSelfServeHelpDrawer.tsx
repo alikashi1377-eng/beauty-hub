@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   BookOpen,
@@ -11,133 +11,309 @@ import {
   X,
 } from 'lucide-react';
 import { toPersianDigits } from '../../utils/formatters';
+import { ClickPopover } from '../ui/ClickPopover';
 import type { BusinessProfileCompletionSummary } from './BusinessProfileCompletionWidget';
+
+interface ContextualGuideStep {
+  heading: string;
+  detail: string;
+}
 
 interface ContextualGuideSection {
   routeMatch: string;
+  sectionLabel: string;
   title: string;
   summary: string;
-  steps: string[];
+  steps: ContextualGuideStep[];
   quickTip: string;
 }
 
 const CONTEXTUAL_GUIDES: ContextualGuideSection[] = [
   {
+    routeMatch: '/app/marketing',
+    sectionLabel: 'باشگاه مشتریان و کدهای تخفیف',
+    title: 'راهنمای ساخت کد تخفیف و ارسال پیامک مشتریان',
+    summary:
+      'در این بخش می‌توانید برای خدمات خود کد تخفیف زمان‌دار یا ویژه ساعات خلوت تعریف کنید و برای مشتریان پیامک هدفمند بفرستید.',
+    steps: [
+      {
+        heading: 'انتخاب قالب آماده یا تعریف کد دلخواه',
+        detail:
+          'یکی از ۴ قالب آماده (مثل ساعات خلوت یا بازگشت مشتری) را انتخاب کنید یا مستقیم کد و عنوان دلخواه خودتان را بنویسید. حتی پس از انتخاب قالب هم متن و درصد قابل ویرایش است.',
+      },
+      {
+        heading: 'تعیین مقدار تخفیف و مدت اعتبار خودکار',
+        detail:
+          'تخفیف را به‌صورت درصدی یا مبلغ ثابت تومانی مشخص کنید و بازه اعتبار (۲۴ ساعته، ۷ روزه، ۳۰ روزه یا تاریخ دلخواه) را ببندید تا پس از پایان زمان به‌طور خودکار غیرفعال شود.',
+      },
+      {
+        heading: 'تنظیم خدمات مشمول و شرایط هوشمند',
+        detail:
+          'از آکاردئون «خدمات مشمول» می‌توانید کد را به خدمات خاص محدود کنید و در «شرایط هوشمند» روزها و ساعات خلوت، سقف استفاده یا محدودیت اولین مراجعه را فعال نمایید.',
+      },
+    ],
+    quickTip:
+      'کد تخفیف هنگام پرداخت آنلاین مشتری به‌صورت خودکار بررسی و از مبلغ خدمات و بیعانه کسر می‌شود و گزارش مالی آن در بخش گزارش‌ها و درآمد ثبت می‌گردد.',
+  },
+  {
+    routeMatch: '/app/customers',
+    sectionLabel: 'پرونده مشتریان',
+    title: 'راهنمای مدیریت پرونده و سوابق مشتریان',
+    summary:
+      'اطلاعات تماس، تاریخچه مراجعات، سطح وفاداری و یادداشت‌های اختصاصی هر مشتری در این بخش یکپارچه نگهداری می‌شود.',
+    steps: [
+      {
+        heading: 'ثبت مشتری جدید به‌صورت تکی یا گروهی',
+        detail:
+          'می‌توانید مشتریان قدیمی سالن را دستی یا یکجا وارد کنید تا هنگام ثبت نوبت و ارسال پیامک همیشه در دسترس باشند.',
+      },
+      {
+        heading: 'مشاهده سابقه مراجعات و سطح وفاداری',
+        detail:
+          'با کلیک روی هر مشتری، لیست نوبت‌های قبلی، خدمات دریافتی و سطح وفاداری (برنزی، نقره‌ای یا طلایی) نمایش داده می‌شود.',
+      },
+      {
+        heading: 'جست‌وجو و فیلتر سریع مشتریان',
+        detail:
+          'بر اساس نام، شماره موبایل یا سطح وفاداری جست‌وجو کنید تا سریعاً پرونده مورد نظر را پیدا نمایید.',
+      },
+    ],
+    quickTip:
+      'مشتریانی که نوبت آنلاین یا دستی با شماره موبایل ثبت می‌کنند به‌طور خودکار به فهرست مشتریان شما اضافه می‌شوند.',
+  },
+  {
     routeMatch: '/app/profile',
+    sectionLabel: 'مشخصات و پروفایل سالن',
     title: 'راهنمای مشخصات، عکس پروفایل و لاین‌ها',
     summary:
-      'اطلاعات هویتی، عکس پروفایل/بنر و موقعیت نقشه شما در ویترین عمومی نمایش داده می‌شود.',
+      'اطلاعات هویتی، عکس پروفایل و بنر و موقعیت نقشه شما مستقیماً در ویترین عمومی مشتریان نمایش داده می‌شود.',
     steps: [
-      'روی دایره عکس پروفایل یا کادر بنر بزنید و تصویر را انتخاب و برش دهید (در این صفحه جابه‌جایی با کشیدن غیرفعال است تا اشتباهاً صفحه عوض نشود).',
-      'نشانی دقیق متنی را بنویسید و پین نقشه را روی موقعیت واقعی مجموعه قرار دهید.',
-      'لاین‌هایی که در ثبت‌نام انتخاب کردید ذخیره شده‌اند؛ هر زمان خواستید از دکمه «ویرایش یا افزودن لاین» می‌توانید لاین جدید یا دلخواه اضافه کنید.',
+      {
+        heading: 'بارگذاری عکس پروفایل و بنر مجموعه',
+        detail:
+          'روی دایره عکس پروفایل یا کادر بنر بزنید و تصویر را انتخاب و برش دهید. در این صفحه جابه‌جایی با کشیدن غیرفعال است تا هنگام ویرایش صفحه عوض نشود.',
+      },
+      {
+        heading: 'ثبت نشانی دقیق و موقعیت روی نقشه',
+        detail:
+          'نشانی متنی را کامل بنویسید و پین نقشه را دقیقاً روی موقعیت واقعی مجموعه قرار دهید تا مشتریان راحت‌تر مسیریابی کنند.',
+      },
+      {
+        heading: 'مدیریت لاین‌های خدماتی و افزودن لاین دلخواه',
+        detail:
+          'لاین‌هایی که در ثبت‌نام انتخاب کردید ذخیره شده‌اند؛ هر زمان خواستید از دکمه «ویرایش یا افزودن لاین» می‌توانید لاین جدید یا دلخواه اضافه کنید.',
+      },
     ],
     quickTip:
       'اگر متخصص مستقل هستید و در سالن یا کلینیک فعالیت می‌کنید، از بخش پایین همین صفحه می‌توانید نمایش یا مخفی‌کردن نام سالن را تنظیم کنید.',
   },
   {
     routeMatch: '/app/services',
+    sectionLabel: 'خدمات و تعرفه‌ها',
     title: 'راهنمای تعریف خدمات، پکیج‌ها و تعرفه‌ها',
     summary:
       'فقط خدمات مرتبط با حوزه‌ها و لاین‌های انتخابی خودتان در کیت آماده و لیست دسته‌بندی‌ها نمایش داده می‌شود.',
     steps: [
-      'برای سرعت بالا، دکمه «کیت آماده» را بزنید تا خدمات پیشنهادی دقیقاً متناسب با لاین‌های شما باز شود.',
-      'برای هر خدمت می‌توانید مدل قیمت مقطوع، بازه‌ای (از-تا) یا از پایه تعیین کنید و زمان دقیق انجام را بزنید.',
-      'اگر لاین دلخواه تعریف کرده‌اید، مستقیم با دکمه «افزودن خدمت تکی» یا «پکیج جدید» خدمات آن لاین را بسازید.',
+      {
+        heading: 'استفاده سریع از کیت آماده خدمات',
+        detail:
+          'برای سرعت بیشتر، دکمه «کیت آماده» را بزنید تا خدمات پیشنهادی دقیقاً متناسب با لاین‌های شما باز شود و با چند کلیک اضافه گردند.',
+      },
+      {
+        heading: 'تعیین مدل قیمت‌گذاری و مدت زمان دقیق',
+        detail:
+          'برای هر خدمت می‌توانید مدل قیمت مقطوع، بازه‌ای (از-تا) یا از پایه تعیین کنید و مدت زمان دقیق انجام را وارد نمایید.',
+      },
+      {
+        heading: 'ساخت خدمت اختصاصی یا پکیج ترکیبی',
+        detail:
+          'اگر لاین دلخواه تعریف کرده‌اید، مستقیم با دکمه «افزودن خدمت تکی» یا «پکیج جدید» خدمات آن لاین را بسازید.',
+      },
     ],
     quickTip:
       'مدت زمان هر خدمت مستقیماً روی زمان‌های خالی تقویم شما اثر می‌گذارد تا تداخل نوبت رخ ندهد.',
   },
   {
     routeMatch: '/app/working-hours',
+    sectionLabel: 'ساعات کاری و استراحت',
     title: 'راهنمای ساعات کاری و بازه استراحت',
     summary:
       'مشتریان فقط در روزهای باز و خارج از بازه استراحت شما می‌توانند نوبت رزرو کنند.',
     steps: [
-      'روزهای تعطیل را خاموش کنید تا هیچ نوبتی در آن روزها قابل انتخاب نباشد.',
-      'اگر بین روز استراحت دارید، حالت «دو شیفته (با استراحت بین روز)» را فعال کرده و ساعت شروع و پایان هر دو شیفت را تنظیم کنید.',
-      'در پایان حتماً دکمه ذخیره را بزنید تا بلافاصله روی صفحه رزرو مشتریان اعمال شود.',
+      {
+        heading: 'مشخص کردن روزهای کاری و تعطیل',
+        detail:
+          'روزهای تعطیل هفته را خاموش کنید تا هیچ نوبتی در آن روزها در تقویم رزرو مشتریان قابل انتخاب نباشد.',
+      },
+      {
+        heading: 'تنظیم استراحت بین روز (حالت دو شیفته)',
+        detail:
+          'اگر بین روز استراحت دارید، حالت «دو شیفته» را فعال کرده و ساعت شروع و پایان شیفت صبح و عصر را جداگانه وارد کنید.',
+      },
+      {
+        heading: 'ذخیره و اعمال فوری روی ویترین رزرو',
+        detail:
+          'در پایان حتماً دکمه ذخیره را بزنید تا ساعات جدید بلافاصله روی صفحه نوبت‌دهی مشتریان اعمال شود.',
+      },
     ],
     quickTip:
-      'بازه‌های استراحت به صورت خودکار در تقویم رزرو مسدود می‌شوند و مشتری امکان انتخاب ساعت استراحت را نخواهد داشت.',
+      'بازه‌های استراحت به‌صورت خودکار در تقویم رزرو مسدود می‌شوند و مشتری امکان انتخاب ساعت استراحت را نخواهد داشت.',
   },
   {
     routeMatch: '/app/staff',
+    sectionLabel: 'تیم و متخصصان',
     title: 'راهنمای مدیریت تیم، متخصصان مستقل و تخصیص لاین',
     summary:
       'در سالن‌ها و کلینیک‌ها هم می‌توانید پرسنل داخلی تعریف کنید و هم متخصصان دارای پنل مستقل را متصل نمایید.',
     steps: [
-      'در کارت «تخصیص لاین‌های خدماتی به متخصصان»، روی هر لاین بزنید و متخصصان همان لاین را با ۱ کلیک انتخاب کنید.',
-      'اگر متخصص پنل شخصی در تایم‌تو دارد، از تب «متخصصان متصل» شماره او را دعوت کنید تا نوبت‌ها و پیام‌هایش جدا از مدیر مدیریت شود.',
-      'برای هر متخصص همکار می‌توانید تعیین کنید تسویه بیعانه مستقل به حساب خودش باشد یا از طریق حساب مجموعه با درصد توافقی.',
+      {
+        heading: 'تخصیص هر لاین به متخصصان مرتبط',
+        detail:
+          'در بخش «تخصیص لاین‌های خدماتی به متخصصان»، روی هر لاین بزنید و متخصصان همان لاین را انتخاب کنید تا مشتری در ویترین رزرو درست راهنمایی شود.',
+      },
+      {
+        heading: 'اتصال متخصصان مستقل دارای پنل شخصی',
+        detail:
+          'اگر متخصص پنل شخصی در تایم‌تو دارد، از تب «متخصصان متصل» شماره او را دعوت کنید تا نوبت‌ها و پیام‌هایش جدا از مدیر مدیریت شود.',
+      },
+      {
+        heading: 'تنظیم مدل تسویه مالی توافقی',
+        detail:
+          'برای هر متخصص همکار می‌توانید تعیین کنید تسویه بیعانه مستقل به حساب خودش باشد یا از طریق حساب مجموعه با درصد توافقی.',
+      },
     ],
     quickTip:
       'تغییر درصد یا تغییر تسویه از مستقل به حساب مجموعه برای متخصص فعال، نیازمند تایید خود متخصص در پنلش است.',
   },
   {
     routeMatch: '/app/calendar',
+    sectionLabel: 'تقویم نوبت‌ها',
     title: 'راهنمای تقویم و ثبت نوبت دستی',
     summary:
-      'تمام نوبت‌های آنلاین و دستی (تلفنی/حضوری) به تفکیک هر متخصص در تقویم همگام هستند.',
+      'تمام نوبت‌های آنلاین و دستی (تلفنی و حضوری) به تفکیک هر متخصص در تقویم به‌صورت لحظه‌ای همگام هستند.',
     steps: [
-      'از فیلتر بالای تقویم می‌توانید نوبت‌های همه تیم یا یک متخصص خاص را ببینید.',
-      'با دکمه «ثبت نوبت دستی» نوبت مشتریان حضوری/تلفنی را ثبت کنید تا هم آن ساعت برای بقیه پر شود و هم پیامک یادآور برای مشتری ارسال گردد.',
-      'روی هر نوبت کلیک کنید تا جزئیات، تایید، لغو یا ثبت تسویه حضوری الباقی را انجام دهید.',
+      {
+        heading: 'فیلتر تقویم بر اساس کل تیم یا یک متخصص',
+        detail:
+          'از فیلتر بالای تقویم می‌توانید برنامه روزانه و هفتگی همه تیم یا فقط یک متخصص خاص را بررسی کنید.',
+      },
+      {
+        heading: 'ثبت سریع نوبت دستی (تلفنی یا حضوری)',
+        detail:
+          'با دکمه «ثبت نوبت دستی» نوبت مشتریان حضوری را ثبت کنید تا هم آن ساعت برای بقیه بسته شود و هم پیامک یادآور برای مشتری برود.',
+      },
+      {
+        heading: 'مدیریت وضعیت و تسویه حضوری روی هر نوبت',
+        detail:
+          'روی هر نوبت کلیک کنید تا جزئیات، تایید، لغو یا ثبت تسویه حضوری الباقی مبلغ را انجام دهید.',
+      },
     ],
     quickTip:
-      'اگر شماره موبایل مشتری را در نوبت دستی درست وارد کنید، این نوبت به صورت خودکار در بخش «نوبت‌های من» خود مشتری نیز ظاهر می‌شود.',
+      'اگر شماره موبایل مشتری را در نوبت دستی درست وارد کنید، این نوبت به‌صورت خودکار در بخش «نوبت‌های من» خود مشتری نیز ظاهر می‌شود.',
   },
   {
     routeMatch: '/app/appointments',
+    sectionLabel: 'مدیریت رزروها',
     title: 'راهنمای مدیریت فهرست نوبت‌ها',
     summary:
-      'نوبت‌های در انتظار تایید، تاییدشده و انجام‌شده را یکجا فیلتر و مدیریت کنید.',
+      'نوبت‌های در انتظار تایید، تاییدشده و انجام‌شده را یکجا فیلتر، بررسی و مدیریت کنید.',
     steps: [
-      'نوبت‌های جدید در انتظار تایید را با یک کلیک تایید کنید تا پیامک قطعی برای مشتری ارسال شود.',
-      'پس از حضور مشتری و دریافت الباقی مبلغ، دکمه تسویه حضوری را بزنید تا آمار دخل روزانه شما دقیق ثبت شود.',
-      'می‌توانید نوبت‌ها را بر اساس وضعیت، تاریخ و نام متخصص فیلتر کنید.',
+      {
+        heading: 'تایید فوری نوبت‌های جدید',
+        detail:
+          'نوبت‌های در انتظار تایید را با یک کلیک تایید کنید تا پیامک قطعی و یادآور برای مشتری ارسال شود.',
+      },
+      {
+        heading: 'ثبت تسویه حضوری پس از انجام خدمت',
+        detail:
+          'پس از حضور مشتری و دریافت الباقی مبلغ، دکمه تسویه حضوری را بزنید تا آمار دخل روزانه شما دقیق ثبت شود.',
+      },
+      {
+        heading: 'جست‌وجو و فیلتر دقیق رزروها',
+        detail:
+          'می‌توانید نوبت‌ها را بر اساس وضعیت، تاریخ و نام متخصص فیلتر کنید تا هیچ رزروی از قلم نیفتد.',
+      },
     ],
     quickTip:
-      'در صورتی که نمی‌خواهید هر نوبت را دستی تایید کنید، گزینه «تایید خودکار نوبت‌ها» را در صفحه تقویم فعال نمایید.',
+      'در صورتی که نمی‌خواهید هر نوبت را دستی تایید کنید، گزینه «تایید خودکار نوبت‌ها» را در پیشخوان یا صفحه تقویم فعال نمایید.',
   },
   {
     routeMatch: '/app/analytics',
+    sectionLabel: 'گزارش‌ها و دخل روزانه',
     title: 'راهنمای گزارش مالی، تفکیک متخصصان و تسویه شبا',
     summary:
-      'شفافیت کامل بیعانه‌های آنلاین، دریافتی‌های حضوری و سهم هر متخصص.',
+      'شفافیت کامل بیعانه‌های آنلاین، دریافتی‌های حضوری، تخفیف‌های اعمال‌شده و سهم هر متخصص.',
     steps: [
-      'در کارت «عملکرد و تفکیک مالی به ازای هر متخصص» می‌توانید درآمد، تعداد نوبت و بیعانه هر متخصص را جداگانه ببینید.',
-      'بیعانه متخصصان همکار با تسویه مستقل، جدا از کیف پول مجموعه محاسبه می‌شود تا حسابداری شما دقیق بماند.',
-      'پس از انجام شدن هر نوبت، بیعانه آن آزاد شده و با دکمه «تسویه شبا» در سیکل پایا به حساب شما واریز می‌گردد.',
+      {
+        heading: 'مشاهده عملکرد مالی به تفکیک هر متخصص',
+        detail:
+          'در بخش «عملکرد و تفکیک مالی متخصصان» می‌توانید درآمد، تعداد نوبت و بیعانه هر متخصص را جداگانه بررسی کنید.',
+      },
+      {
+        heading: 'جداسازی حساب متخصصان مستقل',
+        detail:
+          'بیعانه متخصصان همکار با تسویه مستقل، جدا از کیف پول مجموعه محاسبه می‌شود تا حسابداری شما کاملاً شفاف بماند.',
+      },
+      {
+        heading: 'آزادسازی بیعانه و تسویه پایا به شماره شبا',
+        detail:
+          'پس از انجام شدن هر نوبت، بیعانه آن آزاد شده و با دکمه «تسویه شبا» در سیکل پایا به حساب شما واریز می‌گردد.',
+      },
     ],
     quickTip:
       'درآمدهای حضوری خارج از نوبت آنلاین را هم می‌توانید سریع از بخش «ثبت دخل روزانه» وارد کنید.',
   },
   {
     routeMatch: '/app/subscription',
+    sectionLabel: 'شبا، بیعانه و تسویه',
     title: 'راهنمای شماره شبا، درصد بیعانه و اشتراک',
     summary:
       'برای تکمیل مرحله ۵ و فعال‌شدن ویترین عمومی، ثبت دقیق شماره شبا ۲۴ رقمی الزامی است.',
     steps: [
-      'شماره شبای ۲۴ رقمی بانکی (بدون خط تیره و پس از IR) و نام صاحب حساب را دقیق وارد کنید.',
-      'درصد بیعانه آنلاین دلخواه را انتخاب کنید تا از کنسلی لحظه‌آخری و نیامدن مشتری جلوگیری شود.',
-      'قوانین لغو نوبت (حداقل ساعت مجاز برای لغو قبل از نوبت) را تنظیم و ذخیره کنید.',
+      {
+        heading: 'وارد کردن شماره شبا ۲۴ رقمی بانکی',
+        detail:
+          'شماره شبای ۲۴ رقمی (بدون خط تیره و پس از IR) و نام دقیق صاحب حساب را وارد کنید.',
+      },
+      {
+        heading: 'انتخاب درصد بیعانه آنلاین مناسب',
+        detail:
+          'درصد بیعانه دلخواه را تنظیم کنید تا از کنسلی لحظه‌آخری و نیامدن مشتری جلوگیری شود.',
+      },
+      {
+        heading: 'تنظیم قوانین لغو نوبت',
+        detail:
+          'حداقل ساعت مجاز برای لغو نوبت قبل از زمان رزرو را مشخص و ذخیره کنید تا هنگام رزرو به مشتری نمایش داده شود.',
+      },
     ],
     quickTip:
       'بدون ثبت کامل ۲۴ رقم شماره شبا، مرحله ۵ تیک تکمیل نمی‌خورد و امکان تسویه هفتگی فعال نمی‌شود.',
   },
   {
     routeMatch: '/app',
+    sectionLabel: 'پیشخوان روزانه',
     title: 'راهنمای پیشخوان مدیریت کسب‌وکار',
     summary:
-      'تمام کارهای روزمره (نوبت‌های امروز، تایید نوبت‌های جدید و تخصیص لاین‌ها به متخصصان) در همین صفحه در دسترس است.',
+      'تمام کارهای روزمره شامل نوبت‌های امروز، تایید رزروهای جدید و تخصیص لاین‌ها به متخصصان در همین صفحه در دسترس است.',
     steps: [
-      'در بالای صفحه خلاصه نوبت‌های امروز و نوبت‌های در انتظار تایید را ببینید و با ۱ کلیک مدیریت کنید.',
-      'در کارت «تخصیص لاین‌های خدماتی به متخصصان» مشخص کنید هر لاین توسط کدام متخصص ارائه می‌شود.',
-      'برای ثبت نوبت تلفنی یا حضوری کافی است دکمه «ثبت نوبت دستی» را بزنید.',
+      {
+        heading: 'بررسی نوبت‌های امروز و تاییدهای فوری',
+        detail:
+          'در بالای صفحه خلاصه نوبت‌های امروز و رزروهای در انتظار تایید را ببینید و با یک کلیک تایید یا تسویه کنید.',
+      },
+      {
+        heading: 'تخصیص لاین‌های خدماتی به متخصصان',
+        detail:
+          'در بخش «تخصیص لاین‌های خدماتی به متخصصان» مشخص کنید هر لاین توسط کدام متخصص ارائه می‌شود یا لاین جدید اضافه کنید.',
+      },
+      {
+        heading: 'ثبت سریع نوبت دستی و دسترسی به گزارش‌ها',
+        detail:
+          'برای ثبت نوبت تلفنی یا حضوری از دکمه «ثبت نوبت دستی» استفاده کنید و در پایین صفحه به دخل روزانه، باشگاه مشتریان و کدهای تخفیف دسترسی سریع دارید.',
+      },
     ],
     quickTip:
-      'در هر صفحه‌ای از پنل که سوال داشتید، دکمه «راهنما» بالای صفحه دقیقاً آموزش همان بخش را نشان می‌دهد.',
+      'در هر صفحه‌ای از پنل که سوال داشتید، دکمه «راهنمای این بخش» بالای صفحه دقیقاً آموزش همان صفحه را نمایش می‌دهد.',
   },
 ];
 
@@ -164,10 +340,19 @@ const BUSINESS_FAQS: BusinessFaqItem[] = [
     id: 'faq-assign-specialist',
     question: 'چطور هر لاین را به متخصص خودش وصل کنیم تا مشتری درست انتخاب کند؟',
     answer:
-      'در پیشخوان اصلی (/app) یا صفحه «تیم و متخصصان» کارت «تخصیص لاین‌های خدماتی به متخصصان» را باز کنید، روی هر لاین کلیک کنید و نام متخصصان همان لاین را انتخاب نمایید. بلافاصله در صفحه رزرو عمومی مشتریان، وقتی آن لاین انتخاب شود فقط متخصصان مرتبط نمایش داده می‌شوند.',
+      'در پیشخوان اصلی یا صفحه «تیم و متخصصان» بخش «تخصیص لاین‌های خدماتی به متخصصان» را باز کنید، روی هر لاین کلیک کنید و نام متخصصان همان لاین را انتخاب نمایید. بلافاصله در صفحه رزرو عمومی مشتریان، وقتی آن لاین انتخاب شود فقط متخصصان مرتبط نمایش داده می‌شوند.',
     keywords: 'تخصیص لاین متخصص کلینیک سالن ویترین',
     actionHref: '/app/staff',
     actionLabel: 'مدیریت تیم و لاین‌ها',
+  },
+  {
+    id: 'faq-discount-code',
+    question: 'چطور کد تخفیف زمان‌دار یا ویژه ساعات خلوت تعریف کنیم؟',
+    answer:
+      'وارد بخش «باشگاه و کمپین‌ها ← کد تخفیف خدمات» شوید. می‌توانید از قالب‌های آماده یک‌کلیکی استفاده کنید، عنوان و درصد آن را دلخواه عوض کنید و مدت اعتبار یا روزها و ساعات خلوت را مشخص نمایید تا پس از اتمام زمان به‌صورت خودکار غیرفعال شود.',
+    keywords: 'تخفیف کد تخفیف ساعات خلوت زمان دار کمپین',
+    actionHref: '/app/marketing?tab=discounts',
+    actionLabel: 'رفتن به تنظیمات کد تخفیف',
   },
   {
     id: 'faq-sheba-step5',
@@ -182,7 +367,7 @@ const BUSINESS_FAQS: BusinessFaqItem[] = [
     id: 'faq-break-hours',
     question: 'چطور ساعات استراحت و روزهای تعطیل را ببندیم که مشتری نوبت نگیرد؟',
     answer:
-      'وارد بخش «ساعات کاری» شوید. روزهای تعطیل را غیرفعال کنید و برای روزهایی که استراحت بین روز دارید گزینه «دو شیفته» را فعال نمایید. ساعت‌های استراحت و روزهای تعطیل به صورت خودکار در تقویم رزرو مشتری بسته می‌شوند.',
+      'وارد بخش «ساعات کاری» شوید. روزهای تعطیل را غیرفعال کنید و برای روزهایی که استراحت بین روز دارید گزینه «دو شیفته» را فعال نمایید. ساعت‌های استراحت و روزهای تعطیل به‌صورت خودکار در تقویم رزرو مشتری بسته می‌شوند.',
     keywords: 'استراحت تعطیل ساعت کاری شیفت نوبت بسته',
     actionHref: '/app/working-hours',
     actionLabel: 'تنظیم ساعات کاری',
@@ -210,7 +395,7 @@ const BUSINESS_FAQS: BusinessFaqItem[] = [
     id: 'faq-app-updates',
     question: 'وقتی آپدیت جدیدی منتشر می‌شود چطور مطمئن شویم آخرین نسخه را داریم؟',
     answer:
-      'سامانه به صورت خودکار هنگام باز کردن اپ یا برگشتن به صفحه، نسخه جدید را بررسی می‌کند و در صورت وجود آپدیت، نوار «نسخه جدید تایم‌تو آماده است · بروزرسانی» را در پایین صفحه نمایش می‌دهد که با یک کلیک نسخه جدید بدون کش قدیمی بارگذاری می‌شود.',
+      'سامانه به‌صورت خودکار هنگام باز کردن اپ یا برگشتن به صفحه، نسخه جدید را بررسی می‌کند و در صورت وجود آپدیت، نوار «نسخه جدید تایم‌تو آماده است · بروزرسانی» را در پایین صفحه نمایش می‌دهد که با یک کلیک نسخه جدید بدون کش قدیمی بارگذاری می‌شود.',
     keywords: 'آپدیت بروزرسانی نسخه جدید کش refresh',
   },
 ];
@@ -229,6 +414,24 @@ export const BusinessSelfServeHelpDrawer: React.FC<
   const [expandedFaqId, setExpandedFaqId] = useState<string | null>(
     BUSINESS_FAQS[0].id
   );
+
+  // بستن با کلید Escape و قفل کردن اسکرول صفحه پشت پاپ‌آپ
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, onClose]);
 
   const activeGuide = useMemo(() => {
     const exact = CONTEXTUAL_GUIDES.find((g) => g.routeMatch === pathname);
@@ -253,197 +456,253 @@ export const BusinessSelfServeHelpDrawer: React.FC<
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex justify-end bg-[#061138]/55 backdrop-blur-xs"
+      className="fixed inset-0 z-[95] flex items-center justify-center p-3 sm:p-5 bg-[#061138]/75 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label="مرکز راهنمای خودآموز پنل کسب‌وکار"
+      aria-labelledby="business-help-modal-title"
       data-testid="business-self-serve-help-drawer"
       data-no-swipe="true"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md bg-white h-full shadow-2xl flex flex-col overflow-hidden">
-        {/* هدر کشو */}
+      <div
+        data-testid="business-help-modal-panel"
+        className="w-[92vw] sm:w-[90vw] max-w-[1060px] h-[90vh] max-h-[820px] bg-white rounded-2xl sm:rounded-3xl shadow-[0_28px_80px_rgba(2,6,23,0.5)] flex flex-col overflow-hidden"
+      >
+        {/* هدر پاپ‌آپ با همان اندازه و استایل جمع‌وجور */}
         <div className="px-5 py-4 bg-gradient-to-l from-[#061138] to-[#0B1E5B] text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-9 h-9 rounded-xl bg-[#0057FF] text-[#00E5FF] flex items-center justify-center shrink-0">
               <BookOpen className="w-4.5 h-4.5" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-sm font-black truncate">
+              <h2
+                id="business-help-modal-title"
+                className="text-sm font-black truncate"
+              >
                 راهنمای سریع و خودآموز پنل
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
-                آموزش گام‌به‌گام همین صفحه + پاسخ سوالات پرتکرار
+                {activeGuide.sectionLabel} · آموزش گام‌به‌گام همین صفحه + پاسخ
+                سوالات پرتکرار
               </p>
             </div>
           </div>
+
           <button
             type="button"
             onClick={onClose}
             aria-label="بستن راهنما"
-            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer transition shrink-0"
+            data-testid="business-help-close-btn"
+            className="h-8 px-2.5 sm:px-3 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center gap-1 text-white text-[11px] font-bold cursor-pointer transition shrink-0"
           >
             <X className="w-4 h-4" />
+            <span className="hidden sm:inline">بستن</span>
           </button>
         </div>
 
-        {/* بدنه اسکرول‌پذیر */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
-          {/* ۱. راهنمای دقیق همین صفحه‌ای که کاربر داخلش هست */}
-          <section className="rounded-2xl border border-[#BFDBFE] bg-[#F8FAFF] p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#0057FF] shrink-0" />
-              <h3 className="text-xs sm:text-sm font-black text-[#061138]">
-                {activeGuide.title}
-              </h3>
-            </div>
-            <p className="text-[11px] sm:text-xs text-[#475569] leading-relaxed">
-              {activeGuide.summary}
-            </p>
-            <ol className="space-y-2">
-              {activeGuide.steps.map((stepText, idx) => (
-                <li
-                  key={idx}
-                  className="flex items-start gap-2 text-[11px] sm:text-xs font-semibold text-[#061138] leading-relaxed"
-                >
-                  <span className="w-5 h-5 rounded-lg bg-[#0057FF] text-white text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
-                    {toPersianDigits(idx + 1)}
-                  </span>
-                  <span>{stepText}</span>
-                </li>
-              ))}
-            </ol>
-            <div className="rounded-xl bg-white border border-[#BFDBFE] px-3 py-2 text-[11px] font-bold text-[#1E3A8A] leading-relaxed">
-              نکته کلیدی: {activeGuide.quickTip}
-            </div>
-          </section>
+        {/* بدنه اسکرول‌پذیر با همان فونت جمع‌وجور قبلی و چیدمان منظم در پاپ‌آپ ۹۰ درصدی */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* ستون راست: راهنمای دقیق همین صفحه + نکته آیکون پاپ‌اور + چک‌لیست */}
+            <div className="lg:col-span-7 space-y-4">
+              <section className="rounded-2xl border border-[#BFDBFE] bg-[#F8FAFF] p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#0057FF] shrink-0" />
+                  <h3 className="text-xs sm:text-sm font-black text-[#061138]">
+                    {activeGuide.title}
+                  </h3>
+                </div>
+                <p className="text-[11px] sm:text-xs text-[#475569] leading-relaxed">
+                  {activeGuide.summary}
+                </p>
+                <ol className="space-y-2.5">
+                  {activeGuide.steps.map((step, idx) => (
+                    <li
+                      key={idx}
+                      className="flex items-start gap-2.5 text-[11px] sm:text-xs text-[#334155] leading-relaxed"
+                    >
+                      <span className="w-5 h-5 rounded-lg bg-[#0057FF] text-white text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                        {toPersianDigits(idx + 1)}
+                      </span>
+                      <span className="min-w-0">
+                        <strong className="font-extrabold text-[#061138]">
+                          {step.heading}:
+                        </strong>{' '}
+                        {step.detail}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+                <div className="rounded-xl bg-white border border-[#BFDBFE] px-3 py-2 text-[11px] font-bold text-[#1E3A8A] leading-relaxed">
+                  نکته کلیدی: {activeGuide.quickTip}
+                </div>
+              </section>
 
-          {/* ۲. چک‌لیست وضعیت راه‌اندازی ۵ مرحله‌ای (دسترسی ۱-کلیکی) */}
-          {completionSummary.steps.length > 0 &&
-          !completionSummary.isReadyForPublicShowcase ? (
-            <section className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-black text-[#061138]">
-                  چک‌لیست راه‌اندازی شما
-                </span>
-                <span className="text-[11px] font-black text-[#0057FF] tabular-nums">
-                  {toPersianDigits(completionSummary.totalPercent)}٪ تکمیل
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                {completionSummary.steps.map((step) => (
-                  <Link
-                    key={step.id}
-                    to={step.href}
-                    onClick={onClose}
-                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] font-extrabold transition ${
-                      step.completed
-                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                        : 'border-slate-200 bg-slate-50 text-[#061138] hover:border-[#0057FF]'
-                    }`}
+              {/* توضیح کاربرد آیکون پاپ‌اور (i) در سراسر پنل — با امکان کلیک و تست مستقیم */}
+              <div
+                data-testid="help-popover-icon-tip"
+                className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 flex items-start gap-2.5"
+              >
+                <div className="pt-0.5 shrink-0">
+                  <ClickPopover
+                    iconOnly
+                    title="نمونه پاپ‌اور راهنمای سریع"
+                    tone="blue"
                   >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-[10px] font-black ${
+                    <p>
+                      دقیقاً به همین شکل! هر جا در صفحات پنل کنار یک تیتر یا
+                      گزینه این آیکون را دیدید، با کلیک روی آن توضیح کوتاه و
+                      کاربردی همان بخش باز می‌شود.
+                    </p>
+                  </ClickPopover>
+                </div>
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-extrabold text-[#061138]">
+                    راهنمای سریع بخش‌ها با آیکون اطلاعات
+                  </p>
+                  <p className="text-[11px] text-[#475569] leading-relaxed">
+                    در تمام صفحات پنل، هر جا کنار تیتر یا گزینه‌ای این آیکون را
+                    دیدید، کافی است روی آن بزنید تا توضیح کوتاه همان قسمت
+                    به‌صورت پاپ‌اور باز شود. برای امتحان، همین الان روی آیکون
+                    کنار این متن بزنید.
+                  </p>
+                </div>
+              </div>
+
+              {/* چک‌لیست وضعیت راه‌اندازی ۵ مرحله‌ای (دسترسی ۱-کلیکی) */}
+              {completionSummary.steps.length > 0 &&
+              !completionSummary.isReadyForPublicShowcase ? (
+                <section className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-[#061138]">
+                      چک‌لیست راه‌اندازی شما
+                    </span>
+                    <span className="text-[11px] font-black text-[#0057FF] tabular-nums">
+                      {toPersianDigits(completionSummary.totalPercent)}٪ تکمیل
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {completionSummary.steps.map((step) => (
+                      <Link
+                        key={step.id}
+                        to={step.href}
+                        onClick={onClose}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] font-extrabold transition ${
                           step.completed
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-200 text-slate-700'
+                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                            : 'border-slate-200 bg-slate-50 text-[#061138] hover:border-[#0057FF]'
                         }`}
                       >
-                        {step.completed ? (
-                          <Check className="w-3 h-3" />
-                        ) : (
-                          toPersianDigits(step.stepNumber)
-                        )}
-                      </span>
-                      <span className="truncate">{step.shortLabel}</span>
-                    </span>
-                    <ChevronLeft className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                  </Link>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {/* ۳. جست‌وجو در سوالات پرتکرار صاحبان کسب‌وکار و متخصصان */}
-          <section className="space-y-3">
-            <div className="flex items-center gap-1.5">
-              <HelpCircle className="w-4 h-4 text-[#0057FF]" />
-              <h3 className="text-xs sm:text-sm font-black text-[#061138]">
-                پاسخ سریع به سوالات پرتکرار
-              </h3>
-            </div>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="جست‌وجوی موضوع (مثلاً شبا، لاین، استراحت، نوبت دستی...)"
-                aria-label="جست‌وجو در راهنمای پنل"
-                className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] pr-9 pl-3 py-2 text-xs font-bold text-[#061138] placeholder:text-slate-400 focus:border-[#0057FF] focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-2">
-              {filteredFaqs.map((faq) => {
-                const isExpanded = expandedFaqId === faq.id;
-                return (
-                  <div
-                    key={faq.id}
-                    className="rounded-xl border border-[#E2E8F0] bg-white overflow-hidden"
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedFaqId((prev) =>
-                          prev === faq.id ? null : faq.id
-                        )
-                      }
-                      aria-expanded={isExpanded}
-                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right text-xs font-extrabold text-[#061138] hover:bg-slate-50 cursor-pointer transition"
-                    >
-                      <span className="leading-snug">{faq.question}</span>
-                      <ChevronDown
-                        className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                          isExpanded ? 'rotate-180 text-[#0057FF]' : ''
-                        }`}
-                      />
-                    </button>
-                    {isExpanded ? (
-                      <div className="px-3.5 pb-3 pt-1 border-t border-slate-100 space-y-2">
-                        <p className="text-[11px] text-[#475569] leading-relaxed">
-                          {faq.answer}
-                        </p>
-                        {faq.actionHref && faq.actionLabel ? (
-                          <Link
-                            to={faq.actionHref}
-                            onClick={onClose}
-                            className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0057FF] hover:underline"
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-[10px] font-black tabular-nums ${
+                              step.completed
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-200 text-slate-700'
+                            }`}
                           >
-                            <span>{faq.actionLabel}</span>
-                            <ChevronLeft className="w-3 h-3" />
-                          </Link>
-                        ) : null}
-                      </div>
-                    ) : null}
+                            {step.completed ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              toPersianDigits(step.stepNumber)
+                            )}
+                          </span>
+                          <span className="truncate">{step.shortLabel}</span>
+                        </span>
+                        <ChevronLeft className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                      </Link>
+                    ))}
                   </div>
-                );
-              })}
-
-              {filteredFaqs.length === 0 ? (
-                <p className="text-xs text-slate-500 text-center py-4">
-                  موردی با این عبارت پیدا نشد.
-                </p>
+                </section>
               ) : null}
             </div>
-          </section>
+
+            {/* ستون چپ: جست‌وجو و پاسخ سریع به سوالات پرتکرار */}
+            <section className="lg:col-span-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <HelpCircle className="w-4 h-4 text-[#0057FF] shrink-0" />
+                  <h3 className="text-xs sm:text-sm font-black text-[#061138]">
+                    پاسخ سریع به سوالات پرتکرار
+                  </h3>
+                </div>
+                <span className="text-[11px] font-bold text-[#64748B] tabular-nums">
+                  {toPersianDigits(filteredFaqs.length)} مورد
+                </span>
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="جست‌وجوی موضوع (مثلاً شبا، لاین، کد تخفیف، نوبت دستی...)"
+                  aria-label="جست‌وجو در راهنمای پنل"
+                  data-testid="business-help-faq-search"
+                  className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] pr-9 pl-3 py-2 text-xs font-bold text-[#061138] placeholder:text-slate-400 focus:border-[#0057FF] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-2">
+                {filteredFaqs.map((faq) => {
+                  const isExpanded = expandedFaqId === faq.id;
+                  return (
+                    <div
+                      key={faq.id}
+                      className="rounded-xl border border-[#E2E8F0] bg-white overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedFaqId((prev) =>
+                            prev === faq.id ? null : faq.id
+                          )
+                        }
+                        aria-expanded={isExpanded}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right text-xs font-extrabold text-[#061138] hover:bg-slate-50 cursor-pointer transition"
+                      >
+                        <span className="leading-snug">{faq.question}</span>
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                            isExpanded ? 'rotate-180 text-[#0057FF]' : ''
+                          }`}
+                        />
+                      </button>
+                      {isExpanded ? (
+                        <div className="px-3.5 pb-3 pt-1.5 border-t border-slate-100 space-y-2">
+                          <p className="text-[11px] text-[#475569] leading-relaxed">
+                            {faq.answer}
+                          </p>
+                          {faq.actionHref && faq.actionLabel ? (
+                            <Link
+                              to={faq.actionHref}
+                              onClick={onClose}
+                              className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0057FF] hover:underline"
+                            >
+                              <span>{faq.actionLabel}</span>
+                              <ChevronLeft className="w-3 h-3" />
+                            </Link>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+
+                {filteredFaqs.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-4">
+                    موردی با این عبارت پیدا نشد.
+                  </p>
+                ) : null}
+              </div>
+            </section>
+          </div>
         </div>
 
-        {/* فوتر دسترسی سریع به پشتیبانی تیکتی در صورت حل‌نشدن موضوع */}
+        {/* فوتر دسترسی سریع به پشتیبانی تیکتی */}
         <div className="px-5 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2 shrink-0">
           <span className="text-[11px] font-bold text-[#64748B]">
             همچنان سوالی دارید؟

@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronUp,
   Search,
+  Tag,
   Users,
   Wallet,
   X,
@@ -20,9 +21,11 @@ import {
   BusinessItem,
   CustomerRecord,
   DailyIncomeLogItem,
+  DiscountCodeItem,
   ServiceItem,
   SpecialistItem,
 } from '../../types';
+import { computeDiscountFinancialSummary } from '../../utils/discountCodeLogic';
 import {
   formatPriceToman,
   getUpcomingJalaliDays,
@@ -65,6 +68,7 @@ interface BusinessDashboardOverviewProps {
   specialists: SpecialistItem[];
   customers: CustomerRecord[];
   dailyIncomeLogs: DailyIncomeLogItem[];
+  discountCodes?: DiscountCodeItem[];
   activePlanId: string;
   profileCompletion: BusinessProfileCompletionSummary;
   onUpdateBusinessProfile: (
@@ -89,6 +93,7 @@ export const BusinessDashboardOverview: React.FC<
   specialists,
   customers,
   dailyIncomeLogs,
+  discountCodes = [],
   activePlanId,
   profileCompletion,
   onUpdateBusinessProfile,
@@ -154,6 +159,18 @@ export const BusinessDashboardOverview: React.FC<
         activePlanId,
       }),
     [currentBiz, bizAppointments, activePlanId]
+  );
+
+  const discountOverview = useMemo(
+    () =>
+      currentBiz
+        ? computeDiscountFinancialSummary({
+            businessId: currentBiz.id,
+            appointments: bizAppointments,
+            discountCodes,
+          })
+        : null,
+    [currentBiz?.id, bizAppointments, discountCodes]
   );
 
   // کنترل‌های اسکیل‌پذیری برنامه امروز و نوبت‌های پیش‌رو (برای مدیریت راحت ۱۰ تا ۳۰+ نوبت)
@@ -1206,6 +1223,33 @@ export const BusinessDashboardOverview: React.FC<
             <ChevronLeft className="w-3.5 h-3.5" />
           </Link>
         </div>
+
+        <Link
+          to="/app/marketing?tab=discounts"
+          data-testid="dashboard-discount-promo-card"
+          className="lg:col-span-12 rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#CBD5E1] hover:bg-[#F8FAFC] px-4 py-3 flex items-center justify-between gap-3 transition-colors group"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-[#F1F5F9] text-[#475569] group-hover:bg-[#EEF2FF] group-hover:text-[#0057FF] flex items-center justify-center shrink-0 transition-colors">
+              <Tag className="w-4 h-4" />
+            </span>
+            <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="text-xs font-extrabold text-[#061138]">
+                کدهای تخفیف
+              </span>
+              <span className="text-[11px] font-medium text-[#64748B] truncate">
+                {discountOverview && discountOverview.activeCodesCount > 0
+                  ? `${toPersianDigits(discountOverview.activeCodesCount)} کد فعال · ${toPersianDigits(discountOverview.discountedBookingsCount)} نوبت با تخفیف`
+                  : 'ساخت و مدیریت تخفیف روی خدمات'}
+              </span>
+            </div>
+          </div>
+
+          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0057FF] group-hover:underline whitespace-nowrap shrink-0">
+            <span>تنظیمات کد تخفیف</span>
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </span>
+        </Link>
       </section>
     </div>
   );

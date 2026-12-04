@@ -17,6 +17,7 @@ import {
   CategoryItem,
   CustomerRecord,
   CustomerWalletTransactionItem,
+  DiscountCodeItem,
   GalleryItem,
   MarketingCampaignItem,
   OnboardingDraft,
@@ -586,6 +587,11 @@ export const realApiClient = {
     isManualBooking?: boolean;
     allowOutsideWorkingHours?: boolean;
     sendConfirmationSmsNow?: boolean;
+    originalPriceToman?: number;
+    discountCode?: string;
+    discountCodeId?: string;
+    discountAmountToman?: number;
+    selectedServiceIds?: string[];
   }): Promise<{ item: AppointmentItem }> {
     return requestJson<{ ok: boolean; item: AppointmentItem }>(
       '/api/v1/appointments',
@@ -1010,6 +1016,82 @@ export const realApiClient = {
         method: 'DELETE',
       }
     );
+  },
+
+  async fetchDiscountCodes(businessId?: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    items: DiscountCodeItem[];
+  }> {
+    const query = businessId
+      ? `?businessId=${encodeURIComponent(businessId)}`
+      : '';
+    return requestJson(`/api/v1/discount-codes${query}`, { method: 'GET' });
+  },
+
+  async createDiscountCode(
+    payload: Omit<DiscountCodeItem, 'id' | 'usedCount' | 'createdAtMs'>
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    item: DiscountCodeItem | null;
+  }> {
+    return requestJson('/api/v1/discount-codes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateDiscountCode(
+    discountId: string,
+    patch: Partial<DiscountCodeItem>
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    item: DiscountCodeItem | null;
+  }> {
+    return requestJson(`/api/v1/discount-codes/${encodeURIComponent(discountId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async deleteDiscountCode(discountId: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    deleted: boolean;
+  }> {
+    return requestJson(`/api/v1/discount-codes/${encodeURIComponent(discountId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async validateDiscountCode(payload: {
+    businessId: string;
+    code: string;
+    selectedServices: Array<{ id: string; title?: string; priceToman?: number }>;
+    addonsTotalToman?: number;
+    customerPhone?: string;
+    appointmentDateJalali?: string;
+    appointmentTimeSlot?: string;
+  }): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    result: {
+      valid: boolean;
+      error?: string;
+      discountCode?: DiscountCodeItem;
+      originalTotalToman: number;
+      eligibleSubtotalToman: number;
+      discountAmountToman: number;
+      finalTotalToman: number;
+      appliedServiceTitles: string[];
+    } | null;
+  }> {
+    return requestJson('/api/v1/discount-codes/validate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };
 
