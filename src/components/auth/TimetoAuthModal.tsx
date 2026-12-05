@@ -2143,30 +2143,46 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                   </div>
 
                   {approvedHostCenters.length > 0 ? (
-                    <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                      <label className="block text-right text-xs font-extrabold text-[#061138]">
-                        همکاری در یک سالن یا کلینیک مشخص (اختیاری)
-                      </label>
-                      <p className="text-[11px] text-slate-500 leading-5">
-                        پنل، نوبت‌ها و پیام‌های شما مستقل می‌ماند؛ با انتخاب مجموعه، درخواست اتصال برای مدیر ارسال می‌شود.
-                      </p>
-                      <select
-                        value={requestedHostBusinessId}
-                        onChange={(e) =>
-                          setRequestedHostBusinessId(e.target.value)
-                        }
-                        className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-3 text-right text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:outline-none"
-                      >
-                        <option value="">
-                          فعالیت مستقل (بدون اتصال فعلی به سالن یا کلینیک)
-                        </option>
-                        {approvedHostCenters.map((center) => (
-                          <option key={center.id} value={center.id}>
-                            {center.name} ({center.city})
+                    <details
+                      open={Boolean(requestedHostBusinessId)}
+                      className="group rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5"
+                    >
+                      <summary className="flex items-center justify-between gap-2 cursor-pointer list-none text-right text-xs font-bold text-slate-600 hover:text-[#061138] select-none">
+                        <span>
+                          در سالن یا کلینیک خاصی فعالیت می‌کنید؟{' '}
+                          <span className="font-normal text-slate-400">
+                            (اختیاری)
+                          </span>
+                        </span>
+                        <span className="text-[10px] font-extrabold text-[#0057FF] shrink-0">
+                          {requestedHostBusinessId
+                            ? 'انتخاب شده ✓'
+                            : 'انتخاب سالن'}
+                        </span>
+                      </summary>
+                      <div className="pt-2.5 mt-2 border-t border-slate-200/80 space-y-1.5">
+                        <p className="text-[11px] text-slate-500 leading-5">
+                          فقط اگر در یکی از سالن‌ها یا کلینیک‌های تایم‌تو کار می‌کنید آن را انتخاب کنید؛ در غیر این صورت این بخش را رها کنید.
+                        </p>
+                        <select
+                          value={requestedHostBusinessId}
+                          onChange={(e) =>
+                            setRequestedHostBusinessId(e.target.value)
+                          }
+                          aria-label="انتخاب سالن یا کلینیک همکار"
+                          className="w-full rounded-xl border border-slate-200 bg-white py-2 px-3 text-right text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:outline-none"
+                        >
+                          <option value="">
+                            خیر، مستقل فعالیت می‌کنم
                           </option>
-                        ))}
-                      </select>
-                    </div>
+                          {approvedHostCenters.map((center) => (
+                            <option key={center.id} value={center.id}>
+                              {center.name} ({center.city})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </details>
                   ) : null}
                 </div>
               ) : (

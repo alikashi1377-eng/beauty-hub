@@ -153,6 +153,14 @@ import {
   resolveNextOnboardingStepHref,
 } from '../../components/business/BusinessProfileCompletionWidget';
 import { BusinessStoriesBar } from '../../components/business/BusinessStoriesBar';
+import {
+  AddStoryCircleButton,
+  DEFAULT_STORY_COVER_URL,
+  InstagramStoryCircle,
+  InstagramStoryViewerModal,
+  QuickStoryComposerModal,
+  STORY_COVER_PRESETS,
+} from '../../components/business/StorySystem';
 import { BusinessQrCodeCard } from '../../components/business/BusinessQrCodeCard';
 import {
   ManualAppointmentModal,
@@ -7930,13 +7938,16 @@ export const BusinessGalleryPage: React.FC = () => {
 
   // استیت‌های فرم انتشار استوری (فقط برای پلن‌های مجاز حرفه‌ای و VIP)
   const [storyTitle, setStoryTitle] = useState('');
-  const [storyBadge, setStoryBadge] = useState('🔥 نوبت خالی امروز');
+  const [storyBadge, setStoryBadge] = useState('نوبت خالی امروز');
   const [storyCaption, setStoryCaption] = useState('');
-  const [storyImageUrl, setStoryImageUrl] = useState('');
+  const [storyImageUrl, setStoryImageUrl] = useState(DEFAULT_STORY_COVER_URL);
   const [storyLinkedServiceId, setStoryLinkedServiceId] = useState('');
   const [storyCtaLabel, setStoryCtaLabel] = useState(
     'رزرو آنلاین این پیشنهاد ←'
   );
+  const [previewGalleryStoryIdx, setPreviewGalleryStoryIdx] = useState<
+    number | null
+  >(null);
 
   const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
     business: currentBiz,
@@ -8005,13 +8016,13 @@ export const BusinessGalleryPage: React.FC = () => {
       caption:
         storyCaption.trim() ||
         `${storyTitle.trim()} در ${currentBiz.name} — جهت رزرو آنلاین روی دکمه زیر کلیک کنید.`,
-      imageUrl: storyImageUrl || currentBiz.avatarUrl,
+      imageUrl: storyImageUrl || DEFAULT_STORY_COVER_URL,
       ctaLabel: storyCtaLabel.trim() || 'رزرو آنلاین این پیشنهاد ←',
       linkedServiceId: storyLinkedServiceId || undefined,
     });
     setStoryTitle('');
     setStoryCaption('');
-    setStoryImageUrl('');
+    setStoryImageUrl(DEFAULT_STORY_COVER_URL);
   };
 
   return (
@@ -8208,14 +8219,53 @@ export const BusinessGalleryPage: React.FC = () => {
 
           <form onSubmit={handlePublishStory} className="space-y-4">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              <div className="lg:col-span-5">
+              <div className="lg:col-span-5 space-y-3">
+                <div className="space-y-1.5">
+                  <span className="text-xs font-extrabold text-[#061138] block">
+                    ۱. کاور آماده استوری (یا آپلود عکس دلخواه):
+                  </span>
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {STORY_COVER_PRESETS.map((preset) => {
+                      const isPicked = storyImageUrl === preset.url;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setStoryImageUrl(preset.url)}
+                          className="flex flex-col items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <div
+                            className={`p-[2px] rounded-full ${
+                              isPicked
+                                ? 'bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF]'
+                                : 'bg-[#E2E8F0]'
+                            }`}
+                          >
+                            <div className="w-12 h-12 rounded-full p-[2px] bg-white">
+                              <img
+                                src={preset.url}
+                                alt={preset.label}
+                                className="w-full h-full rounded-full object-cover"
+                              />
+                            </div>
+                          </div>
+                          <span className="text-[10px] font-bold text-[#475569] max-w-[56px] truncate">
+                            {preset.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <ProfilePhotoUploader
                   value={storyImageUrl}
                   businessName={currentBiz?.name}
                   aspectRatio="1:1"
-                  label="تصویر استوری"
+                  label="تصویر اختصاصی استوری"
                   helperText=""
-                  onChange={(url) => setStoryImageUrl(url)}
+                  onChange={(url) =>
+                    setStoryImageUrl(url || DEFAULT_STORY_COVER_URL)
+                  }
                 />
               </div>
 
@@ -8316,52 +8366,36 @@ export const BusinessGalleryPage: React.FC = () => {
             </div>
           </form>
 
-          {/* لیست استوری‌های فعال سالن */}
+          {/* لیست استوری‌های فعال سالن به صورت دایره‌های اینستاگرامی قابل کلیک */}
           {bizStories.length > 0 ? (
-            <div className="pt-3 border-t border-[#E6E0F5] space-y-2.5">
+            <div className="pt-3 border-t border-[#E6E0F5] space-y-3">
               <span className="text-xs font-extrabold text-[#1E1B2E] block">
-                استوری‌های فعال شما در بالای پروفایل ({toPersianDigits(bizStories.length)} استوری):
+                پیش‌نمایش استوری‌های فعال شما ({toPersianDigits(bizStories.length)} استوری · برای مشاهده یا حذف روی دایره‌ها کلیک کنید):
               </span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {bizStories.map((st) => (
-                  <div
+              <div className="flex items-start gap-4 overflow-x-auto pb-1">
+                {bizStories.map((st, idx) => (
+                  <InstagramStoryCircle
                     key={st.id}
-                    className="p-3 rounded-2xl bg-white border border-[#DDD6FE] flex items-center justify-between gap-3 text-xs shadow-2xs"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-12 h-12 rounded-full p-0.5 bg-gradient-to-tr from-[#F59E0B] via-[#EC4899] to-[#8B5CF6] shrink-0">
-                        <img
-                          src={
-                            st.imageUrl ||
-                            currentBiz?.avatarUrl ||
-                            '/assets/beauty/salon-1.jpg'
-                          }
-                          alt={st.title}
-                          className="w-full h-full rounded-full object-cover border-2 border-white"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-[10px] font-extrabold text-[#7C3AED] block">
-                          {st.badgeLabel}
-                        </span>
-                        <p className="font-black text-[#061138] truncate">
-                          {st.title}
-                        </p>
-                        <p className="text-[11px] text-[#64748B] truncate">
-                          {st.caption}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => deleteBusinessStory(st.id)}
-                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-extrabold text-[11px] shrink-0 cursor-pointer"
-                    >
-                      حذف
-                    </button>
-                  </div>
+                    size="md"
+                    title={st.title}
+                    imageUrl={st.imageUrl}
+                    fallbackAvatar={currentBiz?.avatarUrl || DEFAULT_STORY_COVER_URL}
+                    onClick={() => setPreviewGalleryStoryIdx(idx)}
+                  />
                 ))}
               </div>
+              {currentBiz ? (
+                <InstagramStoryViewerModal
+                  stories={bizStories}
+                  activeIndex={previewGalleryStoryIdx}
+                  onChangeIndex={setPreviewGalleryStoryIdx}
+                  displayName={currentBiz.name}
+                  avatarUrl={currentBiz.avatarUrl || DEFAULT_STORY_COVER_URL}
+                  businessSlug={currentBiz.slug}
+                  canDelete
+                  onDeleteStory={deleteBusinessStory}
+                />
+              ) : null}
             </div>
           ) : null}
         </Card>
@@ -8378,12 +8412,20 @@ export const BusinessProfileEditPage: React.FC = () => {
     businesses,
     specialists,
     services,
+    businessStories,
+    addBusinessStory,
+    deleteBusinessStory,
     updateBusinessProfile,
     updateSpecialist,
     updateOnboardingDraft,
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
+  const [profileStoryViewerIdx, setProfileStoryViewerIdx] = useState<
+    number | null
+  >(null);
+  const [showProfileStoryComposer, setShowProfileStoryComposer] =
+    useState(false);
 
   const [name, setName] = useState(currentBiz?.name ?? '');
   const [businessType, setBusinessType] = useState<BusinessType>(
@@ -8657,6 +8699,77 @@ export const BusinessProfileEditPage: React.FC = () => {
           </Link>
         }
       />
+
+      {/* مدیریت مستقیم استوری‌های دایره‌ای پروفایل (مشابه اینستاگرام) از همین صفحه */}
+      {(() => {
+        const profileStories = businessStories.filter(
+          (st) => st.businessId === currentBiz.id
+        );
+        const profileBizServices = services.filter(
+          (s) => s.businessId === currentBiz.id
+        );
+        return (
+          <Card
+            className="!p-4 space-y-2.5"
+            data-testid="profile-edit-stories-card"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xs sm:text-sm font-black text-[#061138]">
+                  استوری‌های بالای پروفایل
+                </h2>
+                <p className="text-[11px] text-[#64748B] mt-0.5">
+                  به صورت دایره اینستاگرامی در پروفایل شما نمایش داده می‌شوند
+                </p>
+              </div>
+              <span className="text-[11px] font-bold text-[#64748B] tabular-nums">
+                {profileStories.length > 0
+                  ? `${toPersianDigits(profileStories.length)} استوری فعال`
+                  : 'بدون استوری'}
+              </span>
+            </div>
+
+            <div className="flex items-start gap-3.5 overflow-x-auto pb-1 no-scrollbar">
+              <AddStoryCircleButton
+                size="sm"
+                label="استوری جدید"
+                testId="profile-edit-add-story-btn"
+                onClick={() => setShowProfileStoryComposer(true)}
+              />
+              {profileStories.map((st, idx) => (
+                <InstagramStoryCircle
+                  key={st.id}
+                  size="sm"
+                  title={st.title}
+                  imageUrl={st.imageUrl}
+                  fallbackAvatar={currentBiz.avatarUrl || DEFAULT_STORY_COVER_URL}
+                  onClick={() => setProfileStoryViewerIdx(idx)}
+                />
+              ))}
+            </div>
+
+            <InstagramStoryViewerModal
+              stories={profileStories}
+              activeIndex={profileStoryViewerIdx}
+              onChangeIndex={setProfileStoryViewerIdx}
+              displayName={currentBiz.name}
+              avatarUrl={currentBiz.avatarUrl || DEFAULT_STORY_COVER_URL}
+              businessSlug={currentBiz.slug}
+              canDelete
+              onDeleteStory={deleteBusinessStory}
+            />
+
+            <QuickStoryComposerModal
+              open={showProfileStoryComposer}
+              onClose={() => setShowProfileStoryComposer(false)}
+              business={currentBiz}
+              services={profileBizServices}
+              onPublish={(input) => addBusinessStory(input)}
+              onShowToast={showToast}
+            />
+          </Card>
+        );
+      })()}
 
       <Card padding="lg">
         <form onSubmit={handleSave} className="space-y-4">

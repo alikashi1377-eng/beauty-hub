@@ -781,6 +781,19 @@ async function ensureRegisteredOwnerBusinessesInDb(
       try {
         await client.query(
           `
+          DELETE FROM payments
+          WHERE business_id IN (
+            SELECT id FROM businesses
+            WHERE id::text = ANY($1::text[])
+               OR legacy_demo_id = ANY($1::text[])
+               OR slug = ANY($1::text[])
+               OR name = ANY($1::text[])
+          )
+          `,
+          [tokenArray]
+        );
+        await client.query(
+          `
           DELETE FROM appointments
           WHERE business_id IN (
             SELECT id FROM businesses
@@ -805,6 +818,36 @@ async function ensureRegisteredOwnerBusinessesInDb(
       } catch {
         // ignore
       }
+    }
+
+    // پاک‌سازی دائمی پروفایل‌های مسدودشده یا حذف‌شده جامانده در دیتابیس (از جمله سالن زیبایی فاطمه صادقی)
+    try {
+      const blockedMatchRes = await client.query<{ id: string }>(
+        `
+        SELECT id::text AS id
+        FROM businesses
+        WHERE name ILIKE '%فاطمه صادقی%'
+           OR name ILIKE '%فاطمه صادقي%'
+           OR slug ILIKE '%fatemeh-sadeghi%'
+        `
+      );
+      if (blockedMatchRes.rowCount && blockedMatchRes.rows.length > 0) {
+        const blockedIds = blockedMatchRes.rows.map((r) => r.id);
+        await client.query(
+          `DELETE FROM payments WHERE business_id::text = ANY($1::text[])`,
+          [blockedIds]
+        );
+        await client.query(
+          `DELETE FROM appointments WHERE business_id::text = ANY($1::text[])`,
+          [blockedIds]
+        );
+        await client.query(
+          `DELETE FROM businesses WHERE id::text = ANY($1::text[])`,
+          [blockedIds]
+        );
+      }
+    } catch {
+      // ignore
     }
 
     const laserCategoryId = categoryIdBySlug.get('laser-hair-removal');
@@ -3059,11 +3102,16 @@ export function isBlockedSampleOrDeletedBusinessName(
   if (
     slugStr === 'royal-golzar-isfahan' ||
     slugStr === 'atelier-soren-tehran' ||
-    slugStr === 'maryam-farhadi'
+    slugStr === 'maryam-farhadi' ||
+    slugStr.includes('fatemeh-sadeghi')
   ) {
     return true;
   }
-  const nameStr = String(nameRaw || '').trim();
+  const nameStr = String(nameRaw || '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!nameStr) return false;
   if (
     nameStr.includes('سالن شیر') ||
@@ -3072,6 +3120,7 @@ export function isBlockedSampleOrDeletedBusinessName(
     nameStr.includes('سالن زیبایی ارکیده') ||
     nameStr.includes('رویال گلزار') ||
     nameStr.includes('مریم فرهادی') ||
+    nameStr.includes('فاطمه صادقی') ||
     nameStr === 'شیر' ||
     nameStr === 'ارکیده'
   ) {
@@ -5824,6 +5873,19 @@ export async function deleteBusinessPermanentlyInDb(
         [JSON.stringify(cleanedReg)]
       );
     }
+
+    await client.query(
+      `
+      DELETE FROM payments
+      WHERE business_id IN (
+        SELECT id FROM businesses
+        WHERE id::text = $1::text
+           OR COALESCE(legacy_demo_id, '')::text = $1::text
+           OR slug::text = $1::text
+      )
+      `,
+      [cleaned]
+    );
 
     await client.query(
       `

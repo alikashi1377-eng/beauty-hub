@@ -1,25 +1,36 @@
-import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Bell, Check, Plus, Sparkles } from 'lucide-react';
+import React, { useState } from 'react';
+import { Bell, Check } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
 import { toPersianDigits } from '../../utils/formatters';
+import {
+  AddStoryCircleButton,
+  DEFAULT_STORY_COVER_URL,
+  InstagramStoryCircle,
+  InstagramStoryViewerModal,
+  QuickStoryComposerModal,
+} from './StorySystem';
 
 /**
- * نوار خلوت اعلان‌های خوانده‌نشده و میانبر استوری (فقط برای پلن‌های مجاز) در بالای پیشخوان کسب‌وکار:
- * - تب شلوغ «راهنمای تصویری» حذف شده است.
- * - پیام‌ها پس از کلیک روی «خواندم» فوراً ناپدید می‌شوند و دیگر نمایش داده نمی‌شوند.
- * - بخش افزودن استوری فقط برای کسب‌وکارهایی با پلن مجاز (حرفه‌ای / VIP) نمایش داده می‌شود.
+ * نوار خلوت اعلان‌های خوانده‌نشده و ردیف دایره‌ای استوری‌های پروفایل (مشابه اینستاگرام) در بالای پیشخوان کسب‌وکار
  */
 export const BusinessStoriesBar: React.FC = () => {
-  const navigate = useNavigate();
   const {
     currentBusiness,
     appointments,
+    services,
+    specialists,
     activePlanId,
+    businessStories,
+    addBusinessStory,
+    deleteBusinessStory,
     platformBusinessNotices,
     markPlatformBusinessNoticeRead,
+    showToast,
   } = usePrototypeData();
+
+  const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
+  const [showComposer, setShowComposer] = useState(false);
 
   const bizId = currentBusiness?.id || 'biz-owner-zero';
 
@@ -34,6 +45,18 @@ export const BusinessStoriesBar: React.FC = () => {
     appointments,
     activePlanId,
   });
+
+  const bizStories = currentBusiness
+    ? businessStories.filter((st) => st.businessId === currentBusiness.id)
+    : [];
+  const bizServices = currentBusiness
+    ? services.filter((s) => s.businessId === currentBusiness.id)
+    : [];
+  const bizSpecialistsCount = currentBusiness
+    ? specialists.filter(
+        (sp) => sp.businessId === currentBusiness.id && sp.isActive !== false
+      ).length
+    : 0;
 
   if (unreadAdminNotices.length === 0 && !quotaStatus.canPublishStories) {
     return null;
@@ -104,27 +127,52 @@ export const BusinessStoriesBar: React.FC = () => {
         </section>
       ) : null}
 
-      {quotaStatus.canPublishStories ? (
+      {quotaStatus.canPublishStories && currentBusiness ? (
         <section
-          aria-label="میانبر انتشار استوری پروفایل"
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-gradient-to-l from-[#FAF5FF] via-[#EFF6FF] to-white border border-[#DDD6FE] px-4 py-2.5"
+          aria-label="استوری‌های پروفایل"
+          data-testid="dashboard-instagram-stories-bar"
+          className="rounded-2xl bg-white border border-[#E2E8F0] px-3.5 py-3"
         >
-          <div className="flex items-center gap-2 text-xs">
-            <span className="w-7 h-7 rounded-xl bg-gradient-to-tr from-[#7C3AED] to-[#EC4899] text-white inline-flex items-center justify-center shrink-0">
-              <Sparkles className="w-3.5 h-3.5" />
-            </span>
-            <p className="font-bold text-[#1E1B4B]">
-              انتشار استوری و هایلایت بالای پروفایل برای مشتریان فعال است.
-            </p>
+          <div className="flex items-start gap-3.5 overflow-x-auto pb-0.5 no-scrollbar">
+            <AddStoryCircleButton
+              size="sm"
+              label="استوری جدید"
+              testId="dashboard-add-story-circle-btn"
+              onClick={() => setShowComposer(true)}
+            />
+            {bizStories.map((st, idx) => (
+              <InstagramStoryCircle
+                key={st.id}
+                size="sm"
+                title={st.title}
+                imageUrl={st.imageUrl}
+                fallbackAvatar={currentBusiness.avatarUrl || DEFAULT_STORY_COVER_URL}
+                testId={`dashboard-story-circle-${idx}`}
+                onClick={() => setActiveStoryIndex(idx)}
+              />
+            ))}
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/app/gallery#story-publisher-section')}
-            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-[11px] font-extrabold cursor-pointer transition-colors shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>افزودن استوری</span>
-          </button>
+
+          <InstagramStoryViewerModal
+            stories={bizStories}
+            activeIndex={activeStoryIndex}
+            onChangeIndex={setActiveStoryIndex}
+            displayName={currentBusiness.name}
+            avatarUrl={currentBusiness.avatarUrl || DEFAULT_STORY_COVER_URL}
+            businessSlug={currentBusiness.slug}
+            specialistsCount={bizSpecialistsCount}
+            canDelete
+            onDeleteStory={deleteBusinessStory}
+          />
+
+          <QuickStoryComposerModal
+            open={showComposer}
+            onClose={() => setShowComposer(false)}
+            business={currentBusiness}
+            services={bizServices}
+            onPublish={(input) => addBusinessStory(input)}
+            onShowToast={showToast}
+          />
         </section>
       ) : null}
     </div>

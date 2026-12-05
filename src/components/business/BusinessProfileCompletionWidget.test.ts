@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeBusinessProfileCompletion } from './BusinessProfileCompletionWidget';
-import { BusinessItem, BusinessType, SubscriptionStatus } from '../../types';
+import {
+  computeBusinessProfileCompletion,
+  resolveNextOnboardingStepHref,
+} from './BusinessProfileCompletionWidget';
+import {
+  BusinessItem,
+  BusinessSpecialistAffiliation,
+  BusinessType,
+  SubscriptionStatus,
+} from '../../types';
+
+const VALID_TEST_SHEBA = 'IR120170000000123456789012';
 
 const baseBusiness: BusinessItem = {
   id: 'biz-test-1',
@@ -58,7 +68,10 @@ test('computeBusinessProfileCompletion returns only incomplete steps including f
     business: {
       ...baseBusiness,
       workingHoursConfigured: true,
+      bankShebaNumber: VALID_TEST_SHEBA,
       bankCardNumber: '6037997112345678',
+      bankAccountHolder: 'سارا محمدی',
+      contractAccepted: true,
     },
     services: [
       {
@@ -106,15 +119,102 @@ test('computeBusinessProfileCompletion returns only incomplete steps including f
   assert.equal(complete.nextIncompleteStep, null);
 });
 
-test('independent specialist completing step 5 (financial_info) after working_hours routes to /app with no loop', async () => {
-  const { resolveNextOnboardingStepHref } = await import(
-    './BusinessProfileCompletionWidget'
-  );
+test('missing mapLat/mapLng does not cause Step 1 loop when name and address are valid', () => {
+  const withoutCoords: BusinessItem = {
+    ...baseBusiness,
+    mapLat: undefined,
+    mapLng: undefined,
+    workingHoursConfigured: true,
+    bankShebaNumber: VALID_TEST_SHEBA,
+    contractAccepted: true,
+  };
+  const next = resolveNextOnboardingStepHref({
+    business: withoutCoords,
+    services: [
+      {
+        id: 's1',
+        businessId: 'biz-test-1',
+        categorySlug: 'hair-color',
+        title: 'رنگ مو',
+        category: 'مو',
+        durationMinutes: 60,
+        priceToman: 500000,
+        description: '',
+        isActive: true,
+      },
+    ],
+    specialists: [
+      {
+        id: 'sp1',
+        businessId: 'biz-test-1',
+        slug: 'sp-1',
+        fullName: 'مریم',
+        roleTitle: 'متخصص',
+        experienceYears: 3,
+        rating: 5,
+        reviewCount: 1,
+        specialties: ['مو'],
+        bio: '',
+        isIndependent: false,
+        isActive: true,
+      },
+    ],
+    currentStepId: 'financial_info',
+  });
+  assert.equal(next.isAllCompleted, true);
+  assert.equal(next.nextHref, '/app');
+});
+
+test('active affiliated specialist satisfies step 4 in resolveNextOnboardingStepHref without looping', () => {
+  const activeAff: BusinessSpecialistAffiliation = {
+    id: 'aff-1',
+    hostBusinessId: 'biz-test-1',
+    specialistBusinessId: 'biz-spec-9',
+    specialistName: 'سارا کاظمی',
+    specialistPhone: '09131112233',
+    status: 'ACTIVE',
+    initiatedBy: 'HOST',
+    settlementMode: 'INDEPENDENT_PAYOUT',
+    commissionPercent: 0,
+    allowedCategorySlugs: ['nail-services'],
+    showAffiliationPublicly: true,
+    createdAtJalali: '۱۴۰۵/۰۸/۱۰',
+  };
+  const next = resolveNextOnboardingStepHref({
+    business: {
+      ...baseBusiness,
+      workingHoursConfigured: true,
+      bankShebaNumber: VALID_TEST_SHEBA,
+      contractAccepted: true,
+    },
+    services: [
+      {
+        id: 's1',
+        businessId: 'biz-test-1',
+        categorySlug: 'nail-services',
+        title: 'کاشت ناخن',
+        category: 'ناخن',
+        durationMinutes: 60,
+        priceToman: 450000,
+        description: '',
+        isActive: true,
+      },
+    ],
+    specialists: [],
+    affiliations: [activeAff],
+    currentStepId: 'financial_info',
+  });
+  assert.equal(next.isAllCompleted, true);
+  assert.equal(next.nextHref, '/app');
+});
+
+test('independent specialist completing step 5 (financial_info) after working_hours routes to /app with no loop', () => {
   const specialistBusiness: BusinessItem = {
     ...baseBusiness,
     id: 'biz-spec-1',
     type: BusinessType.IndependentSpecialist,
     workingHoursConfigured: true,
+    bankShebaNumber: VALID_TEST_SHEBA,
     bankCardNumber: '6037997112345678',
     bankAccountHolder: 'زهرا کریمی',
     contractAccepted: true,

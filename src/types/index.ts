@@ -197,6 +197,9 @@ export interface BusinessItem {
   vipCommissionPercent?: number;
   /** شماره پروانه / مجوز کلینیک یا مرکز زیبایی (اختیاری) */
   medicalLicenseNumber?: string;
+  /** وضعیت فعال‌سازی افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی */
+  workshopsAddonUnlocked?: boolean;
+  workshopsAddonExpiresAtMs?: number;
 }
 
 export type AffiliationStatus =
@@ -360,7 +363,7 @@ export interface PaymentOrderItem {
   id: string;
   businessId: string;
   businessName: string;
-  itemType: 'PLAN' | 'AD_PACKAGE' | 'SMS_PACK';
+  itemType: 'PLAN' | 'AD_PACKAGE' | 'SMS_PACK' | 'WORKSHOPS_ADDON';
   itemId: string;
   itemTitle: string;
   amountToman: number;
@@ -654,6 +657,48 @@ export interface BusinessStoryItem {
   createdAtJalali: string;
   createdAtMs?: number;
 }
+
+export type WorkshopDeliveryMode = 'IN_PERSON' | 'ONLINE' | 'HYBRID';
+export type WorkshopPricingType = 'FREE' | 'PAID_FULL' | 'PAID_DEPOSIT';
+
+export interface BusinessWorkshopItem {
+  id: string;
+  businessId: string;
+  title: string;
+  categoryLabel: string;
+  instructorName: string;
+  dateJalali: string;
+  timeLabel: string;
+  durationLabel: string;
+  mode: WorkshopDeliveryMode;
+  locationText: string;
+  capacity: number;
+  pricingType: WorkshopPricingType;
+  priceToman: number;
+  depositToman: number;
+  syllabus: string;
+  certificateIncluded: boolean;
+  coverUrl?: string;
+  isPublished: boolean;
+  createdAtJalali: string;
+  createdAtMs: number;
+}
+
+export interface WorkshopRegistrationItem {
+  id: string;
+  workshopId: string;
+  businessId: string;
+  attendeeName: string;
+  attendeePhone: string;
+  paymentStatus: 'FREE' | 'PAID' | 'DEPOSIT_PAID';
+  amountPaidToman: number;
+  trackingCode?: string;
+  attended: boolean;
+  notes?: string;
+  registeredAtJalali: string;
+  registeredAtMs: number;
+}
+
 
 
 

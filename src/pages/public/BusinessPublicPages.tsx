@@ -27,6 +27,7 @@ import {
   Search,
   X,
   Building2,
+  Plus,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { BusinessType } from '../../types';
@@ -75,6 +76,12 @@ import {
 } from '../../components/ui/MarketplaceComponents';
 import { LocationMapPicker } from '../../components/ui/LocationMapPicker';
 import { BusinessQrCodeCard } from '../../components/business/BusinessQrCodeCard';
+import {
+  AddStoryCircleButton,
+  InstagramStoryCircle,
+  InstagramStoryViewerModal,
+  QuickStoryComposerModal,
+} from '../../components/business/StorySystem';
 
 export const BusinessPublicProfileView: React.FC<{
   mode: 'salon' | 'pro';
@@ -98,6 +105,8 @@ export const BusinessPublicProfileView: React.FC<{
     deleteReviewByAdmin,
     gallery,
     businessStories,
+    addBusinessStory,
+    deleteBusinessStory,
     favoriteBusinessIds,
     toggleFavoriteBusiness,
     favoriteSpecialistIds,
@@ -109,6 +118,7 @@ export const BusinessPublicProfileView: React.FC<{
   const [selectedPublicLineFilter, setSelectedPublicLineFilter] =
     useState<string>('ALL');
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
+  const [showQuickStoryComposer, setShowQuickStoryComposer] = useState(false);
   const [selectedServiceCategory, setSelectedServiceCategory] =
     useState<string>('ALL');
   const [publicServiceQuery, setPublicServiceQuery] = useState<string>('');
@@ -626,43 +636,70 @@ export const BusinessPublicProfileView: React.FC<{
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
             <div className="lg:col-span-7 flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-right gap-4">
-                {/* آواتار دایره‌ای بزرگ متخصص یا سالن + حلقه استوری VIP */}
+              {/* آواتار دایره‌ای بزرگ متخصص یا سالن + حلقه استوری اینستاگرامی */}
               {(() => {
                 const salonStories = (businessStories || []).filter(
                   (st) => st.businessId === business.id
                 );
                 const hasStories = salonStories.length > 0;
+                const isOwnerHere = Boolean(
+                  authUser && ownedBusinessId === business.id
+                );
                 return (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (hasStories) setActiveStoryIndex(0);
-                    }}
-                    disabled={!hasStories}
-                    title={
-                      hasStories
-                        ? 'مشاهده استوری و پیشنهاد ویژه امروز سالن'
-                        : displayName
-                    }
-                    className={`relative shrink-0 rounded-full ${
-                      hasStories
-                        ? 'p-1 bg-gradient-to-tr from-[#F59E0B] via-[#EC4899] to-[#8B5CF6] cursor-pointer shadow-lg hover:scale-105 transition-transform'
-                        : ''
-                    }`}
-                  >
-                    <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden ring-4 ring-white shadow-md">
-                      <img
-                        src={proAvatarUrl}
-                        alt={displayName}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                    {hasStories ? (
-                      <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#EC4899] to-[#8B5CF6] text-white text-[9px] font-extrabold whitespace-nowrap shadow-xs">
-                        🔥 استوری فعال
-                      </span>
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hasStories) {
+                          setActiveStoryIndex(0);
+                        } else if (isOwnerHere) {
+                          setShowQuickStoryComposer(true);
+                        }
+                      }}
+                      disabled={!hasStories && !isOwnerHere}
+                      data-testid="public-profile-avatar-story-trigger"
+                      title={
+                        hasStories
+                          ? 'مشاهده استوری‌های سالن'
+                          : isOwnerHere
+                            ? 'افزودن استوری جدید به پروفایل'
+                            : displayName
+                      }
+                      className={`block rounded-full transition-transform ${
+                        hasStories
+                          ? 'p-[3px] bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF] cursor-pointer shadow-md hover:scale-105'
+                          : isOwnerHere
+                            ? 'cursor-pointer hover:scale-[1.02]'
+                            : ''
+                      }`}
+                    >
+                      <div
+                        className={`w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden ${
+                          hasStories
+                            ? 'p-[2.5px] bg-white'
+                            : 'ring-4 ring-white shadow-md'
+                        }`}
+                      >
+                        <img
+                          src={proAvatarUrl}
+                          alt={displayName}
+                          className="w-full h-full rounded-full object-cover"
+                        />
+                      </div>
+                    </button>
+                    {isOwnerHere ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickStoryComposer(true)}
+                        aria-label="افزودن استوری جدید"
+                        data-testid="public-profile-avatar-add-story-btn"
+                        title="افزودن استوری جدید"
+                        className="absolute bottom-0.5 left-0.5 w-7 h-7 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white ring-2 ring-white flex items-center justify-center shadow-md cursor-pointer transition-transform hover:scale-110"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
                     ) : null}
-                  </button>
+                  </div>
                 );
               })()}
 
@@ -800,189 +837,61 @@ export const BusinessPublicProfileView: React.FC<{
         );
         if (salonStories.length === 0 && !isCurrentSalonOwner) return null;
 
-        const activeStory =
-          activeStoryIndex !== null ? salonStories[activeStoryIndex] : null;
-
         return (
           <>
-            <section className="rounded-3xl bg-gradient-to-l from-[#FFFBEB] via-white to-[#F5F0FF] border border-[#FDE68A] p-4 sm:p-5 shadow-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-[#F59E0B] to-[#EC4899] text-white text-[10px] font-extrabold">
-                    ✨ استوری و هایلایت VIP
-                  </span>
-                  <h2 className="text-xs sm:text-sm font-extrabold text-[#1E1B2E]">
-                    استوری‌های روزانه، تخفیف‌ها و ظرفیت‌های ویژه امروز سالن
-                  </h2>
-                </div>
+            <section
+              aria-label="استوری‌ها و هایلایت‌های پروفایل"
+              data-testid="public-instagram-stories-strip"
+              className="py-1"
+            >
+              <div className="flex items-start gap-3.5 sm:gap-5 overflow-x-auto pb-1.5 no-scrollbar">
                 {isCurrentSalonOwner ? (
-                  <Link
-                    to="/app/gallery"
-                    className="text-[11px] font-extrabold text-[#7C3AED] hover:underline"
-                  >
-                    + مدیریت / افزودن استوری جدید در پنل کسب‌وکار ←
-                  </Link>
-                ) : (
-                  <span className="text-[11px] text-[#6B6480] font-semibold">
-                    برای مشاهده روی دایره‌ها کلیک کنید
-                  </span>
-                )}
-              </div>
+                  <AddStoryCircleButton
+                    size="md"
+                    label="استوری جدید"
+                    testId="public-add-story-circle-btn"
+                    onClick={() => setShowQuickStoryComposer(true)}
+                  />
+                ) : null}
 
-              {salonStories.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl bg-white/90 border border-dashed border-[#F59E0B]/50 text-xs text-[#6B6480]">
-                  <span>
-                    شما صاحب این کسب‌وکار هستید. استوری‌های روزانه و هایلایت‌های VIP شما دقیقاً در همین نوار بالای پروفایل به مراجعین نمایش داده می‌شود.
-                  </span>
-                  <Link
-                    to="/app/gallery"
-                    className="px-3.5 py-1.5 rounded-xl bg-[#8B5CF6] text-white text-xs font-extrabold hover:bg-[#7C3AED]"
-                  >
-                    ثبت اولین استوری VIP
-                  </Link>
-                </div>
-              ) : (
-                <div className="flex items-center gap-4 overflow-x-auto pb-1">
-                  {salonStories.map((st, idx) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => setActiveStoryIndex(idx)}
-                      className="flex flex-col items-center gap-1.5 shrink-0 group cursor-pointer"
-                    >
-                      <div className="p-0.5 rounded-full bg-gradient-to-tr from-[#F59E0B] via-[#EC4899] to-[#8B5CF6] shadow-md group-hover:scale-105 transition-transform">
-                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 border-white bg-[#FAF8FF]">
-                          <img
-                            src={st.imageUrl}
-                            alt={st.title}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                      </div>
-                      <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] text-[9px] font-extrabold -mt-3 relative z-10 border border-[#FDE68A]">
-                        {st.badgeLabel || 'پیشنهاد ویژه'}
-                      </span>
-                      <span className="text-[11px] font-extrabold text-[#1E1B2E] max-w-[96px] truncate">
-                        {st.title}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
+                {salonStories.map((st, idx) => (
+                  <InstagramStoryCircle
+                    key={st.id}
+                    size="md"
+                    title={st.title}
+                    imageUrl={st.imageUrl}
+                    fallbackAvatar={proAvatarUrl}
+                    testId={`public-story-circle-${idx}`}
+                    onClick={() => setActiveStoryIndex(idx)}
+                  />
+                ))}
+              </div>
             </section>
 
-            {/* مودال تمام‌صفحه مشاهده استوری سالن با دکمه رزرو مستقیم */}
-            {activeStory ? (
-              <div
-                className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
-                onClick={() => setActiveStoryIndex(null)}
-              >
-                <div
-                  className="relative w-full max-w-md rounded-3xl overflow-hidden bg-[#1E1B2E] text-white shadow-2xl border border-white/15"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* نوار پیشرفت بالای استوری */}
-                  <div className="flex gap-1.5 p-3 bg-gradient-to-b from-black/70 to-transparent absolute top-0 inset-x-0 z-20">
-                    {salonStories.map((sItem, i) => (
-                      <button
-                        key={sItem.id}
-                        type="button"
-                        onClick={() => setActiveStoryIndex(i)}
-                        className={`h-1 flex-1 rounded-full transition-all cursor-pointer ${
-                          i === activeStoryIndex ? 'bg-white' : 'bg-white/35'
-                        }`}
-                      />
-                    ))}
-                  </div>
+            {/* مودال تمام‌صفحه ۹:۱۶ مشاهده استوری (مشابه اینستاگرام) */}
+            <InstagramStoryViewerModal
+              stories={salonStories}
+              activeIndex={activeStoryIndex}
+              onChangeIndex={setActiveStoryIndex}
+              displayName={displayName}
+              avatarUrl={proAvatarUrl}
+              businessSlug={business.slug}
+              specialistsCount={bizSpecialists.length}
+              canDelete={isCurrentSalonOwner}
+              onDeleteStory={deleteBusinessStory}
+              onBookingLinkClick={handleRequireAuthForBooking}
+            />
 
-                  {/* هدر اطلاعات سالن در استوری */}
-                  <div className="flex items-center justify-between px-4 pt-6 pb-3 bg-gradient-to-b from-black/80 to-transparent absolute top-2 inset-x-0 z-10">
-                    <div className="flex items-center gap-2.5">
-                      <img
-                        src={proAvatarUrl}
-                        alt={displayName}
-                        className="w-9 h-9 rounded-full object-cover border-2 border-[#EC4899]"
-                      />
-                      <div>
-                        <p className="text-xs font-extrabold text-white">
-                          {displayName}
-                        </p>
-                        <p className="text-[10px] text-white/75">
-                          {activeStory.createdAtJalali} ·{' '}
-                          {activeStory.badgeLabel || 'استوری ویژه'}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveStoryIndex(null)}
-                      className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold flex items-center justify-center cursor-pointer"
-                    >
-                      ✕
-                    </button>
-                  </div>
-
-                  {/* تصویر استوری */}
-                  <div className="relative aspect-[4/5] w-full bg-black">
-                    <img
-                      src={activeStory.imageUrl}
-                      alt={activeStory.title}
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent p-5 pt-16 space-y-3">
-                      <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#F59E0B] text-[#1E1B2E] text-[10px] font-extrabold">
-                        {activeStory.badgeLabel || 'پیشنهاد ویژه'}
-                      </span>
-                      <h3 className="text-base sm:text-lg font-extrabold text-white">
-                        {activeStory.title}
-                      </h3>
-                      {activeStory.caption ? (
-                        <p className="text-xs text-white/90 leading-relaxed">
-                          {activeStory.caption}
-                        </p>
-                      ) : null}
-
-                      <div className="pt-2 flex items-center gap-2">
-                        {(() => {
-                          const storyBookingUrl = activeStory.linkedServiceId
-                            ? buildSalonBookingTargetUrl({
-                                businessSlug: business.slug,
-                                selectedServiceIds: [activeStory.linkedServiceId],
-                                specialistsCount: bizSpecialists.length,
-                              })
-                            : `/booking/${business.slug}`;
-                          return (
-                            <Link
-                              to={storyBookingUrl}
-                              onClick={(e) => {
-                                setActiveStoryIndex(null);
-                                handleRequireAuthForBooking(e, storyBookingUrl);
-                              }}
-                              className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-white text-xs sm:text-sm font-extrabold text-center shadow-lg"
-                            >
-                              {activeStory.ctaLabel || 'رزرو آنلاین این پیشنهاد ←'}
-                            </Link>
-                          );
-                        })()}
-                        {salonStories.length > 1 ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setActiveStoryIndex(
-                                ((activeStoryIndex ?? 0) + 1) %
-                                  salonStories.length
-                              )
-                            }
-                            className="px-3.5 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer"
-                          >
-                            بعدی
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+            {/* مودال انتشار سریع استوری مستقیم از روی پروفایل برای صاحب سالن */}
+            {isCurrentSalonOwner ? (
+              <QuickStoryComposerModal
+                open={showQuickStoryComposer}
+                onClose={() => setShowQuickStoryComposer(false)}
+                business={business}
+                services={bizServices}
+                onPublish={(input) => addBusinessStory(input)}
+                onShowToast={showToast}
+              />
             ) : null}
           </>
         );

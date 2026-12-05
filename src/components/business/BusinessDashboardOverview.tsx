@@ -485,13 +485,13 @@ export const BusinessDashboardOverview: React.FC<
       </section>
 
       {/* ۴. نوار دسترسی فوری عملیات روزانه (یک ردیف متعادل و بدون تکرار تب‌های پایین صفحه) */}
-      <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-2">
+      <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
         <Button
           type="button"
           variant="primary"
           size="sm"
           onClick={onOpenManualBooking}
-          className="justify-center whitespace-nowrap shrink-0 px-2.5 sm:px-4 text-[11px] sm:text-xs"
+          className="justify-center whitespace-nowrap shrink-0 px-3 sm:px-4 text-xs"
         >
           <CalendarPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span>ثبت نوبت</span>
@@ -499,18 +499,10 @@ export const BusinessDashboardOverview: React.FC<
 
         <Link
           to="/app/calendar"
-          className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] text-[11px] sm:text-xs font-extrabold text-[#061138] transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+          className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] text-xs font-extrabold text-[#061138] transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
         >
           <Calendar className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
           <span>تقویم کامل</span>
-        </Link>
-
-        <Link
-          to="/app/analytics"
-          className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] text-[11px] sm:text-xs font-extrabold text-[#061138] transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
-        >
-          <Wallet className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-          <span>دخل و مالی</span>
         </Link>
       </div>
 
@@ -1166,11 +1158,15 @@ export const BusinessDashboardOverview: React.FC<
         aria-label="خلاصه مالی و دسترسی سریع تنظیمات"
         className="space-y-3"
       >
-        <div
+        <Link
+          to="/app/analytics"
           data-testid="dashboard-finance-summary"
-          className="rounded-2xl bg-white border border-[#E2E8F0] px-4 py-3.5 flex flex-wrap items-center justify-between gap-4"
+          className="rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0057FF]/45 hover:bg-[#F8FAFC] px-4 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors group"
         >
-          <div className="flex flex-wrap items-center gap-5 sm:gap-8">
+          <div className="flex flex-wrap items-center gap-3.5 sm:gap-6">
+            <span className="w-9 h-9 rounded-xl bg-[#ECFDF5] text-[#059669] group-hover:bg-[#D1FAE5] flex items-center justify-center shrink-0 transition-colors">
+              <Wallet className="w-4 h-4" />
+            </span>
             <div className="space-y-0.5">
               <span className="text-[11px] font-bold text-[#64748B] block">
                 درآمد امروز
@@ -1190,14 +1186,11 @@ export const BusinessDashboardOverview: React.FC<
             </div>
           </div>
 
-          <Link
-            to="/app/analytics"
-            className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0057FF] hover:underline whitespace-nowrap"
-          >
+          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0057FF] group-hover:underline whitespace-nowrap">
             <span>گزارش مالی و دخل</span>
             <ChevronLeft className="w-3.5 h-3.5" />
-          </Link>
-        </div>
+          </span>
+        </Link>
 
         <div
           data-testid="dashboard-quick-settings-grid"

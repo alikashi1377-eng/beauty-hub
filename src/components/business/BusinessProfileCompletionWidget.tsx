@@ -134,13 +134,12 @@ export function computeBusinessProfileCompletion(params: {
   );
   const openDays = (business.workingHours || []).filter((h) => h.isOpen);
 
-  // ۱. مشخصات پایه، آدرس، بیوگرافی کوتاه و لوکیشن نقشه (۲۰٪ - الزامی)
+  // ۱. مشخصات پایه و نشانی دقیق (۲۰٪ - الزامی)
+  // توجه: عدم بارگذاری موقت مختصات نقشه هرگز نباید موجب برگشت ناخواسته به گام ۱ شود
   const hasBasicAndLocation = Boolean(
     business.name?.trim() &&
       business.address?.trim() &&
-      business.address.trim().length >= 4 &&
-      Boolean(business.mapLat) &&
-      Boolean(business.mapLng)
+      business.address.trim().length >= 4
   );
 
   // ۲. تعریف خدمات قابل رزرو و تعرفه‌ها (۲۵٪ - الزامی)
@@ -401,12 +400,14 @@ export function resolveNextOnboardingStepHref(params: {
   business: BusinessItem | null | undefined;
   services: ServiceItem[];
   specialists: SpecialistItem[];
+  affiliations?: BusinessSpecialistAffiliation[];
   currentStepId?: ProfileCompletionStep['id'];
 }): { nextHref: string; nextTitle: string; isAllCompleted: boolean } {
   const summary = computeBusinessProfileCompletion({
     business: params.business,
     services: params.services,
     specialists: params.specialists,
+    affiliations: params.affiliations,
   });
 
   if (summary.incompleteSteps.length === 0) {

@@ -825,9 +825,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         'biz-7',
         'biz-8',
       ]);
-      const permDeletedRaw = window.localStorage.getItem(
-        'timeto_permanently_deleted_biz_ids_v1'
-      );
+      const permDeletedRaw = authoritativeFromServer
+        ? null
+        : window.localStorage.getItem(
+            'timeto_permanently_deleted_biz_ids_v1'
+          );
       const permDeletedIds = new Set<string>(
         permDeletedRaw ? JSON.parse(permDeletedRaw) : []
       );
@@ -922,11 +924,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           slugStr === 'royal-golzar' ||
           slugStr === 'royal-golzar-isfahan' ||
           slugStr === 'atelier-soren-tehran' ||
+          slugStr.includes('fatemeh-sadeghi') ||
           permDeletedIds.has(slugStr)
         ) {
           return true;
         }
-        const nameStr = String(nameRaw || '').trim();
+        const nameStr = String(nameRaw || '')
+          .replace(/ي/g, 'ی')
+          .replace(/ك/g, 'ک')
+          .replace(/\s+/g, ' ')
+          .trim();
         if (!nameStr) return true;
         if (
           permDeletedIds.has(nameStr) ||
@@ -936,6 +943,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           nameStr.includes('سالن زیبایی ارکیده') ||
           nameStr.includes('رویال گلزار') ||
           nameStr.includes('مریم فرهادی') ||
+          nameStr.includes('فاطمه صادقی') ||
           nameStr === 'شیر' ||
           nameStr === 'ارکیده'
         ) {
@@ -5240,6 +5248,63 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     setServices((prev) => prev.filter((s) => s.businessId !== businessId));
     setSpecialists((prev) => prev.filter((sp) => sp.businessId !== businessId));
 
+    if (dataMode === 'real') {
+      const token = getSavedSessionToken();
+      void fetch(`/api/v1/admin/businesses/${encodeURIComponent(businessId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      })
+        .then(async (res) => {
+          const payload = (await res.json().catch(() => null)) as {
+            message?: string;
+            data?: { businesses?: BusinessItem[] };
+          } | null;
+          if (!res.ok) {
+            if (targetBiz) {
+              setBusinesses((prev) =>
+                prev.some((b) => b.id === targetBiz.id)
+                  ? prev
+                  : [targetBiz, ...prev]
+              );
+            }
+            showToast(
+              payload?.message ||
+                'خطا در حذف دائمی کسب‌وکار از سرور؛ لطفاً مجدداً بررسی کنید.',
+              'danger'
+            );
+            return;
+          }
+          try {
+            window.localStorage.removeItem(
+              'timeto_permanently_deleted_biz_ids_v1'
+            );
+          } catch {
+            // ignore
+          }
+          showToast(
+            `کسب‌وکار «${targetBiz?.name || businessId}» به طور دائمی از سامانه حذف شد.`,
+            'danger'
+          );
+        })
+        .catch(() => {
+          if (targetBiz) {
+            setBusinesses((prev) =>
+              prev.some((b) => b.id === targetBiz.id)
+                ? prev
+                : [targetBiz, ...prev]
+            );
+          }
+          showToast(
+            'خطا در برقراری ارتباط با سرور برای حذف دائمی کسب‌وکار.',
+            'danger'
+          );
+        });
+      return;
+    }
+
     try {
       const permRaw =
         window.localStorage.getItem('timeto_permanently_deleted_biz_ids_v1') ||
@@ -5286,41 +5351,6 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       );
     } catch {
       // ignore
-    }
-
-    if (dataMode === 'real') {
-      const token = getSavedSessionToken();
-      void fetch(`/api/v1/admin/businesses/${encodeURIComponent(businessId)}`, {
-        method: 'DELETE',
-        credentials: 'include',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      })
-        .then(async (res) => {
-          if (!res.ok) {
-            const payload = (await res.json().catch(() => null)) as {
-              message?: string;
-            } | null;
-            showToast(
-              payload?.message ||
-                'خطا در حذف دائمی کسب‌وکار از سرور؛ لطفاً مجدداً بررسی کنید.',
-              'danger'
-            );
-            return;
-          }
-          showToast(
-            `کسب‌وکار «${targetBiz?.name || businessId}» به طور دائمی از سامانه حذف شد.`,
-            'danger'
-          );
-        })
-        .catch(() => {
-          showToast(
-            'خطا در برقراری ارتباط با سرور برای حذف دائمی کسب‌وکار.',
-            'danger'
-          );
-        });
-      return;
     }
 
     showToast(
@@ -6501,7 +6531,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const addBusinessStory = (
     input: Omit<BusinessStoryItem, 'id' | 'createdAtJalali' | 'createdAtMs'>
   ): BusinessStoryItem => {
-    const todayJalali = getUpcomingJalaliDays(1)[0]?.date || '۱۴۰۵/۰۸/۱۱';
+    const firstDay = getUpcomingJalaliDays(1)[0];
+    const todayJalali = firstDay?.dateJalali || firstDay?.date || 'امروز';
     const newStory: BusinessStoryItem = {
       ...input,
       id: makeUniqueId('story'),
