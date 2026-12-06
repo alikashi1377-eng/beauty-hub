@@ -691,6 +691,172 @@ export function parseDashboardTimeSlotMinutes(raw?: string | null): number {
   return h * 60 + m;
 }
 
+export function getCurrentTehranMinutes(nowMs: number = Date.now()): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Tehran',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(nowMs));
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    if (Number.isFinite(hour) && Number.isFinite(minute)) {
+      return (hour % 24) * 60 + minute;
+    }
+  } catch {
+    // fallback to local time
+  }
+  const d = new Date(nowMs);
+  return d.getHours() * 60 + d.getMinutes();
+}
+
+/**
+ * مرتب‌سازی هوشمند نوبت‌های امروز برای صاحب کسب‌وکار:
+ * ۱. نوبت‌های پیش‌رو (ساعت فعلی یا آینده امروز و انجام‌نشده) در بالا، به ترتیب نزدیک‌ترین ساعت
+ * ۲. نوبت‌های گذشته امروز (تایم گذشته ولی هنوز تسویه‌نشده، سپس انجام‌شده/تسویه‌شده) در پایین
+ */
+export function sortTodayAppointmentsForOwner<
+  TApt extends DashboardAppointmentLike,
+>(
+  appointments: TApt[],
+  nowMinutes: number
+): {
+  upcoming: TApt[];
+  passed: TApt[];
+  ordered: TApt[];
+  nextUpId: string | null;
+} {
+  const upcoming: TApt[] = [];
+  const passedUnsettled: TApt[] = [];
+  const done: TApt[] = [];
+
+  for (const apt of appointments) {
+    if (apt.status === 'CANCELLED') continue;
+    const isDone =
+      apt.status === 'COMPLETED' || Boolean(apt.inPersonSettled);
+    if (isDone) {
+      done.push(apt);
+      continue;
+    }
+    const slotMin = parseDashboardTimeSlotMinutes(apt.timeSlot);
+    if (slotMin < nowMinutes) {
+      passedUnsettled.push(apt);
+    } else {
+      upcoming.push(apt);
+    }
+  }
+
+  upcoming.sort((a, b) => {
+    const diff =
+      parseDashboardTimeSlotMinutes(a.timeSlot) -
+      parseDashboardTimeSlotMinutes(b.timeSlot);
+    return diff !== 0 ? diff : String(a.id).localeCompare(String(b.id));
+  });
+
+  // نوبت‌های گذشته‌ای که هنوز تسویه نشده‌اند: نزدیک‌ترین به الان اول تا سریع‌تر تسویه شوند
+  passedUnsettled.sort((a, b) => {
+    const diff =
+      parseDashboardTimeSlotMinutes(b.timeSlot) -
+      parseDashboardTimeSlotMinutes(a.timeSlot);
+    return diff !== 0 ? diff : String(a.id).localeCompare(String(b.id));
+  });
+
+  done.sort((a, b) => {
+    const diff =
+      parseDashboardTimeSlotMinutes(b.timeSlot) -
+      parseDashboardTimeSlotMinutes(a.timeSlot);
+    return diff !== 0 ? diff : String(a.id).localeCompare(String(b.id));
+  });
+
+  const passed = [...passedUnsettled, ...done];
+  const nextConfirmed = upcoming.find((a) => a.status === 'CONFIRMED');
+  const nextUpId = nextConfirmed?.id ?? upcoming[0]?.id ?? null;
+
+  return {
+    upcoming,
+    passed,
+    ordered: [...upcoming, ...passed],
+    nextUpId,
+  };
+}
+
+/**
+ * مرتب‌سازی هوشمند صف تایید نوبت‌ها:
+ * نوبت‌های دارای زمان معتبر (امروزِ نگذشته یا روزهای آینده) بالا و فوری‌ترها اول؛
+ * نوبت‌های در انتظار تاییدی که تاریخ یا ساعتشان گذشته به پایین منتقل می‌شوند.
+ */
+export function sortPendingQueueForOwner<
+  TApt extends DashboardAppointmentLike,
+>(
+  pendingAppointments: TApt[],
+  todayDateKey: string,
+  nowMinutes: number,
+  nowMs: number = Date.now()
+): {
+  actionable: TApt[];
+  expired: TApt[];
+  ordered: TApt[];
+} {
+  const SLA_OVERDUE_MS = 30 * 60 * 1000;
+  const actionable: TApt[] = [];
+  const expired: TApt[] = [];
+
+  for (const apt of pendingAppointments) {
+    if (apt.status !== 'PENDING') continue;
+    const aptDateKey = normalizeDashboardJalaliDate(apt.dateJalali);
+    const slotMin = parseDashboardTimeSlotMinutes(apt.timeSlot);
+    const isExpired =
+      (aptDateKey && aptDateKey < todayDateKey) ||
+      (aptDateKey === todayDateKey && slotMin < nowMinutes);
+    if (isExpired) {
+      expired.push(apt);
+    } else {
+      actionable.push(apt);
+    }
+  }
+
+  const comparePending = (a: TApt, b: TApt) => {
+    const aElapsed =
+      a.createdAtMs && a.createdAtMs > 0 ? nowMs - a.createdAtMs : 15 * 60 * 1000;
+    const bElapsed =
+      b.createdAtMs && b.createdAtMs > 0 ? nowMs - b.createdAtMs : 15 * 60 * 1000;
+    const aOverdue = aElapsed >= SLA_OVERDUE_MS ? 1 : 0;
+    const bOverdue = bElapsed >= SLA_OVERDUE_MS ? 1 : 0;
+    if (aOverdue !== bOverdue) return bOverdue - aOverdue;
+
+    const dateCmp = normalizeDashboardJalaliDate(a.dateJalali).localeCompare(
+      normalizeDashboardJalaliDate(b.dateJalali)
+    );
+    if (dateCmp !== 0) return dateCmp;
+
+    const timeCmp =
+      parseDashboardTimeSlotMinutes(a.timeSlot) -
+      parseDashboardTimeSlotMinutes(b.timeSlot);
+    if (timeCmp !== 0) return timeCmp;
+
+    return bElapsed - aElapsed;
+  };
+
+  actionable.sort(comparePending);
+  expired.sort((a, b) => {
+    const dateCmp = normalizeDashboardJalaliDate(b.dateJalali).localeCompare(
+      normalizeDashboardJalaliDate(a.dateJalali)
+    );
+    if (dateCmp !== 0) return dateCmp;
+    return (
+      parseDashboardTimeSlotMinutes(b.timeSlot) -
+      parseDashboardTimeSlotMinutes(a.timeSlot)
+    );
+  });
+
+  return {
+    actionable,
+    expired,
+    ordered: [...actionable, ...expired],
+  };
+}
+
 export interface BusinessDashboardOverviewResult<
   TApt extends DashboardAppointmentLike = DashboardAppointmentLike,
 > {
@@ -704,6 +870,7 @@ export interface BusinessDashboardOverviewResult<
   todayConfirmedCount: number;
   todayCompletedCount: number;
   todayCancelledCount: number;
+  cancelledAppointments: TApt[];
   upcomingFutureDaysCount: number;
   upcomingFutureAppointments: TApt[];
   customersCount: number;
@@ -750,6 +917,7 @@ export function computeBusinessDashboardOverview<
       todayConfirmedCount: 0,
       todayCompletedCount: 0,
       todayCancelledCount: 0,
+      cancelledAppointments: [],
       upcomingFutureDaysCount: 0,
       upcomingFutureAppointments: [],
       customersCount: 0,
@@ -803,24 +971,36 @@ export function computeBusinessDashboardOverview<
   let upcomingFutureDaysCount = 0;
   const todayAppointmentsRaw: TApt[] = [];
   const upcomingFutureRaw: TApt[] = [];
+  const cancelledRaw: TApt[] = [];
 
   for (const apt of bizAppointments) {
     const aptDateKey = normalizeDashboardJalaliDate(apt.dateJalali);
-    if (aptDateKey === todayDateKey) {
-      if (apt.status === 'CANCELLED') {
+    if (apt.status === 'CANCELLED') {
+      cancelledRaw.push(apt);
+      if (aptDateKey === todayDateKey) {
         todayCancelledCount += 1;
-      } else {
-        todayAppointmentsRaw.push(apt);
       }
-    } else if (
-      aptDateKey > todayDateKey &&
-      apt.status !== 'CANCELLED' &&
-      apt.status !== 'COMPLETED'
-    ) {
+      continue;
+    }
+    if (aptDateKey === todayDateKey) {
+      todayAppointmentsRaw.push(apt);
+    } else if (aptDateKey > todayDateKey && apt.status !== 'COMPLETED') {
       upcomingFutureDaysCount += 1;
       upcomingFutureRaw.push(apt);
     }
   }
+
+  const cancelledAppointments = cancelledRaw.sort((a, b) => {
+    const dateDiff = normalizeDashboardJalaliDate(b.dateJalali).localeCompare(
+      normalizeDashboardJalaliDate(a.dateJalali)
+    );
+    if (dateDiff !== 0) return dateDiff;
+    const timeDiff =
+      parseDashboardTimeSlotMinutes(b.timeSlot) -
+      parseDashboardTimeSlotMinutes(a.timeSlot);
+    if (timeDiff !== 0) return timeDiff;
+    return String(b.id).localeCompare(String(a.id));
+  });
 
   const todayAppointments = todayAppointmentsRaw.sort((a, b) => {
     const timeDiff =
@@ -964,6 +1144,7 @@ export function computeBusinessDashboardOverview<
     todayConfirmedCount,
     todayCompletedCount,
     todayCancelledCount,
+    cancelledAppointments,
     upcomingFutureDaysCount,
     upcomingFutureAppointments,
     customersCount: visitsByKey.size,

@@ -46,6 +46,12 @@ import {
   validateAndCalculateDiscount,
 } from '../utils/discountCodeLogic';
 import {
+  clearRealBootstrapSnapshot,
+  mergeWorkspaceServicesPreservingOthers,
+  readRealBootstrapSnapshot,
+  writeRealBootstrapSnapshot,
+} from '../utils/bootstrapHydration';
+import {
   AdPackageItem,
   AdminNotificationItem,
   AdminNotificationSettings,
@@ -689,7 +695,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   ensureCleanServerTruthCacheEpoch();
-  const [dataMode, setDataMode] = useState<'mock' | 'real'>('mock');
+  const [initialRealSnapshot] = useState(() => readRealBootstrapSnapshot());
+  const [dataMode, setDataMode] = useState<'mock' | 'real'>('real');
   const [databaseError, setDatabaseError] = useState<string | null>(null);
   const [isLoadingInitialData, setIsLoadingInitialData] =
     useState<boolean>(true);
@@ -1268,8 +1275,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   };
 
-  const [businesses, setBusinesses] = useState<BusinessItem[]>(() =>
-    mergeBusinessOverrides(SAMPLE_BUSINESSES)
+  const [businesses, setBusinesses] = useState<BusinessItem[]>(
+    () => initialRealSnapshot?.businesses ?? []
   );
   const [affiliations, setAffiliations] = useState<
     BusinessSpecialistAffiliation[]
@@ -1283,7 +1290,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch {
       // ignore
     }
-    return SAMPLE_AFFILIATIONS;
+    return [];
   });
   const persistAffiliationsLocal = (list: BusinessSpecialistAffiliation[]) => {
     try {
@@ -1307,29 +1314,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch {
       // ignore
     }
-    const defaultBizId = SAMPLE_BUSINESSES[0]?.id || 'biz-1';
-    const now = Date.now();
-    return [
-      {
-        id: 'dc-sample-welcome15',
-        businessId: defaultBizId,
-        code: 'TIMETO15',
-        title: 'تخفیف خوش‌آمدگویی خدمات منتخب',
-        discountType: 'PERCENT',
-        discountValue: 15,
-        maxDiscountToman: 250000,
-        applyToAllServices: true,
-        applicableServiceIds: [],
-        isTimeLimited: true,
-        expiresAtMs: now + 7 * 24 * 60 * 60 * 1000,
-        maxTotalUses: 30,
-        usedCount: 0,
-        firstVisitOnly: false,
-        isActive: true,
-        createdAtJalali: formatMsToJalaliPersian(now),
-        createdAtMs: now,
-      },
-    ];
+    return [];
   });
   const persistDiscountCodesLocal = (list: DiscountCodeItem[]) => {
     try {
@@ -1413,39 +1398,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const [services, setServices] = useState<ServiceItem[]>(() => {
-    try {
-      const saved = window.localStorage.getItem('timeto_local_services_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return applySavedServiceSortOrder(parsed);
-        }
-      }
-    } catch {
-      // ignore
+    if (initialRealSnapshot?.services && initialRealSnapshot.services.length > 0) {
+      return applySavedServiceSortOrder(initialRealSnapshot.services);
     }
-    return applySavedServiceSortOrder(SAMPLE_SERVICES);
+    return [];
   });
-  const [specialists, setSpecialists] = useState<SpecialistItem[]>(() => {
-    try {
-      const saved = window.localStorage.getItem('timeto_local_specialists_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.filter(
-            (sp: SpecialistItem) =>
-              sp &&
-              sp.id &&
-              !/^spc-[1-8]$/.test(sp.id) &&
-              sp.fullName?.trim() !== 'مریم فرهادی'
-          );
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return SAMPLE_SPECIALISTS;
-  });
+  const [specialists, setSpecialists] = useState<SpecialistItem[]>(
+    () => initialRealSnapshot?.specialists ?? []
+  );
   const syncStartingPricesWithServices = (
     bizList: BusinessItem[],
     srvList: ServiceItem[]
@@ -1700,7 +1660,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const [appointments, setAppointments] = useState<AppointmentItem[]>(() =>
-    mergeSavedAppointments(SAMPLE_APPOINTMENTS, SAMPLE_BUSINESSES)
+    initialRealSnapshot
+      ? mergeSavedAppointments(
+          [],
+          initialRealSnapshot.businesses,
+          false,
+          initialRealSnapshot.services
+        )
+      : []
   );
   const mergeCategoriesWithDefaults = (
     incoming: CategoryItem[]
@@ -1741,7 +1708,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const [categories, setCategories] = useState<CategoryItem[]>(() =>
-    mergeCategoriesWithDefaults(SAMPLE_CATEGORIES)
+    mergeCategoriesWithDefaults(
+      initialRealSnapshot?.categories?.length
+        ? initialRealSnapshot.categories
+        : SAMPLE_CATEGORIES
+    )
   );
   const mergeSavedGallery = (baseList: GalleryItem[]): GalleryItem[] => {
     try {
@@ -1774,7 +1745,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const [gallery, setGallery] = useState<GalleryItem[]>(() =>
-    mergeSavedGallery(SAMPLE_GALLERY)
+    initialRealSnapshot ? mergeSavedGallery(initialRealSnapshot.gallery) : []
   );
   const [campaigns, setCampaigns] = useState<MarketingCampaignItem[]>(() => {
     try {
@@ -1817,7 +1788,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const [customers, setCustomers] = useState<CustomerRecord[]>(() =>
-    mergeManualCustomers(SAMPLE_CUSTOMERS)
+    initialRealSnapshot ? mergeManualCustomers([]) : []
   );
   const [rawAdminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
   const [accountsRevision, setAccountsRevision] = useState<number>(0);
@@ -1837,7 +1808,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       // ignore
     }
   };
-  const [reviews, setReviews] = useState<ReviewItem[]>(SAMPLE_REVIEWS);
+  const [reviews, setReviews] = useState<ReviewItem[]>(
+    () => initialRealSnapshot?.reviews ?? []
+  );
   const [plans, setPlans] = useState<SubscriptionPlanItem[]>(() => {
     try {
       const saved = window.localStorage.getItem('timeto_custom_plans_v2');
@@ -1847,6 +1820,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     } catch {
       // ignore storage errors
+    }
+    if (initialRealSnapshot?.plans && initialRealSnapshot.plans.length > 0) {
+      return initialRealSnapshot.plans;
     }
     return SAMPLE_SUBSCRIPTION_PLANS;
   });
@@ -2123,12 +2099,25 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [ownedBusinessId, authUser, businesses]);
 
   const loadAuthenticatedRoleData = async (
-    currentUser: AuthenticatedSessionUser
+    currentUser: AuthenticatedSessionUser,
+    baselineServices?: ServiceItem[]
   ) => {
     const canCustomerBootstrapOverwrite =
       shouldCustomerBootstrapOverwriteAppointments(currentUser.roles);
-    try {
-      const meRes = await realApiClient.fetchCustomerBootstrap();
+    const isOwner = currentUser.roles.includes('BUSINESS_OWNER');
+    const isAdmin = currentUser.roles.includes('PLATFORM_ADMIN');
+
+    // اجرای همزمان درخواست‌های نقش‌های کاربر به‌جای زنجیره پشت‌سرهم برای سرعت بیشتر
+    const [meOutcome, walletOutcome, wsOutcome, adminOutcome] =
+      await Promise.allSettled([
+        realApiClient.fetchCustomerBootstrap(),
+        realApiClient.fetchMyWallet(),
+        isOwner ? realApiClient.fetchBusinessWorkspace() : Promise.resolve(null),
+        isAdmin ? realApiClient.fetchAdminOverview() : Promise.resolve(null),
+      ]);
+
+    if (meOutcome.status === 'fulfilled') {
+      const meRes = meOutcome.value;
       setFavoriteBusinessIds(meRes.data.favoriteBusinessIds);
       if (canCustomerBootstrapOverwrite || meRes.data.appointments.length > 0) {
         setAppointments((prev) => {
@@ -2147,12 +2136,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           return merged;
         });
       }
-    } catch {
-      // ادامه در صورت نبود داده مشتری
     }
 
-    try {
-      const walletRes = await realApiClient.fetchMyWallet();
+    if (walletOutcome.status === 'fulfilled') {
+      const walletRes = walletOutcome.value;
       const serverPhone = normalizeCustomerPhoneKey(currentUser.phone);
       if (serverPhone && Array.isArray(walletRes.data?.transactions)) {
         setAllCustomerWalletTxs((prev) => {
@@ -2164,28 +2151,46 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           return next;
         });
       }
-    } catch {
-      // در صورت خطای موقت شبکه، تراکنش‌های محلی فعلی حفظ می‌شوند
     }
 
-    let latestLoadedServices: ServiceItem[] = [];
-    if (currentUser.roles.includes('BUSINESS_OWNER')) {
-      try {
-        const wsRes = await realApiClient.fetchBusinessWorkspace();
+    let latestLoadedServices: ServiceItem[] = baselineServices ?? services;
+    if (isOwner) {
+      if (wsOutcome.status === 'fulfilled' && wsOutcome.value) {
+        const wsRes = wsOutcome.value;
         const ownedBiz = wsRes.data.business;
         if (ownedBiz) {
           setOwnedBusinessId(ownedBiz.id);
         }
 
-        const srvMap = new Map<string, ServiceItem>();
-        for (const s of wsRes.data.services) {
-          srvMap.set(s.id, s);
-        }
-        const mergedServicesList = applySavedServiceSortOrder(
-          Array.from(srvMap.values())
+        // ادغام ایمن خدمات فضای کاری سالن بدون پاک کردن خدمات سایر سالن‌های بازارچه
+        const nextMergedServices = applySavedServiceSortOrder(
+          mergeWorkspaceServicesPreservingOthers({
+            previousServices: latestLoadedServices,
+            workspaceServices: wsRes.data.services,
+            workspaceBusinessId: ownedBiz?.id,
+            workspaceBusinessSlug: ownedBiz?.slug,
+          })
         );
-        latestLoadedServices = mergedServicesList;
-        setServices(mergedServicesList);
+        latestLoadedServices = nextMergedServices;
+        setServices((prev) => {
+          const mergedWithPrev = applySavedServiceSortOrder(
+            mergeWorkspaceServicesPreservingOthers({
+              previousServices: prev.length > 0 ? prev : nextMergedServices,
+              workspaceServices: wsRes.data.services,
+              workspaceBusinessId: ownedBiz?.id,
+              workspaceBusinessSlug: ownedBiz?.slug,
+            })
+          );
+          try {
+            window.localStorage.setItem(
+              'timeto_local_services_v1',
+              JSON.stringify(mergedWithPrev)
+            );
+          } catch {
+            // ignore
+          }
+          return mergedWithPrev;
+        });
 
         let updatedBusinessesSnapshot: BusinessItem[] = businesses;
         setBusinesses((prev) => {
@@ -2195,7 +2200,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           const synced = syncStartingPricesWithServices(
             Array.from(map.values()),
-            mergedServicesList
+            nextMergedServices
           );
           updatedBusinessesSnapshot = synced;
           return synced;
@@ -2221,18 +2226,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           const mergedWsApts = mergeSavedAppointments(
             [...wsRes.data.appointments, ...prev],
             freshBizPool,
-            !currentUser.roles.includes('PLATFORM_ADMIN')
+            !isAdmin
           );
           persistSavedAppointments(mergedWsApts);
           return mergedWsApts;
         });
         setCustomers(mergeManualCustomers(wsRes.data.customers));
         setCampaigns(wsRes.data.campaigns);
-      } catch (err) {
-        if (
-          isUnauthorizedSessionError(err) &&
-          !currentUser.roles.includes('PLATFORM_ADMIN')
-        ) {
+      } else if (wsOutcome.status === 'rejected') {
+        const err = wsOutcome.reason;
+        if (isUnauthorizedSessionError(err) && !isAdmin) {
           saveSessionTokenToStorage(null);
           setAuthUser(null);
         }
@@ -2241,9 +2244,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     }
 
-    if (currentUser.roles.includes('PLATFORM_ADMIN')) {
-      try {
-        const adminRes = await realApiClient.fetchAdminOverview();
+    if (isAdmin) {
+      if (adminOutcome.status === 'fulfilled' && adminOutcome.value) {
+        const adminRes = adminOutcome.value;
         const syncedAdminBusinesses = syncStartingPricesWithServices(
           mergeBusinessOverrides(
             adminRes.data.businesses,
@@ -2296,7 +2299,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             return merged;
           });
         }
-      } catch (err) {
+      } else if (adminOutcome.status === 'rejected') {
+        const err = adminOutcome.reason;
         if (isUnauthorizedSessionError(err)) {
           saveSessionTokenToStorage(null);
           setAuthUser(null);
@@ -2336,16 +2340,43 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     })();
 
     try {
-      const [response, sharedRes] = await Promise.all([
+      // موج اول: دریافت همزمان بوت‌استرپ و تنظیمات مشترک (و در صورت تایید پیشین حالت واقعی، همگام‌سازی همزمان)
+      const shouldSpeculativelySync = Boolean(initialRealSnapshot);
+      const [response, sharedRes, speculativeSyncRes] = await Promise.all([
         realApiClient.fetchBootstrap(),
-        realApiClient.fetchPlatformSharedState().catch(() => ({ data: undefined })),
+        realApiClient
+          .fetchPlatformSharedState()
+          .catch(() => ({ data: undefined })),
+        shouldSpeculativelySync
+          ? realApiClient
+              .syncRegisteredAccounts({
+                accounts: [],
+                issueSessionForPhone: localPersistedUser?.phone || undefined,
+                appointments: [],
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
       const sharedData = sharedRes?.data;
       if (response.mode === 'real' && response.data) {
+        const syncRes =
+          speculativeSyncRes ??
+          (await realApiClient
+            .syncRegisteredAccounts({
+              accounts: [],
+              issueSessionForPhone: localPersistedUser?.phone || undefined,
+              appointments: [],
+            })
+            .catch(() => null));
         setDataMode('real');
         setDatabaseError(null);
-        setCategories(mergeCategoriesWithDefaults(response.data.categories));
 
+        const nextCategories = mergeCategoriesWithDefaults(
+          response.data.categories
+        );
+        setCategories(nextCategories);
+
+        // تلفیق قطعی خدمات از bootstrap و sync قبل از نخستین رندر واقعی (جلوگیری از نمایش کاذب ۰ خدمت)
         const nextServices = (() => {
           const map = new Map<string, ServiceItem>();
           for (const s of response.data!.services) {
@@ -2356,6 +2387,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               !/^srv-[1-8]\d\d$/.test(s.id)
             ) {
               map.set(s.id, s);
+            }
+          }
+          if (syncRes && Array.isArray(syncRes.services)) {
+            for (const s of syncRes.services) {
+              if (
+                s &&
+                s.id &&
+                !/^biz-[1-8]$/.test(s.businessId) &&
+                !/^srv-[1-8]\d\d$/.test(s.id)
+              ) {
+                map.set(s.id, s);
+              }
             }
           }
           const resolvedSrvs = applySavedServiceSortOrder(
@@ -2371,39 +2414,28 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           return resolvedSrvs;
         })();
-        setServices(nextServices);
+
+        const rawBusinessesSource =
+          syncRes &&
+          Array.isArray(syncRes.businesses) &&
+          syncRes.businesses.length > 0
+            ? syncRes.businesses
+            : response.data.businesses;
+        const rawRegisteredUsers =
+          syncRes && Array.isArray(syncRes.registeredUsers)
+            ? syncRes.registeredUsers
+            : response.data.registeredUsers ?? [];
 
         const nextBusinesses = syncStartingPricesWithServices(
           mergeBusinessOverrides(
-            response.data.businesses,
-            response.data.registeredUsers,
+            rawBusinessesSource,
+            rawRegisteredUsers,
             true
           ),
           nextServices
         );
-        setBusinesses(nextBusinesses);
 
-        if (Array.isArray(response.data.affiliations)) {
-          setAffiliations((prev) => {
-            const byId = new Map<string, BusinessSpecialistAffiliation>();
-            for (const item of response.data!.affiliations || []) {
-              if (item && item.id) byId.set(item.id, item);
-            }
-            for (const localItem of prev) {
-              if (localItem && localItem.id && !byId.has(localItem.id)) {
-                // Keep locally created pending items if server hasn't echoed yet
-                if (localItem.id.startsWith('aff-local-')) {
-                  byId.set(localItem.id, localItem);
-                }
-              }
-            }
-            const merged = Array.from(byId.values());
-            persistAffiliationsLocal(merged);
-            return merged;
-          });
-        }
-
-        setSpecialists(() => {
+        const nextSpecialists = (() => {
           const map = new Map<string, SpecialistItem>();
           for (const sp of response.data!.specialists) {
             if (
@@ -2416,6 +2448,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               map.set(sp.id, sp);
             }
           }
+          if (syncRes && Array.isArray(syncRes.specialists)) {
+            for (const sp of syncRes.specialists) {
+              if (
+                sp &&
+                sp.id &&
+                !/^biz-[1-8]$/.test(sp.businessId) &&
+                !/^spc-[1-8]$/.test(sp.id) &&
+                sp.fullName?.trim() !== 'مریم فرهادی'
+              ) {
+                map.set(sp.id, sp);
+              }
+            }
+          }
           const resolvedSpcs = Array.from(map.values());
           try {
             window.localStorage.setItem(
@@ -2426,8 +2471,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             // ignore
           }
           return resolvedSpcs;
-        });
-        setReviews(() => {
+        })();
+
+        const nextReviews = (() => {
           let deletedRevIds = new Set<string>();
           let localRevs: ReviewItem[] = [];
           let revMeta: Record<string, Partial<ReviewItem>> = {};
@@ -2468,8 +2514,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             }
           }
           return Array.from(map.values());
-        });
-        setGallery(() => mergeSavedGallery(response.data!.gallery || []));
+        })();
+
+        const nextGallery = mergeSavedGallery(response.data!.gallery || []);
+        const nextPlans =
+          response.data.plans.length > 0 &&
+          !window.localStorage.getItem('timeto_custom_plans_v2')
+            ? response.data.plans
+            : plans;
+
+        setServices(nextServices);
+        setBusinesses(nextBusinesses);
+        setSpecialists(nextSpecialists);
+        setReviews(nextReviews);
+        setGallery(nextGallery);
         if (
           response.data.plans.length > 0 &&
           !window.localStorage.getItem('timeto_custom_plans_v2')
@@ -2477,26 +2535,61 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           setPlans(response.data.plans);
         }
 
-        setAppointments((prev) => {
-          const resolved = resolveBootstrapAppointmentsUpdate({
-            bootstrapAppointments: response.data!.appointments,
-            previousAppointments: prev,
-            mergeAuthoritative: (serverApts) =>
-              mergeSavedAppointments(
-                serverApts,
-                nextBusinesses,
-                true,
-                nextServices
-              ),
+        if (Array.isArray(response.data.affiliations)) {
+          setAffiliations((prev) => {
+            const byId = new Map<string, BusinessSpecialistAffiliation>();
+            for (const item of response.data!.affiliations || []) {
+              if (item && item.id) byId.set(item.id, item);
+            }
+            for (const localItem of prev) {
+              if (localItem && localItem.id && !byId.has(localItem.id)) {
+                if (localItem.id.startsWith('aff-local-')) {
+                  byId.set(localItem.id, localItem);
+                }
+              }
+            }
+            const merged = Array.from(byId.values());
+            persistAffiliationsLocal(merged);
+            return merged;
           });
-          if (resolved.shouldPersist) {
-            persistSavedAppointments(resolved.appointments);
-          }
-          return resolved.appointments;
-        });
+        }
+
+        if (syncRes && Array.isArray(syncRes.appointments)) {
+          const syncedApts = syncRes.appointments;
+          setAppointments(() => {
+            const merged = mergeSavedAppointments(
+              syncedApts,
+              nextBusinesses,
+              true,
+              nextServices
+            );
+            persistSavedAppointments(merged);
+            return merged;
+          });
+        } else {
+          setAppointments((prev) => {
+            const resolved = resolveBootstrapAppointmentsUpdate({
+              bootstrapAppointments: response.data!.appointments,
+              previousAppointments: prev,
+              mergeAuthoritative: (serverApts) =>
+                mergeSavedAppointments(
+                  serverApts,
+                  nextBusinesses,
+                  true,
+                  nextServices
+                ),
+            });
+            if (resolved.shouldPersist) {
+              persistSavedAppointments(resolved.appointments);
+            }
+            return resolved.appointments;
+          });
+        }
 
         const resolvedPaymentConfig =
-          sharedData?.paymentConfig || response.data.paymentConfig;
+          syncRes?.paymentConfig ||
+          sharedData?.paymentConfig ||
+          response.data.paymentConfig;
         if (
           resolvedPaymentConfig &&
           typeof resolvedPaymentConfig === 'object'
@@ -2518,9 +2611,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           });
         }
 
-        const resolvedSettlements = Array.isArray(sharedData?.settlementRequests)
-          ? sharedData.settlementRequests
-          : response.data.settlementRequests;
+        const resolvedSettlements = Array.isArray(syncRes?.settlementRequests)
+          ? syncRes.settlementRequests
+          : Array.isArray(sharedData?.settlementRequests)
+            ? sharedData.settlementRequests
+            : response.data.settlementRequests;
         if (Array.isArray(resolvedSettlements)) {
           setSettlementRequests(() => {
             const byId = new Map<string, SettlementRequestItem>();
@@ -2540,9 +2635,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           });
         }
 
-        const resolvedNotices = Array.isArray(sharedData?.platformBusinessNotices)
-          ? sharedData.platformBusinessNotices
-          : response.data.platformBusinessNotices;
+        const resolvedNotices = Array.isArray(syncRes?.platformBusinessNotices)
+          ? syncRes.platformBusinessNotices
+          : Array.isArray(sharedData?.platformBusinessNotices)
+            ? sharedData.platformBusinessNotices
+            : response.data.platformBusinessNotices;
         if (Array.isArray(resolvedNotices)) {
           setPlatformBusinessNotices(() => {
             const byId = new Map<string, PlatformBusinessNoticeItem>();
@@ -2562,10 +2659,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           });
         }
 
-        if (Array.isArray(sharedData?.paymentOrders)) {
+        const resolvedPaymentOrders = Array.isArray(syncRes?.paymentOrders)
+          ? syncRes.paymentOrders
+          : Array.isArray(sharedData?.paymentOrders)
+            ? sharedData.paymentOrders
+            : null;
+        if (Array.isArray(resolvedPaymentOrders)) {
           setPaymentOrders(() => {
             const byId = new Map<string, PaymentOrderItem>();
-            for (const ord of sharedData.paymentOrders || []) {
+            for (const ord of resolvedPaymentOrders || []) {
               if (ord && ord.id) byId.set(ord.id, ord);
             }
             const merged = Array.from(byId.values());
@@ -2583,140 +2685,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
         setCustomers(mergeManualCustomers([]));
         setCampaigns([]);
-        setAdminUsers(response.data.registeredUsers ?? []);
+        setAdminUsers(rawRegisteredUsers);
         setOwnedBusinessId(localOwnedBizId);
+        setLastSyncedAtIso(new Date().toISOString());
 
-        // دریافت داده قطعی و همزمان دیتابیس PostgreSQL و تمدید کوکی نشست کاربر فعال
-        try {
-          const syncRes = await realApiClient.syncRegisteredAccounts({
-            accounts: [],
-            issueSessionForPhone: localPersistedUser?.phone || undefined,
-            appointments: [],
-          });
-          if (Array.isArray(syncRes.registeredUsers)) {
-            setAdminUsers(syncRes.registeredUsers);
-          }
-          let latestServices = nextServices;
-          if (
-            Array.isArray(syncRes.services) &&
-            syncRes.services.length > 0
-          ) {
-            const srvMap = new Map<string, ServiceItem>();
-            for (const s of syncRes.services) {
-              if (s && s.id && !/^biz-[1-8]$/.test(s.businessId)) {
-                srvMap.set(s.id, s);
-              }
-            }
-            latestServices = applySavedServiceSortOrder(
-              Array.from(srvMap.values())
-            );
-            setServices(latestServices);
-          }
-          if (
-            Array.isArray(syncRes.specialists) &&
-            syncRes.specialists.length > 0
-          ) {
-            setSpecialists(() => {
-              const spcMap = new Map<string, SpecialistItem>();
-              for (const sp of syncRes.specialists || []) {
-                if (
-                  sp &&
-                  sp.id &&
-                  !/^biz-[1-8]$/.test(sp.businessId) &&
-                  !/^spc-[1-8]$/.test(sp.id)
-                ) {
-                  spcMap.set(sp.id, sp);
-                }
-              }
-              return Array.from(spcMap.values());
-            });
-          }
-          let latestBusinesses = nextBusinesses;
-          if (
-            Array.isArray(syncRes.businesses) &&
-            syncRes.businesses.length > 0
-          ) {
-            latestBusinesses = syncStartingPricesWithServices(
-              mergeBusinessOverrides(
-                syncRes.businesses,
-                syncRes.registeredUsers,
-                true
-              ),
-              latestServices
-            );
-            setBusinesses(latestBusinesses);
-          }
-          if (Array.isArray(syncRes.appointments)) {
-            const syncedApts = syncRes.appointments;
-            setAppointments(() => {
-              const merged = mergeSavedAppointments(
-                syncedApts,
-                latestBusinesses,
-                true,
-                latestServices
-              );
-              persistSavedAppointments(merged);
-              return merged;
-            });
-          }
-          if (
-            syncRes.paymentConfig &&
-            typeof syncRes.paymentConfig === 'object'
-          ) {
-            setPaymentConfig((prev) => ({
-              ...prev,
-              ...(syncRes.paymentConfig as Partial<PaymentGatewayConfig>),
-            }));
-          }
-          if (Array.isArray(syncRes.settlementRequests)) {
-            setSettlementRequests(() => {
-              const byId = new Map<string, SettlementRequestItem>();
-              for (const s of syncRes.settlementRequests || []) {
-                if (s && s.id) byId.set(s.id, s);
-              }
-              const merged = Array.from(byId.values());
-              try {
-                window.localStorage.setItem(
-                  'timeto_settlement_requests_v1',
-                  JSON.stringify(merged)
-                );
-              } catch {
-                // ignore
-              }
-              return merged;
-            });
-          }
-          if (Array.isArray(syncRes.paymentOrders)) {
-            setPaymentOrders(() => {
-              const byId = new Map<string, PaymentOrderItem>();
-              for (const ord of syncRes.paymentOrders || []) {
-                if (ord && ord.id) byId.set(ord.id, ord);
-              }
-              const merged = Array.from(byId.values());
-              try {
-                window.localStorage.setItem(
-                  'timeto_payment_orders_v2',
-                  JSON.stringify(merged)
-                );
-              } catch {
-                // ignore
-              }
-              return merged;
-            });
-          }
-          if (Array.isArray(syncRes.platformBusinessNotices)) {
-            setPlatformBusinessNotices(() => {
-              const byId = new Map<string, PlatformBusinessNoticeItem>();
-              for (const n of syncRes.platformBusinessNotices || []) {
-                if (n && n.id) byId.set(n.id, n);
-              }
-              return applyLocalReadNotices(Array.from(byId.values()));
-            });
-          }
-          setLastSyncedAtIso(new Date().toISOString());
-        } catch {
-          // ignore
-        }
+        // ذخیره فوری اسنپ‌شات واقعی جهت جلوگیری از فلاش داده نمونه در مراجعات بعدی
+        writeRealBootstrapSnapshot({
+          businesses: nextBusinesses,
+          services: nextServices,
+          specialists: nextSpecialists,
+          categories: nextCategories,
+          reviews: nextReviews,
+          gallery: nextGallery,
+          plans: nextPlans,
+        });
 
         // هرگز پیش‌نویس نوبت انتخاب‌شده توسط مشتری را با سالن اول لیست بازنویسی نکنیم!
         setBookingDraft((prev) => ({
@@ -2763,20 +2745,21 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               customerName: effectiveUser.fullName || prev.customerName,
               customerPhone: effectiveUser.phone || prev.customerPhone,
             }));
-            await loadAuthenticatedRoleData(effectiveUser);
+            await loadAuthenticatedRoleData(effectiveUser, nextServices);
           } catch (err) {
             if (isUnauthorizedSessionError(err) || !localPersistedUser) {
               saveSessionTokenToStorage(null);
               setAuthUser(null);
             } else {
               setAuthUser(localPersistedUser);
-              await loadAuthenticatedRoleData(localPersistedUser);
+              await loadAuthenticatedRoleData(localPersistedUser, nextServices);
             }
           }
         } else {
           setAuthUser(null);
         }
       } else if (response.mode === 'mock') {
+        clearRealBootstrapSnapshot();
         setDataMode('mock');
         setDatabaseError(null);
         setBusinesses((prev) =>
@@ -2798,9 +2781,42 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                 SAMPLE_SERVICES
               )
         );
+        setGallery((prev) =>
+          prev.length > 0 ? prev : mergeSavedGallery(SAMPLE_GALLERY)
+        );
         setCustomers((prev) =>
           prev.length > 0 ? prev : mergeManualCustomers(SAMPLE_CUSTOMERS)
         );
+        setReviews((prev) => (prev.length > 0 ? prev : SAMPLE_REVIEWS));
+        setAffiliations((prev) =>
+          prev.length > 0 ? prev : SAMPLE_AFFILIATIONS
+        );
+        setDiscountCodes((prev) => {
+          if (prev.length > 0) return prev;
+          const defaultBizId = SAMPLE_BUSINESSES[0]?.id || 'biz-1';
+          const now = Date.now();
+          return [
+            {
+              id: 'dc-sample-welcome15',
+              businessId: defaultBizId,
+              code: 'TIMETO15',
+              title: 'تخفیف خوش‌آمدگویی خدمات منتخب',
+              discountType: 'PERCENT',
+              discountValue: 15,
+              maxDiscountToman: 250000,
+              applyToAllServices: true,
+              applicableServiceIds: [],
+              isTimeLimited: true,
+              expiresAtMs: now + 7 * 24 * 60 * 60 * 1000,
+              maxTotalUses: 30,
+              usedCount: 0,
+              firstVisitOnly: false,
+              isActive: true,
+              createdAtJalali: formatMsToJalaliPersian(now),
+              createdAtMs: now,
+            },
+          ];
+        });
         setLastSyncedAtIso(new Date().toISOString());
         if (localPersistedUser) {
           setAuthUser(localPersistedUser);
@@ -2983,6 +2999,35 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     void refreshRealData();
   }, []);
 
+  // بروزرسانی مداوم اسنپ‌شات واقعی هنگام افزودن یا ویرایش خدمات و اطلاعات در حالت سرور واقعی
+  useEffect(() => {
+    if (dataMode !== 'real' || isLoadingInitialData || businesses.length === 0) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      writeRealBootstrapSnapshot({
+        businesses,
+        services,
+        specialists,
+        categories,
+        reviews,
+        gallery,
+        plans,
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    dataMode,
+    isLoadingInitialData,
+    businesses,
+    services,
+    specialists,
+    categories,
+    reviews,
+    gallery,
+    plans,
+  ]);
+
   // تایید خودکار بازگشت از درگاه زیبال برای خرید بسته‌های پیامک، اشتراک و تبلیغات کسب‌وکار
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -3146,7 +3191,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || dataMode !== 'real') return;
+    if (
+      typeof window === 'undefined' ||
+      dataMode !== 'real' ||
+      isLoadingInitialData
+    ) {
+      return;
+    }
     const onWindowFocus = () => {
       void syncAdminLiveNow();
     };
@@ -3165,7 +3216,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(intervalId);
     };
-  }, [dataMode]);
+  }, [dataMode, isLoadingInitialData]);
 
   const buildSessionUserFromMemory = (
     phone: string,
@@ -10937,7 +10988,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }, [categories, services, businesses]);
 
     useEffect(() => {
-      if (dataMode !== 'real' || !authUser) return;
+      if (dataMode !== 'real' || isLoadingInitialData || !authUser) return;
       let cancelled = false;
       realApiClient
         .fetchDiscountCodes(currentBusiness?.id)
@@ -10970,7 +11021,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return () => {
         cancelled = true;
       };
-    }, [dataMode, authUser?.userId, currentBusiness?.id]);
+    }, [dataMode, isLoadingInitialData, authUser?.userId, currentBusiness?.id]);
 
     const recordDiscountCodeUsage = (codeOrId: string, businessId: string) => {
       const normalizedTarget = normalizeDiscountCode(codeOrId);

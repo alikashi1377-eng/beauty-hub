@@ -138,10 +138,18 @@ export const BUSINESS_NAV_GROUPS = [
 ];
 
 export const BusinessSidebar: React.FC = () => {
-  const { currentBusiness, services, specialists, affiliations, gallery, plans } =
-    usePrototypeData();
-  const businessName = currentBusiness?.name || 'سالن زیبایی رویال گلزار';
-  const businessSlug = currentBusiness?.slug || 'royal-golzar';
+  const {
+    isLoadingInitialData,
+    currentBusiness,
+    services,
+    specialists,
+    affiliations,
+    gallery,
+    plans,
+  } = usePrototypeData();
+  const isWaitingForBusiness = isLoadingInitialData && !currentBusiness;
+  const businessName = currentBusiness?.name || 'پنل مدیریت کسب‌وکار';
+  const businessSlug = currentBusiness?.slug || '';
   const workshopsActive = isWorkshopsAddonActive(currentBusiness);
 
   const completionSummary = computeBusinessProfileCompletion({
@@ -166,7 +174,9 @@ export const BusinessSidebar: React.FC = () => {
           <Link to="/" className="min-w-0">
             <TimetoLogo size="sm" theme="dark" subtitle="پنل مدیریت سالن" />
           </Link>
-          {isOnboardingIncomplete ? (
+          {isWaitingForBusiness ? (
+            <span className="h-5 w-14 rounded-full bg-white/15 animate-pulse shrink-0" />
+          ) : isOnboardingIncomplete ? (
             <span className="whitespace-nowrap shrink-0 text-[10px] font-bold text-[#00E5FF] bg-white/10 px-2.5 py-0.5 rounded-full border border-white/15 tabular-nums">
               تکمیل {toPersianDigits(completionSummary.totalPercent)}٪
             </span>
@@ -178,20 +188,33 @@ export const BusinessSidebar: React.FC = () => {
         </div>
 
         <div className="mt-4 p-3 rounded-2xl bg-white/10 border border-white/15">
-          <p className="text-xs font-extrabold text-white truncate">
-            {businessName}
-          </p>
-          <Link
-            to={`/salon/${businessSlug}`}
-            className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-bold text-[#00E5FF] hover:text-white transition-colors"
-          >
-            <span>مشاهده ویترین آنلاین</span>
-            <ExternalLink className="w-3 h-3" />
-          </Link>
+          {isWaitingForBusiness ? (
+            <div className="space-y-2 animate-pulse" aria-label="در حال بارگذاری اطلاعات سالن">
+              <div className="h-3.5 w-32 rounded bg-white/25" />
+              <div className="h-3 w-24 rounded bg-white/15" />
+            </div>
+          ) : (
+            <>
+              <p className="text-xs font-extrabold text-white truncate">
+                {businessName}
+              </p>
+              {businessSlug ? (
+                <Link
+                  to={`/salon/${businessSlug}`}
+                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-bold text-[#00E5FF] hover:text-white transition-colors"
+                >
+                  <span>مشاهده ویترین آنلاین</span>
+                  <ExternalLink className="w-3 h-3" />
+                </Link>
+              ) : null}
+            </>
+          )}
         </div>
 
         {/* حلقه و نوار مینیمال درصد تکمیل پروفایل نسبت به پلن */}
-        <SidebarProfileCompletionRing summary={completionSummary} />
+        {!isWaitingForBusiness ? (
+          <SidebarProfileCompletionRing summary={completionSummary} />
+        ) : null}
       </div>
 
       {/* آیتم‌های ناوبری کامل پیشخوان (از همان ابتدا بدون قفل در دسترس) */}

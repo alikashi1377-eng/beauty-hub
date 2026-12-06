@@ -12,7 +12,6 @@ import {
   HeartHandshake,
   ShieldCheck,
   Star,
-  ChevronDown,
   ChevronLeft,
   ChevronsDown,
   Zap,
@@ -37,6 +36,7 @@ import {
   ProfessionalCard,
 } from '../../components/ui/MarketplaceComponents';
 import { isBusinessReadyForPublicDisplay } from '../../components/business/BusinessProfileCompletionWidget';
+import { HomeSeoDiscoverySection } from '../../components/seo/HomeSeoDiscoverySection';
 
 const TIMETO_HERO_SPA_WEBP_URL = '/assets/beauty/timeto-hero-spa.webp';
 
@@ -53,6 +53,7 @@ const CATEGORY_ICON_MAP: Record<string, React.ReactNode> = {
 
 export const HomePage: React.FC = () => {
   const {
+    isLoadingInitialData,
     businesses,
     services,
     specialists,
@@ -67,11 +68,11 @@ export const HomePage: React.FC = () => {
   const [genderAudienceFilter, setGenderAudienceFilter] = useState<
     'ALL' | 'FEMALE' | 'MALE'
   >('ALL');
-  const [openFaqIndex, setOpenFaqIndex] = useState<number>(0);
 
   const approvedSalons = businesses.filter((b) =>
     isBusinessReadyForPublicDisplay({ business: b, services, specialists })
   );
+  const showHomeSkeleton = isLoadingInitialData && approvedSalons.length === 0;
   const approvedSalonIds = new Set(
     approvedSalons.flatMap((b) => [b.id, b.slug])
   );
@@ -219,21 +220,6 @@ export const HomePage: React.FC = () => {
   const isSpotlightFav = spotlightSpecialist
     ? favoriteSpecialistIds.includes(spotlightSpecialist.id)
     : false;
-
-  const homeFaqs = [
-    {
-      q: 'آیا تعرفه‌های درج‌شده در پروفایل سالن‌ها شفاف و واقعی است؟',
-      a: 'بله؛ تمامی سالن‌ها و متخصصان عضو Timeto (تایم تو) تعرفه پایه خدمات به تومان و مدت زمان هر خدمت را درج می‌کنند.',
-    },
-    {
-      q: 'چگونه نوبت رزروشده خود را پیگیری یا لغو کنم؟',
-      a: 'در بخش «نوبت‌ها» می‌توانید وضعیت تایید، کد رهگیری و گزینه لغو نوبت را مشاهده کنید.',
-    },
-    {
-      q: 'چطور می‌توانم سالن زیبایی یا خدمات تخصصی خود را ثبت کنم؟',
-      a: 'از طریق دکمه «ثبت کسب‌وکار» در بالای صفحه، در چند گام کوتاه مشخصات سالن، خدمات و ساعات کاری خود را ثبت کنید.',
-    },
-  ];
 
   const categoryScrollRef = React.useRef<HTMLDivElement | null>(null);
   const [isCatScrollPaused, setIsCatScrollPaused] = useState(false);
@@ -469,6 +455,15 @@ export const HomePage: React.FC = () => {
           </Link>
         </div>
 
+        {showHomeSkeleton ? (
+          <div
+            className="grid grid-cols-1 lg:grid-cols-12 gap-5 animate-pulse"
+            aria-label="در حال بارگذاری پیشنهادهای ویژه"
+          >
+            <div className="lg:col-span-7 h-56 rounded-3xl bg-slate-200/80 border border-[#CBD5E1]" />
+            <div className="lg:col-span-5 h-56 rounded-3xl bg-white border border-[#CBD5E1]" />
+          </div>
+        ) : homeBannerPrimary ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div
             className={`${
@@ -483,57 +478,48 @@ export const HomePage: React.FC = () => {
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-xs text-xs font-extrabold text-[#00E5FF]">
                 <Percent className="w-3.5 h-3.5 text-[#F59E0B]" />
                 <span>
-                  {homeBannerPrimary?.sponsoredLabel ||
-                    'تا ۲۵٪ تخفیف ویژه رزرو آنلاین'}
+                  {homeBannerPrimary.sponsoredLabel ||
+                    'پیشنهاد ویژه رزرو آنلاین'}
                 </span>
               </span>
               <h3 className="text-lg sm:text-2xl font-extrabold leading-snug">
-                {homeBannerPrimary
-                  ? `${homeBannerPrimary.name} (${homeBannerPrimary.neighborhood})`
-                  : 'پکیج تخصصی احیا، پروتئین‌تراپی و استایل مو در رویال گلزار'}
+                {`${homeBannerPrimary.name} (${homeBannerPrimary.neighborhood})`}
               </h3>
               <p className="text-xs sm:text-sm text-white/85 leading-relaxed">
-                {homeBannerPrimary?.shortDescription ||
-                  'همراه با مشاوره رایگان سلامت مو و تضمین استفاده از مواد اورجینال در نوبت‌های صبح و عصر.'}
+                {homeBannerPrimary.shortDescription}
               </p>
               <div className="pt-1 flex flex-wrap items-center gap-2.5">
                 <Link
-                  to={
-                    homeBannerPrimary
-                      ? `/salon/${homeBannerPrimary.slug}`
-                      : '/salon/royal-golzar'
-                  }
+                  to={`/salon/${homeBannerPrimary.slug}`}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#00E5FF] text-[#061138] hover:bg-white text-xs sm:text-sm font-extrabold transition-colors shadow-sm"
                 >
                   <span>مشاهده پروفایل سالن</span>
                   <ArrowLeft className="w-4 h-4" />
                 </Link>
-                {homeBannerPrimary ? (
-                  <span className="text-xs font-bold text-slate-200 tabular-nums">
-                    {(() => {
-                      const count = services.filter(
-                        (s) =>
-                          s.isActive !== false &&
-                          (s.businessId === homeBannerPrimary.id ||
-                            s.businessId === homeBannerPrimary.slug)
-                      ).length;
-                      return count > 0
-                        ? `${toPersianDigits(count)} خدمت قابل رزرو آنلاین`
-                        : 'رزرو آنلاین ۲۴ ساعته';
-                    })()}
-                  </span>
-                ) : null}
+                <span className="text-xs font-bold text-slate-200 tabular-nums">
+                  {(() => {
+                    const count = services.filter(
+                      (s) =>
+                        s.isActive !== false &&
+                        (s.businessId === homeBannerPrimary.id ||
+                          s.businessId === homeBannerPrimary.slug)
+                    ).length;
+                    return count > 0
+                      ? `${toPersianDigits(count)} خدمت قابل رزرو آنلاین`
+                      : 'رزرو آنلاین ۲۴ ساعته';
+                  })()}
+                </span>
               </div>
             </div>
 
             <div className="w-full sm:w-44 h-44 rounded-2xl overflow-hidden border-2 border-white/25 shrink-0 shadow-lg">
               <img
                 src={
-                  homeBannerPrimary?.avatarUrl ||
-                  homeBannerPrimary?.coverUrl ||
-                  getBeautyPhotoUrl('رویال گلزار', 'مو و رنگ')
+                  homeBannerPrimary.avatarUrl ||
+                  homeBannerPrimary.coverUrl ||
+                  getBeautyPhotoUrl(homeBannerPrimary.name, homeBannerPrimary.typeLabel)
                 }
-                alt={homeBannerPrimary?.name || 'پکیج استایل و احیای مو'}
+                alt={homeBannerPrimary.name}
                 loading="lazy"
                 decoding="async"
                 width={176}
@@ -606,6 +592,7 @@ export const HomePage: React.FC = () => {
             </div>
           ) : null}
         </div>
+        ) : null}
 
         {extraSponsoredSalons.length > 0 ? (
           <div className="pt-2 space-y-2">
@@ -705,20 +692,31 @@ export const HomePage: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:gap-5 no-scrollbar">
-          {filteredProfessionals.map((sp) => (
-            <div
-              key={sp.id}
-              className="w-[215px] sm:w-auto shrink-0 snap-start"
-            >
-              <ProfessionalCard
-                specialist={sp}
-                isFavorite={favoriteSpecialistIds.includes(sp.id)}
-                onToggleFavorite={toggleFavoriteSpecialist}
+        {showHomeSkeleton ? (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-5 animate-pulse">
+            {[1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                className="h-64 rounded-2xl bg-white border border-[#E2E8F0]"
               />
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:gap-5 no-scrollbar">
+            {filteredProfessionals.map((sp) => (
+              <div
+                key={sp.id}
+                className="w-[215px] sm:w-auto shrink-0 snap-start"
+              >
+                <ProfessionalCard
+                  specialist={sp}
+                  isFavorite={favoriteSpecialistIds.includes(sp.id)}
+                  onToggleFavorite={toggleFavoriteSpecialist}
+                />
+              </div>
+            ))}
+          </div>
+        )}
 
         {spotlightSpecialist ? (
           <div className="rounded-3xl border border-[#CBD5E1] bg-white p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-center shadow-xs">
@@ -782,7 +780,7 @@ export const HomePage: React.FC = () => {
               </p>
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2E8F0]">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {spotlightSpecialist.specialties.map((spec) => (
+                  {(spotlightSpecialist.specialties || []).map((spec) => (
                     <span
                       key={spec}
                       className="px-2.5 py-1 rounded-full bg-[#F8FAFC] border border-[#CBD5E1] text-[11px] font-semibold text-[#334155]"
@@ -866,68 +864,34 @@ export const HomePage: React.FC = () => {
           ) : null}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {featuredBusinesses.map((biz) => (
-            <BusinessCard
-              key={biz.id}
-              business={biz}
-              isFavorite={favoriteBusinessIds.includes(biz.id)}
-              onToggleFavorite={toggleFavoriteBusiness}
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* ۵. پرسش‌های متداول */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-4 space-y-2">
-          <p className="text-xs font-bold text-[#0057FF]">پاسخ به سوالات رایج</p>
-          <h2 className="text-xl font-extrabold text-[#061138]">
-            پرسش‌های متداول درباره رزرو نوبت
-          </h2>
-          <p className="text-xs text-[#475569] leading-relaxed">
-            برای راهنمایی بیشتر می‌توانید به بخش پشتیبانی و راهنما مراجعه کنید.
-          </p>
-          <div className="pt-2">
-            <Link to="/help">
-              <Button variant="outline" size="sm">
-                مرکز راهنما و پشتیبانی
-              </Button>
-            </Link>
-          </div>
-        </div>
-
-        <div className="lg:col-span-8 space-y-3">
-          {homeFaqs.map((item, idx) => {
-            const isOpen = openFaqIndex === idx;
-            return (
+        {showHomeSkeleton ? (
+          <div
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-pulse"
+            aria-label="در حال بارگذاری سالن‌ها و مراکز"
+          >
+            {[1, 2, 3].map((idx) => (
               <div
                 key={idx}
-                className="rounded-2xl border border-[#CBD5E1] bg-white overflow-hidden"
-              >
-                <button
-                  type="button"
-                  onClick={() => setOpenFaqIndex(isOpen ? -1 : idx)}
-                  aria-expanded={isOpen}
-                  className="w-full px-5 py-4 text-right flex items-center justify-between gap-4 text-sm font-bold text-[#061138] hover:bg-[#F8FAFC] cursor-pointer"
-                >
-                  <span>{item.q}</span>
-                  <ChevronDown
-                    className={`w-4 h-4 text-[#475569] shrink-0 transition-transform ${
-                      isOpen ? 'rotate-180 text-[#0057FF]' : ''
-                    }`}
-                  />
-                </button>
-                {isOpen ? (
-                  <div className="px-5 pb-4 text-xs sm:text-sm text-[#334155] leading-relaxed border-t border-[#E2E8F0] pt-3">
-                    {item.a}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+                className="h-80 rounded-3xl bg-white border border-[#E2E8F0]"
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {featuredBusinesses.map((biz) => (
+              <BusinessCard
+                key={biz.id}
+                business={biz}
+                isFavorite={favoriteBusinessIds.includes(biz.id)}
+                onToggleFavorite={toggleFavoriteBusiness}
+              />
+            ))}
+          </div>
+        )}
       </section>
+
+      {/* ۵. پرسش‌های متداول و دایرکتوری محلی سئو (کامل در دسکتاپ، جمع‌شونده در وب موبایل، مخفی در PWA) */}
+      <HomeSeoDiscoverySection businesses={businesses} />
     </div>
   );
 };

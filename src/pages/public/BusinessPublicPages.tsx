@@ -99,6 +99,7 @@ export const BusinessPublicProfileView: React.FC<{
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     dataMode,
+    isLoadingInitialData,
     authUser,
     ownedBusinessId,
     openAuthModal,
@@ -251,6 +252,22 @@ export const BusinessPublicProfileView: React.FC<{
       setWorkshopAttendeeNote('');
     }
   };
+
+  if (isLoadingInitialData && !business) {
+    return (
+      <div
+        className="space-y-4 my-4 animate-pulse"
+        aria-label="در حال بارگذاری پروفایل مرکز"
+      >
+        <div className="h-56 sm:h-72 rounded-3xl bg-white border border-[#E2E8F0]" />
+        <div className="h-14 rounded-2xl bg-white border border-[#E2E8F0]" />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="h-32 rounded-2xl bg-white border border-[#E2E8F0]" />
+          <div className="h-32 rounded-2xl bg-white border border-[#E2E8F0]" />
+        </div>
+      </div>
+    );
+  }
 
   if (
     !business ||

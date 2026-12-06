@@ -21,6 +21,7 @@ import { AppLayout } from './layouts/AppLayout';
 import { HomePage } from './pages/public/HomePage';
 import { NotFoundState } from './components/ui/StateViews';
 import { AppUpdateBanner } from './components/ui/AppUpdateBanner';
+import { RouteSeoManager } from './components/seo/RouteSeoManager';
 import { isChunkLoadError, lazyWithRetry } from './utils/lazyWithRetry';
 
 class AppErrorBoundary extends React.Component<
@@ -93,6 +94,16 @@ const AboutPage = lazyWithRetry(() =>
 const HelpPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.HelpPage,
+  }))
+);
+const GuidesIndexPage = lazyWithRetry(() =>
+  import('./pages/public/GuidesPages').then((m) => ({
+    default: m.GuidesIndexPage,
+  }))
+);
+const GuideDetailPage = lazyWithRetry(() =>
+  import('./pages/public/GuidesPages').then((m) => ({
+    default: m.GuideDetailPage,
   }))
 );
 
@@ -367,6 +378,7 @@ export default function App() {
     <AppErrorBoundary>
       <PrototypeDataProvider>
         <BrowserRouter>
+          <RouteSeoManager />
           <AppLayout>
           <React.Suspense
             fallback={
@@ -384,6 +396,8 @@ export default function App() {
               <Route path="/pricing" element={<PricingPage />} />
               <Route path="/about" element={<AboutPage />} />
               <Route path="/help" element={<HelpPage />} />
+              <Route path="/guides" element={<GuidesIndexPage />} />
+              <Route path="/guides/:slug" element={<GuideDetailPage />} />
 
             {/* ۲. صفحه عمومی کسب‌وکار */}
             <Route

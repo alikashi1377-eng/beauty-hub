@@ -3,5 +3,9 @@ Allow: /
 Disallow: /admin/
 Disallow: /app/
 Disallow: /api/
+Disallow: /me/
+Disallow: /booking/
+Disallow: /login
+Disallow: /business/
 
 Sitemap: https://timeto24.ir/sitemap.xml

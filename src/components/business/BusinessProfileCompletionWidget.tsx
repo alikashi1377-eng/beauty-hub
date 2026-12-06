@@ -142,7 +142,7 @@ export function computeBusinessProfileCompletion(params: {
         business.type !== BusinessType.IndependentSpecialist
       )
   );
-  const openDays = (business.workingHours || []).filter((h) => h.isOpen);
+  const openDays = (Array.isArray(business.workingHours) ? business.workingHours : []).filter((h) => h.isOpen);
 
   // ۱. مشخصات پایه و نشانی دقیق (۲۰٪)
   const hasBasicAndLocation = Boolean(

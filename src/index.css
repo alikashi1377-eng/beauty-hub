@@ -171,6 +171,17 @@ textarea {
   touch-action: manipulation;
 }
 
+/* فاصله امن بالا و پایین برای آیفون‌های دارای Dynamic Island / ناچ (آیفون ۱۴ تا ۱۷ در حالت PWA) */
+.pt-safe-top {
+  padding-top: constant(safe-area-inset-top);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe-bottom {
+  padding-bottom: constant(safe-area-inset-bottom);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 
 /* مخفی‌سازی اسکرول‌بار افقی در نوارهای فیلتر و تب موبایل */
 .no-scrollbar::-webkit-scrollbar {

@@ -13,6 +13,8 @@ import {
   buildSalonBookingTargetUrl,
   resolveInitialBookingStep,
   computeBusinessDashboardOverview,
+  sortPendingQueueForOwner,
+  sortTodayAppointmentsForOwner,
   resolveMergedBusinessApprovalStatus,
   isBusinessPubliclyVisible,
   normalizeAdminSearchText,
@@ -693,6 +695,130 @@ describe('Business Dashboard Overview Aggregation (computeBusinessDashboardOverv
     assert.deepEqual(
       res.pendingAppointments.slice(0, 2).map((a) => a.id),
       ['apt-bulk-6', 'apt-bulk-10']
+    );
+  });
+
+  it('sorts today appointments with upcoming slots on top and passed/completed slots below', () => {
+    // Current time: 14:30 (870 minutes)
+    const nowMinutes = 14 * 60 + 30;
+    const sorted = sortTodayAppointmentsForOwner(
+      [
+        {
+          id: 'passed-done',
+          businessId: 'biz-1',
+          customerName: 'مشتری ۱',
+          serviceTitle: 'ناخن',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۰۹:۰۰',
+          priceToman: 300000,
+          status: 'COMPLETED',
+          inPersonSettled: true,
+        },
+        {
+          id: 'passed-unsettled',
+          businessId: 'biz-1',
+          customerName: 'مشتری ۲',
+          serviceTitle: 'رنگ مو',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۳:۰۰',
+          priceToman: 500000,
+          status: 'CONFIRMED',
+        },
+        {
+          id: 'upcoming-late',
+          businessId: 'biz-1',
+          customerName: 'مشتری ۳',
+          serviceTitle: 'فیشال',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۸:۰۰',
+          priceToman: 400000,
+          status: 'CONFIRMED',
+        },
+        {
+          id: 'upcoming-next',
+          businessId: 'biz-1',
+          customerName: 'مشتری ۴',
+          serviceTitle: 'لیزر',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۵:۰۰',
+          priceToman: 450000,
+          status: 'CONFIRMED',
+        },
+        {
+          id: 'upcoming-pending',
+          businessId: 'biz-1',
+          customerName: 'مشتری ۵',
+          serviceTitle: 'اصلاح',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۶:۳۰',
+          priceToman: 250000,
+          status: 'PENDING',
+        },
+      ],
+      nowMinutes
+    );
+
+    assert.deepEqual(
+      sorted.upcoming.map((a) => a.id),
+      ['upcoming-next', 'upcoming-pending', 'upcoming-late']
+    );
+    assert.deepEqual(
+      sorted.passed.map((a) => a.id),
+      ['passed-unsettled', 'passed-done']
+    );
+    assert.equal(sorted.nextUpId, 'upcoming-next');
+  });
+
+  it('pushes expired pending appointments below actionable pending requests', () => {
+    const nowMs = 1_760_000_000_000;
+    const sorted = sortPendingQueueForOwner(
+      [
+        {
+          id: 'pending-expired-today',
+          businessId: 'biz-1',
+          customerName: 'گذشته امروز',
+          serviceTitle: 'ناخن',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۰:۰۰',
+          priceToman: 300000,
+          status: 'PENDING',
+          createdAtMs: nowMs - 60 * 60 * 1000,
+        },
+        {
+          id: 'pending-future',
+          businessId: 'biz-1',
+          customerName: 'فردا',
+          serviceTitle: 'لیزر',
+          dateJalali: '۱۴۰۵/۰۹/۱۲',
+          timeSlot: '۱۱:۰۰',
+          priceToman: 500000,
+          status: 'PENDING',
+          createdAtMs: nowMs - 10 * 60 * 1000,
+        },
+        {
+          id: 'pending-upcoming-today',
+          businessId: 'biz-1',
+          customerName: 'امروز عصر',
+          serviceTitle: 'فیشال',
+          dateJalali: '۱۴۰۵/۰۹/۱۱',
+          timeSlot: '۱۷:۰۰',
+          priceToman: 400000,
+          status: 'PENDING',
+          createdAtMs: nowMs - 5 * 60 * 1000,
+        },
+      ],
+      '1405/09/11',
+      14 * 60,
+      nowMs
+    );
+
+    assert.deepEqual(
+      sorted.actionable.map((a) => a.id),
+      ['pending-upcoming-today', 'pending-future']
+    );
+    assert.deepEqual(
+      sorted.expired.map((a) => a.id),
+      ['pending-expired-today']
     );
   });
 

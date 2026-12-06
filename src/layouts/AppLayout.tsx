@@ -404,7 +404,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       {isBusinessPanel ? (
         <div className="flex-1 flex flex-col w-full min-h-screen">
           {/* هدر یکپارچه و خلوت پیشخوان کسب‌وکار: پروفایل سمت راست و اعلان‌ها سمت چپ */}
-          <header className="bg-white/95 backdrop-blur-md border-b border-[#CBD5E1] px-4 sm:px-6 lg:px-10 py-3 relative md:sticky md:top-0 z-20">
+          <header className="bg-white/95 backdrop-blur-md border-b border-[#CBD5E1] px-4 sm:px-6 lg:px-10 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] relative md:sticky md:top-0 z-20">
             <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-3">
               {/* منوی پروفایل و خروج در سمت راست برای دسترسی راحت‌تر کاربران راست‌دست */}
               <BusinessAvatarProfileMenu />
@@ -582,9 +582,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           </main>
 
           {shouldShowPublicFooter ? (
-            <div className="pb-24 lg:pb-0">
-              <PublicFooter />
-            </div>
+            <PublicFooter />
           ) : (
             <div
               className={

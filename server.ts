@@ -6,6 +6,10 @@ import express from 'express';
 import { createApiApp } from './server/app';
 import { loadServerEnv } from './server/config/env';
 import { startAppointmentReminderScheduler } from './server/services/appointmentReminderScheduler';
+import {
+  generateDynamicSitemapXml,
+  renderSeoInjectedHtml,
+} from './server/services/seoServerService';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -113,13 +117,53 @@ async function startServer() {
 
   attachHttpCompression(app);
 
+  // نقشه سایت پویا (Sitemap XML) شامل صفحات عمومی، دسته‌بندی‌ها و سالن‌های تاییدشده
+  app.get('/sitemap.xml', async (req, res) => {
+    try {
+      const xml = await generateDynamicSitemapXml(config, req);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.status(200).send(xml);
+    } catch {
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res
+        .status(200)
+        .send(
+          '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://timeto24.ir/</loc></url></urlset>'
+        );
+    }
+  });
+
   if (config.nodeEnv !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+
+    const devIndexPath = path.resolve(__dirname, 'index.html');
+    app.get('*', async (req, res, next) => {
+      if (
+        req.path.startsWith('/api/') ||
+        /\.[a-z0-9]{2,6}$/i.test(req.path)
+      ) {
+        next();
+        return;
+      }
+      try {
+        const rawHtml = fs.readFileSync(devIndexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(
+          req.originalUrl,
+          rawHtml
+        );
+        const seoHtml = await renderSeoInjectedHtml(transformed, req, config);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(seoHtml);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     const indexHtmlPath = path.join(distPath, 'index.html');
@@ -240,8 +284,8 @@ async function startServer() {
         })
       );
 
-      // ۳. ارسال index.html با فشرده‌سازی کامل Brotli / Gzip و جلوگیری کامل از کش شدن نسخه قدیمی HTML
-      app.get('*', (req, res) => {
+      // ۳. ارسال index.html با تزریق متادیتای اختصاصی سئو هر مسیر و فشرده‌سازی خودکار Brotli / Gzip
+      app.get('*', async (req, res) => {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader(
           'Cache-Control',
@@ -252,21 +296,9 @@ async function startServer() {
         res.setHeader('Vary', 'Accept-Encoding');
         try {
           const cachedHtml = getCompressedAsset(indexHtmlPath);
-          const acceptEncoding = String(req.headers['accept-encoding'] || '');
-          if (/\bbr\b/i.test(acceptEncoding)) {
-            res.setHeader('Content-Encoding', 'br');
-            res.setHeader('Content-Length', String(cachedHtml.br.byteLength));
-            res.end(cachedHtml.br);
-            return;
-          }
-          if (/\bgzip\b/i.test(acceptEncoding)) {
-            res.setHeader('Content-Encoding', 'gzip');
-            res.setHeader('Content-Length', String(cachedHtml.gzip.byteLength));
-            res.end(cachedHtml.gzip);
-            return;
-          }
-          res.setHeader('Content-Length', String(cachedHtml.raw.byteLength));
-          res.end(cachedHtml.raw);
+          const rawHtml = cachedHtml.raw.toString('utf8');
+          const seoHtml = await renderSeoInjectedHtml(rawHtml, req, config);
+          res.status(200).send(seoHtml);
         } catch {
           res.sendFile(indexHtmlPath);
         }

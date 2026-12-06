@@ -528,7 +528,7 @@ export const BusinessDashboardPage: React.FC = () => {
     (sp) => sp.isActive !== false
   );
 
-  if (isLoadingInitialData && !currentBiz) {
+  if (isLoadingInitialData && (!currentBiz || bizServicesList.length === 0)) {
     return (
       <div className="space-y-4 py-2 animate-pulse" aria-label="در حال بارگذاری پیشخوان">
         <div className="h-14 rounded-2xl bg-white/80 border border-[#E2E8F0]" />
@@ -2673,6 +2673,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
 export const BusinessServicesPage: React.FC = () => {
   const navigate = useNavigate();
   const {
+    isLoadingInitialData,
     currentBusiness,
     businesses,
     services,
@@ -3397,6 +3398,25 @@ export const BusinessServicesPage: React.FC = () => {
     ...OTHER_DOMAIN_SERVICE_PRESETS,
     ...CLINIC_EXTRA_PRESETS,
   ].filter((p) => p.domainCategory === activeKitCategory);
+
+  if (isLoadingInitialData && (!currentBiz || bizServices.length === 0)) {
+    return (
+      <div
+        className="space-y-4 py-2 animate-pulse"
+        aria-label="در حال بارگذاری خدمات و تعرفه‌ها"
+      >
+        <div className="h-16 rounded-2xl bg-white border border-[#E2E8F0]" />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {[1, 2, 3, 4].map((idx) => (
+            <div
+              key={idx}
+              className="h-28 rounded-2xl bg-white border border-[#E2E8F0]"
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">

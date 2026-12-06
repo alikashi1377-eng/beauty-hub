@@ -51,9 +51,10 @@ const SPECIALIST_PORTRAITS_MEN = [
 ];
 
 function hashSeed(input: string): number {
+  const safeInput = typeof input === 'string' ? input : '';
   let h = 0;
-  for (let i = 0; i < input.length; i++) {
-    h = (h * 31 + input.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < safeInput.length; i++) {
+    h = (h * 31 + safeInput.charCodeAt(i)) >>> 0;
   }
   return h;
 }

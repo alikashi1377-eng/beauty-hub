@@ -78,7 +78,7 @@ export const PublicMobileBottomNav: React.FC = () => {
       className={`lg:hidden rounded-3xl bg-[#041033]/98 backdrop-blur-xl border-2 border-[#0057FF]/80 ring-1 ring-[#00E5FF]/40 shadow-[0_18px_42px_-4px_rgba(0,45,160,0.65)] px-2 py-1.5 ${
         isBookingFlow
           ? 'relative mx-3.5 mt-2 mb-4 z-10'
-          : 'fixed bottom-2.5 inset-x-3 z-40'
+          : 'fixed bottom-[calc(0.625rem+env(safe-area-inset-bottom,0px))] inset-x-3 z-40'
       }`}
     >
       <div className="max-w-md mx-auto grid grid-cols-5 items-center gap-1">

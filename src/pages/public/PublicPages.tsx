@@ -82,6 +82,7 @@ export const SearchPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
+    isLoadingInitialData,
     businesses,
     services,
     specialists,
@@ -97,7 +98,9 @@ export const SearchPage: React.FC = () => {
     searchParams.get('category') ?? 'ALL'
   );
   const [typeFilter, setTypeFilter] = useState<BusinessType | 'ALL'>('ALL');
-  const [neighborhoodFilter, setNeighborhoodFilter] = useState<string>('ALL');
+  const [neighborhoodFilter, setNeighborhoodFilter] = useState<string>(
+    searchParams.get('neighborhood') ?? 'ALL'
+  );
   const [minServices, setMinServices] = useState<number>(0);
   const [verifiedOnly, setVerifiedOnly] = useState<boolean>(false);
   const [topRatedOnly, setTopRatedOnly] = useState<boolean>(false);
@@ -109,8 +112,10 @@ export const SearchPage: React.FC = () => {
   useEffect(() => {
     const qParam = searchParams.get('q');
     const catParam = searchParams.get('category');
+    const hoodParam = searchParams.get('neighborhood');
     if (qParam !== null) setQuery(qParam);
     if (catParam !== null) setCategoryFilter(catParam);
+    if (hoodParam !== null) setNeighborhoodFilter(hoodParam || 'ALL');
   }, [searchParams]);
 
   useEffect(() => {
@@ -825,7 +830,19 @@ export const SearchPage: React.FC = () => {
           </div>
         ) : null}
 
-        {finalFiltered.length === 0 ? (
+        {isLoadingInitialData && finalFiltered.length === 0 ? (
+          <div
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 animate-pulse"
+            aria-label="در حال بارگذاری مراکز زیبایی"
+          >
+            {[1, 2, 3, 4, 5, 6].map((idx) => (
+              <div
+                key={idx}
+                className="h-64 rounded-2xl bg-white border border-[#E2E8F0]"
+              />
+            ))}
+          </div>
+        ) : finalFiltered.length === 0 ? (
           <EmptyState
             title="مرکزی مطابق با فیلترهای انتخابی شما یافت نشد"
             description="با برداشتن یکی از فیلترها یا انتخاب «همه لاین‌ها» می‌توانید تمام مراکز فعال را ببینید."
