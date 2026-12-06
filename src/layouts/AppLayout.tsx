@@ -22,13 +22,10 @@ import {
   toPersianDigits,
 } from '../utils/formatters';
 import { shouldShowAiStudioPreviewBar } from '../utils/appointmentSync';
-import { resolveOnboardingGateState } from '../utils/panelBusinessLogic';
 import { AppointmentStatus } from '../types';
 import {
-  BusinessOnboardingWizardWorkspace,
   BusinessProfileCompletionBanner,
   computeBusinessProfileCompletion,
-  isBusinessOnboardingRouteAllowed,
 } from '../components/business/BusinessProfileCompletionWidget';
 
 import { BusinessSidebar } from '../components/navigation/BusinessSidebar';
@@ -103,19 +100,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     [currentBusiness, services, specialists, affiliations, gallery, plans]
   );
 
-  // کش وضعیت تکمیل پروفایل هر کسب‌وکار برای جلوگیری از پرش ۱ تا ۲ ثانیه‌ای به Onboarding هنگام رفرش صفحه
+  // کش وضعیت تکمیل پروفایل هر کسب‌وکار برای حفظ پایداری UI هنگام رفرش صفحه
   const readinessCacheKey = currentBusiness?.id
     ? `timeto_biz_ready_v1_${currentBusiness.id}`
     : '';
-  const wasCachedReady = React.useMemo(() => {
-    if (!readinessCacheKey || typeof window === 'undefined') return false;
-    try {
-      return window.localStorage.getItem(readinessCacheKey) === '1';
-    } catch {
-      return false;
-    }
-  }, [readinessCacheKey]);
-
   React.useEffect(() => {
     if (!readinessCacheKey || typeof window === 'undefined') return;
     if (businessProfileCompletion.isReadyForPublicShowcase) {
@@ -126,13 +114,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       }
     }
   }, [readinessCacheKey, businessProfileCompletion.isReadyForPublicShowcase]);
-
-  const onboardingGateState = resolveOnboardingGateState({
-    isLoadingInitialData,
-    isReadyForPublicShowcase: businessProfileCompletion.isReadyForPublicShowcase,
-    wasCachedReady,
-    hasServicesLoaded: services.length > 0,
-  });
 
   const isBusinessPanel = pathname === '/app' || pathname.startsWith('/app/');
   const isAdminPanel = pathname === '/admin' || pathname.startsWith('/admin/');
@@ -176,7 +157,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     isNestedSettingsSubPage ||
     pathname === '/app/profile' ||
     pathname === '/app/gallery' ||
-    location.search.includes('setup=1');
+    location.search.includes('setup=1') ||
+    location.search.includes('from=setup');
 
   const handleMainTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     if (isSwipeDisabledRoute) {
@@ -522,41 +504,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
               }
               className="flex-1 w-full px-3.5 pt-2.5 pb-32 sm:px-6 sm:pt-5 sm:pb-36 lg:px-8 lg:pt-7 lg:pb-12 min-w-0"
             >
-              {onboardingGateState === 'loading' &&
-              !isBusinessOnboardingRouteAllowed(pathname) ? (
-                <div className="space-y-4 py-2 animate-pulse" aria-label="در حال بارگذاری پیشخوان">
-                  <div className="h-24 rounded-3xl bg-white/80 border border-[#CBD5E1]" />
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
-                    <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
-                    <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
-                    <div className="h-24 rounded-2xl bg-white/80 border border-[#CBD5E1]" />
-                  </div>
-                  <div className="h-56 rounded-3xl bg-white/80 border border-[#CBD5E1]" />
+              {pathname !== '/app' &&
+              businessProfileCompletion.totalPercent < 100 &&
+              !isLoadingInitialData ? (
+                <div className="mb-3.5">
+                  <BusinessProfileCompletionBanner
+                    summary={businessProfileCompletion}
+                  />
                 </div>
-              ) : onboardingGateState === 'onboarding' &&
-                !isBusinessOnboardingRouteAllowed(pathname) ? (
-                <BusinessOnboardingWizardWorkspace
-                  summary={businessProfileCompletion}
-                  businessName={currentBusiness?.name}
-                  lockedFeatureTitle={
-                    currentRouteMeta?.title ?? 'این بخش از پیشخوان'
-                  }
-                />
-              ) : (
-                <>
-                  {pathname !== '/app' &&
-                  businessProfileCompletion.totalPercent < 100 &&
-                  !isLoadingInitialData ? (
-                    <div className="mb-3">
-                      <BusinessProfileCompletionBanner
-                        summary={businessProfileCompletion}
-                      />
-                    </div>
-                  ) : null}
-                  {children}
-                </>
-              )}
+              ) : null}
+              {children}
               <div className="h-20 shrink-0 lg:hidden" aria-hidden="true" />
             </main>
           </div>

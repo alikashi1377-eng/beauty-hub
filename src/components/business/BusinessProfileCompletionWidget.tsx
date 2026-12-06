@@ -1,21 +1,21 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
+  ArrowRight,
   Check,
+  CheckCircle2,
   Clock,
   CreditCard,
-  Lock,
   MapPin,
   Scissors,
   Sparkles,
   Users,
   ChevronLeft,
-  ChevronRight,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   BusinessItem,
   BusinessSpecialistAffiliation,
+  BusinessType,
   GalleryItem,
   ServiceItem,
   SpecialistItem,
@@ -36,6 +36,7 @@ export interface ProfileCompletionStep {
   stepNumber: number;
   routePath: string;
   title: string;
+  cleanTitle: string;
   shortLabel: string;
   weightPercent: number;
   completed: boolean;
@@ -57,11 +58,12 @@ export interface BusinessProfileCompletionSummary {
   activeSpecialistsCount: number;
   openDaysCount: number;
   steps: ProfileCompletionStep[];
+  completedSteps: ProfileCompletionStep[];
   incompleteSteps: ProfileCompletionStep[];
   nextIncompleteStep: ProfileCompletionStep | null;
 }
 
-/** مسیرهایی که در حین ویزارد ۵ مرحله‌ای باز هستند تا کسب‌وکار مراحل را بدون سردرگمی تکمیل کند */
+/** مسیرهای پنل کسب‌وکار که در تکمیل پروفایل نقش دارند */
 export const ONBOARDING_SETUP_ALLOWED_PATHS = [
   '/app',
   '/app/profile',
@@ -72,8 +74,9 @@ export const ONBOARDING_SETUP_ALLOWED_PATHS = [
   '/app/settings',
 ];
 
-export function isBusinessOnboardingRouteAllowed(pathname: string): boolean {
-  return ONBOARDING_SETUP_ALLOWED_PATHS.includes(pathname);
+export function isBusinessOnboardingRouteAllowed(_pathname: string): boolean {
+  // پس از ثبت‌نام اولیه، همه بخش‌های پیشخوان کسب‌وکار بدون قفل در دسترس هستند
+  return true;
 }
 
 export function computeBusinessProfileCompletion(params: {
@@ -117,6 +120,7 @@ export function computeBusinessProfileCompletion(params: {
       activeSpecialistsCount: 0,
       openDaysCount: 0,
       steps: [],
+      completedSteps: [],
       incompleteSteps: [],
       nextIncompleteStep: null,
     };
@@ -124,38 +128,43 @@ export function computeBusinessProfileCompletion(params: {
 
   const bizServices = services.filter(
     (s) =>
-      (s.businessId === business.id || s.businessId === business.slug) &&
+      (s.businessId === business.id ||
+        (Boolean(business.slug) && s.businessId === business.slug)) &&
       s.isActive !== false
   );
   const bizSpecialists = specialists.filter(
     (sp) =>
-      (sp.businessId === business.id || sp.businessId === business.slug) &&
-      sp.isActive !== false
+      (sp.businessId === business.id ||
+        (Boolean(business.slug) && sp.businessId === business.slug)) &&
+      sp.isActive !== false &&
+      !(
+        sp.id === `spec-ind-${business.id}` &&
+        business.type !== BusinessType.IndependentSpecialist
+      )
   );
   const openDays = (business.workingHours || []).filter((h) => h.isOpen);
 
-  // ۱. مشخصات پایه و نشانی دقیق (۲۰٪ - الزامی)
-  // توجه: عدم بارگذاری موقت مختصات نقشه هرگز نباید موجب برگشت ناخواسته به گام ۱ شود
+  // ۱. مشخصات پایه و نشانی دقیق (۲۰٪)
   const hasBasicAndLocation = Boolean(
     business.name?.trim() &&
       business.address?.trim() &&
       business.address.trim().length >= 4
   );
 
-  // ۲. تعریف خدمات قابل رزرو و تعرفه‌ها (۲۵٪ - الزامی)
+  // ۲. تعریف خدمات قابل رزرو و تعرفه‌ها (۲۵٪)
   const hasServices = bizServices.length >= 1;
 
-  // ۳. تنظیم دقیق روزها و ساعات کاری هفتگی (۲۰٪ - الزامی)
+  // ۳. تنظیم دقیق روزها و ساعات کاری هفتگی (۲۰٪)
   const hasWorkingHours =
     openDays.length > 0 && Boolean(business.workingHoursConfigured);
 
-  // ۴. معرفی متخصص سالن یا همکاری فعال با متخصص مستقل (۱۵٪ - الزامی)
+  // ۴. معرفی متخصص سالن یا همکاری فعال با متخصص مستقل (۱۵٪)
   const activeAffiliatedCount = (affiliations || []).filter(
     (a) => a.hostBusinessId === business.id && a.status === 'ACTIVE'
   ).length;
   const hasSpecialists = bizSpecialists.length >= 1 || activeAffiliatedCount >= 1;
 
-  // ۵. اطلاعات مالی: الزام دقیق ثبت شماره شبا ۲۴ رقمی معتبر ایران (تا بدون ثبت شبا هرگز تیک تکمیل نخورد) (۲۰٪ - الزامی)
+  // ۵. اطلاعات مالی: ثبت شماره شبا ۲۴ رقمی معتبر ایران (۲۰٪)
   const hasValidSheba = hasValidIranianSheba(business.bankShebaNumber);
   const hasBankInfo = hasValidSheba;
   const contractAccepted = Boolean(business.contractAccepted) && hasValidSheba;
@@ -166,61 +175,61 @@ export function computeBusinessProfileCompletion(params: {
       id: 'basic_location',
       stepNumber: 1,
       routePath: '/app/profile',
-      title: 'گام ۱: مشخصات سالن، عکس پروفایل و نشانی دقیق',
-      shortLabel: '۱. مشخصات و نشانی',
+      title: 'مشخصات سالن، عکس پروفایل و نشانی دقیق',
+      cleanTitle: 'مشخصات و نشانی دقیق',
+      shortLabel: 'مشخصات و نشانی',
       weightPercent: 20,
       completed: hasBasicAndLocation,
-      href: '/app/profile?setup=1',
-      statusHint:
-        'انتخاب عکس پروفایل و بنر، نام کسب‌وکار، معرفی کوتاه و ثبت آدرس دقیق',
+      href: '/app/profile?from=setup',
+      statusHint: 'نام مجموعه، نشانی دقیق و عکس پروفایل برای نمایش به مشتریان',
     },
     {
       id: 'services',
       stepNumber: 2,
       routePath: '/app/services',
-      title: 'گام ۲: تعریف خدمات و تعرفه‌ها (حداقل ۱ خدمت فعال)',
-      shortLabel: '۲. خدمات و تعرفه‌ها',
+      title: 'تعریف خدمات و تعرفه‌ها (حداقل ۱ خدمت فعال)',
+      cleanTitle: 'خدمات و تعرفه‌ها',
+      shortLabel: 'خدمات و تعرفه‌ها',
       weightPercent: 25,
       completed: hasServices,
-      href: '/app/services?setup=1',
-      statusHint:
-        'تعریف حداقل یک خدمت یا پکیج فعال با قیمت و زمان انجام جهت رزرو آنلاین',
+      href: '/app/services?from=setup',
+      statusHint: 'ثبت حداقل یک خدمت با قیمت و مدت زمان برای شروع رزرو آنلاین',
     },
     {
       id: 'working_hours',
       stepNumber: 3,
       routePath: '/app/working-hours',
-      title: 'گام ۳: تنظیم روزها و ساعات کاری هفتگی',
-      shortLabel: '۳. ساعات کاری',
+      title: 'تنظیم روزها و ساعات کاری هفتگی',
+      cleanTitle: 'ساعات کاری هفتگی',
+      shortLabel: 'ساعات کاری',
       weightPercent: 20,
       completed: hasWorkingHours,
-      href: '/app/working-hours?setup=1',
-      statusHint:
-        'تعیین روزهای باز بودن سالن و ساعات پذیرش (تک‌شیفت یا دو شیفته)',
+      href: '/app/working-hours?from=setup',
+      statusHint: 'تعیین روزهای فعال و ساعات پذیرش تک‌شیفت یا دو شیفته',
     },
     {
       id: 'specialists',
       stepNumber: 4,
       routePath: '/app/staff',
-      title: 'گام ۴: معرفی متخصص سالن (حداقل ۱ متخصص فعال)',
-      shortLabel: '۴. معرفی متخصص',
+      title: 'معرفی متخصص سالن (حداقل ۱ متخصص فعال)',
+      cleanTitle: 'معرفی متخصصان',
+      shortLabel: 'معرفی متخصص',
       weightPercent: 15,
       completed: hasSpecialists,
-      href: '/app/staff?setup=1',
-      statusHint:
-        'ثبت خودتان یا اعضای تیم به عنوان متخصص فعال جهت انتخاب در نوبت‌دهی',
+      href: '/app/staff?from=setup',
+      statusHint: 'معرفی خودتان یا اعضای تیم برای انتخاب در زمان رزرو نوبت',
     },
     {
       id: 'financial_info',
       stepNumber: 5,
       routePath: '/app/subscription',
-      title: 'گام ۵: ثبت شبا/کارت و تعیین درصد بیعانه آنلاین',
-      shortLabel: '۵. شبا و درصد بیعانه',
+      title: 'ثبت شماره شبا و تعیین درصد بیعانه آنلاین',
+      cleanTitle: 'شبا و درصد بیعانه',
+      shortLabel: 'شبا و درصد بیعانه',
       weightPercent: 20,
       completed: hasFinancialInfo,
-      href: '/app/subscription?setup=1',
-      statusHint:
-        'ثبت شماره شبا/کارت جهت تسویه هفتگی بیعانه‌ها و انتخاب درصد بیعانه آنلاین',
+      href: '/app/subscription?from=setup',
+      statusHint: 'ثبت شبا ۲۴ رقمی برای تسویه هفتگی و انتخاب درصد بیعانه',
     },
   ];
 
@@ -228,9 +237,9 @@ export function computeBusinessProfileCompletion(params: {
     (sum, step) => sum + (step.completed ? step.weightPercent : 0),
     0
   );
-  const completedStepsCount = steps.filter((s) => s.completed).length;
-
+  const completedSteps = steps.filter((s) => s.completed);
   const incompleteSteps = steps.filter((s) => !s.completed);
+  const completedStepsCount = completedSteps.length;
   const nextIncompleteStep = incompleteSteps[0] ?? null;
   const isReadyForPublicShowcase = incompleteSteps.length === 0;
 
@@ -248,6 +257,7 @@ export function computeBusinessProfileCompletion(params: {
     activeSpecialistsCount: bizSpecialists.length + activeAffiliatedCount,
     openDaysCount: openDays.length,
     steps,
+    completedSteps,
     incompleteSteps,
     nextIncompleteStep,
   };
@@ -260,12 +270,14 @@ export function isBusinessReadyForPublicDisplay(params: {
   business: BusinessItem;
   services: ServiceItem[];
   specialists?: SpecialistItem[];
+  affiliations?: BusinessSpecialistAffiliation[];
 }): boolean {
-  const { business, services, specialists = [] } = params;
+  const { business, services, specialists = [], affiliations = [] } = params;
   const summary = computeBusinessProfileCompletion({
     business,
     services,
     specialists,
+    affiliations,
   });
 
   const bizServices = services.filter(
@@ -306,6 +318,191 @@ const getStepIcon = (id: ProfileCompletionStep['id']) => {
 };
 
 /**
+ * محاسبه مسیر بعدی پس از ذخیره هر بخش
+ * اگر همه بخش‌ها تکمیل شده باشند به پیشخوان (/app) هدایت می‌شود.
+ */
+export function resolveNextOnboardingStepHref(params: {
+  business: BusinessItem | null | undefined;
+  services: ServiceItem[];
+  specialists: SpecialistItem[];
+  affiliations?: BusinessSpecialistAffiliation[];
+  currentStepId?: ProfileCompletionStep['id'];
+}): { nextHref: string; nextTitle: string; isAllCompleted: boolean } {
+  const summary = computeBusinessProfileCompletion({
+    business: params.business,
+    services: params.services,
+    specialists: params.specialists,
+    affiliations: params.affiliations,
+  });
+
+  if (summary.incompleteSteps.length === 0) {
+    return {
+      nextHref: '/app',
+      nextTitle: 'پیشخوان اصلی کسب‌وکار',
+      isAllCompleted: true,
+    };
+  }
+
+  if (params.currentStepId) {
+    const currentIdx = summary.steps.findIndex(
+      (s) => s.id === params.currentStepId
+    );
+    const nextAfterCurrent = summary.steps
+      .slice(currentIdx + 1)
+      .find((s) => !s.completed);
+    if (nextAfterCurrent) {
+      return {
+        nextHref: nextAfterCurrent.href,
+        nextTitle: nextAfterCurrent.cleanTitle,
+        isAllCompleted: false,
+      };
+    }
+  }
+
+  const fallbackNext = summary.incompleteSteps[0];
+  return {
+    nextHref: fallbackNext.href,
+    nextTitle: fallbackNext.cleanTitle,
+    isAllCompleted: false,
+  };
+}
+
+/**
+ * ویجت درصدی تکمیل پروفایل در بالای پیشخوان اصلی (/app)
+ * هر بخشی که تکمیل شود تیک می‌خورد و از لیست موارد باقی‌مانده کنار می‌رود تا فقط موارد ناقص باقی بمانند.
+ * با رسیدن به ۱۰۰٪ به‌طور کامل محو می‌شود.
+ */
+export const DashboardProfileCompletionCard: React.FC<{
+  summary: BusinessProfileCompletionSummary;
+}> = ({ summary }) => {
+  if (summary.totalPercent >= 100 || summary.incompleteSteps.length === 0) {
+    return null;
+  }
+
+  const isNearComplete = summary.totalPercent >= 80;
+
+  return (
+    <section
+      data-testid="dashboard-profile-completion-card"
+      aria-label="پیشرفت تکمیل پروفایل کسب‌وکار"
+      className="rounded-2xl bg-white border border-[#CBD5E1] p-4 sm:p-5 space-y-3.5"
+    >
+      {/* هدر درصدی و تعداد موارد باقی‌مانده */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h2 className="text-sm sm:text-base font-black text-[#061138]">
+            تکمیل پروفایل و فعال‌سازی ویترین آنلاین
+          </h2>
+          <p className="text-xs text-[#64748B] tabular-nums">
+            {toPersianDigits(summary.completedStepsCount)} از{' '}
+            {toPersianDigits(summary.totalStepsCount)} مورد تکمیل شده
+            <span aria-hidden="true" className="mx-1.5 text-[#CBD5E1]">
+              ·
+            </span>
+            {toPersianDigits(summary.incompleteSteps.length)} مورد باقی‌مانده
+          </p>
+        </div>
+
+        <div className="shrink-0 text-left">
+          <span
+            data-testid="dashboard-completion-percent"
+            className={`text-xl sm:text-2xl font-black tabular-nums leading-none ${
+              isNearComplete ? 'text-[#059669]' : 'text-[#0057FF]'
+            }`}
+          >
+            {toPersianDigits(summary.totalPercent)}٪
+          </span>
+        </div>
+      </div>
+
+      {/* نوار پیشرفت درصدی */}
+      <div
+        role="progressbar"
+        aria-label="درصد تکمیل پروفایل کسب‌وکار"
+        aria-valuenow={summary.totalPercent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="w-full h-2 rounded-full bg-[#EFF6FF] overflow-hidden"
+      >
+        <div
+          className={`h-full rounded-full transition-all duration-300 ${
+            isNearComplete ? 'bg-[#10B981]' : 'bg-[#0057FF]'
+          }`}
+          style={{ width: `${Math.max(4, summary.totalPercent)}%` }}
+        />
+      </div>
+
+      {/* نمایش خلوت موارد تکمیل‌شده (تیک‌خورده و کنار رفته) */}
+      {summary.completedSteps.length > 0 ? (
+        <div
+          data-testid="dashboard-completed-steps-strip"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-bold text-[#059669]"
+        >
+          <span className="inline-flex items-center gap-1 text-[#047857] font-extrabold shrink-0">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            <span>تکمیل‌شده:</span>
+          </span>
+          {summary.completedSteps.map((step, idx) => (
+            <React.Fragment key={step.id}>
+              {idx > 0 ? (
+                <span aria-hidden="true" className="text-[#A7F3D0]">
+                  ·
+                </span>
+              ) : null}
+              <Link
+                to={step.routePath}
+                className="hover:underline text-[#047857]"
+              >
+                {step.cleanTitle}
+              </Link>
+            </React.Fragment>
+          ))}
+        </div>
+      ) : null}
+
+      {/* لیست فقط موارد باقی‌مانده برای تکمیل مرحله‌به‌مرحله از همین بالای پیشخوان */}
+      <div
+        data-testid="dashboard-remaining-steps-list"
+        className="divide-y divide-[#F1F5F9] border-t border-[#F1F5F9]"
+      >
+        {summary.incompleteSteps.map((step) => (
+          <Link
+            key={step.id}
+            to={step.href}
+            data-testid={`dashboard-completion-step-${step.id}`}
+            className="group flex items-center justify-between gap-3 py-3 first:pt-3 last:pb-0.5 hover:bg-[#F8FAFC] -mx-2 px-2 rounded-xl transition-colors min-h-[52px]"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EFF6FF] text-[#0057FF] group-hover:bg-[#0057FF] group-hover:text-white transition-colors">
+                {getStepIcon(step.id)}
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
+                  {step.cleanTitle}
+                </p>
+                <p className="text-[11px] text-[#64748B] truncate mt-0.5">
+                  {step.statusHint}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[11px] font-extrabold text-[#64748B] tabular-nums hidden sm:inline whitespace-nowrap">
+                +{toPersianDigits(step.weightPercent)}٪
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-xl bg-[#EFF6FF] group-hover:bg-[#0057FF] text-[#0057FF] group-hover:text-white px-3 py-1.5 text-xs font-extrabold transition-colors whitespace-nowrap">
+                <span>تکمیل</span>
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </span>
+            </div>
+          </Link>
+        ))}
+      </div>
+    </section>
+  );
+};
+
+/**
  * ویجت دایره‌ای پیشرفت در بالای سایدبار پنل کسب‌وکار
  */
 export const SidebarProfileCompletionRing: React.FC<{
@@ -323,8 +520,8 @@ export const SidebarProfileCompletionRing: React.FC<{
     circumference - (summary.totalPercent / 100) * circumference;
 
   return (
-    <div className="mt-2.5 rounded-xl border border-amber-400/30 bg-amber-500/15 p-2.5">
-      <div className="flex items-center gap-2">
+    <div className="mt-2.5 rounded-xl border border-white/15 bg-white/10 p-2.5">
+      <div className="flex items-center gap-2.5">
         <div className="relative flex h-9 w-9 shrink-0 items-center justify-center">
           <svg
             className="h-9 w-9 -rotate-90 transform"
@@ -349,7 +546,7 @@ export const SidebarProfileCompletionRing: React.FC<{
               strokeDasharray={circumference}
               strokeDashoffset={strokeDashoffset}
               strokeLinecap="round"
-              className="text-amber-300 transition-all duration-500"
+              className="text-[#00E5FF] transition-all duration-300"
             />
           </svg>
           <span className="absolute text-[9px] font-black text-white tabular-nums">
@@ -359,33 +556,25 @@ export const SidebarProfileCompletionRing: React.FC<{
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-1">
-            <span className="truncate text-[10px] font-bold text-amber-200">
-              ویزارد ۵ مرحله‌ای راه‌اندازی
+            <span className="truncate text-[11px] font-extrabold text-white">
+              تکمیل پروفایل
             </span>
-            <span className="shrink-0 text-[9px] font-bold text-white">
-              {toPersianDigits(summary.completedStepsCount)} از{' '}
-              {toPersianDigits(summary.totalStepsCount)} گام
+            <span className="shrink-0 text-[10px] font-bold text-[#00E5FF] tabular-nums">
+              {toPersianDigits(summary.incompleteSteps.length)} باقی‌مانده
             </span>
           </div>
 
-          <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/20">
-            <div
-              className="h-full rounded-full bg-amber-300 transition-all duration-500"
-              style={{ width: `${summary.totalPercent}%` }}
-            />
-          </div>
-
-          {summary.nextIncompleteStep ? (
-            <Link
-              to={summary.nextIncompleteStep.href}
-              className="mt-1 flex items-center justify-between text-[10px] font-bold text-white hover:text-amber-200"
-            >
-              <span className="truncate">
-                ادامه: {summary.nextIncompleteStep.shortLabel}
-              </span>
-              <ChevronLeft className="h-3 w-3 shrink-0" />
-            </Link>
-          ) : null}
+          <Link
+            to={summary.nextIncompleteStep?.href || '/app'}
+            className="mt-1 flex items-center justify-between text-[10px] font-bold text-slate-200 hover:text-[#00E5FF] transition-colors"
+          >
+            <span className="truncate">
+              {summary.nextIncompleteStep
+                ? `تکمیل: ${summary.nextIncompleteStep.cleanTitle}`
+                : 'مشاهده در پیشخوان'}
+            </span>
+            <ChevronLeft className="h-3 w-3 shrink-0" />
+          </Link>
         </div>
       </div>
     </div>
@@ -393,68 +582,8 @@ export const SidebarProfileCompletionRing: React.FC<{
 };
 
 /**
- * محاسبه مسیر مرحله بعدی پس از ذخیره هر بخش از ویزارد ۵ مرحله‌ای
- * اگر همه ۵ مرحله تکمیل شده باشند، مستقیم به پیشخوان اصلی (/app) هدایت می‌شود.
- */
-export function resolveNextOnboardingStepHref(params: {
-  business: BusinessItem | null | undefined;
-  services: ServiceItem[];
-  specialists: SpecialistItem[];
-  affiliations?: BusinessSpecialistAffiliation[];
-  currentStepId?: ProfileCompletionStep['id'];
-}): { nextHref: string; nextTitle: string; isAllCompleted: boolean } {
-  const summary = computeBusinessProfileCompletion({
-    business: params.business,
-    services: params.services,
-    specialists: params.specialists,
-    affiliations: params.affiliations,
-  });
-
-  if (summary.incompleteSteps.length === 0) {
-    return {
-      nextHref: '/app',
-      nextTitle: 'پیشخوان اصلی کسب‌وکار',
-      isAllCompleted: true,
-    };
-  }
-
-  // اگر مرحله فعلی مشخص شده باشد، ابتدا اولین مرحله ناقصِ بعد از مرحله فعلی را پیدا کن
-  if (params.currentStepId) {
-    const currentIdx = summary.steps.findIndex(
-      (s) => s.id === params.currentStepId
-    );
-    const nextAfterCurrent = summary.steps
-      .slice(currentIdx + 1)
-      .find((s) => !s.completed);
-    if (nextAfterCurrent) {
-      return {
-        nextHref: nextAfterCurrent.href,
-        nextTitle: nextAfterCurrent.shortLabel,
-        isAllCompleted: false,
-      };
-    }
-  }
-
-  const fallbackNext = summary.incompleteSteps[0];
-  return {
-    nextHref: fallbackNext.href,
-    nextTitle: fallbackNext.shortLabel,
-    isAllCompleted: false,
-  };
-}
-
-const COMPACT_STEP_LABELS: Record<ProfileCompletionStep['id'], string> = {
-  basic_location: 'مشخصات',
-  services: 'خدمات',
-  working_hours: 'ساعت کاری',
-  specialists: 'متخصص',
-  financial_info: 'شبا و بیعانه',
-  media_bio: 'گالری',
-};
-
-/**
- * استپر افقی یک‌ردیفه ۵ مرحله‌ای بالای صفحات راه‌اندازی کسب‌وکار (موبایل و دسکتاپ)
- * بدون نوشته‌های اضافی — هر مرحله در یک ردیف بالا قرار دارد و با ذخیره هر بخش به مرحله بعد می‌رود.
+ * نوار راهنمای خلوت و غیرمسدودکننده در بالای زیرصفحه‌ها (/app/profile, /app/services, ...)
+ * تا زمانی که پروفایل ۱۰۰٪ نشده، درصد پیشرفت و دکمه بازگشت سریع به پیشخوان را نمایش می‌دهد.
  */
 export const BusinessProfileCompletionBanner: React.FC<{
   summary: BusinessProfileCompletionSummary;
@@ -466,305 +595,93 @@ export const BusinessProfileCompletionBanner: React.FC<{
     return null;
   }
 
+  // روی خود پیشخوان اصلی، کارت کامل درصدی نمایش داده می‌شود
+  if (pathname === '/app') {
+    return <DashboardProfileCompletionCard summary={summary} />;
+  }
+
   const currentStepOnRoute =
     summary.steps.find((s) => s.routePath === pathname) ?? null;
-  const currentStepIndex = currentStepOnRoute
-    ? summary.steps.findIndex((s) => s.id === currentStepOnRoute.id)
-    : -1;
-  const prevStep =
-    currentStepIndex > 0 ? summary.steps[currentStepIndex - 1] : null;
-  const nextSequentialStep =
-    currentStepIndex >= 0 && currentStepIndex < summary.steps.length - 1
-      ? summary.steps[currentStepIndex + 1]
-      : summary.nextIncompleteStep;
+  const isCurrentStepCompleted = Boolean(currentStepOnRoute?.completed);
+  const nextStep = summary.nextIncompleteStep;
 
   return (
     <div
-      data-testid="business-onboarding-stepper-banner"
-      className="rounded-2xl border border-[#0057FF]/30 bg-white p-2.5 sm:p-3.5 shadow-2xs space-y-2.5"
+      data-testid="business-subpage-completion-bar"
+      className={`rounded-2xl border px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 ${
+        isCurrentStepCompleted
+          ? 'border-[#A7F3D0] bg-[#ECFDF5]'
+          : 'border-[#CBD5E1] bg-white'
+      }`}
     >
-      {/* ردیف компакт بالای استپر: شماره گام فعلی + دکمه مرحله بعد/قبل */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="inline-flex items-center gap-1 rounded-full bg-[#E0ECFF] px-2.5 py-0.5 text-[11px] font-black text-[#0057FF] shrink-0">
-            <span>
-              گام{' '}
-              {toPersianDigits(
-                currentStepOnRoute?.stepNumber ??
-                  summary.nextIncompleteStep?.stepNumber ??
-                  1
-              )}{' '}
-              از ۵
-            </span>
+      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        {isCurrentStepCompleted ? (
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#059669] text-white">
+            <Check className="h-4 w-4 stroke-[3]" />
           </span>
-          <span className="text-xs font-black text-[#061138] truncate">
-            {currentStepOnRoute
-              ? currentStepOnRoute.shortLabel
-              : 'تکمیل پروفایل سالن'}
+        ) : (
+          <span className="text-xs font-black text-[#0057FF] tabular-nums shrink-0">
+            {toPersianDigits(summary.totalPercent)}٪
           </span>
-        </div>
+        )}
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {prevStep ? (
-            <Link
-              to={prevStep.href}
-              className="inline-flex items-center gap-0.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-extrabold text-[#334155] hover:bg-slate-100"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-              <span>قبلی</span>
-            </Link>
+        <div className="min-w-0 flex-1">
+          <p
+            className={`text-xs font-extrabold truncate ${
+              isCurrentStepCompleted ? 'text-[#065F46]' : 'text-[#061138]'
+            }`}
+          >
+            {isCurrentStepCompleted && currentStepOnRoute
+              ? `بخش «${currentStepOnRoute.cleanTitle}» تکمیل شد · پیشرفت کل: ${toPersianDigits(summary.totalPercent)}٪`
+              : currentStepOnRoute
+                ? `تکمیل «${currentStepOnRoute.cleanTitle}» (+${toPersianDigits(currentStepOnRoute.weightPercent)}٪)`
+                : `تکمیل پروفایل: ${toPersianDigits(summary.incompleteSteps.length)} مورد باقی‌مانده`}
+          </p>
+          {!isCurrentStepCompleted ? (
+            <div className="mt-1 h-1.5 w-full max-w-[200px] rounded-full bg-[#EFF6FF] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#0057FF] transition-all duration-300"
+                style={{ width: `${Math.max(5, summary.totalPercent)}%` }}
+              />
+            </div>
           ) : null}
-
-          {currentStepOnRoute?.completed && nextSequentialStep ? (
-            <Link
-              to={nextSequentialStep.href}
-              className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1 text-[11px] font-black text-white shadow-2xs hover:bg-emerald-700"
-            >
-              <span>مرحله بعد</span>
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </Link>
-          ) : summary.nextIncompleteStep &&
-            pathname !== summary.nextIncompleteStep.routePath ? (
-            <Link
-              to={summary.nextIncompleteStep.href}
-              className="inline-flex items-center gap-1 rounded-xl bg-[#0057FF] px-3 py-1 text-[11px] font-black text-white shadow-2xs hover:bg-[#0046CC]"
-            >
-              <span>ادامه: {COMPACT_STEP_LABELS[summary.nextIncompleteStep.id]}</span>
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </Link>
-          ) : (
-            <span className="rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 text-[10px] font-black text-[#059669] tabular-nums">
-              {toPersianDigits(summary.totalPercent)}٪
-            </span>
-          )}
         </div>
       </div>
 
-      {/* ۵ مرحله در یک ردیف افقی یکپارچه (هم در موبایل هم دسکتاپ) */}
-      <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
-        {summary.steps.map((step) => {
-          const isCurrentRoute = pathname === step.routePath;
-          const isNextTarget =
-            !isCurrentRoute && summary.nextIncompleteStep?.id === step.id;
+      <div className="flex items-center gap-2 shrink-0">
+        <Link
+          to="/app"
+          className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-extrabold transition-colors whitespace-nowrap ${
+            isCurrentStepCompleted
+              ? 'bg-[#059669] hover:bg-[#047857] text-white'
+              : 'border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#EFF6FF] text-[#061138]'
+          }`}
+        >
+          <ArrowRight className="h-3.5 w-3.5" />
+          <span>بازگشت به پیشخوان</span>
+        </Link>
 
-          return (
-            <Link
-              key={step.id}
-              to={step.href}
-              aria-current={isCurrentRoute ? 'step' : undefined}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-center transition-all ${
-                step.completed
-                  ? isCurrentRoute
-                    ? 'border-emerald-600 bg-emerald-50 text-emerald-950 ring-2 ring-emerald-500/25'
-                    : 'border-emerald-300 bg-emerald-50/80 text-emerald-900 hover:bg-emerald-100/70'
-                  : isCurrentRoute
-                    ? 'border-[#0057FF] bg-[#0057FF] text-white shadow-xs ring-2 ring-[#0057FF]/25'
-                    : isNextTarget
-                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#061138]'
-                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] hover:border-[#CBD5E1]'
-              }`}
-            >
-              <span
-                className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-black ${
-                  step.completed
-                    ? 'bg-emerald-600 text-white'
-                    : isCurrentRoute
-                      ? 'bg-white text-[#0057FF]'
-                      : isNextTarget
-                        ? 'bg-[#0057FF] text-white'
-                        : 'bg-slate-200 text-slate-700'
-                }`}
-              >
-                {step.completed ? (
-                  <Check className="h-3.5 w-3.5 stroke-[3]" />
-                ) : (
-                  toPersianDigits(step.stepNumber)
-                )}
-              </span>
-
-              <span
-                className={`text-[10px] sm:text-xs font-extrabold truncate max-w-full leading-tight ${
-                  step.completed
-                    ? 'text-emerald-950'
-                    : isCurrentRoute
-                      ? 'text-white'
-                      : 'text-[#061138]'
-                }`}
-              >
-                {COMPACT_STEP_LABELS[step.id]}
-              </span>
-            </Link>
-          );
-        })}
+        {isCurrentStepCompleted && nextStep ? (
+          <Link
+            to={nextStep.href}
+            className="inline-flex items-center gap-1 rounded-xl bg-white border border-[#A7F3D0] hover:border-[#059669] px-3 py-1.5 text-xs font-extrabold text-[#065F46] transition-colors whitespace-nowrap"
+          >
+            <span>بعدی: {nextStep.cleanTitle}</span>
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </Link>
+        ) : null}
       </div>
     </div>
   );
 };
 
 /**
- * محیط خلوت و سریع ویزارد ۵ مرحله‌ای در صفحه اصلی پیشخوان (/app)
- * کسب‌وکارهایی که روند تکمیل پروفایل را نیمه‌کاره رها کرده‌اند، با یک کلیک از همان مرحله باقی‌مانده ادامه می‌دهند.
+ * خروجی سازگار برای ایمپورت‌های قدیمی (بدون قفل کردن پیشخوان)
  */
 export const BusinessOnboardingWizardWorkspace: React.FC<{
   summary: BusinessProfileCompletionSummary;
   businessName?: string;
   lockedFeatureTitle?: string;
-}> = ({ summary, businessName, lockedFeatureTitle }) => {
-  return (
-    <div
-      data-testid="business-onboarding-wizard-workspace"
-      className="max-w-2xl mx-auto space-y-3.5"
-    >
-      {lockedFeatureTitle ? (
-        <div className="rounded-2xl border border-amber-400 bg-amber-50 p-3.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white">
-              <Lock className="h-4 w-4" />
-            </span>
-            <p className="text-xs font-black text-amber-950 truncate">
-              بخش «{lockedFeatureTitle}» پس از تکمیل ۵ گام باز می‌شود
-            </p>
-          </div>
-          {summary.nextIncompleteStep ? (
-            <Link
-              to={summary.nextIncompleteStep.href}
-              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#0057FF] px-3 py-2 text-xs font-black text-white"
-            >
-              <span>ادامه</span>
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </Link>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* کارت اصلی وضعیت و ۵ مرحله در یک ردیف بالا */}
-      <div className="rounded-3xl bg-white border-2 border-[#0057FF]/30 p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E0ECFF] px-2.5 py-0.5 text-[11px] font-black text-[#0057FF]">
-              {toPersianDigits(summary.completedStepsCount)} از ۵ مرحله انجام شده (
-              {toPersianDigits(summary.totalPercent)}٪)
-            </span>
-            <h1 className="text-sm sm:text-base font-black text-[#061138] mt-1">
-              {businessName
-                ? `راه‌اندازی پنل «${businessName}»`
-                : 'راه‌اندازی ۵ مرحله‌ای پنل کسب‌وکار'}
-            </h1>
-          </div>
-
-          {summary.nextIncompleteStep ? (
-            <Link
-              to={summary.nextIncompleteStep.href}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-2xl bg-[#10B981] hover:bg-[#059669] px-4 py-2.5 text-xs font-black text-white shadow-xs transition"
-            >
-              <span>
-                ادامه گام {toPersianDigits(summary.nextIncompleteStep.stepNumber)}
-              </span>
-              <ChevronLeft className="h-4 w-4" />
-            </Link>
-          ) : null}
-        </div>
-
-        {/* ۵ مرحله در یک ردیف افقی بالای کارت */}
-        <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
-          {summary.steps.map((step) => {
-            const isCurrentNext = summary.nextIncompleteStep?.id === step.id;
-            return (
-              <Link
-                key={step.id}
-                to={step.href}
-                className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 px-1 text-center transition-all ${
-                  step.completed
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
-                    : isCurrentNext
-                      ? 'border-[#0057FF] bg-[#0057FF] text-white shadow-xs ring-2 ring-[#0057FF]/20'
-                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]'
-                }`}
-              >
-                <span
-                  className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-black ${
-                    step.completed
-                      ? 'bg-emerald-600 text-white'
-                      : isCurrentNext
-                        ? 'bg-white text-[#0057FF]'
-                        : 'bg-slate-200 text-slate-700'
-                  }`}
-                >
-                  {step.completed ? (
-                    <Check className="h-3.5 w-3.5 stroke-[3]" />
-                  ) : (
-                    toPersianDigits(step.stepNumber)
-                  )}
-                </span>
-                <span className="text-[10px] sm:text-xs font-extrabold truncate max-w-full">
-                  {COMPACT_STEP_LABELS[step.id]}
-                </span>
-              </Link>
-            );
-          })}
-        </div>
-
-        {/* لیست جمع‌وجور مراحل برای انتخاب سریع */}
-        <div className="space-y-2 pt-1">
-          {summary.steps.map((step) => {
-            const isCurrentNext = summary.nextIncompleteStep?.id === step.id;
-            return (
-              <Link
-                key={step.id}
-                to={step.href}
-                className={`flex items-center justify-between gap-3 rounded-2xl border p-3 transition-all ${
-                  step.completed
-                    ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
-                    : isCurrentNext
-                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#061138] shadow-2xs'
-                      : 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#0057FF]'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-black ${
-                      step.completed
-                        ? 'bg-emerald-600 text-white'
-                        : isCurrentNext
-                          ? 'bg-[#0057FF] text-white'
-                          : 'bg-slate-100 text-slate-700'
-                    }`}
-                  >
-                    {step.completed ? (
-                      <Check className="h-4 w-4 stroke-[3]" />
-                    ) : (
-                      toPersianDigits(step.stepNumber)
-                    )}
-                  </span>
-                  <span className="text-xs sm:text-sm font-black truncate">
-                    {step.shortLabel}
-                  </span>
-                </div>
-
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black ${
-                    step.completed
-                      ? 'bg-white text-emerald-700 border border-emerald-200'
-                      : isCurrentNext
-                        ? 'bg-[#0057FF] text-white'
-                        : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  <span>
-                    {step.completed
-                      ? 'تکمیل ✓'
-                      : isCurrentNext
-                        ? 'ادامه این مرحله'
-                        : 'ورود'}
-                  </span>
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                </span>
-              </Link>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
+}> = ({ summary }) => {
+  return <DashboardProfileCompletionCard summary={summary} />;
 };
-

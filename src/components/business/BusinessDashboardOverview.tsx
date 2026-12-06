@@ -42,7 +42,7 @@ import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEng
 import { Button } from '../ui/Button';
 import { ClickPopover } from '../ui/ClickPopover';
 import {
-  BusinessProfileCompletionBanner,
+  DashboardProfileCompletionCard,
   type BusinessProfileCompletionSummary,
 } from './BusinessProfileCompletionWidget';
 import { BusinessStoriesBar } from './BusinessStoriesBar';
@@ -314,9 +314,9 @@ export const BusinessDashboardOverview: React.FC<
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* ۱. اعلان‌های خوانده‌نشده و تکمیل پروفایل (فقط در صورت وجود) */}
+      {/* ۱. نوار درصدی تکمیل پروفایل در بالاترین نقطه پیشخوان (فقط موارد باقی‌مانده؛ با ۱۰۰٪ شدن محو می‌شود) */}
+      <DashboardProfileCompletionCard summary={profileCompletion} />
       <BusinessStoriesBar />
-      <BusinessProfileCompletionBanner summary={profileCompletion} />
 
       {currentBiz &&
       currentBiz.isSponsored &&

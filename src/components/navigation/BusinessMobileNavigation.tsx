@@ -529,23 +529,6 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
  */
 export const BusinessCategorySubTabs: React.FC = () => {
   const location = useLocation();
-  const { currentBusiness, services, specialists, affiliations, gallery, plans } =
-    usePrototypeData();
-
-  const completionSummary = computeBusinessProfileCompletion({
-    business: currentBusiness,
-    services,
-    specialists,
-    affiliations,
-    gallery,
-    plans,
-  });
-
-  // در حالت ویزارد ۵ مرحله‌ای راه‌اندازی، تب‌های اضافی مخفی می‌شوند تا تمرکز فقط روی تکمیل گام‌به‌گام پروفایل باشد
-  if (!completionSummary.isReadyForPublicShowcase) {
-    return null;
-  }
-
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/app';
   const activeGroup = resolveActiveBusinessGroup(normalizedPath);
 
@@ -639,10 +622,6 @@ export const BusinessStickyBottomNav: React.FC = () => {
     gallery,
     plans,
   });
-
-  if (!completionSummary.isReadyForPublicShowcase) {
-    return null;
-  }
 
   const incompleteSalonStepsCount = completionSummary.steps.filter(
     (s) => !s.completed

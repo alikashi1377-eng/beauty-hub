@@ -1009,7 +1009,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
           neighborhood: salonNeighborhood.trim(),
         },
       });
-      finishWithWelcomeRedirect('/app/profile?setup=1');
+      finishWithWelcomeRedirect('/app');
     } finally {
       setIsSubmitting(false);
     }

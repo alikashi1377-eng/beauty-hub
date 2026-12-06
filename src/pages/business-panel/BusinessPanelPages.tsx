@@ -469,13 +469,20 @@ export const BusinessDashboardPage: React.FC = () => {
   const [manualModalOpen, setManualModalOpen] = useState(false);
 
   const bizServicesList = currentBiz
-    ? services.filter((s) => s.businessId === currentBiz.id)
+    ? services.filter(
+        (s) => s.businessId === currentBiz.id || s.businessId === currentBiz.slug
+      )
     : [];
   const bizSpecialistsList = currentBiz
-    ? specialists.filter((sp) => sp.businessId === currentBiz.id)
+    ? specialists.filter(
+        (sp) =>
+          sp.businessId === currentBiz.id || sp.businessId === currentBiz.slug
+      )
     : [];
   const bizGalleryList = currentBiz
-    ? gallery.filter((g) => g.businessId === currentBiz.id)
+    ? gallery.filter(
+        (g) => g.businessId === currentBiz.id || g.businessId === currentBiz.slug
+      )
     : [];
   const bizAppointments = currentBiz
     ? appointments.filter(
@@ -505,14 +512,6 @@ export const BusinessDashboardPage: React.FC = () => {
   const readinessCacheKey = currentBiz?.id
     ? `timeto_biz_ready_v1_${currentBiz.id}`
     : '';
-  const wasCachedReady = useMemo(() => {
-    if (!readinessCacheKey || typeof window === 'undefined') return false;
-    try {
-      return window.localStorage.getItem(readinessCacheKey) === '1';
-    } catch {
-      return false;
-    }
-  }, [readinessCacheKey]);
 
   useEffect(() => {
     if (!readinessCacheKey || typeof window === 'undefined') return;
@@ -525,18 +524,11 @@ export const BusinessDashboardPage: React.FC = () => {
     }
   }, [readinessCacheKey, profileCompletion.isReadyForPublicShowcase]);
 
-  const onboardingGate = resolveOnboardingGateState({
-    isLoadingInitialData,
-    isReadyForPublicShowcase: profileCompletion.isReadyForPublicShowcase,
-    wasCachedReady,
-    hasServicesLoaded: services.length > 0,
-  });
-
   const activeSpecialists = bizSpecialistsList.filter(
     (sp) => sp.isActive !== false
   );
 
-  if (onboardingGate === 'loading') {
+  if (isLoadingInitialData && !currentBiz) {
     return (
       <div className="space-y-4 py-2 animate-pulse" aria-label="در حال بارگذاری پیشخوان">
         <div className="h-14 rounded-2xl bg-white/80 border border-[#E2E8F0]" />
@@ -547,16 +539,6 @@ export const BusinessDashboardPage: React.FC = () => {
         </div>
         <div className="h-64 rounded-2xl bg-white/80 border border-[#E2E8F0]" />
       </div>
-    );
-  }
-
-  // تا زمانی که گام‌های راه‌اندازی تکمیل نشده باشد، ویزارد مرحله‌به‌مرحله نمایش داده می‌شود
-  if (onboardingGate === 'onboarding') {
-    return (
-      <BusinessOnboardingWizardWorkspace
-        summary={profileCompletion}
-        businessName={currentBiz?.name}
-      />
     );
   }
 
@@ -3353,7 +3335,7 @@ export const BusinessServicesPage: React.FC = () => {
         description: cleanOptionalDesc,
         isActive: true,
       };
-      addService({
+      const addedSuccessfully = addService({
         businessId: createdSrv.businessId,
         categorySlug: createdSrv.categorySlug,
         title: createdSrv.title,
@@ -3367,29 +3349,25 @@ export const BusinessServicesPage: React.FC = () => {
         description: createdSrv.description,
         isActive: true,
       });
+      if (!addedSuccessfully) {
+        return;
+      }
 
-      const currentCompletion = computeBusinessProfileCompletion({
+      const updatedCompletion = computeBusinessProfileCompletion({
         business: currentBiz,
-        services,
+        services: [...services, createdSrv],
         specialists,
         affiliations,
       });
-      if (!currentCompletion.isReadyForPublicShowcase) {
-        const nextTarget = resolveNextOnboardingStepHref({
-          business: currentBiz,
-          services: [...services, createdSrv],
-          specialists,
-          affiliations,
-          currentStepId: 'services',
-        });
-        showToast(
-          nextTarget.isAllCompleted
-            ? 'گام ۲ تکمیل شد ✓ تمام مراحل راه‌اندازی کامل شد؛ ورود به پیشخوان!'
-            : `خدمت ثبت شد ✓ انتقال خودکار به مرحله بعد (${nextTarget.nextTitle})`
-        );
-        setModalOpen(false);
-        setTimeout(() => navigate(nextTarget.nextHref), 400);
-        return;
+      if (updatedCompletion.isReadyForPublicShowcase) {
+        try {
+          if (currentBiz?.id) {
+            window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
+          }
+        } catch {
+          // ignore
+        }
+        showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
       }
     }
     setModalOpen(false);
@@ -3424,19 +3402,28 @@ export const BusinessServicesPage: React.FC = () => {
     <div className="space-y-4">
       {!servicesPageCompletion.isReadyForPublicShowcase &&
       bizServices.length > 0 ? (
-        <div className="rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-          <p className="text-xs sm:text-sm font-black text-emerald-950">
-            ✓ {toPersianDigits(bizServices.length)} خدمت ثبت شد؛ می‌توانید به مرحله بعد بروید:
+        <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs sm:text-sm font-extrabold text-[#065F46]">
+            ✓ {toPersianDigits(bizServices.length)} خدمت ثبت شد؛ می‌توانید خدمت دیگری اضافه کنید یا به پیشخوان برگردید.
           </p>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => navigate(nextStepFromServices.nextHref)}
-          >
-            <span>
-              ذخیره و رفتن به مرحله بعد ({nextStepFromServices.nextTitle}) ←
-            </span>
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => navigate('/app')}
+            >
+              <span>بازگشت به پیشخوان ({toPersianDigits(servicesPageCompletion.totalPercent)}٪)</span>
+            </Button>
+            {!nextStepFromServices.isAllCompleted ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate(nextStepFromServices.nextHref)}
+              >
+                <span>مورد بعدی: {nextStepFromServices.nextTitle} ←</span>
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -5256,7 +5243,15 @@ export const BusinessStaffPage: React.FC = () => {
     currentBiz?.subscriptionPlan || activePlanId
   );
   const bizSpecialistsList = currentBiz
-    ? specialists.filter((s) => s.businessId === currentBiz.id)
+    ? specialists.filter(
+        (s) =>
+          (s.businessId === currentBiz.id ||
+            (Boolean(currentBiz.slug) && s.businessId === currentBiz.slug)) &&
+          !(
+            s.id === `spec-ind-${currentBiz.id}` &&
+            currentBiz.type !== BusinessType.IndependentSpecialist
+          )
+      )
     : [];
   const effectiveStaffList = bizSpecialistsList;
   const isLimitReached = effectiveStaffList.length >= staffLimitCount;
@@ -5333,7 +5328,14 @@ export const BusinessStaffPage: React.FC = () => {
 
   const handleSaveStaff = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !roleTitle.trim()) return;
+    if (!fullName.trim()) {
+      showToast('لطفاً نام و نام خانوادگی متخصص را وارد کنید.', 'warning');
+      return;
+    }
+    if (!roleTitle.trim()) {
+      showToast('لطفاً سمت یا تخصص (مثلاً میکاپ آرتیست) را وارد کنید.', 'warning');
+      return;
+    }
     const lineLabels = selectedInternalLineSlugs.map((slug) =>
       getServiceLineLabel(slug)
     );
@@ -5385,20 +5387,21 @@ export const BusinessStaffPage: React.FC = () => {
       addSpecialist(createdSpec);
       setModalOpen(false);
 
-      if (!staffPageCompletion.isReadyForPublicShowcase) {
-        const nextTarget = resolveNextOnboardingStepHref({
-          business: currentBiz,
-          services,
-          specialists: [...specialists, createdSpec],
-          affiliations,
-          currentStepId: 'specialists',
-        });
-        showToast(
-          nextTarget.isAllCompleted
-            ? 'گام ۴ تکمیل شد ✓ تمام مراحل راه‌اندازی کامل شد؛ ورود به پیشخوان!'
-            : `متخصص ثبت شد ✓ انتقال خودکار به مرحله بعد (${nextTarget.nextTitle})`
-        );
-        setTimeout(() => navigate(nextTarget.nextHref), 400);
+      const updatedCompletion = computeBusinessProfileCompletion({
+        business: currentBiz,
+        services,
+        specialists: [...specialists, createdSpec],
+        affiliations,
+      });
+      if (updatedCompletion.isReadyForPublicShowcase) {
+        try {
+          if (currentBiz?.id) {
+            window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
+          }
+        } catch {
+          // ignore
+        }
+        showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
       }
     }
   };
@@ -5407,19 +5410,28 @@ export const BusinessStaffPage: React.FC = () => {
     <div className="space-y-4">
       {!staffPageCompletion.isReadyForPublicShowcase &&
       effectiveStaffList.length > 0 ? (
-        <div className="rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-          <p className="text-xs sm:text-sm font-black text-emerald-950">
-            ✓ متخصص سالن ثبت شده است؛ می‌توانید به مرحله بعد بروید:
+        <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs sm:text-sm font-extrabold text-[#065F46]">
+            ✓ متخصص سالن ثبت شد؛ می‌توانید متخصص دیگری اضافه کنید یا به پیشخوان برگردید.
           </p>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => navigate(nextStepFromStaff.nextHref)}
-          >
-            <span>
-              ذخیره و رفتن به مرحله بعد ({nextStepFromStaff.nextTitle}) ←
-            </span>
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => navigate('/app')}
+            >
+              <span>بازگشت به پیشخوان ({toPersianDigits(staffPageCompletion.totalPercent)}٪)</span>
+            </Button>
+            {!nextStepFromStaff.isAllCompleted ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate(nextStepFromStaff.nextHref)}
+              >
+                <span>مورد بعدی: {nextStepFromStaff.nextTitle} ←</span>
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -5674,23 +5686,34 @@ export const BusinessStaffPage: React.FC = () => {
                   isActive: true,
                 };
                 addSpecialist(ownerSpec);
-                const nextTarget = resolveNextOnboardingStepHref({
+                const updatedCompletion = computeBusinessProfileCompletion({
                   business: currentBiz,
                   services,
                   specialists: [...specialists, ownerSpec],
                   affiliations,
-                  currentStepId: 'specialists',
                 });
-                showToast(
-                  nextTarget.isAllCompleted
-                    ? 'گام ۴ تکمیل شد ✓ تمام مراحل کامل شد؛ ورود به پیشخوان!'
-                    : `شما به عنوان متخصص اصلی ثبت شدید ✓ انتقال به مرحله بعد (${nextTarget.nextTitle})`
-                );
-                setTimeout(() => navigate(nextTarget.nextHref), 400);
+                if (updatedCompletion.isReadyForPublicShowcase) {
+                  try {
+                    window.localStorage.setItem(
+                      `timeto_biz_ready_v1_${currentBiz.id}`,
+                      '1'
+                    );
+                  } catch {
+                    // ignore
+                  }
+                  showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
+                  setTimeout(() => navigate('/app'), 250);
+                } else {
+                  showToast(
+                    `شما به عنوان متخصص ثبت شدید ✓ پیشرفت پروفایل: ${toPersianDigits(
+                      updatedCompletion.totalPercent
+                    )}٪`
+                  );
+                }
               }}
             >
               <Check className="w-4 h-4" />
-              <span>ثبت سریع خودم و رفتن به مرحله بعد ←</span>
+              <span>ثبت سریع خودم به عنوان متخصص ✓</span>
             </Button>
           </div>
 
@@ -8415,6 +8438,9 @@ export const BusinessGalleryPage: React.FC = () => {
 /** ۸. اطلاعات سالن (/app/profile) — فرم یکپارچه، خلوت و سریع مشخصات و نشانی سالن با انتقال خودکار به مرحله بعد */
 export const BusinessProfileEditPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const cameFromDashboardSetup =
+    searchParams.get('from') === 'setup' || searchParams.get('setup') === '1';
   const {
     currentBusiness,
     businesses,
@@ -8658,31 +8684,31 @@ export const BusinessProfileEditPage: React.FC = () => {
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 3000);
 
-    const nextTarget = resolveNextOnboardingStepHref({
+    const updatedCompletion = computeBusinessProfileCompletion({
       business: updatedBizSnapshot,
       services,
       specialists,
       affiliations,
-      currentStepId: 'basic_location',
     });
 
-    if (!nextTarget.isAllCompleted) {
-      showToast(
-        `گام ۱ ذخیره شد ✓ انتقال خودکار به مرحله بعد (${nextTarget.nextTitle})`
-      );
-      setTimeout(() => navigate(nextTarget.nextHref), 250);
-      return;
+    if (updatedCompletion.isReadyForPublicShowcase) {
+      try {
+        window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
+      } catch {
+        // ignore
+      }
+      if (!profileCompletion.isReadyForPublicShowcase) {
+        showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
+        setTimeout(() => navigate('/app'), 250);
+        return;
+      }
     }
 
-    try {
-      window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
-    } catch {
-      // ignore
-    }
-
-    if (!profileCompletion.isReadyForPublicShowcase) {
+    if (cameFromDashboardSetup) {
       showToast(
-        'تبریک! تمام ۵ مرحله راه‌اندازی تکمیل شد ✓ ورود به پیشخوان کامل کسب‌وکار'
+        `مشخصات و نشانی ذخیره شد ✓ پیشرفت تکمیل پروفایل: ${toPersianDigits(
+          updatedCompletion.totalPercent
+        )}٪`
       );
       setTimeout(() => navigate('/app'), 250);
       return;
@@ -9093,11 +9119,7 @@ export const BusinessProfileEditPage: React.FC = () => {
 
           <div className="pt-3 border-t border-[#E6E0F5] flex items-center justify-end gap-2">
             <Button type="submit" variant="primary">
-              <span>
-                {!profileCompletion.isReadyForPublicShowcase
-                  ? 'ذخیره و رفتن به مرحله بعد ←'
-                  : 'ذخیره مشخصات و لاین‌های مجموعه ✓'}
-              </span>
+              <span>ذخیره مشخصات و نشانی سالن ✓</span>
             </Button>
           </div>
 
@@ -9128,6 +9150,9 @@ export const BusinessProfileEditPage: React.FC = () => {
 /** ۹. ساعات کاری هفتگی (/app/working-hours) — پشتیبانی از یک‌سره یا دو شیفته (استراحت بین روز) */
 export const BusinessWorkingHoursPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const cameFromDashboardSetup =
+    searchParams.get('from') === 'setup' || searchParams.get('setup') === '1';
   const {
     currentBusiness,
     businesses,
@@ -9463,20 +9488,14 @@ export const BusinessWorkingHoursPage: React.FC = () => {
                     workingHours: hours,
                     workingHoursConfigured: true,
                   };
-                  const nextTarget = resolveNextOnboardingStepHref({
+                  const updatedCompletion = computeBusinessProfileCompletion({
                     business: updatedBizSnapshot,
                     services,
                     specialists,
                     affiliations,
-                    currentStepId: 'working_hours',
                   });
 
-                  if (!nextTarget.isAllCompleted) {
-                    showToast(
-                      `گام ۳ (ساعات کاری) ذخیره شد ✓ انتقال خودکار به مرحله بعد (${nextTarget.nextTitle})`
-                    );
-                    setTimeout(() => navigate(nextTarget.nextHref), 250);
-                  } else {
+                  if (updatedCompletion.isReadyForPublicShowcase) {
                     try {
                       window.localStorage.setItem(
                         `timeto_biz_ready_v1_${currentBiz.id}`,
@@ -9485,15 +9504,26 @@ export const BusinessWorkingHoursPage: React.FC = () => {
                     } catch {
                       // ignore
                     }
-                    showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
+                    showToast('ساعات کاری ذخیره شد ✓ پروفایل شما ۱۰۰٪ تکمیل شد!');
+                    if (cameFromDashboardSetup) {
+                      setTimeout(() => navigate('/app'), 250);
+                    }
+                  } else if (cameFromDashboardSetup) {
+                    showToast(
+                      `ساعات کاری ذخیره شد ✓ پیشرفت تکمیل پروفایل: ${toPersianDigits(
+                        updatedCompletion.totalPercent
+                      )}٪`
+                    );
                     setTimeout(() => navigate('/app'), 250);
+                  } else {
+                    showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
                   }
                 } finally {
                   setIsSavingHours(false);
                 }
               }}
             >
-              ذخیره ساعات کاری و رفتن به مرحله بعد ←
+              ذخیره ساعات کاری هفتگی ✓
             </Button>
           </div>
         </Card>
@@ -12998,13 +13028,17 @@ export const BusinessSubscriptionPage: React.FC = () => {
     );
   }
 
-  const cleanCardDigits = toEnglishDigitsClient(bankCardNumber)
-    .replace(/\D/g, '')
-    .slice(0, 16);
-  const cleanShebaDigits = toEnglishDigitsClient(bankShebaNumber)
-    .toUpperCase()
-    .replace(/[^0-9]/g, '')
-    .slice(0, 24);
+  const cameFromDashboardSetup =
+    searchParams.get('from') === 'setup' || searchParams.get('setup') === '1';
+
+  const cleanCardDigits = toEnglishDigitsClient(bankCardNumber).replace(
+    /\D/g,
+    ''
+  );
+  const cleanShebaDigits = toEnglishDigitsClient(bankShebaNumber).replace(
+    /\D/g,
+    ''
+  );
   const isShebaValid = hasValidIranianSheba(bankShebaNumber);
   const isBankSetupDone = isShebaValid && Boolean(bankAccountHolder.trim());
 
@@ -13026,19 +13060,19 @@ export const BusinessSubscriptionPage: React.FC = () => {
 
     if (cleanShebaDigits.length === 0) {
       const msg =
-        'ثبت «شماره شبا ۲۴ رقمی ایران» برای تکمیل مرحله ۵ و تسویه هفتگی بیعانه‌ها الزامی است.';
+        'ثبت «شماره شبا ۲۴ رقمی ایران» برای تسویه هفتگی بیعانه‌ها الزامی است.';
       setValidationError(msg);
       showToast(msg, 'warning');
       return;
     }
     if (cleanShebaDigits.length !== 24) {
-      const msg = `شماره شبا ناقص است (باید دقیقاً ۲۴ رقم عددی بعد از IR باشد، اما ${toPersianDigits(cleanShebaDigits.length)} رقم وارد شده است).`;
+      const msg = `شماره شبا باید دقیقاً ۲۴ رقم عددی بعد از IR باشد (الان ${toPersianDigits(cleanShebaDigits.length)} رقم وارد شده است).`;
       setValidationError(msg);
       showToast(msg, 'warning');
       return;
     }
     if (cleanCardDigits.length > 0 && cleanCardDigits.length !== 16) {
-      const msg = `شماره کارت بانکی ناقص است (باید ۱۶ رقم باشد، اما ${toPersianDigits(cleanCardDigits.length)} رقم وارد شده است).`;
+      const msg = `شماره کارت بانکی باید ۱۶ رقم باشد (الان ${toPersianDigits(cleanCardDigits.length)} رقم وارد شده است).`;
       setValidationError(msg);
       showToast(msg, 'warning');
       return;
@@ -13055,7 +13089,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
     const updatedBizSnapshot = {
       ...currentBiz,
       bankCardNumber: cleanCardDigits || undefined,
-      bankShebaNumber: cleanShebaDigits ? `IR${cleanShebaDigits}` : undefined,
+      bankShebaNumber: `IR${cleanShebaDigits}`,
       bankAccountHolder: bankAccountHolder.trim() || undefined,
       depositEnabled: true,
       depositPercent: safeDepositPercent,
@@ -13084,32 +13118,39 @@ export const BusinessSubscriptionPage: React.FC = () => {
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 3000);
 
-    const nextTarget = resolveNextOnboardingStepHref({
+    const updatedCompletion = computeBusinessProfileCompletion({
       business: updatedBizSnapshot,
       services,
       specialists,
       affiliations,
-      currentStepId: 'financial_info',
     });
 
-    if (!nextTarget.isAllCompleted) {
+    if (updatedCompletion.isReadyForPublicShowcase) {
+      try {
+        window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
+      } catch {
+        // ignore
+      }
       showToast(
-        `شبا و بیعانه ذخیره شد ✓ انتقال به مرحله باقی‌مانده (${nextTarget.nextTitle})`
+        'تبریک! پروفایل شما ۱۰۰٪ تکمیل شد ✓ ۱۰ نوبت هدیه شروع (کارمزد ۰٪) فعال است.'
       );
-      setTimeout(() => navigate(nextTarget.nextHref), 250);
+      if (cameFromDashboardSetup) {
+        setTimeout(() => navigate('/app'), 250);
+      }
       return;
     }
 
-    try {
-      window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
-    } catch {
-      // ignore
+    if (cameFromDashboardSetup) {
+      showToast(
+        `شبا و بیعانه ذخیره شد ✓ پیشرفت تکمیل پروفایل: ${toPersianDigits(
+          updatedCompletion.totalPercent
+        )}٪`
+      );
+      setTimeout(() => navigate('/app'), 250);
+      return;
     }
 
-    showToast(
-      'تبریک! راه‌اندازی ۵ مرحله‌ای تکمیل شد ✓ ۱۰ نوبت هدیه شروع (کارمزد ۰٪) و پیشخوان کامل کسب‌وکار شما فعال گردید.'
-    );
-    setTimeout(() => navigate('/app'), 250);
+    showToast('اطلاعات بانکی و درصد بیعانه با موفقیت ذخیره شد ✓');
   };
 
   return (
@@ -13667,7 +13708,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
                 <Input
                   id="sub-bank-sheba"
                   dir="ltr"
-                  maxLength={26}
+                  maxLength={40}
                   value={bankShebaNumber}
                   onChange={(e) => setBankShebaNumber(e.target.value)}
                   placeholder="IR120170000000123456789012"

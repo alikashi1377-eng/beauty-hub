@@ -365,7 +365,7 @@ interface PrototypeDataContextValue {
   markPlatformBusinessNoticeRead: (noticeId: string, businessId?: string) => void;
   deletePlatformBusinessNotice: (noticeId: string) => void;
   services: ServiceItem[];
-  addService: (item: Omit<ServiceItem, 'id'>) => void;
+  addService: (item: Omit<ServiceItem, 'id'>) => boolean;
   updateService: (id: string, patch: Partial<ServiceItem>) => void;
   deleteService: (id: string) => void;
   reorderBusinessServices: (
@@ -3647,10 +3647,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             isActive: true,
             linkedSpecialistBusinessId: newBizId,
           };
-          setSpecialists((prev) => [
-            autoSpec,
-            ...prev.filter((sp) => sp.id !== autoSpecId && sp.businessId !== newBizId),
-          ]);
+          setSpecialists((prev) => {
+            const next = [
+              autoSpec,
+              ...prev.filter((sp) => sp.id !== autoSpecId && sp.businessId !== newBizId),
+            ];
+            persistLocalSpecialists(next);
+            return next;
+          });
         }
 
         // اتصال خودکار دعوت‌های در انتظار هم‌شماره و ثبت درخواست عضویت در سالن/کلینیک انتخاب‌شده
@@ -5518,7 +5522,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   };
 
-  const addService = (item: Omit<ServiceItem, 'id'>) => {
+  const addService = (item: Omit<ServiceItem, 'id'>): boolean => {
     const targetBiz =
       businesses.find((b) => b.id === item.businessId) ?? currentBusiness;
     const antiFraudCheck = validateServiceAntiFraud({
@@ -5532,7 +5536,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         antiFraudCheck.error || 'اطلاعات یا تعرفه خدمت معتبر نیست.',
         'warning'
       );
-      return;
+      return false;
     }
 
     const saveServiceOverrideLocally = (
@@ -5651,7 +5655,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }).catch(() => {});
           showToast(`خدمت «${item.title}» به فهرست خدمات اضافه شد.`);
         });
-      return;
+      return true;
     }
 
     const newItem: ServiceItem = {
@@ -5660,6 +5664,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     };
     applyAddLocal(newItem);
     showToast(`خدمت «${item.title}» به فهرست اضافه شد.`);
+    return true;
   };
 
   const updateService = (id: string, patch: Partial<ServiceItem>) => {
