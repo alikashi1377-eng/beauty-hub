@@ -2238,6 +2238,7 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
       sms_pack: 'SMS_PACK',
       subscription_plan: 'SUBSCRIPTION',
       ad_package: 'AD_PACKAGE',
+      workshops_addon: 'WORKSHOPS_ADDON',
     };
     const nextOrderRecord = {
       id: params.orderId,
@@ -2978,6 +2979,15 @@ function mergeBusinessRowWithExtra(
       }
       return base.vipCommissionPercent;
     })(),
+    workshopsAddonUnlocked:
+      extra.workshopsAddonUnlocked !== undefined
+        ? Boolean(extra.workshopsAddonUnlocked)
+        : base.workshopsAddonUnlocked ?? false,
+    workshopsAddonExpiresAtMs:
+      typeof extra.workshopsAddonExpiresAtMs === 'number' &&
+      Number.isFinite(extra.workshopsAddonExpiresAtMs)
+        ? extra.workshopsAddonExpiresAtMs
+        : base.workshopsAddonExpiresAtMs,
   };
 }
 
@@ -5133,6 +5143,8 @@ export async function updateBusinessProfileInDb(
       'workingHoursConfigured',
       'cancellationDeadlineHours',
       'lateCancellationPenaltyPercent',
+      'workshopsAddonUnlocked',
+      'workshopsAddonExpiresAtMs',
     ];
     for (const k of extKeys) {
       if (patch[k] !== undefined) {
@@ -10925,6 +10937,213 @@ export async function listAffiliationsFromDb(
   }
 }
 
+export interface SpecialistLookupResultItem {
+  businessId: string;
+  slug: string;
+  displayName: string;
+  businessName: string;
+  roleTitle: string;
+  city: string;
+  avatarUrl?: string;
+  maskedPhone: string;
+  matchedPhone?: string;
+  isIndependentProfile: boolean;
+  categorySlugs: string[];
+  servicesCount: number;
+}
+
+function maskIranPhoneForLookup(cleanPhone: string): string {
+  if (!/^09\d{9}$/.test(cleanPhone)) return '';
+  return toPersianDigitsServer(
+    `${cleanPhone.slice(0, 4)}***${cleanPhone.slice(7)}`
+  );
+}
+
+function normalizeLookupTextServer(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/[\u200C\u200B\u0640]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+export async function lookupRegisteredSpecialistsInDb(
+  pool: Pool,
+  rawQuery: string,
+  excludeBusinessId?: string
+): Promise<SpecialistLookupResultItem[]> {
+  const trimmed = String(rawQuery || '').trim().slice(0, 80);
+  if (trimmed.length < 2) return [];
+
+  const cleanDigits = toEnglishDigits(trimmed).replace(/\D/g, '');
+  const isExactMobile = /^09\d{9}$/.test(cleanDigits);
+  const normalizedQuery = normalizeLookupTextServer(trimmed);
+  const excludeClean = String(excludeBusinessId || '').trim();
+
+  const client = await pool.connect();
+  try {
+    const res = await client.query(
+      `
+      SELECT
+        b.id::text AS biz_uuid,
+        COALESCE(b.legacy_demo_id, b.id::text) AS external_id,
+        b.slug,
+        b.name AS biz_name,
+        b.type AS biz_type,
+        b.type_label,
+        b.city,
+        b.phone_display,
+        u.phone AS owner_phone,
+        u.full_name AS owner_full_name,
+        c.slug AS primary_category_slug,
+        bme.extra_json,
+        (
+          SELECT COUNT(*)::int
+          FROM services s
+          WHERE s.business_id = b.id AND s.is_active = TRUE
+        ) AS services_count
+      FROM businesses b
+      LEFT JOIN users u ON u.id = b.owner_user_id
+      LEFT JOIN categories c ON c.id = b.primary_category_id
+      LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
+      WHERE b.approval_status <> 'REJECTED'
+        AND (
+          b.legacy_demo_id IS NULL
+          OR b.legacy_demo_id NOT IN ('biz-1','biz-2','biz-3','biz-4','biz-5','biz-6','biz-7','biz-8')
+        )
+      ORDER BY b.created_at DESC
+      LIMIT 400
+      `
+    );
+
+    const results: Array<{
+      score: number;
+      item: SpecialistLookupResultItem;
+    }> = [];
+
+    for (const row of res.rows) {
+      const externalId = String(row.external_id || row.biz_uuid || '');
+      const bizUuid = String(row.biz_uuid || '');
+      if (
+        excludeClean &&
+        (externalId === excludeClean || bizUuid === excludeClean)
+      ) {
+        continue;
+      }
+      if (
+        isBlockedSampleOrDeletedBusinessName(
+          row.biz_name,
+          row.slug,
+          externalId
+        )
+      ) {
+        continue;
+      }
+      const extra =
+        row.extra_json && typeof row.extra_json === 'object'
+          ? (row.extra_json as Record<string, unknown>)
+          : {};
+      if (extra.isSampleShowcase) continue;
+
+      const phoneCandidates = [
+        extra.ownerPhone,
+        row.owner_phone,
+        row.phone_display,
+      ]
+        .map((p) => toEnglishDigits(String(p || '')).replace(/\D/g, ''))
+        .filter((p) => /^09\d{9}$/.test(p));
+      const primaryPhone = phoneCandidates[0] || '';
+
+      const effectiveType =
+        typeof extra.type === 'string' && extra.type.trim()
+          ? extra.type.trim()
+          : String(row.biz_type || '');
+      const isIndependent = effectiveType === 'INDEPENDENT_SPECIALIST';
+
+      const ownerName =
+        (typeof extra.ownerName === 'string' && extra.ownerName.trim()) ||
+        (typeof row.owner_full_name === 'string' && row.owner_full_name.trim()) ||
+        '';
+      const bizName = String(row.biz_name || '').trim();
+      const displayName = ownerName || bizName;
+      const roleTitle =
+        (typeof extra.typeLabel === 'string' && extra.typeLabel.trim()) ||
+        String(row.type_label || '').trim() ||
+        'متخصص زیبایی';
+      const city = String(row.city || '').trim() || 'تهران';
+
+      let score = 0;
+      let matchedExactPhone = false;
+      if (isExactMobile) {
+        if (phoneCandidates.includes(cleanDigits)) {
+          matchedExactPhone = true;
+          score = isIndependent ? 120 : 100;
+        }
+      } else {
+        const haystack = normalizeLookupTextServer(
+          `${displayName} ${bizName} ${ownerName} ${roleTitle} ${city} ${row.slug || ''}`
+        );
+        if (normalizedQuery && haystack.includes(normalizedQuery)) {
+          const startsName =
+            normalizeLookupTextServer(displayName).startsWith(normalizedQuery) ||
+            normalizeLookupTextServer(bizName).startsWith(normalizedQuery);
+          score = (isIndependent ? 70 : 40) + (startsName ? 20 : 0);
+        } else if (
+          cleanDigits.length >= 4 &&
+          phoneCandidates.some((p) => p.includes(cleanDigits))
+        ) {
+          score = isIndependent ? 55 : 35;
+        }
+      }
+
+      if (score <= 0) continue;
+
+      const rawCatSlugs = [
+        typeof extra.categorySlug === 'string' ? extra.categorySlug : '',
+        ...(Array.isArray(extra.categorySlugs)
+          ? extra.categorySlugs.map(String)
+          : []),
+        typeof row.primary_category_slug === 'string'
+          ? row.primary_category_slug
+          : '',
+      ].filter((s) => Boolean(s && s.trim()));
+
+      const avatarUrl =
+        typeof extra.avatarUrl === 'string' && extra.avatarUrl.trim()
+          ? extra.avatarUrl.trim()
+          : undefined;
+
+      results.push({
+        score,
+        item: {
+          businessId: externalId,
+          slug: String(row.slug || ''),
+          displayName,
+          businessName: bizName,
+          roleTitle,
+          city,
+          avatarUrl,
+          maskedPhone: maskIranPhoneForLookup(primaryPhone),
+          // حریم خصوصی: شماره کامل فقط زمانی برگردانده می‌شود که خود کاربر همان شماره کامل را جست‌وجو کرده باشد
+          matchedPhone: matchedExactPhone ? cleanDigits : undefined,
+          isIndependentProfile: isIndependent,
+          categorySlugs: Array.from(new Set(rawCatSlugs)),
+          servicesCount: Math.max(0, Number(row.services_count) || 0),
+        },
+      });
+    }
+
+    return results
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 12)
+      .map((entry) => entry.item);
+  } finally {
+    client.release();
+  }
+}
+
 export async function createAffiliationInDb(
   pool: Pool,
   actorUser: AuthenticatedUser,
@@ -10943,12 +11162,16 @@ export async function createAffiliationInDb(
   }
 ): Promise<BusinessSpecialistAffiliation> {
   const hostIdInput = String(input.hostBusinessId || '').trim();
-  const cleanPhone = toEnglishDigits(String(input.specialistPhone || '')).replace(
+  let cleanPhone = toEnglishDigits(String(input.specialistPhone || '')).replace(
     /\D/g,
     ''
   );
   const specName = String(input.specialistName || '').trim().slice(0, 140);
-  if (!hostIdInput || !/^09\d{9}$/.test(cleanPhone) || specName.length < 2) {
+  if (
+    !hostIdInput ||
+    specName.length < 2 ||
+    (!/^09\d{9}$/.test(cleanPhone) && !String(input.specialistBusinessId || '').trim())
+  ) {
     throw new Error('INVALID_INPUT_PAYLOAD');
   }
 
@@ -10958,6 +11181,7 @@ export async function createAffiliationInDb(
     const hostBiz = await resolveBusinessUuid(client, hostIdInput);
 
     let resolvedSpecExternalId: string | null = null;
+    let resolvedSpecUuid: string | null = null;
     if (input.direction === 'INVITED_BY_HOST') {
       await assertUserHasBusinessAccess(client, actorUser, hostBiz.id, [
         'OWNER',
@@ -10969,6 +11193,7 @@ export async function createAffiliationInDb(
           input.specialistBusinessId
         );
         resolvedSpecExternalId = specBiz.externalId;
+        resolvedSpecUuid = specBiz.id;
       }
     } else {
       if (!input.specialistBusinessId) {
@@ -10983,6 +11208,50 @@ export async function createAffiliationInDb(
         'MANAGER',
       ]);
       resolvedSpecExternalId = specBiz.externalId;
+      resolvedSpecUuid = specBiz.id;
+    }
+
+    // اگر دعوت با انتخاب متخصص از پیشنهاد نام انجام شده و شماره روی کلاینت ماسک بوده است، شماره واقعی را در سرور بازیابی کن
+    if (resolvedSpecUuid && !/^09\d{9}$/.test(cleanPhone)) {
+      const specPhoneRes = await client.query(
+        `
+        SELECT
+          b.phone_display,
+          u.phone AS owner_phone,
+          bme.extra_json->>'ownerPhone' AS ext_owner_phone
+        FROM businesses b
+        LEFT JOIN users u ON u.id = b.owner_user_id
+        LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
+        WHERE b.id = $1
+        LIMIT 1
+        `,
+        [resolvedSpecUuid]
+      );
+      const row = specPhoneRes.rows[0];
+      if (row) {
+        const candidate = [row.ext_owner_phone, row.owner_phone, row.phone_display]
+          .map((p) => toEnglishDigits(String(p || '')).replace(/\D/g, ''))
+          .find((p) => /^09\d{9}$/.test(p));
+        if (candidate) {
+          cleanPhone = candidate;
+        }
+      }
+    }
+
+    // اگر میزبان فقط شماره موبایل وارد کرده، ببینیم آیا پروفایل ثبت‌شده با همین شماره در دیتابیس وجود دارد
+    if (!resolvedSpecExternalId && /^09\d{9}$/.test(cleanPhone)) {
+      const matchedList = await lookupRegisteredSpecialistsInDb(
+        pool,
+        cleanPhone,
+        hostBiz.externalId
+      );
+      if (matchedList.length > 0 && matchedList[0].matchedPhone === cleanPhone) {
+        resolvedSpecExternalId = matchedList[0].businessId;
+      }
+    }
+
+    if (!/^09\d{9}$/.test(cleanPhone)) {
+      throw new Error('INVALID_INPUT_PAYLOAD');
     }
 
     const settlementMode: AffiliationSettlementMode =

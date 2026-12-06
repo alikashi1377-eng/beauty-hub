@@ -81,6 +81,10 @@ export const SETTINGS_HUB_SUBPAGE_META: Record<
     category: 'بازاریابی و مشتریان',
     title: 'تخفیف‌ها و پیامک مشتریان',
   },
+  '/app/workshops': {
+    category: 'افزونه‌های تخصصی',
+    title: 'دوره‌ها و ورکشاپ‌های آموزشی',
+  },
   '/app/settings': {
     category: 'تنظیمات و پشتیبانی',
     title: 'تنظیمات، قوانین و تیکت',
@@ -137,6 +141,7 @@ export const BUSINESS_PRIMARY_NAV_GROUPS: BusinessPrimaryNavGroup[] = [
       '/app/gallery',
       '/app/profile',
       '/app/marketing',
+      '/app/workshops',
       '/app/settings',
     ],
     icon: <Settings className="w-5 h-5" />,
@@ -524,13 +529,14 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
  */
 export const BusinessCategorySubTabs: React.FC = () => {
   const location = useLocation();
-  const { currentBusiness, services, specialists, gallery, plans } =
+  const { currentBusiness, services, specialists, affiliations, gallery, plans } =
     usePrototypeData();
 
   const completionSummary = computeBusinessProfileCompletion({
     business: currentBusiness,
     services,
     specialists,
+    affiliations,
     gallery,
     plans,
   });
@@ -613,6 +619,7 @@ export const BusinessStickyBottomNav: React.FC = () => {
     currentBusiness,
     services,
     specialists,
+    affiliations,
     gallery,
     plans,
   } = usePrototypeData();
@@ -628,6 +635,7 @@ export const BusinessStickyBottomNav: React.FC = () => {
     business: currentBusiness,
     services,
     specialists,
+    affiliations,
     gallery,
     plans,
   });

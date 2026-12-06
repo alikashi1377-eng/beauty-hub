@@ -941,6 +941,36 @@ export const realApiClient = {
     );
   },
 
+  async lookupSpecialists(
+    query: string,
+    excludeBusinessId?: string
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    items: Array<{
+      businessId: string;
+      slug: string;
+      displayName: string;
+      businessName: string;
+      roleTitle: string;
+      city: string;
+      avatarUrl?: string;
+      maskedPhone: string;
+      matchedPhone?: string;
+      isIndependentProfile: boolean;
+      categorySlugs: string[];
+      servicesCount: number;
+    }>;
+  }> {
+    const params = new URLSearchParams({ q: query });
+    if (excludeBusinessId) {
+      params.set('excludeBusinessId', excludeBusinessId);
+    }
+    return requestJson(`/api/v1/app/specialists/lookup?${params.toString()}`, {
+      method: 'GET',
+    });
+  },
+
   async fetchAffiliations(): Promise<{
     ok: boolean;
     mode: 'mock' | 'real';

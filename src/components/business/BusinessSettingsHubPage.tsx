@@ -7,12 +7,16 @@ import {
   ChevronLeft,
   Copy,
   CreditCard,
+  Crown,
   ExternalLink,
+  GraduationCap,
   HelpCircle,
   Image,
+  Lock,
   Megaphone,
   Scissors,
   Settings,
+  Sparkles,
   Store,
   Tag,
   Users,
@@ -24,6 +28,7 @@ import {
   resolveBusinessSubscriptionQuotaStatus,
 } from '../../utils/financialEngine';
 import { computeBusinessProfileCompletion } from './BusinessProfileCompletionWidget';
+import { isWorkshopsAddonActive } from '../../utils/workshopLogic';
 import { AppointmentStatus, BusinessType } from '../../types';
 
 interface HubMenuRow {
@@ -168,11 +173,29 @@ export const BusinessSettingsHubPage: React.FC = () => {
     window.setTimeout(() => setCopiedLink(false), 2000);
   };
 
+  const workshopsActive = useMemo(() => isWorkshopsAddonActive(biz), [biz]);
+
   const sections: HubCategorySection[] = [
     {
       id: 'finance',
-      title: 'مالی، درآمد و تسویه',
+      title: 'مالی، اشتراک و صدرنشینی',
       rows: [
+        {
+          to: '/app/subscription?tab=plans',
+          label: 'خرید پلن و ارتقا اشتراک',
+          description: 'انتخاب پکیج ماهانه و افزایش ظرفیت نوبت',
+          icon: <Crown className="w-[18px] h-[18px] text-[#D97706]" />,
+          iconBgClass: 'bg-[#FFFBEB]',
+          metric: `${toPersianDigits(quotaStatus.remainingBookingsCount)} نوبت باقی‌مانده`,
+        },
+        {
+          to: '/app/marketing?tab=sponsored',
+          label: 'صدرنشینی و جایگاه ویژه (تبلیغات)',
+          description: 'نمایش در صدر جست‌وجو و بنر صفحه اصلی',
+          icon: <Sparkles className="w-[18px] h-[18px] text-[#7C3AED]" />,
+          iconBgClass: 'bg-[#F5F3FF]',
+          metric: biz?.isSponsored ? 'فعال' : 'رزرو جایگاه',
+        },
         {
           to: '/app/analytics',
           label: 'گزارش درآمد و دخل روزانه',
@@ -187,10 +210,9 @@ export const BusinessSettingsHubPage: React.FC = () => {
         {
           to: '/app/subscription',
           label: 'شبا، بیعانه و تسویه',
-          description: 'کیف پول، بیعانه و اشتراک',
+          description: 'کیف پول، تنظیم بیعانه و درخواست تسویه',
           icon: <CreditCard className="w-[18px] h-[18px] text-[#0057FF]" />,
           iconBgClass: 'bg-[#EFF6FF]',
-          metric: `${toPersianDigits(quotaStatus.remainingBookingsCount)} نوبت باقی‌مانده`,
           attentionDot: metrics.incompleteStepIds.has('financial_info'),
         },
       ],
@@ -268,6 +290,26 @@ export const BusinessSettingsHubPage: React.FC = () => {
           description: 'پیامک یادآور خودکار و کمپین‌ها',
           icon: <Megaphone className="w-[18px] h-[18px] text-[#7C3AED]" />,
           iconBgClass: 'bg-[#F5F3FF]',
+        },
+      ],
+    },
+    {
+      id: 'addons',
+      title: 'افزونه‌ها و امکانات تخصصی',
+      rows: [
+        {
+          to: '/app/workshops',
+          label: 'دوره‌ها و ورکشاپ‌های آموزشی',
+          description: workshopsActive
+            ? 'مدیریت کلاس‌ها، ثبت‌نام آنلاین و هنرجویان'
+            : 'ویژه مدرسین و مسترها · لینک ثبت‌نام و دریافت شهریه',
+          icon: workshopsActive ? (
+            <GraduationCap className="w-[18px] h-[18px] text-[#059669]" />
+          ) : (
+            <Lock className="w-[18px] h-[18px] text-[#4F46E5]" />
+          ),
+          iconBgClass: workshopsActive ? 'bg-[#ECFDF5]' : 'bg-[#EEF2FF]',
+          metric: workshopsActive ? 'فعال' : 'افزونه ویژه',
         },
       ],
     },

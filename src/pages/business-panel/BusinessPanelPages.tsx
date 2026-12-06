@@ -2695,6 +2695,7 @@ export const BusinessServicesPage: React.FC = () => {
     businesses,
     services,
     specialists,
+    affiliations,
     categories,
     addService,
     updateService,
@@ -3371,12 +3372,14 @@ export const BusinessServicesPage: React.FC = () => {
         business: currentBiz,
         services,
         specialists,
+        affiliations,
       });
       if (!currentCompletion.isReadyForPublicShowcase) {
         const nextTarget = resolveNextOnboardingStepHref({
           business: currentBiz,
           services: [...services, createdSrv],
           specialists,
+          affiliations,
           currentStepId: 'services',
         });
         showToast(
@@ -3396,11 +3399,13 @@ export const BusinessServicesPage: React.FC = () => {
     business: currentBiz,
     services,
     specialists,
+    affiliations,
   });
   const nextStepFromServices = resolveNextOnboardingStepHref({
     business: currentBiz,
     services,
     specialists,
+    affiliations,
     currentStepId: 'services',
   });
 
@@ -5270,6 +5275,7 @@ export const BusinessStaffPage: React.FC = () => {
     business: currentBiz,
     services,
     specialists,
+    affiliations,
     currentStepId: 'specialists',
   });
 
@@ -5384,6 +5390,7 @@ export const BusinessStaffPage: React.FC = () => {
           business: currentBiz,
           services,
           specialists: [...specialists, createdSpec],
+          affiliations,
           currentStepId: 'specialists',
         });
         showToast(
@@ -5671,6 +5678,7 @@ export const BusinessStaffPage: React.FC = () => {
                   business: currentBiz,
                   services,
                   specialists: [...specialists, ownerSpec],
+                  affiliations,
                   currentStepId: 'specialists',
                 });
                 showToast(
@@ -8412,6 +8420,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     businesses,
     specialists,
     services,
+    affiliations,
     businessStories,
     addBusinessStory,
     deleteBusinessStory,
@@ -8513,17 +8522,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     setMapLat(currentBiz.mapLat ?? 32.6288);
     setMapLng(currentBiz.mapLng ?? 51.6621);
     setShortDesc(currentBiz.shortDescription || currentBiz.aboutText || '');
-  }, [
-    currentBiz?.id,
-    currentBiz?.name,
-    currentBiz?.type,
-    currentBiz?.categorySlug,
-    currentBiz?.address,
-    currentBiz?.neighborhood,
-    currentBiz?.avatarUrl,
-    currentBiz?.shortDescription,
-    currentBiz?.aboutText,
-  ]);
+  }, [currentBiz?.id]);
 
   if (!currentBiz) {
     return (
@@ -8539,6 +8538,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     business: currentBiz,
     services,
     specialists,
+    affiliations,
   });
 
   const syncPrimarySpecialistAvatar = (nextAvatar: string) => {
@@ -8562,7 +8562,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setStepValidationError('');
 
@@ -8620,24 +8620,28 @@ export const BusinessProfileEditPage: React.FC = () => {
       aboutText: resolvedShortDesc,
     };
 
-    updateBusinessProfile(currentBiz.id, {
-      name: updatedBizSnapshot.name,
-      type: updatedBizSnapshot.type,
-      typeLabel: updatedBizSnapshot.typeLabel,
-      categorySlug: updatedBizSnapshot.categorySlug,
-      categorySlugs: updatedBizSnapshot.categorySlugs,
-      medicalLicenseNumber: updatedBizSnapshot.medicalLicenseNumber,
-      avatarUrl: updatedBizSnapshot.avatarUrl,
-      coverUrl: updatedBizSnapshot.coverUrl,
-      targetGender: updatedBizSnapshot.targetGender,
-      instagramHandle: updatedBizSnapshot.instagramHandle,
-      neighborhood: updatedBizSnapshot.neighborhood,
-      address: updatedBizSnapshot.address,
-      mapLat: updatedBizSnapshot.mapLat,
-      mapLng: updatedBizSnapshot.mapLng,
-      shortDescription: updatedBizSnapshot.shortDescription,
-      aboutText: updatedBizSnapshot.aboutText,
-    });
+    await updateBusinessProfile(
+      currentBiz.id,
+      {
+        name: updatedBizSnapshot.name,
+        type: updatedBizSnapshot.type,
+        typeLabel: updatedBizSnapshot.typeLabel,
+        categorySlug: updatedBizSnapshot.categorySlug,
+        categorySlugs: updatedBizSnapshot.categorySlugs,
+        medicalLicenseNumber: updatedBizSnapshot.medicalLicenseNumber,
+        avatarUrl: updatedBizSnapshot.avatarUrl,
+        coverUrl: updatedBizSnapshot.coverUrl,
+        targetGender: updatedBizSnapshot.targetGender,
+        instagramHandle: updatedBizSnapshot.instagramHandle,
+        neighborhood: updatedBizSnapshot.neighborhood,
+        address: updatedBizSnapshot.address,
+        mapLat: updatedBizSnapshot.mapLat,
+        mapLng: updatedBizSnapshot.mapLng,
+        shortDescription: updatedBizSnapshot.shortDescription,
+        aboutText: updatedBizSnapshot.aboutText,
+      },
+      { silentToast: !profileCompletion.isReadyForPublicShowcase }
+    );
     if (avatarUrl) {
       syncPrimarySpecialistAvatar(avatarUrl);
     }
@@ -8658,6 +8662,7 @@ export const BusinessProfileEditPage: React.FC = () => {
       business: updatedBizSnapshot,
       services,
       specialists,
+      affiliations,
       currentStepId: 'basic_location',
     });
 
@@ -8665,7 +8670,7 @@ export const BusinessProfileEditPage: React.FC = () => {
       showToast(
         `گام ۱ ذخیره شد ✓ انتقال خودکار به مرحله بعد (${nextTarget.nextTitle})`
       );
-      setTimeout(() => navigate(nextTarget.nextHref), 350);
+      setTimeout(() => navigate(nextTarget.nextHref), 250);
       return;
     }
 
@@ -8679,7 +8684,7 @@ export const BusinessProfileEditPage: React.FC = () => {
       showToast(
         'تبریک! تمام ۵ مرحله راه‌اندازی تکمیل شد ✓ ورود به پیشخوان کامل کسب‌وکار'
       );
-      setTimeout(() => navigate('/app'), 350);
+      setTimeout(() => navigate('/app'), 250);
       return;
     }
 
@@ -9128,6 +9133,7 @@ export const BusinessWorkingHoursPage: React.FC = () => {
     businesses,
     services,
     specialists,
+    affiliations,
     updateBusinessWorkingHours,
     showToast,
   } = usePrototypeData();
@@ -9461,6 +9467,7 @@ export const BusinessWorkingHoursPage: React.FC = () => {
                     business: updatedBizSnapshot,
                     services,
                     specialists,
+                    affiliations,
                     currentStepId: 'working_hours',
                   });
 
@@ -9551,7 +9558,20 @@ export const BusinessMarketingPage: React.FC = () => {
   );
   const [expandedPromoId, setExpandedPromoId] = useState<
     'SEARCH_TOP' | 'HOME_BANNER' | 'SMS_ADDON' | null
-  >(null);
+  >(() =>
+    String(searchParams.get('tab') || '').toLowerCase() === 'sponsored'
+      ? 'SEARCH_TOP'
+      : null
+  );
+  useEffect(() => {
+    if (String(searchParams.get('tab') || '').toLowerCase() === 'sponsored') {
+      setExpandedPromoId('SEARCH_TOP');
+      window.setTimeout(() => {
+        const el = document.getElementById('sponsored-placement-section');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
+    }
+  }, [searchParams]);
   const [showSmsHistory, setShowSmsHistory] = useState(false);
   const initialMarketingTab = (() => {
     const t = String(searchParams.get('tab') || '').toLowerCase();
@@ -10572,7 +10592,10 @@ export const BusinessMarketingPage: React.FC = () => {
         <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#EEF2F7] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Megaphone className="w-4 h-4 text-[#0057FF] shrink-0" />
-            <h2 className="text-sm sm:text-base font-extrabold text-[#1E1B2E] whitespace-nowrap">
+            <h2
+              id="sponsored-placement-section"
+              className="text-sm sm:text-base font-extrabold text-[#1E1B2E] whitespace-nowrap scroll-mt-20"
+            >
               تبلیغات و بسته پیامک
             </h2>
             <ClickPopover title="راهنمای جایگاه‌های تبلیغاتی و تخفیف اشتراک">
@@ -12919,6 +12942,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
     businesses,
     services,
     specialists,
+    affiliations,
     appointments,
     updateBusinessProfile,
     showToast,
@@ -12996,7 +13020,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
     appointments: bizNonCancelledApts,
   });
 
-  const handleSaveFinancialSettings = (e: React.FormEvent) => {
+  const handleSaveFinancialSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationError('');
 
@@ -13042,17 +13066,21 @@ export const BusinessSubscriptionPage: React.FC = () => {
       lateCancellationPenaltyPercent,
     };
 
-    updateBusinessProfile(currentBiz.id, {
-      bankCardNumber: updatedBizSnapshot.bankCardNumber,
-      bankShebaNumber: updatedBizSnapshot.bankShebaNumber,
-      bankAccountHolder: updatedBizSnapshot.bankAccountHolder,
-      depositEnabled: true,
-      depositPercent: safeDepositPercent,
-      contractAccepted: true,
-      contractAcceptedAtJalali: updatedBizSnapshot.contractAcceptedAtJalali,
-      cancellationDeadlineHours,
-      lateCancellationPenaltyPercent,
-    });
+    await updateBusinessProfile(
+      currentBiz.id,
+      {
+        bankCardNumber: updatedBizSnapshot.bankCardNumber,
+        bankShebaNumber: updatedBizSnapshot.bankShebaNumber,
+        bankAccountHolder: updatedBizSnapshot.bankAccountHolder,
+        depositEnabled: true,
+        depositPercent: safeDepositPercent,
+        contractAccepted: true,
+        contractAcceptedAtJalali: updatedBizSnapshot.contractAcceptedAtJalali,
+        cancellationDeadlineHours,
+        lateCancellationPenaltyPercent,
+      },
+      { silentToast: true }
+    );
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 3000);
 
@@ -13060,6 +13088,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
       business: updatedBizSnapshot,
       services,
       specialists,
+      affiliations,
       currentStepId: 'financial_info',
     });
 
@@ -13067,7 +13096,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
       showToast(
         `شبا و بیعانه ذخیره شد ✓ انتقال به مرحله باقی‌مانده (${nextTarget.nextTitle})`
       );
-      setTimeout(() => navigate(nextTarget.nextHref), 400);
+      setTimeout(() => navigate(nextTarget.nextHref), 250);
       return;
     }
 
@@ -13080,7 +13109,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
     showToast(
       'تبریک! راه‌اندازی ۵ مرحله‌ای تکمیل شد ✓ ۱۰ نوبت هدیه شروع (کارمزد ۰٪) و پیشخوان کامل کسب‌وکار شما فعال گردید.'
     );
-    setTimeout(() => navigate('/app'), 400);
+    setTimeout(() => navigate('/app'), 250);
   };
 
   return (

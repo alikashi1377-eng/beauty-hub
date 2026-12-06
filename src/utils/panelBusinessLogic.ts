@@ -7,7 +7,8 @@
 export type BusinessOrderPurpose =
   | 'sms_pack'
   | 'subscription_plan'
-  | 'ad_package';
+  | 'ad_package'
+  | 'workshops_addon';
 
 export interface BusinessOrderFulfillmentInput {
   orderId: string;
@@ -111,6 +112,17 @@ export function computeNextBusinessMetaForOrder(
     const adLabel = order.packageTitle || 'بسته تبلیغات و جایگاه ویژه';
     noticeTitle = `${adLabel} فعال شد`;
     noticeMessage = `تبلیغات کسب‌وکار شما (${adLabel}) به مدت ${durationDays.toLocaleString('fa-IR')} روز در جایگاه ویژه تایم تو فعال شد.${order.refNumber ? ` (کد پیگیری: ${order.refNumber})` : ''}`;
+  } else if (order.purpose === 'workshops_addon') {
+    const durationDays = Math.max(1, Math.round(Number(order.durationDays) || 30));
+    const baseMs = Math.max(
+      Date.now(),
+      Number(currentExtra.workshopsAddonExpiresAtMs) || 0
+    );
+    nextExtra.workshopsAddonUnlocked = true;
+    nextExtra.workshopsAddonExpiresAtMs =
+      baseMs + durationDays * 24 * 60 * 60 * 1000;
+    noticeTitle = 'افزونه دوره‌ها و ورکشاپ‌های آموزشی فعال شد';
+    noticeMessage = `بخش تخصصی دوره‌ها و ورکشاپ‌های آموزشی به مدت ${durationDays.toLocaleString('fa-IR')} روز روی پنل و ویترین کسب‌وکار شما باز شد.${order.refNumber ? ` (کد پیگیری: ${order.refNumber})` : ''}`;
   }
 
   if (dedupeKey) {

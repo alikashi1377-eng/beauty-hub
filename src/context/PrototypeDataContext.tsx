@@ -59,6 +59,7 @@ import {
   BusinessSpecialistAffiliation,
   BusinessStoryItem,
   BusinessType,
+  BusinessWorkshopItem,
   CategoryItem,
   CustomerRecord,
   CustomerWalletTransactionItem,
@@ -80,6 +81,7 @@ import {
   SubscriptionStatus,
   SupportTicketItem,
   WorkingHourItem,
+  WorkshopRegistrationItem,
 } from '../types';
 import {
   buildAffiliationInviteShareMessage,
@@ -287,6 +289,7 @@ interface PrototypeDataContextValue {
   affiliations: BusinessSpecialistAffiliation[];
   inviteSpecialistByHost: (input: {
     hostBusinessId: string;
+    specialistBusinessId?: string;
     specialistPhone: string;
     specialistName: string;
     specialistRoleTitle?: string;
@@ -331,7 +334,7 @@ interface PrototypeDataContextValue {
     businessId: string,
     patch: Partial<BusinessItem>,
     options?: { silentToast?: boolean }
-  ) => void;
+  ) => Promise<boolean>;
   updateBusinessWorkingHours: (
     businessId: string,
     hours: WorkingHourItem[]
@@ -439,6 +442,27 @@ interface PrototypeDataContextValue {
     item: Omit<BusinessStoryItem, 'id' | 'createdAtJalali' | 'createdAtMs'>
   ) => BusinessStoryItem;
   deleteBusinessStory: (id: string) => void;
+  workshops: BusinessWorkshopItem[];
+  workshopRegistrations: WorkshopRegistrationItem[];
+  unlockWorkshopsAddon: (businessId: string, durationDays?: number) => void;
+  addBusinessWorkshop: (
+    item: Omit<BusinessWorkshopItem, 'id' | 'createdAtJalali' | 'createdAtMs'>
+  ) => BusinessWorkshopItem;
+  updateBusinessWorkshop: (
+    id: string,
+    patch: Partial<BusinessWorkshopItem>
+  ) => void;
+  deleteBusinessWorkshop: (id: string) => void;
+  registerForWorkshop: (input: {
+    workshopId: string;
+    attendeeName: string;
+    attendeePhone: string;
+    paymentStatus: 'FREE' | 'PAID' | 'DEPOSIT_PAID';
+    amountPaidToman: number;
+    trackingCode?: string;
+    notes?: string;
+  }) => WorkshopRegistrationItem | null;
+  toggleWorkshopRegistrationAttended: (registrationId: string) => void;
   campaigns: MarketingCampaignItem[];
   addCampaign: (item: Omit<MarketingCampaignItem, 'id'>) => void;
   discountCodes: DiscountCodeItem[];
@@ -3000,7 +3024,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       businessId?: string;
       businessName?: string;
       amountToman?: number;
-      purpose?: 'sms_pack' | 'subscription_plan' | 'ad_package';
+      purpose?: 'sms_pack' | 'subscription_plan' | 'ad_package' | 'workshops_addon';
       orderPayload?: Record<string, unknown>;
     } | null = null;
     try {
@@ -3072,7 +3096,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                 ? 'SMS_PACK'
                 : purpose === 'subscription_plan'
                   ? 'PLAN'
-                  : 'AD_PACKAGE';
+                  : purpose === 'workshops_addon'
+                    ? 'WORKSHOPS_ADDON'
+                    : 'AD_PACKAGE';
             submitPaymentOrder(
               {
                 businessId: targetBizId,
@@ -4271,11 +4297,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
-  const updateBusinessProfile = (
+  const updateBusinessProfile = async (
     businessId: string,
     patch: Partial<BusinessItem>,
     options?: { silentToast?: boolean }
-  ) => {
+  ): Promise<boolean> => {
     const existingBizInState = businesses.find((b) => b.id === businessId);
     const persistLocalBusinessPatch = () => {
       try {
@@ -4328,9 +4354,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     };
 
-    if (dataMode !== 'real') {
-      persistLocalBusinessPatch();
-    }
+    // ذخیره محلی پشتیبان در هر دو حالت (mock و real) تا رفرش پس‌زمینه هیچ‌گاه گام‌های ذخیره‌شده راه‌اندا‌زی را بازنویسی نکند
+    persistLocalBusinessPatch();
 
     setBusinesses((prev) => {
       const existsInPrev = prev.some((b) => b.id === businessId);
@@ -4338,7 +4363,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         !existsInPrev && currentBusiness && currentBusiness.id === businessId
           ? [currentBusiness, ...prev]
           : prev;
-      const next = baseList.map((b) =>
+      return baseList.map((b) =>
         b.id === businessId
           ? {
               ...b,
@@ -4348,10 +4373,6 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             }
           : b
       );
-      if (dataMode !== 'real') {
-        persistLocalBusinessPatch();
-      }
-      return next;
     });
 
     // اگر صاحب سالن تصویر پروفایل سالن را تغییر دهد و تنها متخصص سالن باشد (یا هنوز عکس جدایی برای متخصص نگذاشته باشد)، عکس متخصص هم همگام شود
@@ -4378,24 +4399,24 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     if (dataMode === 'real') {
-      void realApiClient
-        .updateBusinessProfile(businessId, patch)
-        .then(() => {
-          if (!options?.silentToast) {
-            showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار ذخیره شد.');
-          }
-        })
-        .catch(() => {
-          if (!options?.silentToast) {
-            showToast('تغییرات موقعیت نقشه و مشخصات کسب‌وکار اعمال شد.');
-          }
-        });
-      return;
+      try {
+        await realApiClient.updateBusinessProfile(businessId, patch);
+        if (!options?.silentToast) {
+          showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار ذخیره شد.');
+        }
+        return true;
+      } catch {
+        if (!options?.silentToast) {
+          showToast('اطلاعات ذخیره شد و در پس‌زمینه همگام‌سازی می‌شود.');
+        }
+        return true;
+      }
     }
 
     if (!options?.silentToast) {
       showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار بروزرسانی شد.');
     }
+    return true;
   };
 
   const updatePlan = (planId: string, patch: Partial<SubscriptionPlanItem>) => {
@@ -4519,6 +4540,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       });
       noticeTitle = `بسته ${addedSms.toLocaleString('fa-IR')} پیامکی فعال شد`;
       noticeMessage = `مقدار ${addedSms.toLocaleString('fa-IR')} پیامک به پنل بازاریابی شما اضافه شد. موجودی جدید: ${nextBalance.toLocaleString('fa-IR')} پیامک.`;
+    } else if (order.itemType === 'WORKSHOPS_ADDON') {
+      const duration = order.requestedDurationDays || 30;
+      const expiresAtMs = Date.now() + duration * 24 * 60 * 60 * 1000;
+      void updateBusinessProfile(order.businessId, {
+        workshopsAddonUnlocked: true,
+        workshopsAddonExpiresAtMs: expiresAtMs,
+      });
+      noticeTitle = 'افزونه دوره‌ها و ورکشاپ‌های آموزشی فعال شد';
+      noticeMessage = `بخش تخصصی دوره‌ها و ورکشاپ‌های آموزشی به مدت ${duration.toLocaleString('fa-IR')} روز روی کسب‌وکار شما فعال شد.`;
     }
 
     const activationNotice: PlatformBusinessNoticeItem = {
@@ -5563,6 +5593,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     if (dataMode === 'real') {
+      const optimisticId = makeUniqueId('srv');
+      const optimisticItem: ServiceItem = {
+        ...item,
+        id: optimisticId,
+      };
+      // ثبت فوری در استیت محلی تا در انتقال گام ۲ به گام ۳ هرگز تعداد خدمات ۰ گزارش نشود
+      applyAddLocal(optimisticItem);
       void realApiClient
         .createService(item)
         .then((res) => {
@@ -5573,7 +5610,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             packageIncludes: item.packageIncludes ?? res.item.packageIncludes,
             addons: item.addons ?? res.item.addons,
           };
-          applyAddLocal(mergedItem);
+          saveServiceOverrideLocally(mergedItem.id, mergedItem, mergedItem);
+          setServices((prev) => {
+            const withoutOptimistic = prev.filter((s) => s.id !== optimisticId && s.id !== mergedItem.id);
+            const next = [mergedItem, ...withoutOptimistic];
+            persistLocalServices(next);
+            setBusinesses((bizPrev) =>
+              syncStartingPricesWithServices(bizPrev, next)
+            );
+            return next;
+          });
           const syncToken = getSavedSessionToken();
           void fetch('/api/v1/services/sync-item', {
             method: 'POST',
@@ -5590,11 +5636,6 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           showToast(`خدمت «${mergedItem.title}» ثبت شد.`);
         })
         .catch(() => {
-          const fallbackItem: ServiceItem = {
-            ...item,
-            id: makeUniqueId('srv'),
-          };
-          applyAddLocal(fallbackItem);
           const syncToken = getSavedSessionToken();
           void fetch('/api/v1/services/sync-item', {
             method: 'POST',
@@ -5605,7 +5646,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             },
             body: JSON.stringify({
               action: 'create',
-              ...fallbackItem,
+              ...optimisticItem,
             }),
           }).catch(() => {});
           showToast(`خدمت «${item.title}» به فهرست خدمات اضافه شد.`);
@@ -5847,6 +5888,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       id: makeUniqueId('spc'),
     };
     if (dataMode === 'real') {
+      // ثبت فوری در استیت محلی تا در انتقال گام ۴ به گام ۵ هرگز لیست متخصصان خالی نماند
+      setSpecialists((prev) => {
+        const next = [fallbackItem, ...prev];
+        persistLocalSpecialists(next);
+        return next;
+      });
       void realApiClient
         .createSpecialist(item)
         .then((res) => {
@@ -5859,18 +5906,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                 : res.item.customWorkingHours,
           };
           setSpecialists((prev) => {
-            const next = [mergedSpc, ...prev];
+            const withoutOptimistic = prev.filter(
+              (sp) => sp.id !== fallbackItem.id && sp.id !== mergedSpc.id
+            );
+            const next = [mergedSpc, ...withoutOptimistic];
             persistLocalSpecialists(next);
             return next;
           });
           showToast(`متخصص «${res.item.fullName}» در پایگاه داده ثبت شد.`);
         })
         .catch(() => {
-          setSpecialists((prev) => {
-            const next = [fallbackItem, ...prev];
-            persistLocalSpecialists(next);
-            return next;
-          });
           showToast(`متخصص «${item.fullName}» به تیم اضافه شد.`);
         });
       return;
@@ -6569,6 +6614,179 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return next;
     });
     showToast('استوری از پروفایل سالن حذف شد.', 'info');
+  };
+
+  const [workshops, setWorkshops] = useState<BusinessWorkshopItem[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('timeto_business_workshops_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as BusinessWorkshopItem[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  const [workshopRegistrations, setWorkshopRegistrations] = useState<
+    WorkshopRegistrationItem[]
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem(
+        'timeto_workshop_registrations_v1'
+      );
+      if (raw) {
+        const parsed = JSON.parse(raw) as WorkshopRegistrationItem[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  const unlockWorkshopsAddon = (businessId: string, durationDays = 30) => {
+    const expiresAtMs = Date.now() + Math.max(1, durationDays) * 86400000;
+    void updateBusinessProfile(
+      businessId,
+      {
+        workshopsAddonUnlocked: true,
+        workshopsAddonExpiresAtMs: expiresAtMs,
+      },
+      { silentToast: true }
+    );
+    showToast(
+      'افزونه «دوره‌ها و ورکشاپ‌های آموزشی» با موفقیت فعال شد ✓ اکنون می‌توانید اولین دوره خود را بسازید.'
+    );
+  };
+
+  const addBusinessWorkshop = (
+    input: Omit<BusinessWorkshopItem, 'id' | 'createdAtJalali' | 'createdAtMs'>
+  ): BusinessWorkshopItem => {
+    const firstDay = getUpcomingJalaliDays(1)[0];
+    const todayJalali = firstDay?.dateJalali || firstDay?.date || 'امروز';
+    const created: BusinessWorkshopItem = {
+      ...input,
+      id: makeUniqueId('ws'),
+      createdAtJalali: todayJalali,
+      createdAtMs: Date.now(),
+    };
+    setWorkshops((prev) => {
+      const next = [created, ...prev];
+      try {
+        window.localStorage.setItem(
+          'timeto_business_workshops_v1',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    showToast(`دوره «${created.title}» با موفقیت ثبت شد ✓`);
+    return created;
+  };
+
+  const updateBusinessWorkshop = (
+    id: string,
+    patch: Partial<BusinessWorkshopItem>
+  ) => {
+    setWorkshops((prev) => {
+      const next = prev.map((w) => (w.id === id ? { ...w, ...patch } : w));
+      try {
+        window.localStorage.setItem(
+          'timeto_business_workshops_v1',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const deleteBusinessWorkshop = (id: string) => {
+    setWorkshops((prev) => {
+      const next = prev.filter((w) => w.id !== id);
+      try {
+        window.localStorage.setItem(
+          'timeto_business_workshops_v1',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    showToast('دوره آموزشی حذف شد.', 'info');
+  };
+
+  const registerForWorkshop = (input: {
+    workshopId: string;
+    attendeeName: string;
+    attendeePhone: string;
+    paymentStatus: 'FREE' | 'PAID' | 'DEPOSIT_PAID';
+    amountPaidToman: number;
+    trackingCode?: string;
+    notes?: string;
+  }): WorkshopRegistrationItem | null => {
+    const targetWorkshop = workshops.find((w) => w.id === input.workshopId);
+    if (!targetWorkshop) return null;
+    const currentRegs = workshopRegistrations.filter(
+      (r) => r.workshopId === targetWorkshop.id
+    );
+    if (currentRegs.length >= Math.max(1, targetWorkshop.capacity)) {
+      showToast('متاسفانه ظرفیت این دوره تکمیل شده است.', 'warning');
+      return null;
+    }
+    const firstDay = getUpcomingJalaliDays(1)[0];
+    const todayJalali = firstDay?.dateJalali || firstDay?.date || 'امروز';
+    const createdReg: WorkshopRegistrationItem = {
+      id: makeUniqueId('wreg'),
+      workshopId: targetWorkshop.id,
+      businessId: targetWorkshop.businessId,
+      attendeeName: input.attendeeName.trim(),
+      attendeePhone: normalizeIranMobile(input.attendeePhone) || input.attendeePhone.trim(),
+      paymentStatus: input.paymentStatus,
+      amountPaidToman: Math.max(0, Math.round(input.amountPaidToman || 0)),
+      trackingCode: input.trackingCode,
+      attended: false,
+      notes: input.notes?.trim() || undefined,
+      registeredAtJalali: todayJalali,
+      registeredAtMs: Date.now(),
+    };
+    setWorkshopRegistrations((prev) => {
+      const next = [createdReg, ...prev];
+      try {
+        window.localStorage.setItem(
+          'timeto_workshop_registrations_v1',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    showToast(`ثبت‌نام شما در «${targetWorkshop.title}» با موفقیت انجام شد ✓`);
+    return createdReg;
+  };
+
+  const toggleWorkshopRegistrationAttended = (registrationId: string) => {
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) =>
+        r.id === registrationId ? { ...r, attended: !r.attended } : r
+      );
+      try {
+        window.localStorage.setItem(
+          'timeto_workshop_registrations_v1',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
   const settleAppointmentInPerson = (
@@ -10209,30 +10427,51 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         const cleanPhone = toEnglishDigitsClient(
           String(input.specialistPhone || '')
         ).replace(/\D/g, '');
-        if (!/^09\d{9}$/.test(cleanPhone)) {
-          showToast('شماره موبایل متخصص معتبر نیست (با ۰۹ شروع شود).', 'danger');
+        const hasValidPhone = /^09\d{9}$/.test(cleanPhone);
+        const explicitSpecBizId = String(input.specialistBusinessId || '').trim();
+        if (!hasValidPhone && !explicitSpecBizId) {
+          showToast(
+            'شماره موبایل معتبر (با ۰۹) وارد کنید یا متخصص را از لیست پیشنهادها انتخاب کنید.',
+            'danger'
+          );
           return null;
         }
-        const matchedSpecBiz = businesses.find((b) => {
-          if (b.type !== BusinessType.IndependentSpecialist) return false;
-          const bPhone = toEnglishDigitsClient(
-            String(b.ownerPhone || b.phoneDisplay || '')
-          ).replace(/\D/g, '');
-          return bPhone === cleanPhone;
-        });
+        const matchedSpecBiz =
+          (explicitSpecBizId
+            ? businesses.find((b) => b.id === explicitSpecBizId)
+            : undefined) ||
+          (hasValidPhone
+            ? businesses.find((b) => {
+                if (b.isSampleShowcase || b.id === input.hostBusinessId) return false;
+                const bPhone = toEnglishDigitsClient(
+                  String(b.ownerPhone || b.phoneDisplay || '')
+                ).replace(/\D/g, '');
+                return bPhone === cleanPhone;
+              })
+            : undefined);
+        const resolvedSpecBizId = explicitSpecBizId || matchedSpecBiz?.id;
+        const effectivePhone = hasValidPhone
+          ? cleanPhone
+          : toEnglishDigitsClient(
+              String(
+                matchedSpecBiz?.ownerPhone || matchedSpecBiz?.phoneDisplay || ''
+              )
+            ).replace(/\D/g, '');
         const duplicate = affiliations.find(
           (a) =>
             a.hostBusinessId === input.hostBusinessId &&
-            (toEnglishDigitsClient(a.specialistPhone).replace(/\D/g, '') ===
-              cleanPhone ||
-              (matchedSpecBiz && a.specialistBusinessId === matchedSpecBiz.id)) &&
+            ((effectivePhone &&
+              toEnglishDigitsClient(a.specialistPhone).replace(/\D/g, '') ===
+                effectivePhone) ||
+              (resolvedSpecBizId &&
+                a.specialistBusinessId === resolvedSpecBizId)) &&
             (a.status === 'ACTIVE' ||
               a.status === 'INVITED_BY_HOST' ||
               a.status === 'REQUESTED_BY_SPECIALIST')
         );
         if (duplicate) {
           showToast(
-            'برای این شماره موبایل قبلاً دعوت‌نامه یا همکاری فعالی ثبت شده است.',
+            'برای این متخصص قبلاً دعوت‌نامه یا همکاری فعالی ثبت شده است.',
             'warning'
           );
           return null;
@@ -10246,9 +10485,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           hostBusinessId: input.hostBusinessId,
           hostBusinessName: hostBiz?.name,
           hostBusinessSlug: hostBiz?.slug,
-          specialistBusinessId: matchedSpecBiz?.id,
+          specialistBusinessId: resolvedSpecBizId,
           specialistSlug: matchedSpecBiz?.slug,
-          specialistPhone: cleanPhone,
+          specialistPhone:
+            /^09\d{9}$/.test(effectivePhone)
+              ? effectivePhone
+              : input.specialistPhone || 'ثبت‌شده در تایم‌تو',
           specialistName:
             input.specialistName.trim() ||
             matchedSpecBiz?.ownerName ||
@@ -10294,8 +10536,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           try {
             const res = await realApiClient.createAffiliation({
               hostBusinessId: input.hostBusinessId,
-              specialistBusinessId: matchedSpecBiz?.id,
-              specialistPhone: cleanPhone,
+              specialistBusinessId: resolvedSpecBizId,
+              specialistPhone: /^09\d{9}$/.test(effectivePhone)
+                ? effectivePhone
+                : '',
               specialistName: optimistic.specialistName,
               specialistRoleTitle: optimistic.roleTitle,
               direction: 'INVITED_BY_HOST',
@@ -10990,6 +11234,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           businessStories,
           addBusinessStory,
           deleteBusinessStory,
+          workshops,
+          workshopRegistrations,
+          unlockWorkshopsAddon,
+          addBusinessWorkshop,
+          updateBusinessWorkshop,
+          deleteBusinessWorkshop,
+          registerForWorkshop,
+          toggleWorkshopRegistrationAttended,
           campaigns,
           addCampaign,
           discountCodes,

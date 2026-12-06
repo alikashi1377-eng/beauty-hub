@@ -1,0 +1,168 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildWorkshopDirectSharePath,
+  computeWorkshopCapacityStats,
+  getPublicVisibleWorkshopsForBusiness,
+  getWorkshopPricingSummary,
+  isWorkshopsAddonActive,
+} from './workshopLogic';
+import { BusinessWorkshopItem, WorkshopRegistrationItem } from '../types';
+
+const sampleWorkshop: BusinessWorkshopItem = {
+  id: 'ws-1',
+  businessId: 'biz-10',
+  title: 'ورکشاپ تخصصی بالیاژ و آمبره برزیلی',
+  categoryLabel: 'مو و رنگ',
+  instructorName: 'سارا رضایی',
+  dateJalali: '۱۴۰۵/۰۹/۱۵',
+  timeLabel: '۱۰:۰۰ تا ۱۶:۰۰',
+  durationLabel: '۶ ساعت فشرده',
+  mode: 'IN_PERSON',
+  locationText: 'اصفهان، مرداویج، آکادمی زیبایی سارا',
+  capacity: 10,
+  pricingType: 'PAID_DEPOSIT',
+  priceToman: 4500000,
+  depositToman: 1000000,
+  syllabus: 'ترکیب رنگ، دکلره بدون آسیب، اجرای زنده روی مدل',
+  certificateIncluded: true,
+  isPublished: true,
+  createdAtJalali: '۱۴۰۵/۰۸/۲۵',
+  createdAtMs: 1700000000000,
+};
+
+test('isWorkshopsAddonActive respects unlock flag and expiration timestamp', () => {
+  const now = 2000000;
+  assert.equal(isWorkshopsAddonActive(null, now), false);
+  assert.equal(
+    isWorkshopsAddonActive({ workshopsAddonUnlocked: false }, now),
+    false
+  );
+  assert.equal(
+    isWorkshopsAddonActive(
+      { workshopsAddonUnlocked: true, workshopsAddonExpiresAtMs: now - 1 },
+      now
+    ),
+    false
+  );
+  assert.equal(
+    isWorkshopsAddonActive(
+      { workshopsAddonUnlocked: true, workshopsAddonExpiresAtMs: now + 50000 },
+      now
+    ),
+    true
+  );
+  assert.equal(
+    isWorkshopsAddonActive({ workshopsAddonUnlocked: true }, now),
+    true
+  );
+});
+
+test('getPublicVisibleWorkshopsForBusiness returns empty when add-on is locked and only published items when unlocked', () => {
+  const draftWorkshop: BusinessWorkshopItem = {
+    ...sampleWorkshop,
+    id: 'ws-2',
+    isPublished: false,
+  };
+  const otherBizWorkshop: BusinessWorkshopItem = {
+    ...sampleWorkshop,
+    id: 'ws-3',
+    businessId: 'biz-99',
+  };
+
+  const lockedResult = getPublicVisibleWorkshopsForBusiness({
+    business: { id: 'biz-10', workshopsAddonUnlocked: false },
+    workshops: [sampleWorkshop, draftWorkshop, otherBizWorkshop],
+  });
+  assert.equal(lockedResult.length, 0);
+
+  const unlockedResult = getPublicVisibleWorkshopsForBusiness({
+    business: { id: 'biz-10', workshopsAddonUnlocked: true },
+    workshops: [sampleWorkshop, draftWorkshop, otherBizWorkshop],
+  });
+  assert.equal(unlockedResult.length, 1);
+  assert.equal(unlockedResult[0].id, 'ws-1');
+});
+
+test('getWorkshopPricingSummary computes free, full paid, and deposit modes accurately', () => {
+  const free = getWorkshopPricingSummary({
+    pricingType: 'FREE',
+    priceToman: 0,
+    depositToman: 0,
+  });
+  assert.equal(free.payableNowToman, 0);
+  assert.equal(free.paymentStatusOnSuccess, 'FREE');
+
+  const deposit = getWorkshopPricingSummary({
+    pricingType: 'PAID_DEPOSIT',
+    priceToman: 4500000,
+    depositToman: 1000000,
+  });
+  assert.equal(deposit.payableNowToman, 1000000);
+  assert.equal(deposit.paymentStatusOnSuccess, 'DEPOSIT_PAID');
+
+  const full = getWorkshopPricingSummary({
+    pricingType: 'PAID_FULL',
+    priceToman: 2500000,
+    depositToman: 0,
+  });
+  assert.equal(full.payableNowToman, 2500000);
+  assert.equal(full.paymentStatusOnSuccess, 'PAID');
+});
+
+test('computeWorkshopCapacityStats calculates seats, attendance, and full state', () => {
+  const regs: WorkshopRegistrationItem[] = [
+    {
+      id: 'r1',
+      workshopId: 'ws-1',
+      businessId: 'biz-10',
+      attendeeName: 'نگار احمدی',
+      attendeePhone: '09131112233',
+      paymentStatus: 'DEPOSIT_PAID',
+      amountPaidToman: 1000000,
+      attended: true,
+      registeredAtJalali: '۱۴۰۵/۰۸/۲۶',
+      registeredAtMs: 1700000100000,
+    },
+    {
+      id: 'r2',
+      workshopId: 'ws-1',
+      businessId: 'biz-10',
+      attendeeName: 'مریم شریفی',
+      attendeePhone: '09132223344',
+      paymentStatus: 'DEPOSIT_PAID',
+      amountPaidToman: 1000000,
+      attended: false,
+      registeredAtJalali: '۱۴۰۵/۰۸/۲۶',
+      registeredAtMs: 1700000200000,
+    },
+  ];
+  const stats = computeWorkshopCapacityStats(
+    { id: 'ws-1', capacity: 2 },
+    regs
+  );
+  assert.equal(stats.registeredCount, 2);
+  assert.equal(stats.remainingSeats, 0);
+  assert.equal(stats.isFull, true);
+  assert.equal(stats.attendedCount, 1);
+  assert.equal(stats.fillPercent, 100);
+});
+
+test('buildWorkshopDirectSharePath formats salon and pro links cleanly', () => {
+  assert.equal(
+    buildWorkshopDirectSharePath({
+      businessSlug: 'royal-golzar',
+      businessType: 'WOMEN_SALON',
+      workshopId: 'ws-1',
+    }),
+    '/salon/royal-golzar?workshop=ws-1'
+  );
+  assert.equal(
+    buildWorkshopDirectSharePath({
+      businessSlug: 'sara-master',
+      businessType: 'INDEPENDENT_SPECIALIST',
+      workshopId: 'ws-7',
+    }),
+    '/pro/sara-master?workshop=ws-7'
+  );
+});

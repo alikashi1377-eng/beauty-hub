@@ -6,10 +6,12 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Loader2,
   MessageSquare,
   Pause,
   Play,
   Plus,
+  Search,
   ShieldCheck,
   Unlink,
   UserCheck,
@@ -27,7 +29,10 @@ import { Modal } from '../ui/Modal';
 import {
   computeAutoFilledInviteFields,
   findRegisteredSpecialistByPhone,
+  searchRegisteredSpecialists,
+  type SpecialistLookupCandidate,
 } from '../../utils/staffScheduleLogic';
+import { realApiClient } from '../../services/apiClient';
 import {
   ALL_SERVICE_LINE_OPTIONS,
   buildAffiliationInviteShareMessage,
@@ -57,6 +62,7 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
   onCloseInviteModal,
 }) => {
   const {
+    dataMode,
     affiliations,
     appointments,
     businesses,
@@ -79,6 +85,13 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
     else setInternalInviteOpen(false);
   };
 
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCandidate, setSelectedCandidate] =
+    useState<SpecialistLookupCandidate | null>(null);
+  const [remoteLookupResults, setRemoteLookupResults] = useState<
+    SpecialistLookupCandidate[]
+  >([]);
+  const [isSearchingRemote, setIsSearchingRemote] = useState(false);
   const [inviteName, setInviteName] = useState('');
   const [invitePhone, setInvitePhone] = useState('');
   const [inviteRoleTitle, setInviteRoleTitle] = useState('');
@@ -94,30 +107,153 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
   const lastAutoFilledBizIdRef = useRef<string | null>(null);
 
+  const servicesCountByBusinessId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const s of services) {
+      map[s.businessId] = (map[s.businessId] || 0) + 1;
+    }
+    return map;
+  }, [services]);
+
   const normalizedInvitePhone = useMemo(
     () => toEnglishDigitsClient(invitePhone).replace(/\D/g, ''),
     [invitePhone]
   );
 
+  // جست‌وجوی محلی سریع بر اساس نام (مثلاً «سارا») یا شماره موبایل
+  const effectiveLookupTerm = useMemo(() => {
+    const q = searchQuery.trim();
+    if (q.length >= 2) return q;
+    if (/^09\d{9}$/.test(normalizedInvitePhone)) return normalizedInvitePhone;
+    return '';
+  }, [searchQuery, normalizedInvitePhone]);
+
+  const localLookupResults = useMemo(() => {
+    if (!effectiveLookupTerm) return [];
+    return searchRegisteredSpecialists(businesses, effectiveLookupTerm, {
+      excludeBusinessId: hostBusiness.id,
+      servicesCountByBusinessId,
+    });
+  }, [
+    businesses,
+    effectiveLookupTerm,
+    hostBusiness.id,
+    servicesCountByBusinessId,
+  ]);
+
+  // جست‌وجوی زنده در سرور (PostgreSQL) در حالت واقعی برای شناسایی دقیق شماره‌ها و نام‌های ثبت‌شده
+  useEffect(() => {
+    if (!inviteModalOpen || dataMode !== 'real') {
+      setRemoteLookupResults([]);
+      setIsSearchingRemote(false);
+      return;
+    }
+    if (effectiveLookupTerm.length < 2) {
+      setRemoteLookupResults([]);
+      setIsSearchingRemote(false);
+      return;
+    }
+    let cancelled = false;
+    setIsSearchingRemote(true);
+    const timer = window.setTimeout(() => {
+      void realApiClient
+        .lookupSpecialists(effectiveLookupTerm, hostBusiness.id)
+        .then((res) => {
+          if (cancelled) return;
+          setRemoteLookupResults(Array.isArray(res.items) ? res.items : []);
+        })
+        .catch(() => {
+          if (!cancelled) setRemoteLookupResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setIsSearchingRemote(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [inviteModalOpen, dataMode, effectiveLookupTerm, hostBusiness.id]);
+
+  // ادغام هوشمند نتایج سرور و کلاینت بدون تکرار
+  const combinedLookupSuggestions = useMemo(() => {
+    const map = new Map<string, SpecialistLookupCandidate>();
+    for (const item of remoteLookupResults) {
+      map.set(item.businessId, item);
+    }
+    for (const item of localLookupResults) {
+      if (!map.has(item.businessId)) {
+        map.set(item.businessId, item);
+      }
+    }
+    return Array.from(map.values()).slice(0, 8);
+  }, [remoteLookupResults, localLookupResults]);
+
+  const applySelectedCandidate = (candidate: SpecialistLookupCandidate) => {
+    setSelectedCandidate(candidate);
+    setInviteName(candidate.displayName);
+    setInviteRoleTitle(candidate.roleTitle);
+    if (candidate.matchedPhone && /^09\d{9}$/.test(candidate.matchedPhone)) {
+      setInvitePhone(candidate.matchedPhone);
+    }
+    const overlapping = hostLineSlugs.filter((slug) =>
+      candidate.categorySlugs.includes(slug)
+    );
+    setInviteLines(overlapping.length > 0 ? overlapping : hostLineSlugs);
+    lastAutoFilledBizIdRef.current = candidate.businessId;
+  };
+
+  const clearSelectedCandidate = () => {
+    setSelectedCandidate(null);
+    lastAutoFilledBizIdRef.current = null;
+  };
+
   const matchedRegisteredSpecialist = useMemo(
-    () => findRegisteredSpecialistByPhone(businesses, normalizedInvitePhone),
-    [businesses, normalizedInvitePhone]
+    () =>
+      findRegisteredSpecialistByPhone(
+        businesses,
+        normalizedInvitePhone,
+        hostBusiness.id
+      ),
+    [businesses, normalizedInvitePhone, hostBusiness.id]
   );
 
-  const matchedSpecialistServicesCount = useMemo(() => {
-    if (!matchedRegisteredSpecialist) return 0;
-    return services.filter((s) => s.businessId === matchedRegisteredSpecialist.id)
-      .length;
-  }, [matchedRegisteredSpecialist, services]);
-
-  // پر کردن خودکار اطلاعات متخصص به محض شناسایی شماره ثبت‌شده در سیستم
+  // تطبیق خودکار هنگام وارد کردن شماره ۱۱ رقمی (از کلاینت یا سرور)
   useEffect(() => {
+    if (!/^09\d{9}$/.test(normalizedInvitePhone)) return;
+    const remoteExact = combinedLookupSuggestions.find(
+      (c) => c.matchedPhone === normalizedInvitePhone
+    );
+    if (remoteExact) {
+      if (lastAutoFilledBizIdRef.current !== remoteExact.businessId) {
+        applySelectedCandidate(remoteExact);
+      }
+      return;
+    }
     if (matchedRegisteredSpecialist) {
       if (lastAutoFilledBizIdRef.current !== matchedRegisteredSpecialist.id) {
         const auto = computeAutoFilledInviteFields(
           matchedRegisteredSpecialist,
           hostLineSlugs
         );
+        setSelectedCandidate({
+          businessId: matchedRegisteredSpecialist.id,
+          slug: matchedRegisteredSpecialist.slug,
+          displayName: auto.name,
+          businessName: matchedRegisteredSpecialist.name,
+          roleTitle: auto.roleTitle || 'متخصص زیبایی',
+          city: matchedRegisteredSpecialist.city,
+          avatarUrl: matchedRegisteredSpecialist.avatarUrl,
+          maskedPhone: toPersianDigits(
+            `${normalizedInvitePhone.slice(0, 4)}***${normalizedInvitePhone.slice(7)}`
+          ),
+          matchedPhone: normalizedInvitePhone,
+          isIndependentProfile:
+            matchedRegisteredSpecialist.type === 'INDEPENDENT_SPECIALIST',
+          categorySlugs: auto.allowedCategorySlugs,
+          servicesCount:
+            servicesCountByBusinessId[matchedRegisteredSpecialist.id] || 0,
+        });
         setInviteName(auto.name);
         setInviteRoleTitle(auto.roleTitle);
         setInviteLines(auto.allowedCategorySlugs);
@@ -125,14 +261,22 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
       }
       return;
     }
-
-    if (lastAutoFilledBizIdRef.current) {
+    if (
+      selectedCandidate &&
+      selectedCandidate.matchedPhone &&
+      selectedCandidate.matchedPhone !== normalizedInvitePhone
+    ) {
+      setSelectedCandidate(null);
       lastAutoFilledBizIdRef.current = null;
-      setInviteName('');
-      setInviteRoleTitle('');
-      setInviteLines(hostLineSlugs);
     }
-  }, [matchedRegisteredSpecialist, hostLineSlugs]);
+  }, [
+    normalizedInvitePhone,
+    combinedLookupSuggestions,
+    matchedRegisteredSpecialist,
+    hostLineSlugs,
+    servicesCountByBusinessId,
+    selectedCandidate,
+  ]);
 
   const handleCopyInviteLink = async (inv: BusinessSpecialistAffiliation) => {
     const { messageText } = buildAffiliationInviteShareMessage({
@@ -215,14 +359,25 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
 
   const handleInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!invitePhone.trim()) return;
+    const effectivePhone =
+      normalizedInvitePhone || selectedCandidate?.matchedPhone || '';
+    if (!selectedCandidate && !/^09\d{9}$/.test(effectivePhone)) {
+      showToast(
+        'متخصص را از جست‌وجوی نام انتخاب کنید یا شماره موبایل ۱۱ رقمی معتبر وارد نمایید.',
+        'warning'
+      );
+      return;
+    }
     setIsInviting(true);
     try {
       const created = await inviteSpecialistByHost({
         hostBusinessId: hostBusiness.id,
-        specialistPhone: invitePhone.trim(),
-        specialistName: inviteName.trim() || 'متخصص همکار',
-        specialistRoleTitle: inviteRoleTitle.trim() || undefined,
+        specialistBusinessId: selectedCandidate?.businessId,
+        specialistPhone: effectivePhone,
+        specialistName:
+          inviteName.trim() || selectedCandidate?.displayName || 'متخصص همکار',
+        specialistRoleTitle:
+          inviteRoleTitle.trim() || selectedCandidate?.roleTitle || undefined,
         settlementMode: inviteSettlementMode,
         commissionPercent:
           inviteSettlementMode === 'HOST_SALON_PAYOUT'
@@ -232,6 +387,9 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
           inviteLines.length > 0 ? inviteLines : hostLineSlugs,
       });
       if (created) {
+        setSearchQuery('');
+        setSelectedCandidate(null);
+        setRemoteLookupResults([]);
         setInviteName('');
         setInvitePhone('');
         setInviteRoleTitle('');
@@ -388,11 +546,11 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
         </div>
       ) : null}
 
-      {/* مودال دعوت متخصص مستقل با شماره موبایل (بازشونده از آیکون کنار «متخصصان مستقل») */}
+      {/* مودال دعوت متخصص مستقل (جست‌وجوی نام + شماره موبایل) */}
       <Modal
         isOpen={inviteModalOpen}
         onClose={closeInviteModal}
-        title="دعوت متخصص مستقل با شماره موبایل"
+        title="دعوت متخصص مستقل با نام یا شماره موبایل"
         size="lg"
       >
         <form
@@ -401,23 +559,216 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
           className="space-y-4"
         >
           <p className="text-xs text-slate-500 leading-relaxed">
-            شماره موبایل متخصص را وارد کنید؛ اگر در تایم‌تو پروفایل مستقل داشته باشد اطلاعاتش خودکار پر می‌شود، و اگر هنوز ثبت‌نام نکرده باشد لینک دعوت برایش ساخته می‌شود.
+            نام متخصص (مثلاً «سارا») یا شماره موبایل او را وارد کنید تا متخصصان ثبت‌نام‌شده در تایم‌تو پیشنهاد شوند. اگر هنوز عضو نیست، شماره موبایلش را بزنید تا پیامک دعوت‌نامه برایش ارسال شود.
           </p>
+
+          {/* جست‌وجوی هوشمند بر اساس نام یا شماره موبایل */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-slate-700">
+              جست‌وجوی متخصصان عضو تایم‌تو (بر اساس نام یا شماره موبایل)
+            </label>
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  const digits = toEnglishDigitsClient(val).replace(/\D/g, '');
+                  if (/^09\d{0,9}$/.test(digits) && digits.length >= 4) {
+                    setInvitePhone(digits);
+                  }
+                }}
+                placeholder="مثلاً سارا، دکتر راد یا 09123456789..."
+                data-testid="invite-specialist-search-input"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pr-9 pl-9 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
+              />
+              {isSearchingRemote ? (
+                <Loader2 className="w-4 h-4 text-[#0057FF] animate-spin absolute left-3 top-1/2 -translate-y-1/2" />
+              ) : searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setRemoteLookupResults([]);
+                  }}
+                  aria-label="پاک کردن جست‌وجو"
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
+            </div>
+
+            {searchQuery.trim().length >= 2 && !selectedCandidate ? (
+              <div
+                data-testid="invite-specialist-suggestions-list"
+                className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 max-h-56 overflow-y-auto shadow-sm"
+              >
+                {combinedLookupSuggestions.length > 0 ? (
+                  combinedLookupSuggestions.map((cand) => (
+                    <button
+                      key={cand.businessId}
+                      type="button"
+                      data-testid={`specialist-suggestion-${cand.businessId}`}
+                      onClick={() => {
+                        applySelectedCandidate(cand);
+                        setSearchQuery(cand.displayName);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-right hover:bg-[#EFF6FF]/70 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {cand.avatarUrl ? (
+                          <img
+                            src={cand.avatarUrl}
+                            alt={cand.displayName}
+                            className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-full bg-[#EFF6FF] text-[#0057FF] font-black text-xs flex items-center justify-center shrink-0">
+                            {cand.displayName.slice(0, 1) || 'م'}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-black text-[#061138] truncate">
+                              {cand.displayName}
+                            </span>
+                            {cand.isIndependentProfile ? (
+                              <span className="text-[10px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md">
+                                متخصص مستقل
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded-md">
+                                پروفایل ثبت‌شده
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
+                            {cand.roleTitle} · {cand.city}
+                            {cand.maskedPhone ? (
+                              <>
+                                {' · '}
+                                <span dir="ltr" className="inline-block">
+                                  {cand.maskedPhone}
+                                </span>
+                              </>
+                            ) : null}
+                            {cand.servicesCount > 0
+                              ? ` · ${toPersianDigits(cand.servicesCount)} خدمت`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-extrabold text-[#0057FF] shrink-0">
+                        انتخاب ←
+                      </span>
+                    </button>
+                  ))
+                ) : !isSearchingRemote ? (
+                  <div className="px-3.5 py-3 text-[11px] text-slate-500">
+                    متخصصی با این نام یا شماره در سیستم پیدا نشد. می‌توانید شماره موبایلش را پایین وارد کنید تا پیامک دعوت‌نامه برایش ارسال شود.
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          {selectedCandidate ? (
+            <div
+              data-testid="matched-specialist-preview-card"
+              className="rounded-xl border border-emerald-200 bg-emerald-50/75 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                {selectedCandidate.avatarUrl ? (
+                  <img
+                    src={selectedCandidate.avatarUrl}
+                    alt={selectedCandidate.displayName}
+                    className="w-10 h-10 rounded-full object-cover border border-emerald-200 shrink-0"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-black text-sm flex items-center justify-center shrink-0">
+                    {selectedCandidate.displayName.slice(0, 1) || 'م'}
+                  </div>
+                )}
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-emerald-950 font-black">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="truncate">
+                      {selectedCandidate.displayName}
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-semibold text-emerald-800 tabular-nums">
+                    عضو تایم‌تو شناسایی شد · {selectedCandidate.city}
+                    {selectedCandidate.maskedPhone ? (
+                      <>
+                        {' · '}
+                        <span dir="ltr" className="inline-block">
+                          {selectedCandidate.maskedPhone}
+                        </span>
+                      </>
+                    ) : null}
+                    {selectedCandidate.servicesCount > 0
+                      ? ` · ${toPersianDigits(selectedCandidate.servicesCount)} خدمت فعال`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-700 text-[11px] font-extrabold">
+                  ارسال مستقیم به پنل و پیامک
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearSelectedCandidate();
+                    setSearchQuery('');
+                  }}
+                  className="p-1.5 rounded-lg border border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                  title="تغییر متخصص انتخاب‌شده"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
               <label className="block text-xs font-bold text-slate-700">
-                شماره موبایل متخصص
+                شماره موبایل متخصص{' '}
+                {selectedCandidate && !normalizedInvitePhone ? (
+                  <span className="text-[10px] font-semibold text-emerald-700">
+                    (خودکار از پروفایل)
+                  </span>
+                ) : null}
               </label>
               <input
                 type="tel"
                 dir="ltr"
                 value={invitePhone}
-                onChange={(e) => setInvitePhone(e.target.value)}
-                placeholder="09123456789"
+                onChange={(e) => {
+                  setInvitePhone(e.target.value);
+                  if (selectedCandidate) {
+                    const digits = toEnglishDigitsClient(e.target.value).replace(
+                      /\D/g,
+                      ''
+                    );
+                    if (
+                      selectedCandidate.matchedPhone &&
+                      digits !== selectedCandidate.matchedPhone
+                    ) {
+                      clearSelectedCandidate();
+                    }
+                  }
+                }}
+                placeholder={
+                  selectedCandidate?.maskedPhone || '09123456789'
+                }
                 data-testid="invite-specialist-phone-input"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] text-left focus:border-[#0057FF] focus:bg-white focus:outline-none tabular-nums"
-                required
+                required={!selectedCandidate}
               />
             </div>
             <div className="space-y-1">
@@ -449,85 +800,43 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
             </div>
           </div>
 
-          {/^09\d{9}$/.test(normalizedInvitePhone) ? (
-            matchedRegisteredSpecialist ? (
-              <div
-                data-testid="matched-specialist-preview-card"
-                className="rounded-xl border border-emerald-200 bg-emerald-50/75 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {matchedRegisteredSpecialist.avatarUrl ? (
-                    <img
-                      src={matchedRegisteredSpecialist.avatarUrl}
-                      alt={matchedRegisteredSpecialist.name}
-                      className="w-10 h-10 rounded-full object-cover border border-emerald-200 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-black text-sm flex items-center justify-center shrink-0">
-                      {(
-                        matchedRegisteredSpecialist.ownerName ||
-                        matchedRegisteredSpecialist.name ||
-                        'م'
-                      ).slice(0, 1)}
-                    </div>
-                  )}
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-1.5 text-emerald-950 font-black">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span className="truncate">
-                        {matchedRegisteredSpecialist.ownerName ||
-                          matchedRegisteredSpecialist.name}
-                      </span>
-                    </div>
-                    <p className="text-[11px] font-semibold text-emerald-800">
-                      پروفایل مستقل در تایم‌تو شناسایی شد و اطلاعات خودکار پر شد ·{' '}
-                      {matchedRegisteredSpecialist.city}
-                      {matchedSpecialistServicesCount > 0
-                        ? ` · ${toPersianDigits(matchedSpecialistServicesCount)} خدمت فعال`
-                        : ''}
-                    </p>
-                  </div>
+          {/^09\d{9}$/.test(normalizedInvitePhone) &&
+          !selectedCandidate &&
+          !isSearchingRemote ? (
+            <div
+              data-testid="unregistered-specialist-guidance"
+              className="rounded-2xl border border-amber-200 bg-amber-50/80 p-3.5 sm:p-4 space-y-3 text-right"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0 flex-1">
+                  <p className="text-xs font-black text-amber-950">
+                    این شماره هنوز در تایم‌تو ثبت‌نام نکرده است
+                  </p>
+                  <p className="text-[11px] sm:text-xs font-medium text-amber-900/90 leading-relaxed">
+                    پس از ارسال دعوت، پیامک رسمی دعوت‌نامه همکاری برای این شماره ارسال و لینک اختصاصی ساخته می‌شود؛ به محض ثبت‌نام و تایید توسط متخصص، در ویترین مجموعه شما فعال خواهد شد.
+                  </p>
                 </div>
-                <span className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-700 text-[11px] font-extrabold shrink-0">
-                  تایید فوری در پنل متخصص
-                </span>
               </div>
-            ) : (
-              <div
-                data-testid="unregistered-specialist-guidance"
-                className="rounded-2xl border border-amber-200 bg-amber-50/80 p-3.5 sm:p-4 space-y-3 text-right"
-              >
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <p className="text-xs font-black text-amber-950">
-                      این شماره هنوز پروفایل مستقل در تایم‌تو ندارد
-                    </p>
-                    <p className="text-[11px] sm:text-xs font-medium text-amber-900/90 leading-relaxed">
-                      پس از ارسال دعوت، لینک اختصاصی ساخته می‌شود؛ اما تا زمانی که متخصص با همین شماره ثبت‌نام کند و دعوت را بپذیرد، در ویترین سالن نمایش داده نمی‌شود.
-                    </p>
-                  </div>
+              {onSwitchToInternalAdd ? (
+                <div className="pt-2.5 border-t border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <span className="text-[11px] font-bold text-amber-900">
+                    می‌خواهید همین الان بدون نیاز به ثبت‌نامش قابل رزرو باشد؟
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="switch-to-internal-staff-btn"
+                    onClick={() => {
+                      closeInviteModal();
+                      onSwitchToInternalAdd(inviteName.trim() || undefined);
+                    }}
+                    className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-amber-950 text-xs font-extrabold hover:bg-amber-100/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    افزودن به‌عنوان پرسنل داخلی ←
+                  </button>
                 </div>
-                {onSwitchToInternalAdd ? (
-                  <div className="pt-2.5 border-t border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                    <span className="text-[11px] font-bold text-amber-900">
-                      می‌خواهید همین الان بدون نیاز به ثبت‌نامش قابل رزرو باشد؟
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="switch-to-internal-staff-btn"
-                      onClick={() => {
-                        closeInviteModal();
-                        onSwitchToInternalAdd(inviteName.trim() || undefined);
-                      }}
-                      className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-amber-950 text-xs font-extrabold hover:bg-amber-100/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      افزودن به‌عنوان پرسنل داخلی ←
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            )
+              ) : null}
+            </div>
           ) : null}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

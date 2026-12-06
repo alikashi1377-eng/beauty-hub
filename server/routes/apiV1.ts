@@ -53,6 +53,7 @@ import {
   listAffiliationsFromDb,
   listDiscountCodesFromDb,
   listUserManagedBusinessExternalIds,
+  lookupRegisteredSpecialistsInDb,
   markBusinessNoticeReadInDb,
   onboardBusinessInDb,
   recordCustomerWalletTransactionInDb,
@@ -3850,7 +3851,8 @@ export function createApiV1Router(
       | 'wallet_topup'
       | 'sms_pack'
       | 'subscription_plan'
-      | 'ad_package';
+      | 'ad_package'
+      | 'workshops_addon';
     businessId: string;
     businessSlug: string;
     businessName: string;
@@ -4020,7 +4022,8 @@ export function createApiV1Router(
     if (
       storedOrder.purpose !== 'sms_pack' &&
       storedOrder.purpose !== 'subscription_plan' &&
-      storedOrder.purpose !== 'ad_package'
+      storedOrder.purpose !== 'ad_package' &&
+      storedOrder.purpose !== 'workshops_addon'
     ) {
       return { fulfilled: false, alreadyFulfilled: false };
     }
@@ -4139,7 +4142,8 @@ export function createApiV1Router(
           requestedPurpose === 'wallet_topup' ||
           requestedPurpose === 'sms_pack' ||
           requestedPurpose === 'subscription_plan' ||
-          requestedPurpose === 'ad_package'
+          requestedPurpose === 'ad_package' ||
+          requestedPurpose === 'workshops_addon'
             ? requestedPurpose
             : 'booking';
         const orderMeta: ZibalStoredOrder = {
@@ -4640,7 +4644,7 @@ export function createApiV1Router(
 
         let smsDispatched = false;
         const inviteTemplateId = String(
-          process.env.SMS_AFFILIATION_INVITE_TEMPLATE || ''
+          process.env.SMS_AFFILIATION_INVITE_TEMPLATE || '607252'
         ).trim();
         if (
           direction === 'INVITED_BY_HOST' &&
@@ -4649,7 +4653,7 @@ export function createApiV1Router(
         ) {
           try {
             const hostRow = await pool.query(
-              `SELECT name FROM businesses WHERE external_id = $1 OR id::text = $1 LIMIT 1`,
+              `SELECT name FROM businesses WHERE id::text = $1 OR COALESCE(legacy_demo_id, '') = $1 OR slug = $1 LIMIT 1`,
               [item.hostBusinessId]
             );
             const hostName = String(hostRow.rows[0]?.name || 'سالن / کلینیک زیبایی').trim();
@@ -4678,6 +4682,35 @@ export function createApiV1Router(
           item: { ...item, inviteSmsDispatched: smsDispatched },
           smsDispatched,
         });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.get(
+    '/app/specialists/lookup',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const q = String(req.query?.q || '').trim().slice(0, 80);
+      const excludeBusinessId = String(req.query?.excludeBusinessId || '').trim();
+      if (q.length < 2) {
+        res.status(200).json({ ok: true, mode: 'real', items: [] });
+        return;
+      }
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock', items: [] });
+        return;
+      }
+      if (!pool) return;
+      try {
+        const items = await lookupRegisteredSpecialistsInDb(
+          pool,
+          q,
+          excludeBusinessId || undefined
+        );
+        res.status(200).json({ ok: true, mode: 'real', items });
       } catch (err) {
         handleRealModeRouteError(res, err);
       }

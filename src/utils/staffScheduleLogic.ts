@@ -188,13 +188,52 @@ export function findPendingHostInvitesForSpecialist(params: {
   });
 }
 
+export interface SpecialistLookupCandidate {
+  businessId: string;
+  slug: string;
+  displayName: string;
+  businessName: string;
+  roleTitle: string;
+  city: string;
+  avatarUrl?: string;
+  maskedPhone: string;
+  matchedPhone?: string;
+  isIndependentProfile: boolean;
+  categorySlugs: string[];
+  servicesCount: number;
+}
+
+function normalizeSearchText(raw: string): string {
+  return toEnglishDigitsClient(String(raw || ''))
+    .trim()
+    .toLowerCase()
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/[\u200C\u200B\u0640]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+export function maskIranMobileDisplay(rawPhone?: string | null): string {
+  const digits = toEnglishDigitsClient(String(rawPhone || '')).replace(
+    /\D/g,
+    ''
+  );
+  if (/^09\d{9}$/.test(digits)) {
+    return toPersianDigits(`${digits.slice(0, 4)}***${digits.slice(7)}`);
+  }
+  const trimmed = String(rawPhone || '').trim();
+  return trimmed ? toPersianDigits(trimmed) : '';
+}
+
 /**
- * Finds an already-registered IndependentSpecialist business matching an 11-digit Iran mobile phone
+ * Finds an already-registered specialist business matching an 11-digit Iran mobile phone
  * (checking both ownerPhone and phoneDisplay after normalizing Persian/Arabic digits).
+ * Prioritizes INDEPENDENT_SPECIALIST profiles and falls back to any non-sample registered business.
  */
 export function findRegisteredSpecialistByPhone(
   businesses: BusinessItem[],
-  rawPhone: string
+  rawPhone: string,
+  excludeBusinessId?: string
 ): BusinessItem | null {
   const cleanPhone = toEnglishDigitsClient(String(rawPhone || '')).replace(
     /\D/g,
@@ -202,26 +241,137 @@ export function findRegisteredSpecialistByPhone(
   );
   if (!/^09\d{9}$/.test(cleanPhone)) return null;
 
+  const matchesPhone = (b: BusinessItem): boolean => {
+    if (b.isSampleShowcase) return false;
+    if (excludeBusinessId && b.id === excludeBusinessId) return false;
+    const candidates = [b.ownerPhone, b.phoneDisplay];
+    return candidates.some((candidate) => {
+      const digits = toEnglishDigitsClient(String(candidate || '')).replace(
+        /\D/g,
+        ''
+      );
+      return digits === cleanPhone;
+    });
+  };
+
   return (
-    (businesses || []).find((b) => {
-      if (b.type !== 'INDEPENDENT_SPECIALIST') return false;
-      const candidates = [b.ownerPhone, b.phoneDisplay];
-      return candidates.some((candidate) => {
-        const digits = toEnglishDigitsClient(String(candidate || '')).replace(
-          /\D/g,
-          ''
-        );
-        return digits === cleanPhone;
-      });
-    }) || null
+    (businesses || []).find(
+      (b) => b.type === 'INDEPENDENT_SPECIALIST' && matchesPhone(b)
+    ) ||
+    (businesses || []).find((b) => matchesPhone(b)) ||
+    null
   );
+}
+
+/**
+ * Searches registered specialists/businesses locally by partial name (e.g. «سارا»),
+ * role title, city, or phone number (exact 11 digits or partial digits).
+ */
+export function searchRegisteredSpecialists(
+  businesses: BusinessItem[],
+  rawQuery: string,
+  options?: {
+    excludeBusinessId?: string;
+    servicesCountByBusinessId?: Record<string, number>;
+  }
+): SpecialistLookupCandidate[] {
+  const trimmed = String(rawQuery || '').trim();
+  if (trimmed.length < 2) return [];
+
+  const cleanDigits = toEnglishDigitsClient(trimmed).replace(/\D/g, '');
+  const isExactPhone = /^09\d{9}$/.test(cleanDigits);
+  const normalizedQ = normalizeSearchText(trimmed);
+  const excludeId = options?.excludeBusinessId;
+  const counts = options?.servicesCountByBusinessId || {};
+
+  const scored: Array<{ score: number; item: SpecialistLookupCandidate }> = [];
+
+  for (const b of businesses || []) {
+    if (b.isSampleShowcase) continue;
+    if (excludeId && b.id === excludeId) continue;
+
+    const isIndependent = b.type === 'INDEPENDENT_SPECIALIST';
+    const displayName = (b.ownerName || b.name || '').trim();
+    const businessName = (b.name || '').trim();
+    const roleTitle = (b.typeLabel || 'متخصص زیبایی').trim();
+    const city = (b.city || 'تهران').trim();
+
+    const phoneCandidates = [b.ownerPhone, b.phoneDisplay]
+      .map((p) => toEnglishDigitsClient(String(p || '')).replace(/\D/g, ''))
+      .filter((p) => /^09\d{9}$/.test(p));
+    const primaryPhone = phoneCandidates[0] || '';
+
+    let score = 0;
+    let matchedExactPhone = false;
+
+    if (isExactPhone) {
+      if (phoneCandidates.includes(cleanDigits)) {
+        matchedExactPhone = true;
+        score = isIndependent ? 120 : 100;
+      }
+    } else {
+      const haystack = normalizeSearchText(
+        `${displayName} ${businessName} ${roleTitle} ${city} ${b.slug || ''}`
+      );
+      if (normalizedQ && haystack.includes(normalizedQ)) {
+        const startsName =
+          normalizeSearchText(displayName).startsWith(normalizedQ) ||
+          normalizeSearchText(businessName).startsWith(normalizedQ);
+        score = (isIndependent ? 75 : 45) + (startsName ? 20 : 0);
+      } else if (
+        cleanDigits.length >= 4 &&
+        phoneCandidates.some((p) => p.includes(cleanDigits))
+      ) {
+        score = isIndependent ? 60 : 35;
+      }
+    }
+
+    if (score <= 0) continue;
+
+    const catSlugs = Array.from(
+      new Set(
+        [
+          b.categorySlug,
+          ...(Array.isArray(b.categorySlugs) ? b.categorySlugs : []),
+        ].filter((s): s is string => Boolean(s && s.trim()))
+      )
+    );
+
+    scored.push({
+      score,
+      item: {
+        businessId: b.id,
+        slug: b.slug,
+        displayName,
+        businessName,
+        roleTitle,
+        city,
+        avatarUrl: b.avatarUrl,
+        maskedPhone: maskIranMobileDisplay(primaryPhone || b.phoneDisplay),
+        matchedPhone: matchedExactPhone
+          ? cleanDigits
+          : primaryPhone || undefined,
+        isIndependentProfile: isIndependent,
+        categorySlugs: catSlugs,
+        servicesCount: counts[b.id] || 0,
+      },
+    });
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12)
+    .map((entry) => entry.item);
 }
 
 /**
  * Computes auto-filled invite form fields from a matched registered specialist business.
  */
 export function computeAutoFilledInviteFields(
-  specialist: BusinessItem,
+  specialist: Pick<
+    BusinessItem,
+    'ownerName' | 'name' | 'typeLabel' | 'categorySlug' | 'categorySlugs'
+  >,
   hostLineSlugs: string[]
 ): {
   name: string;
@@ -248,4 +398,5 @@ export function computeAutoFilledInviteFields(
       overlapping.length > 0 ? overlapping : hostLineSlugs,
   };
 }
+
 

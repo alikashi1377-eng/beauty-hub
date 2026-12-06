@@ -7,6 +7,7 @@ import {
   findRegisteredSpecialistByPhone,
   getStaffScheduleSummaryLabel,
   resolveEffectiveSpecialistWorkingHours,
+  searchRegisteredSpecialists,
 } from './staffScheduleLogic';
 import {
   BusinessType,
@@ -52,8 +53,8 @@ test('resolveEffectiveSpecialistWorkingHours uses customWorkingHours when set an
   const resolved = resolveEffectiveSpecialistWorkingHours(SALON_HOURS, {
     customWorkingHours: evenDaysOnly,
   });
-  assert.equal(resolved[1].isOpen, false); // یکشنبه closed for this specialist
-  assert.equal(resolved[0].openTime, '14:00'); // شنبه starts at 14:00
+  assert.equal(resolved[1].isOpen, false);
+  assert.equal(resolved[0].openTime, '14:00');
 });
 
 test('getStaffScheduleSummaryLabel returns crisp Persian summary for default vs custom schedules', () => {
@@ -119,15 +120,16 @@ test('findPendingHostInvitesForSpecialist matches INVITED_BY_HOST by business ID
   assert.equal(pending[0].id, 'aff-1');
 });
 
-test('findRegisteredSpecialistByPhone matches Persian/English phone and computeAutoFilledInviteFields extracts overlapping lines', () => {
+test('findRegisteredSpecialistByPhone and searchRegisteredSpecialists support name autocomplete and exact phone lookup', () => {
   const mockBusinesses = [
     {
-      id: 'biz-salon-1',
-      slug: 'salon-1',
+      id: 'biz-host',
+      slug: 'salon-host',
       name: 'سالن رز',
       type: BusinessType.WomenSalon,
       typeLabel: 'سالن زیبایی',
       categorySlug: 'hair',
+      city: 'تهران',
       ownerName: 'مریم',
       ownerPhone: '09131112233',
       phoneDisplay: '09131112233',
@@ -140,17 +142,45 @@ test('findRegisteredSpecialistByPhone matches Persian/English phone and computeA
       typeLabel: 'متخصص پوست و تزریقات',
       categorySlug: 'skin-care',
       categorySlugs: ['skin-care', 'injectables'],
+      city: 'تهران',
       ownerName: 'دکتر سارا راد',
       ownerPhone: '۰۹۱۳-۱۱۱-۲۲۳۳',
       phoneDisplay: '09131112233',
+    },
+    {
+      id: 'biz-spec-sara-2',
+      slug: 'sara-nail',
+      name: 'سارا محمدی',
+      type: BusinessType.IndependentSpecialist,
+      typeLabel: 'ناخن‌کار تخصصی',
+      categorySlug: 'nail',
+      city: 'اصفهان',
+      ownerName: 'سارا محمدی',
+      ownerPhone: '09134445566',
+      phoneDisplay: '09134445566',
     },
   ] as unknown as BusinessItem[];
 
   const matched = findRegisteredSpecialistByPhone(mockBusinesses, '09131112233');
   assert.ok(matched);
   assert.equal(matched?.id, 'biz-spec-sara');
-
   assert.equal(findRegisteredSpecialistByPhone(mockBusinesses, '09120001122'), null);
+
+  const byName = searchRegisteredSpecialists(mockBusinesses, 'سارا', {
+    excludeBusinessId: 'biz-host',
+    servicesCountByBusinessId: { 'biz-spec-sara': 4 },
+  });
+  assert.equal(byName.length, 2);
+  assert.equal(byName[0].businessId, 'biz-spec-sara-2'); // starts with «سارا»
+  assert.equal(byName[1].businessId, 'biz-spec-sara');
+  assert.equal(byName[1].servicesCount, 4);
+
+  const byPhone = searchRegisteredSpecialists(mockBusinesses, '۰۹۱۳۴۴۴۵۵۶۶', {
+    excludeBusinessId: 'biz-host',
+  });
+  assert.equal(byPhone.length, 1);
+  assert.equal(byPhone[0].businessId, 'biz-spec-sara-2');
+  assert.equal(byPhone[0].matchedPhone, '09134445566');
 
   const autoFilled = computeAutoFilledInviteFields(matched!, [
     'hair',
@@ -161,4 +191,5 @@ test('findRegisteredSpecialistByPhone matches Persian/English phone and computeA
   assert.equal(autoFilled.roleTitle, 'متخصص پوست و تزریقات');
   assert.deepEqual(autoFilled.allowedCategorySlugs, ['skin-care']);
 });
+
 

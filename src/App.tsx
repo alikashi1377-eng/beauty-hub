@@ -238,6 +238,11 @@ const BusinessSettingsHubPage = lazyWithRetry(() =>
     default: m.BusinessSettingsHubPage,
   }))
 );
+const BusinessWorkshopsPage = lazyWithRetry(() =>
+  import('./components/business/BusinessWorkshopsPage').then((m) => ({
+    default: m.BusinessWorkshopsPage,
+  }))
+);
 
 const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
@@ -429,6 +434,7 @@ export default function App() {
               element={<BusinessSubscriptionPage />}
             />
             <Route path="/app/settings" element={<BusinessSettingsPage />} />
+            <Route path="/app/workshops" element={<BusinessWorkshopsPage />} />
             <Route path="/app/more" element={<BusinessSettingsHubPage />} />
 
             {/* ۵. محیط مشتری */}

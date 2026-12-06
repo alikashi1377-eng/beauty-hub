@@ -24,7 +24,7 @@ import { Modal } from './Modal';
 import { Select } from './Select';
 
 export interface CheckoutItemPayload {
-  itemType: 'PLAN' | 'AD_PACKAGE' | 'SMS_PACK';
+  itemType: 'PLAN' | 'AD_PACKAGE' | 'SMS_PACK' | 'WORKSHOPS_ADDON';
   itemId: string;
   itemTitle: string;
   baseAmountToman: number;
@@ -151,7 +151,9 @@ export const EasyCheckoutModal: React.FC<{
         ? 'sms_pack'
         : item.itemType === 'PLAN'
           ? 'subscription_plan'
-          : 'ad_package';
+          : item.itemType === 'WORKSHOPS_ADDON'
+            ? 'workshops_addon'
+            : 'ad_package';
     const resolvedTargetPlanId =
       item.itemType === 'PLAN'
         ? selectedPlanSpec?.code === 'VIP' || item.itemId === 'vip'

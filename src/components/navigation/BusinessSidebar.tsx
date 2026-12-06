@@ -15,6 +15,7 @@ import {
   CreditCard,
   Settings,
   ExternalLink,
+  GraduationCap,
   Plus,
   Check,
   Lock,
@@ -25,6 +26,7 @@ import {
   computeBusinessProfileCompletion,
   SidebarProfileCompletionRing,
 } from '../business/BusinessProfileCompletionWidget';
+import { isWorkshopsAddonActive } from '../../utils/workshopLogic';
 import { toPersianDigits } from '../../utils/formatters';
 
 export interface BusinessSidebarItem {
@@ -120,6 +122,12 @@ export const BUSINESS_NAV_ITEMS: BusinessSidebarItem[] = [
     icon: <Settings className="w-4 h-4" />,
     group: 'تنظیمات',
   },
+  {
+    to: '/app/workshops',
+    label: 'دوره‌ها و ورکشاپ‌ها',
+    icon: <GraduationCap className="w-4 h-4" />,
+    group: 'تنظیمات',
+  },
 ];
 
 export const BUSINESS_NAV_GROUPS = [
@@ -163,15 +171,17 @@ const LOCKED_DURING_ONBOARDING_ITEMS: Array<{
 ];
 
 export const BusinessSidebar: React.FC = () => {
-  const { currentBusiness, services, specialists, gallery, plans } =
+  const { currentBusiness, services, specialists, affiliations, gallery, plans } =
     usePrototypeData();
   const businessName = currentBusiness?.name || 'سالن زیبایی رویال گلزار';
   const businessSlug = currentBusiness?.slug || 'royal-golzar';
+  const workshopsActive = isWorkshopsAddonActive(currentBusiness);
 
   const completionSummary = computeBusinessProfileCompletion({
     business: currentBusiness,
     services,
     specialists,
+    affiliations,
     gallery,
     plans,
   });
@@ -350,6 +360,12 @@ export const BusinessSidebar: React.FC = () => {
                       {item.icon}
                       <span className="truncate">{item.label}</span>
                     </span>
+                    {item.to === '/app/workshops' && !workshopsActive ? (
+                      <span className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
+                        <Lock className="w-2.5 h-2.5" />
+                        <span>افزونه</span>
+                      </span>
+                    ) : null}
                   </NavLink>
                 ))}
               </div>
