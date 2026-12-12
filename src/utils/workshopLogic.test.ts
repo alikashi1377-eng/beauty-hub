@@ -5,9 +5,14 @@ import {
   computeWorkshopCapacityStats,
   getPublicVisibleWorkshopsForBusiness,
   getWorkshopPricingSummary,
+  getWorkshopsAccessSource,
   isWorkshopsAddonActive,
 } from './workshopLogic';
-import { BusinessWorkshopItem, WorkshopRegistrationItem } from '../types';
+import {
+  BusinessWorkshopItem,
+  SubscriptionStatus,
+  WorkshopRegistrationItem,
+} from '../types';
 
 const sampleWorkshop: BusinessWorkshopItem = {
   id: 'ws-1',
@@ -31,7 +36,7 @@ const sampleWorkshop: BusinessWorkshopItem = {
   createdAtMs: 1700000000000,
 };
 
-test('isWorkshopsAddonActive respects unlock flag and expiration timestamp', () => {
+test('isWorkshopsAddonActive respects unlock flag, expiration timestamp, and active VIP plan', () => {
   const now = 2000000;
   assert.equal(isWorkshopsAddonActive(null, now), false);
   assert.equal(
@@ -56,9 +61,70 @@ test('isWorkshopsAddonActive respects unlock flag and expiration timestamp', () 
     isWorkshopsAddonActive({ workshopsAddonUnlocked: true }, now),
     true
   );
+
+  // Active VIP unlocks workshops automatically even without paid add-on
+  assert.equal(
+    isWorkshopsAddonActive(
+      {
+        workshopsAddonUnlocked: false,
+        subscriptionPlan: 'پکیج سالن و کلینیک VIP 👑',
+        subscriptionStatus: SubscriptionStatus.Active,
+        planExpiresAtMs: now + 86400000,
+      },
+      now
+    ),
+    true
+  );
+  assert.equal(
+    getWorkshopsAccessSource(
+      {
+        workshopsAddonUnlocked: false,
+        subscriptionPlan: 'plan-vip-brand',
+        subscriptionStatus: SubscriptionStatus.Active,
+      },
+      now
+    ),
+    'VIP_PLAN'
+  );
+
+  // Expired VIP or non-VIP (Pro/Basic) does NOT unlock workshops without approved add-on
+  assert.equal(
+    isWorkshopsAddonActive(
+      {
+        workshopsAddonUnlocked: false,
+        subscriptionPlan: 'پکیج سالن و کلینیک VIP 👑',
+        subscriptionStatus: SubscriptionStatus.Expired,
+      },
+      now
+    ),
+    false
+  );
+  assert.equal(
+    isWorkshopsAddonActive(
+      {
+        workshopsAddonUnlocked: false,
+        subscriptionPlan: 'پکیج سالن و کلینیک VIP 👑',
+        subscriptionStatus: SubscriptionStatus.Active,
+        planExpiresAtMs: now - 10,
+      },
+      now
+    ),
+    false
+  );
+  assert.equal(
+    getWorkshopsAccessSource(
+      {
+        workshopsAddonUnlocked: false,
+        subscriptionPlan: 'پکیج حرفه‌ای ⭐ (پرفروش)',
+        subscriptionStatus: SubscriptionStatus.Active,
+      },
+      now
+    ),
+    'LOCKED'
+  );
 });
 
-test('getPublicVisibleWorkshopsForBusiness returns empty when add-on is locked and only published items when unlocked', () => {
+test('getPublicVisibleWorkshopsForBusiness returns empty when locked and published items when unlocked via addon or VIP', () => {
   const draftWorkshop: BusinessWorkshopItem = {
     ...sampleWorkshop,
     id: 'ws-2',
@@ -82,6 +148,18 @@ test('getPublicVisibleWorkshopsForBusiness returns empty when add-on is locked a
   });
   assert.equal(unlockedResult.length, 1);
   assert.equal(unlockedResult[0].id, 'ws-1');
+
+  const vipUnlockedResult = getPublicVisibleWorkshopsForBusiness({
+    business: {
+      id: 'biz-10',
+      workshopsAddonUnlocked: false,
+      subscriptionPlan: 'پکیج سالن و کلینیک VIP 👑',
+      subscriptionStatus: SubscriptionStatus.Active,
+    },
+    workshops: [sampleWorkshop, draftWorkshop, otherBizWorkshop],
+  });
+  assert.equal(vipUnlockedResult.length, 1);
+  assert.equal(vipUnlockedResult[0].id, 'ws-1');
 });
 
 test('getWorkshopPricingSummary computes free, full paid, and deposit modes accurately', () => {

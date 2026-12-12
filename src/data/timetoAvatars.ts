@@ -9,6 +9,8 @@ import avatarM3 from '../assets/images/timeto_avatar_m3_1796739158681.jpg';
 import avatarM4 from '../assets/images/timeto_avatar_m4_1796739146509.jpg';
 
 import customerHeroBanner from '../assets/images/timeto_customer_banner_1796738948484.jpg';
+import customerSloganBanner from '../assets/images/timeto_slogan_banner_1797072636086.jpg';
+import customerExperienceBanner from '../assets/images/timeto_booking_experience_banner_1797072634771.jpg';
 
 import iconHairBeauty from '../assets/images/timeto_hair_beauty_1796730695403.jpg';
 import iconNailsGlam from '../assets/images/timeto_nails_glam_1796730692983.jpg';
@@ -111,6 +113,8 @@ export function getOrderedAvatarsForGender(
 }
 
 export const TIMETO_CUSTOMER_HERO_BANNER = customerHeroBanner;
+export const TIMETO_CUSTOMER_SLOGAN_BANNER = customerSloganBanner;
+export const TIMETO_CUSTOMER_EXPERIENCE_BANNER = customerExperienceBanner;
 
 export const TIMETO_3D_CATEGORY_ICONS = {
   hairBeauty: iconHairBeauty,

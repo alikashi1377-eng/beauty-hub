@@ -19,6 +19,7 @@ import {
   SAMPLE_REVIEWS,
   SAMPLE_SERVICES,
   SAMPLE_SPECIALISTS,
+  SAMPLE_STORIES,
   SAMPLE_SUBSCRIPTION_PLANS,
   SAMPLE_WORKSHOPS,
 } from '../mocks/sampleData';
@@ -1822,7 +1823,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const [gallery, setGallery] = useState<GalleryItem[]>(() =>
-    initialRealSnapshot ? mergeSavedGallery(initialRealSnapshot.gallery) : []
+    initialRealSnapshot
+      ? mergeSavedGallery(
+          initialRealSnapshot.gallery?.length
+            ? initialRealSnapshot.gallery
+            : SAMPLE_GALLERY
+        )
+      : mergeSavedGallery(SAMPLE_GALLERY)
   );
   const [campaigns, setCampaigns] = useState<MarketingCampaignItem[]>(() => {
     try {
@@ -2647,7 +2654,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           return Array.from(map.values());
         })();
 
-        const nextGallery = mergeSavedGallery(response.data!.gallery || []);
+        const nextGallery = mergeSavedGallery([
+          ...(response.data!.gallery || []),
+          ...SAMPLE_GALLERY,
+        ]);
         const nextPlans =
           response.data.plans.length > 0 &&
           !window.localStorage.getItem('timeto_custom_plans_v2')
@@ -3265,7 +3275,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           if (verifyData.businessOrderFulfilled) {
             await refreshRealData();
             showToast(
-              `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId}) و سرویس شما فوراً فعال گردید ✓`
+              purpose === 'workshops_addon'
+                ? `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId}) و درخواست فعال‌سازی افزونه دوره‌ها برای تایید مدیر کل ثبت گردید ✓`
+                : `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId}) و سرویس شما فوراً فعال گردید ✓`
             );
           } else if (targetBizId && purpose) {
             const itemType: PaymentOrderItem['itemType'] =
@@ -3276,6 +3288,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   : purpose === 'workshops_addon'
                     ? 'WORKSHOPS_ADDON'
                     : 'AD_PACKAGE';
+            const shouldAutoApprove = itemType !== 'WORKSHOPS_ADDON';
             submitPaymentOrder(
               {
                 businessId: targetBizId,
@@ -3332,7 +3345,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                     ? payload.requestedLabel
                     : undefined,
               },
-              true
+              shouldAutoApprove
             );
             await refreshRealData();
           } else {
@@ -5143,12 +5156,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     } else if (order.itemType === 'WORKSHOPS_ADDON') {
       const duration = order.requestedDurationDays || 30;
       const expiresAtMs = Date.now() + duration * 24 * 60 * 60 * 1000;
-      void updateBusinessProfile(order.businessId, {
-        workshopsAddonUnlocked: true,
-        workshopsAddonExpiresAtMs: expiresAtMs,
-      });
-      noticeTitle = 'افزونه دوره‌ها و ورکشاپ‌های آموزشی فعال شد';
-      noticeMessage = `بخش تخصصی دوره‌ها و ورکشاپ‌های آموزشی به مدت ${duration.toLocaleString('fa-IR')} روز روی کسب‌وکار شما فعال شد.`;
+      void updateBusinessProfile(
+        order.businessId,
+        {
+          workshopsAddonUnlocked: true,
+          workshopsAddonExpiresAtMs: expiresAtMs,
+        },
+        { silentToast: true }
+      );
+      noticeTitle = 'افزونه دوره‌ها و ورکشاپ‌های آموزشی تایید و فعال شد';
+      noticeMessage = `درخواست شما پس از پرداخت توسط مدیر کل تایید شد و قفل بخش دوره‌ها و ورکشاپ‌های آموزشی به مدت ${duration.toLocaleString('fa-IR')} روز باز گردید.`;
     }
 
     const activationNotice: PlatformBusinessNoticeItem = {
@@ -5170,6 +5187,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         );
       } catch {
         // ignore
+      }
+      if (
+        dataMode === 'real' &&
+        authUser?.roles?.includes('PLATFORM_ADMIN')
+      ) {
+        void realApiClient
+          .savePlatformSharedState({ platformBusinessNotices: next })
+          .catch(() => {});
       }
       return next;
     });
@@ -5202,20 +5227,27 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return next;
     });
+    const targetOrderBiz =
+      businesses.find((b) => b.id === newOrder.businessId) || currentBusiness;
+    const isWorkshopsOrder = newOrder.itemType === 'WORKSHOPS_ADDON';
     const orderNotif: AdminNotificationItem = {
       id: `notif-ord-${Date.now()}`,
       type: 'NEW_PAYMENT_ORDER',
-      title: `سفارش مالی جدید: ${newOrder.itemTitle}`,
-      message: `کسب‌وکار «${newOrder.businessName}» سفارش «${newOrder.itemTitle}» به مبلغ ${newOrder.amountToman.toLocaleString('fa-IR')} تومان ثبت کرد.`,
+      title: isWorkshopsOrder
+        ? `پرداخت افزونه دوره‌ها و ورکشاپ‌ها: ${newOrder.businessName}`
+        : `سفارش مالی جدید: ${newOrder.itemTitle}`,
+      message: isWorkshopsOrder
+        ? `کسب‌وکار «${newOrder.businessName}» مبلغ ${newOrder.amountToman.toLocaleString('fa-IR')} تومان برای فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها پرداخت کرد (رهگیری: ${newOrder.trackingCode}) و منتظر تایید شما برای باز شدن قفل است.`
+        : `کسب‌وکار «${newOrder.businessName}» سفارش «${newOrder.itemTitle}» به مبلغ ${newOrder.amountToman.toLocaleString('fa-IR')} تومان ثبت کرد.`,
       businessId: newOrder.businessId,
       businessName: newOrder.businessName,
-      ownerName: newOrder.businessName,
+      ownerName: targetOrderBiz?.ownerName || newOrder.businessName,
       ownerPhone:
-        currentBusiness?.ownerPhone ||
-        currentBusiness?.phoneDisplay ||
+        targetOrderBiz?.ownerPhone ||
+        targetOrderBiz?.phoneDisplay ||
         authUser?.phone ||
         '',
-      city: currentBusiness?.city || 'اصفهان',
+      city: targetOrderBiz?.city || 'اصفهان',
       amountToman: newOrder.amountToman,
       orderId: newOrder.id,
       createdAtJalali: 'امروز',
@@ -5241,7 +5273,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       );
     } else {
       showToast(
-        `رسید پرداخت «${newOrder.itemTitle}» ثبت شد و در صف تایید مدیریت قرار گرفت.`
+        isWorkshopsOrder
+          ? 'پرداخت شما ثبت و به مدیر کل اعلام شد؛ پس از تایید قفل دوره‌ها باز می‌شود ✓'
+          : `رسید پرداخت «${newOrder.itemTitle}» ثبت شد و در صف تایید مدیریت قرار گرفت.`
       );
     }
     return newOrder;
@@ -5274,6 +5308,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
     // علامت‌گذاری خودکار اعلان مربوط به این سفارش مالی به عنوان خوانده‌شده
     setAdminNotifications((prev) => {
+      const matchingIds = prev
+        .filter((n) => n.orderId === orderId && !n.isRead)
+        .map((n) => n.id);
       const next = prev.map((n) =>
         n.orderId === orderId ? { ...n, isRead: true } : n
       );
@@ -5284,6 +5321,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         );
       } catch {
         // ignore
+      }
+      if (dataMode === 'real' && matchingIds.length > 0) {
+        for (const nid of matchingIds) {
+          void fetch('/api/v1/admin/notifications/read', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ id: nid }),
+          }).catch(() => {});
+        }
       }
       return next;
     });
@@ -6609,6 +6656,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const updateSpecialist = (id: string, patch: Partial<SpecialistItem>) => {
+    setSpecialists((prev) => {
+      const next = prev.map((sp) => (sp.id === id ? { ...sp, ...patch } : sp));
+      persistLocalSpecialists(next);
+      return next;
+    });
+
     if (dataMode === 'real') {
       void realApiClient
         .updateSpecialist(id, patch)
@@ -6618,6 +6671,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               sp.id === id
                 ? {
                     ...res.item,
+                    specialties:
+                      patch.specialties !== undefined
+                        ? patch.specialties
+                        : res.item.specialties ?? sp.specialties,
                     avatarUrl:
                       patch.avatarUrl !== undefined
                         ? patch.avatarUrl
@@ -6632,26 +6689,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             persistLocalSpecialists(next);
             return next;
           });
-          showToast('اطلاعات و تصویر متخصص در پایگاه داده بروزرسانی شد.');
         })
         .catch(() => {
-          setSpecialists((prev) => {
-            const next = prev.map((sp) =>
-              sp.id === id ? { ...sp, ...patch } : sp
-            );
-            persistLocalSpecialists(next);
-            return next;
-          });
-          showToast('اطلاعات متخصص بروزرسانی شد.');
+          // Optimistic state is already preserved locally
         });
       return;
     }
 
-    setSpecialists((prev) => {
-      const next = prev.map((sp) => (sp.id === id ? { ...sp, ...patch } : sp));
-      persistLocalSpecialists(next);
-      return next;
-    });
     showToast('اطلاعات متخصص بروزرسانی شد.');
   };
 
@@ -7251,18 +7295,52 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('ردیف دریافتی حضوری از لیست دخل روزانه حذف شد.', 'info');
   };
 
+  const mergeSampleStoriesList = (
+    currentList: BusinessStoryItem[],
+    defaults: BusinessStoryItem[]
+  ): BusinessStoryItem[] => {
+    let deletedIds = new Set<string>();
+    try {
+      const delRaw = window.localStorage.getItem(
+        'timeto_deleted_sample_story_ids_v1'
+      );
+      if (delRaw) {
+        const parsed = JSON.parse(delRaw);
+        if (Array.isArray(parsed)) {
+          deletedIds = new Set<string>(parsed);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const byId = new Map<string, BusinessStoryItem>();
+    for (const def of defaults) {
+      if (def?.id && !deletedIds.has(def.id)) {
+        byId.set(def.id, def);
+      }
+    }
+    for (const s of currentList) {
+      if (s?.id && !deletedIds.has(s.id)) {
+        byId.set(s.id, s);
+      }
+    }
+    return Array.from(byId.values());
+  };
+
   const [businessStories, setBusinessStories] = useState<BusinessStoryItem[]>(
     () => {
       try {
         const raw = window.localStorage.getItem('timeto_business_stories_v1');
         if (raw) {
           const parsed = JSON.parse(raw) as BusinessStoryItem[];
-          if (Array.isArray(parsed)) return parsed;
+          if (Array.isArray(parsed)) {
+            return mergeSampleStoriesList(parsed, SAMPLE_STORIES);
+          }
         }
       } catch {
         // ignore
       }
-      return [];
+      return mergeSampleStoriesList([], SAMPLE_STORIES);
     }
   );
 
@@ -7294,6 +7372,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const deleteBusinessStory = (id: string) => {
+    if (SAMPLE_STORIES.some((s) => s.id === id)) {
+      try {
+        const delRaw = window.localStorage.getItem(
+          'timeto_deleted_sample_story_ids_v1'
+        );
+        const prevDeleted: string[] = delRaw ? JSON.parse(delRaw) : [];
+        if (!prevDeleted.includes(id)) {
+          window.localStorage.setItem(
+            'timeto_deleted_sample_story_ids_v1',
+            JSON.stringify([...prevDeleted, id])
+          );
+        }
+      } catch {
+        // ignore
+      }
+    }
     setBusinessStories((prev) => {
       const next = prev.filter((s) => s.id !== id);
       try {

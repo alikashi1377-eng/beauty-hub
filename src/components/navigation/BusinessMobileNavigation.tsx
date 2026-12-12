@@ -67,7 +67,7 @@ export const SETTINGS_HUB_SUBPAGE_META: Record<
   },
   '/app/working-hours': {
     category: 'ویترین و خدمات',
-    title: 'روزها و ساعات کاری',
+    title: 'ساعات کاری',
   },
   '/app/time-blocker': {
     category: 'ویترین و خدمات',
@@ -584,28 +584,33 @@ export const BusinessCategorySubTabs: React.FC = () => {
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/app';
   const activeGroup = resolveActiveBusinessGroup(normalizedPath);
 
-  // نوار بازگشت تمیز برای زیرصفحه‌های داخل بخش «تنظیمات و مدیریت» در موبایل
+  // نوار بازگشت مینیمال برای زیرصفحه‌های داخل بخش «تنظیمات و مدیریت» در موبایل
   if (activeGroup.id === 'more' && normalizedPath !== '/app/more') {
     const meta = SETTINGS_HUB_SUBPAGE_META[normalizedPath];
     return (
       <div
         data-testid="mobile-settings-subpage-backbar"
-        aria-label="بازگشت به تنظیمات و مدیریت"
-        className="bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-3.5 sm:px-6 py-2 relative md:sticky md:top-0 z-10 lg:hidden"
+        aria-label="سربرگ صفحه"
+        className="px-3.5 sm:px-6 pt-3 pb-1 relative md:sticky md:top-0 z-10 lg:hidden"
       >
-        <div className="max-w-[1140px] mx-auto flex items-center justify-between gap-2">
+        <div className="max-w-[680px] mx-auto bg-white/95 backdrop-blur-md rounded-full border border-[#E8EEF6] shadow-[0_6px_20px_-14px_rgba(6,17,56,0.1)] px-3 py-1.5 flex items-center justify-between gap-2">
           <Link
             to="/app/more"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 -mr-1 rounded-xl text-xs font-extrabold text-[#0057FF] hover:bg-[#EFF6FF] active:bg-[#DBEAFE] transition-colors shrink-0"
+            aria-label="بازگشت به تنظیمات"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[#475569] hover:bg-[#F3F6FC] hover:text-[#061138] active:bg-[#E0ECFF] transition-colors shrink-0"
           >
-            <ChevronRight className="w-4 h-4" />
-            <span>بازگشت به تنظیمات</span>
+            <ChevronRight className="w-5 h-5" />
           </Link>
-          {meta ? (
-            <span className="text-[11px] font-bold text-[#475569] truncate">
-              {meta.title}
-            </span>
-          ) : null}
+          <span className="text-sm font-black text-[#061138] truncate">
+            {meta?.title || 'تنظیمات'}
+          </span>
+          <Link
+            to="/app"
+            aria-label="بازگشت به پیشخوان"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[#94A3B8] hover:bg-[#F3F6FC] hover:text-[#061138] transition-colors shrink-0"
+          >
+            <Home className="w-4 h-4" />
+          </Link>
         </div>
       </div>
     );

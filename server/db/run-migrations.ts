@@ -1,5 +1,9 @@
 import { loadServerEnv } from '../config/env';
-import { closeDatabasePool, getOrCreatePool } from './pool';
+import {
+  checkDatabaseHealth,
+  closeDatabasePool,
+  getOrCreatePool,
+} from './pool';
 import { runMigrationsOnPool } from './migrate';
 
 /**
@@ -20,6 +24,14 @@ async function main() {
   if (!config.isDatabaseUrlValid) {
     console.error(
       '[BeautyHub Migrate] خطا: فرمت متغیر محیطی DATABASE_URL معتبر نیست. اجرای Migration متوقف شد.'
+    );
+    process.exit(1);
+  }
+
+  const health = await checkDatabaseHealth(config);
+  if (!health.connected) {
+    console.error(
+      `[BeautyHub Migrate] خطا در اتصال به دیتابیس (${health.errorCode ?? 'DB_ERROR'}): ${health.message}`
     );
     process.exit(1);
   }

@@ -301,6 +301,9 @@ export interface FilterableBusinessLike {
   status?: string;
   workshopsAddonUnlocked?: boolean;
   workshopsAddonExpiresAtMs?: number;
+  subscriptionPlan?: string;
+  subscriptionStatus?: string;
+  planExpiresAtMs?: number;
 }
 
 export interface FilterableServiceLike {
@@ -354,11 +357,21 @@ export function filterBusinessesByCustomerCategory<
     );
 
     if (categoryId === 'workshops') {
-      const addonUnlocked =
+      const paidAddonUnlocked =
         biz.workshopsAddonUnlocked === true &&
         (!biz.workshopsAddonExpiresAtMs ||
           biz.workshopsAddonExpiresAtMs > nowMs);
-      return addonUnlocked && bizPublishedWorkshops.length > 0;
+      const rawPlan = String(biz.subscriptionPlan || '').trim();
+      const normPlan = rawPlan.toLowerCase();
+      const isVipPlan =
+        (normPlan.includes('plan-vip-brand') ||
+          normPlan.includes('vip') ||
+          rawPlan.includes('کلینیک') ||
+          rawPlan.includes('پیشرفته') ||
+          rawPlan.includes('سفیر')) &&
+        String(biz.subscriptionStatus || '').toUpperCase() !== 'EXPIRED' &&
+        (!biz.planExpiresAtMs || biz.planExpiresAtMs > nowMs);
+      return (paidAddonUnlocked || isVipPlan) && bizPublishedWorkshops.length > 0;
     }
 
     if (categoryId === 'packages') {
@@ -583,4 +596,366 @@ export function hasResumableCustomerAuthDraft(
   );
   return /^09\d{9}$/.test(phone);
 }
+
+export type CustomerBookingsSectionMode = 'appointments' | 'workshops';
+export type CustomerWorkshopsFilterTab = 'all' | 'upcoming' | 'completed';
+
+export interface FilterableWorkshopRegistrationLike {
+  id: string;
+  workshopId: string;
+  businessId: string;
+  attendeeName: string;
+  attendeePhone: string;
+  paymentStatus: 'FREE' | 'PAID' | 'DEPOSIT_PAID';
+  amountPaidToman: number;
+  trackingCode?: string;
+  attended: boolean;
+  registeredAtJalali: string;
+  registeredAtMs: number;
+  certificateIssued?: boolean;
+  certificateCode?: string;
+}
+
+export function filterCustomerWorkshopRegistrations<
+  T extends FilterableWorkshopRegistrationLike,
+>(
+  registrations: ReadonlyArray<T>,
+  customerPhone?: string | null,
+  isDemoPreview = false
+): T[] {
+  const normalizedUserPhone = normalizeIranianCustomerPhone(customerPhone || '');
+  const filtered = registrations.filter((reg) => {
+    if (isDemoPreview || !normalizedUserPhone) {
+      return isDemoPreview;
+    }
+    return (
+      normalizeIranianCustomerPhone(reg.attendeePhone || '') ===
+      normalizedUserPhone
+    );
+  });
+  return [...filtered].sort((a, b) => b.registeredAtMs - a.registeredAtMs);
+}
+
+export function classifyWorkshopRegistrationStatus(params: {
+  registration: Pick<
+    FilterableWorkshopRegistrationLike,
+    'attended' | 'certificateIssued'
+  >;
+  workshop?: { isCompleted?: boolean } | null;
+}): 'upcoming' | 'completed' {
+  if (
+    params.workshop?.isCompleted ||
+    params.registration.certificateIssued ||
+    params.registration.attended
+  ) {
+    return 'completed';
+  }
+  return 'upcoming';
+}
+
+export function getWorkshopPaymentStatusLabel(
+  status: FilterableWorkshopRegistrationLike['paymentStatus']
+): string {
+  switch (status) {
+    case 'FREE':
+      return 'ثبت‌نام رایگان';
+    case 'DEPOSIT_PAID':
+      return 'بیعانه پرداخت‌شده';
+    case 'PAID':
+    default:
+      return 'پرداخت کامل';
+  }
+}
+
+export interface StoryGroupBusinessLike {
+  id: string;
+  slug: string;
+  name: string;
+  avatarUrl?: string;
+  coverUrl?: string;
+  status?: string;
+  approvalStatus?: string;
+}
+
+export interface StoryItemLike {
+  id: string;
+  businessId: string;
+  title: string;
+  badgeLabel: string;
+  caption: string;
+  imageUrl?: string;
+  ctaLabel?: string;
+  linkedServiceId?: string;
+  createdAtJalali: string;
+  createdAtMs?: number;
+}
+
+export interface GroupedBusinessStories<
+  TBiz extends StoryGroupBusinessLike,
+  TStory extends StoryItemLike,
+> {
+  business: TBiz;
+  stories: TStory[];
+  latestStory: TStory;
+}
+
+export function groupActiveBusinessStories<
+  TBiz extends StoryGroupBusinessLike,
+  TStory extends StoryItemLike,
+>(params: {
+  stories: ReadonlyArray<TStory>;
+  businesses: ReadonlyArray<TBiz>;
+}): Array<GroupedBusinessStories<TBiz, TStory>> {
+  const { stories, businesses } = params;
+  if (!stories.length || !businesses.length) return [];
+
+  const visibleBizByKey = new Map<string, TBiz>();
+  for (const biz of businesses) {
+    if (!biz || !biz.id) continue;
+    const statusUpper = String(biz.status || 'PUBLISHED').toUpperCase();
+    const approvalUpper = String(biz.approvalStatus || 'APPROVED').toUpperCase();
+    if (
+      statusUpper === 'SUSPENDED' ||
+      statusUpper === 'REJECTED' ||
+      approvalUpper === 'REJECTED'
+    ) {
+      continue;
+    }
+    visibleBizByKey.set(biz.id, biz);
+    if (biz.slug) {
+      visibleBizByKey.set(biz.slug, biz);
+    }
+  }
+
+  const sortedStories = [...stories]
+    .filter((st) => Boolean(st && st.id && st.businessId && st.title?.trim()))
+    .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+
+  const groupedByBizId = new Map<string, GroupedBusinessStories<TBiz, TStory>>();
+  for (const story of sortedStories) {
+    const matchedBiz = visibleBizByKey.get(story.businessId);
+    if (!matchedBiz) continue;
+    const existing = groupedByBizId.get(matchedBiz.id);
+    if (existing) {
+      existing.stories.push(story);
+    } else {
+      groupedByBizId.set(matchedBiz.id, {
+        business: matchedBiz,
+        stories: [story],
+        latestStory: story,
+      });
+    }
+  }
+
+  return Array.from(groupedByBizId.values());
+}
+
+export function buildMinimalStoryBookingUrl(params: {
+  businessSlug: string;
+  linkedServiceId?: string;
+}): string {
+  const cleanSlug = encodeURIComponent(String(params.businessSlug || '').trim());
+  const cleanService = String(params.linkedServiceId || '').trim();
+  if (!cleanService) {
+    return `/me/book/${cleanSlug}`;
+  }
+  return `/me/book/${cleanSlug}?service=${encodeURIComponent(cleanService)}`;
+}
+
+export interface GalleryItemLike {
+  id: string;
+  businessId: string;
+  title: string;
+  categoryLabel: string;
+  imageUrl?: string;
+}
+
+export function filterBusinessGalleryItems<TGallery extends GalleryItemLike>(params: {
+  gallery: ReadonlyArray<TGallery>;
+  business: { id: string; slug?: string } | null | undefined;
+}): TGallery[] {
+  const { gallery, business } = params;
+  if (!business || !gallery.length) return [];
+  return gallery.filter(
+    (item) =>
+      Boolean(item && item.id && item.imageUrl && item.imageUrl.trim()) &&
+      (item.businessId === business.id ||
+        (Boolean(business.slug) && item.businessId === business.slug))
+  );
+}
+
+export interface RewardBusinessLike {
+  id: string;
+  slug: string;
+  name: string;
+  status?: string;
+  approvalStatus?: string;
+}
+
+export interface RewardAppointmentLike {
+  businessId?: string;
+  businessSlug?: string;
+  hostBusinessId?: string;
+  status: string;
+}
+
+export interface RewardDiscountCodeLike {
+  id: string;
+  businessId: string;
+  code: string;
+  title: string;
+  discountType: 'PERCENT' | 'FIXED';
+  discountValue: number;
+  maxDiscountToman?: number;
+  minOrderToman?: number;
+  isTimeLimited?: boolean;
+  startsAtMs?: number;
+  expiresAtMs?: number;
+  maxTotalUses?: number;
+  usedCount: number;
+  firstVisitOnly?: boolean;
+  isActive: boolean;
+  createdAtMs?: number;
+}
+
+export interface CustomerRewardDiscountItem<
+  TCoupon extends RewardDiscountCodeLike,
+  TBiz extends RewardBusinessLike,
+> {
+  coupon: TCoupon;
+  business: TBiz;
+  isFavorite: boolean;
+  isVisited: boolean;
+}
+
+export function filterCustomerRewardsDiscountCodes<
+  TCoupon extends RewardDiscountCodeLike,
+  TBiz extends RewardBusinessLike,
+>(params: {
+  discountCodes: ReadonlyArray<TCoupon>;
+  businesses: ReadonlyArray<TBiz>;
+  favoriteBusinessIds: ReadonlyArray<string>;
+  customerAppointments: ReadonlyArray<RewardAppointmentLike>;
+  nowMs?: number;
+}): Array<CustomerRewardDiscountItem<TCoupon, TBiz>> {
+  const {
+    discountCodes,
+    businesses,
+    favoriteBusinessIds,
+    customerAppointments,
+    nowMs = Date.now(),
+  } = params;
+
+  if (!discountCodes.length || !businesses.length) {
+    return [];
+  }
+
+  const visibleBizByKey = new Map<string, TBiz>();
+  for (const biz of businesses) {
+    if (!biz || !biz.id) continue;
+    const statusUpper = String(biz.status || 'PUBLISHED').toUpperCase();
+    const approvalUpper = String(biz.approvalStatus || 'APPROVED').toUpperCase();
+    if (
+      statusUpper === 'SUSPENDED' ||
+      statusUpper === 'REJECTED' ||
+      approvalUpper === 'REJECTED'
+    ) {
+      continue;
+    }
+    visibleBizByKey.set(biz.id, biz);
+    if (biz.slug) {
+      visibleBizByKey.set(biz.slug, biz);
+    }
+  }
+
+  const favoriteBizIds = new Set<string>();
+  for (const rawId of favoriteBusinessIds) {
+    const matched = visibleBizByKey.get(String(rawId || '').trim());
+    if (matched) {
+      favoriteBizIds.add(matched.id);
+    }
+  }
+
+  const visitedBizIds = new Set<string>();
+  for (const apt of customerAppointments) {
+    if (!apt) continue;
+    if (classifyCustomerAppointmentTab(apt.status) === 'cancelled') {
+      continue;
+    }
+    const candidateKeys = [apt.businessId, apt.businessSlug, apt.hostBusinessId];
+    for (const key of candidateKeys) {
+      if (!key) continue;
+      const matched = visibleBizByKey.get(String(key).trim());
+      if (matched) {
+        visitedBizIds.add(matched.id);
+      }
+    }
+  }
+
+  if (favoriteBizIds.size === 0 && visitedBizIds.size === 0) {
+    return [];
+  }
+
+  const seenCouponIds = new Set<string>();
+  const matchedList: Array<CustomerRewardDiscountItem<TCoupon, TBiz>> = [];
+
+  for (const coupon of discountCodes) {
+    if (!coupon || !coupon.id || !coupon.isActive) continue;
+    if (seenCouponIds.has(coupon.id)) continue;
+
+    if (coupon.isTimeLimited) {
+      if (
+        typeof coupon.startsAtMs === 'number' &&
+        coupon.startsAtMs > 0 &&
+        nowMs < coupon.startsAtMs
+      ) {
+        continue;
+      }
+      if (
+        typeof coupon.expiresAtMs === 'number' &&
+        coupon.expiresAtMs > 0 &&
+        nowMs >= coupon.expiresAtMs
+      ) {
+        continue;
+      }
+    }
+
+    if (
+      typeof coupon.maxTotalUses === 'number' &&
+      coupon.maxTotalUses > 0 &&
+      coupon.usedCount >= coupon.maxTotalUses
+    ) {
+      continue;
+    }
+
+    const matchedBiz = visibleBizByKey.get(String(coupon.businessId || '').trim());
+    if (!matchedBiz) continue;
+
+    const isFavorite = favoriteBizIds.has(matchedBiz.id);
+    const isVisited = visitedBizIds.has(matchedBiz.id);
+    if (!isFavorite && !isVisited) continue;
+
+    if (coupon.firstVisitOnly && isVisited) {
+      continue;
+    }
+
+    seenCouponIds.add(coupon.id);
+    matchedList.push({
+      coupon,
+      business: matchedBiz,
+      isFavorite,
+      isVisited,
+    });
+  }
+
+  return matchedList.sort((a, b) => {
+    const scoreA = Number(a.isFavorite) + Number(a.isVisited);
+    const scoreB = Number(b.isFavorite) + Number(b.isVisited);
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    if (a.isFavorite !== b.isFavorite) return Number(b.isFavorite) - Number(a.isFavorite);
+    return (b.coupon.createdAtMs ?? 0) - (a.coupon.createdAtMs ?? 0);
+  });
+}
+
+
 

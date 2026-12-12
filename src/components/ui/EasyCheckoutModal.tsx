@@ -359,6 +359,7 @@ export const EasyCheckoutModal: React.FC<{
       }
     }
 
+    const requiresAdminApproval = item.itemType === 'WORKSHOPS_ADDON';
     const createdOrder = submitPaymentOrder(
       {
         businessId,
@@ -382,14 +383,18 @@ export const EasyCheckoutModal: React.FC<{
         requestedPlacement:
           item.itemType === 'AD_PACKAGE' ? placementSlot : undefined,
         requestedDurationDays:
-          item.itemType === 'AD_PACKAGE' ? durationDays : undefined,
+          item.itemType === 'AD_PACKAGE'
+            ? durationDays
+            : item.itemType === 'WORKSHOPS_ADDON'
+              ? item.defaultDurationDays || 30
+              : undefined,
         requestedLabel:
           item.itemType === 'AD_PACKAGE' ? customBadgeLabel.trim() : undefined,
         requestedCategorySlug: item.defaultCategorySlug,
         requestedNeighborhood: item.defaultNeighborhood,
         requestedSmsCount: item.smsCount,
       },
-      true
+      !requiresAdminApproval
     );
     setCompletedOrderId(createdOrder.id);
   };
@@ -402,13 +407,17 @@ export const EasyCheckoutModal: React.FC<{
     onClose();
   };
 
+  const isWorkshopsAddonCheckout = item.itemType === 'WORKSHOPS_ADDON';
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={completedOrderId ? handleFinishAndClose : onClose}
       title={
         completedOrderId
-          ? 'پرداخت با موفقیت ثبت شد'
+          ? isWorkshopsAddonCheckout
+            ? 'پرداخت ثبت و برای تایید مدیر کل ارسال شد'
+            : 'پرداخت با موفقیت ثبت شد'
           : item.itemType === 'PLAN'
             ? 'تایید قرارداد و پرداخت اشتراک'
             : 'تایید و پرداخت آنلاین'
@@ -417,14 +426,39 @@ export const EasyCheckoutModal: React.FC<{
     >
       {completedOrderId ? (
         <div className="space-y-4 text-xs py-1">
-          <div className="p-5 rounded-2xl bg-[#F0FDF4] border border-[#BBF7D0] text-center space-y-2.5">
-            <div className="w-11 h-11 rounded-2xl bg-[#059669] text-white inline-flex items-center justify-center mx-auto">
+          <div
+            className={`p-5 rounded-2xl border text-center space-y-2.5 ${
+              isWorkshopsAddonCheckout
+                ? 'bg-[#FFFBEB] border-[#FDE68A]'
+                : 'bg-[#F0FDF4] border-[#BBF7D0]'
+            }`}
+          >
+            <div
+              className={`w-11 h-11 rounded-2xl text-white inline-flex items-center justify-center mx-auto ${
+                isWorkshopsAddonCheckout ? 'bg-[#D97706]' : 'bg-[#059669]'
+              }`}
+            >
               <CheckCircle2 className="w-5 h-5" />
             </div>
-            <h3 className="text-sm font-extrabold text-[#065F46]">
-              سفارش «{resolvedItemTitle}» ثبت و فعال شد
+            <h3
+              className={`text-sm font-extrabold ${
+                isWorkshopsAddonCheckout ? 'text-[#92400E]' : 'text-[#065F46]'
+              }`}
+            >
+              {isWorkshopsAddonCheckout
+                ? `پرداخت «${resolvedItemTitle}» ثبت شد و در انتظار تایید مدیر کل است`
+                : `سفارش «${resolvedItemTitle}» ثبت و فعال شد`}
             </h3>
-            <p className="text-xs text-[#047857] leading-relaxed">
+            {isWorkshopsAddonCheckout ? (
+              <p className="text-xs text-[#78350F] leading-relaxed">
+                اطلاعات پرداخت شما به مدیر کل اعلام شد. بلافاصله پس از بررسی و تایید مدیر کل، قفل بخش دوره‌ها و ورکشاپ‌ها به‌صورت خودکار برای شما باز می‌شود.
+              </p>
+            ) : null}
+            <p
+              className={`text-xs leading-relaxed ${
+                isWorkshopsAddonCheckout ? 'text-[#92400E]' : 'text-[#047857]'
+              }`}
+            >
               کد رهگیری:{' '}
               <strong dir="ltr" className="font-mono">
                 {completedOrderId}
@@ -676,7 +710,7 @@ export const EasyCheckoutModal: React.FC<{
                     ? 'انتشار استوری پروفایل در این پلن غیرفعال است.'
                     : selectedPlanSpec.code === 'PRO'
                       ? 'انتشار استوری پروفایل، نشان مجموعه تاییدشده و ۱۵٪ تخفیف تبلیغات فعال است.'
-                      : 'استوری نامحدود با کادر VIP، نشان منتخب شهر و ۳۰٪ تخفیف تبلیغات فعال است.'}
+                      : 'استوری نامحدود با کادر VIP، نشان منتخب شهر، بخش «دوره‌ها و ورکشاپ‌های آموزشی» (رایگان) و ۳۰٪ تخفیف تبلیغات فعال است.'}
                 </li>
                 <li>
                   تسویه هفتگی ۱۰۰٪ بیعانه پایه به شماره شبا (شنبه‌ها) بدون
@@ -720,7 +754,11 @@ export const EasyCheckoutModal: React.FC<{
           <div className="pt-1 space-y-1 text-[11px] text-[#64748B]">
             <div className="flex items-center gap-1.5 text-[#334155] font-bold">
               <ShieldCheck className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-              <span>درگاه امن زیبال (شاپرک) · فعال‌سازی آنی پس از پرداخت</span>
+              <span>
+                {isWorkshopsAddonCheckout
+                  ? 'درگاه امن زیبال (شاپرک) · پس از پرداخت و تایید مدیر کل قفل افزونه باز می‌شود'
+                  : 'درگاه امن زیبال (شاپرک) · فعال‌سازی آنی پس از پرداخت'}
+              </span>
             </div>
             <p className="pr-5 text-[#94A3B8]">
               پیش از ورود به درگاه بانکی، فیلترشکن (VPN) را خاموش کنید.

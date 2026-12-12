@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowLeft,
   Award,
   Calendar,
   Check,
@@ -7,6 +9,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Crown,
   Edit3,
   ExternalLink,
   Eye,
@@ -16,8 +19,10 @@ import {
   Lock,
   MapPin,
   Plus,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  TrendingUp,
   UserCheck,
   Users,
   Video,
@@ -38,7 +43,7 @@ import {
   formatRemainingSeatsPersian,
   getWorkshopModeLabel,
   getWorkshopPricingSummary,
-  isWorkshopsAddonActive,
+  getWorkshopsAccessSource,
 } from '../../utils/workshopLogic';
 import {
   formatPriceToman,
@@ -134,8 +139,8 @@ const ADDON_FEATURES = [
   },
   {
     icon: <CreditCard className="w-4 h-4 text-[#059669]" />,
-    title: 'دریافت آنلاین شهریه کامل، پیش‌پرداخت یا ثبت‌نام رایگان',
-    desc: 'تعیین کنید هنرجو کل شهریه را بپردازد، صرفاً مبلغ پیش‌پرداخت رزرو صندلی را واریز کند، یا رایگان ثبت‌نام نماید.',
+    title: 'دریافت آنلاین شهریه کامل، بیعانه یا اقساطی',
+    desc: 'تعیین کنید هنرجو کل شهریه را بپردازد، پیش‌پرداخت رزرو صندلی واریز کند (همراه با اقساط ۲ یا ۳ مرحله‌ای) یا رایگان ثبت‌نام نماید.',
   },
   {
     icon: <Users className="w-4 h-4 text-[#7C3AED]" />,
@@ -144,18 +149,36 @@ const ADDON_FEATURES = [
   },
   {
     icon: <UserCheck className="w-4 h-4 text-[#D97706]" />,
-    title: 'ثبت حضور و غیاب و سابقه آموزشی هنرجویان',
-    desc: 'فهرست ثبت‌نام‌کنندگان هر دوره را جداگانه ببینید، وضعیت پرداخت را بررسی کنید و حضور روز کلاس را با یک کلیک ثبت نمایید.',
+    title: 'ثبت حضور و غیاب و صدور گواهی پایان دوره',
+    desc: 'فهرست ثبت‌نام‌کنندگان هر دوره را جداگانه ببینید، حضور روز کلاس را ثبت کنید و برای هنرجویان گواهی‌نامه با کد تایید صادر نمایید.',
   },
   {
     icon: <Award className="w-4 h-4 text-[#DB2777]" />,
-    title: 'نمایش شیک و حرفه‌ای در ویترین عمومی پروفایل شما',
-    desc: 'بخش «دوره‌ها و ورکشاپ‌ها» فقط زمانی که این افزونه را فعال کرده باشید در پروفایل عمومی شما نمایش داده می‌شود.',
+    title: 'نمایش ویژه در ویترین پروفایل و بخش دوره‌های تایم‌تو',
+    desc: 'دوره‌های منتشرشده هم در تب اختصاصی پروفایل سالن و هم در دسته‌بندی «دوره‌های آموزشی» پنل مشتریان دیده می‌شوند.',
   },
   {
     icon: <Video className="w-4 h-4 text-[#0284C7]" />,
     title: 'پشتیبانی از کلاس حضوری، آنلاین و ترکیبی',
-    desc: 'سرفصل‌ها، مدت زمان، نام مدرس، ارائه گواهی‌نامه و محل برگزاری یا لینک کلاس آنلاین را یکجا مشخص کنید.',
+    desc: 'سرفصل‌ها، سطح دوره، مدت زمان، نام مدرس، ارائه گواهی‌نامه و محل برگزاری یا لینک کلاس آنلاین را یکجا مشخص کنید.',
+  },
+];
+
+const ADDON_VALUE_PILLARS = [
+  {
+    icon: <TrendingUp className="w-5 h-5 text-[#0057FF]" />,
+    title: 'جلوگیری از ریزش هنرجو در دایرکت',
+    desc: 'هنرجوهایی که شب یا وسط کار پیام می‌دهند، به‌جای منتظر ماندن برای شماره کارت، همان لحظه با لینک استوری صندلی خود را قطعی رزرو می‌کنند.',
+  },
+  {
+    icon: <ShieldCheck className="w-5 h-5 text-[#059669]" />,
+    title: 'پر شدن سریع‌تر ظرفیت با بیعانه و اقساط',
+    desc: 'با دریافت پیش‌پرداخت رزرو و تعریف سررسید اقساط برای دوره‌های چندمیلیونی، تردید هنرجو برای ثبت‌نام بسیار کمتر می‌شود.',
+  },
+  {
+    icon: <Crown className="w-5 h-5 text-[#D97706]" />,
+    title: 'بازگشت هزینه با حتی یک ثبت‌نام',
+    desc: 'شهریه یک صندلی ورکشاپ زیبایی معمولاً چند میلیون تومان است؛ هزینه ماهانه این ابزار با اولین هنرجو چندین برابر برمی‌گردد (و روی VIP رایگان است).',
   },
 ];
 
@@ -164,7 +187,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
     currentBusiness,
     workshops,
     workshopRegistrations,
-    unlockWorkshopsAddon,
+    paymentOrders,
     addBusinessWorkshop,
     updateBusinessWorkshop,
     deleteBusinessWorkshop,
@@ -189,7 +212,28 @@ export const BusinessWorkshopsPage: React.FC = () => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const biz = currentBusiness;
-  const addonUnlocked = useMemo(() => isWorkshopsAddonActive(biz), [biz]);
+  const accessSource = useMemo(() => getWorkshopsAccessSource(biz), [biz]);
+  const addonUnlocked = accessSource !== 'LOCKED';
+
+  const bizWorkshopOrders = useMemo(() => {
+    if (!biz) return [];
+    return paymentOrders.filter(
+      (o) => o.businessId === biz.id && o.itemType === 'WORKSHOPS_ADDON'
+    );
+  }, [paymentOrders, biz]);
+
+  const pendingWorkshopsOrder = useMemo(
+    () => bizWorkshopOrders.find((o) => o.status === 'PENDING'),
+    [bizWorkshopOrders]
+  );
+
+  const latestRejectedOrder = useMemo(
+    () =>
+      pendingWorkshopsOrder
+        ? undefined
+        : bizWorkshopOrders.find((o) => o.status === 'REJECTED'),
+    [bizWorkshopOrders, pendingWorkshopsOrder]
+  );
 
   const bizWorkshops = useMemo(() => {
     if (!biz) return [];
@@ -393,78 +437,285 @@ export const BusinessWorkshopsPage: React.FC = () => {
     );
   }
 
-  // حالت قفل‌شده (برای سالن‌هایی که افزونه آموزشی را خریداری نکرده‌اند)
+  // حالت قفل‌شده: معرفی حرفه‌ای محصول، ارزش‌آفرینی، وضعیت پرداخت در انتظار تایید مدیر کل و دو مسیر فعال‌سازی (پرداخت افزونه یا پلن VIP)
   if (!addonUnlocked) {
     return (
       <div
         data-testid="workshops-locked-paywall"
-        className="space-y-5 max-w-4xl mx-auto"
+        className="space-y-6 max-w-5xl mx-auto"
       >
-        <section className="rounded-3xl bg-[#061138] text-white p-6 sm:p-8 relative overflow-hidden border border-[#1E3A8A]">
-          <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-            <div className="space-y-3 max-w-2xl">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[#00E5FF] text-[11px] font-extrabold">
-                <Lock className="w-3.5 h-3.5" />
-                <span>افزونه تخصصی و اختیاری مدرسین و مسترها</span>
+        {/* بنر وضعیت اگر پرداخت انجام شده و در انتظار تایید مدیر کل است */}
+        {pendingWorkshopsOrder ? (
+          <section
+            data-testid="workshops-pending-approval-banner"
+            className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <Clock className="w-5 h-5" />
               </div>
-              <h1 className="text-xl sm:text-2xl font-black leading-snug">
-                بخش دوره‌ها و ورکشاپ‌های آموزشی
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-                این بخش به‌طور پیش‌فرض برای سالن‌های عادی مخفی است تا پنل آن‌ها شلوغ نشود. اگر دوره، مسترکلاس یا ورکشاپ آموزشی برگزار می‌کنید، با فعال‌سازی این افزونه می‌توانید کل فرآیند معرفی دوره، ثبت‌نام آنلاین هنرجو، دریافت شهریه یا پیش‌پرداخت و مدیریت ظرفیت را حرفه‌ای و یکپارچه در تایم‌تو انجام دهید.
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-black text-amber-950">
+                    پرداخت شما ثبت شد و در صف تایید مدیر کل است
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-md bg-white border border-amber-300 text-[10px] font-black text-amber-800">
+                    در انتظار تایید
+                  </span>
+                </div>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  مبلغ{' '}
+                  <strong className="tabular-nums">
+                    {formatPriceToman(pendingWorkshopsOrder.amountToman)}
+                  </strong>{' '}
+                  با کد رهگیری{' '}
+                  <strong dir="ltr" className="font-mono">
+                    {pendingWorkshopsOrder.trackingCode}
+                  </strong>{' '}
+                  ثبت و به مدیر کل اعلام گردید. بلافاصله پس از تایید مدیر کل، قفل بخش دوره‌ها و ورکشاپ‌ها برای شما باز می‌شود.
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/app/plans"
+              className="px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-extrabold hover:bg-amber-100/70 transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+            >
+              یا ارتقا فوری به VIP
+            </Link>
+          </section>
+        ) : latestRejectedOrder ? (
+          <section className="rounded-2xl border border-rose-200 bg-rose-50 p-4 flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="text-xs text-rose-900 space-y-1">
+              <p className="font-black">
+                درخواست قبلی فعال‌سازی افزونه (کد رهگیری:{' '}
+                <span dir="ltr" className="font-mono">
+                  {latestRejectedOrder.trackingCode}
+                </span>
+                ) تایید نشد.
+              </p>
+              <p className="text-rose-800">
+                می‌توانید مجدداً اقدام به پرداخت کنید یا با ارتقا به پلن VIP این بخش را رایگان فعال نمایید.
               </p>
             </div>
+          </section>
+        ) : null}
 
-            <div className="rounded-2xl bg-white text-[#061138] p-5 w-full lg:w-[290px] shrink-0 shadow-lg space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-slate-500">
-                  تعرفه فعال‌سازی افزونه
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[10px] font-black border border-emerald-200">
-                  ماهانه · بدون کمیسیون
+        {/* بخش ۱: هیرو معرفی محصول + کارت تصمیم‌گیری و پرداخت */}
+        <section className="rounded-3xl bg-gradient-to-br from-[#061138] via-[#0B1D51] to-[#0A256E] text-white p-6 sm:p-8 relative overflow-hidden border border-[#1E3A8A]">
+          <div className="relative z-10 grid grid-cols-1 lg:grid-cols-[1.25fr_0.9fr] gap-6 lg:gap-8 items-center">
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/10 border border-white/15 text-[#38BDF8] text-[11px] font-extrabold">
+                <GraduationCap className="w-4 h-4" />
+                <span>سیستم اختصاصی آکادمی، دوره‌ها و ورکشاپ‌های زیبایی</span>
+              </div>
+
+              <h1 className="text-xl sm:text-2xl lg:text-[26px] font-black leading-snug">
+                آموزش‌هایتان را مثل یک آکادمی حرفه‌ای بفروشید، بدون دایرکت‌گردی و سردرگمی
+              </h1>
+
+              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                بسیاری از سالن‌ها فقط نوبت‌دهی دارند؛ به همین خاطر این بخش به‌صورت پیش‌فرض جداست تا پنل آن‌ها شلوغ نشود. اما اگر مسترکلاس، ورکشاپ یا دوره تخصصی برگزار می‌کنید، این افزونه کل فرآیند{' '}
+                <strong className="text-white">
+                  معرفی دوره، دریافت آنلاین شهریه یا بیعانه، مدیریت ظرفیت صندلی و صدور گواهی پایان دوره
+                </strong>{' '}
+                را در ویترین تایم‌تو برای شما می‌سازد.
+              </p>
+
+              <div className="grid grid-cols-3 gap-2.5 pt-1">
+                <div className="rounded-2xl bg-white/10 border border-white/10 px-3 py-2.5">
+                  <p className="text-sm sm:text-base font-black text-white tabular-nums">
+                    ۰٪ کارمزد
+                  </p>
+                  <p className="text-[10px] sm:text-[11px] text-slate-300 mt-0.5">
+                    روی تمام ثبت‌نام‌ها
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-white/10 border border-white/10 px-3 py-2.5">
+                  <p className="text-sm sm:text-base font-black text-[#38BDF8] tabular-nums">
+                    لینک مستقیم
+                  </p>
+                  <p className="text-[10px] sm:text-[11px] text-slate-300 mt-0.5">
+                    مخصوص بیو و استوری
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-white/10 border border-white/10 px-3 py-2.5">
+                  <p className="text-sm sm:text-base font-black text-emerald-300 tabular-nums">
+                    رایگان روی VIP
+                  </p>
+                  <p className="text-[10px] sm:text-[11px] text-slate-300 mt-0.5">
+                    یا افزونه ماهانه جدا
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* کارت شفاف پرداخت و دو مسیر فعال‌سازی */}
+            <div className="rounded-2xl bg-white text-[#061138] p-5 shadow-xl space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <span className="text-[11px] font-extrabold text-slate-500 block">
+                    روش اول: خرید افزونه جداگانه
+                  </span>
+                  <div className="flex items-baseline gap-1.5 tabular-nums mt-0.5">
+                    <span className="text-2xl font-black text-[#061138]">
+                      {toPersianDigits(
+                        WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN.toLocaleString('en-US')
+                      )}
+                    </span>
+                    <span className="text-xs font-bold text-slate-500">
+                      تومان / ۳۰ روز
+                    </span>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[10px] font-black border border-emerald-200 shrink-0">
+                  بدون کمیسیون
                 </span>
               </div>
-              <div className="flex items-baseline gap-1.5 tabular-nums">
-                <span className="text-2xl font-black text-[#061138]">
-                  {toPersianDigits(
-                    WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN.toLocaleString('en-US')
-                  )}
-                </span>
-                <span className="text-xs font-bold text-slate-500">
-                  تومان / ۳۰ روز
-                </span>
-              </div>
-              <ul className="space-y-1.5 text-[11px] font-semibold text-slate-600">
+
+              <ul className="space-y-2 text-[11px] font-semibold text-slate-600">
                 <li className="flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>تعریف نامحدود دوره و ورکشاپ</span>
+                  <span>تعریف نامحدود دوره حضوری، آنلاین یا ترکیبی</span>
                 </li>
                 <li className="flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>لینک مستقیم ثبت‌نام برای اینستاگرام</span>
+                  <span>دریافت آنلاین شهریه کامل، بیعانه یا اقساطی</span>
                 </li>
                 <li className="flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>دریافت آنلاین شهریه کامل یا پیش‌پرداخت</span>
+                  <span>لینک مستقیم ثبت‌نام + حضور و غیاب + صدور گواهی</span>
                 </li>
               </ul>
+
               <button
                 type="button"
                 data-testid="unlock-workshops-addon-btn"
+                disabled={Boolean(pendingWorkshopsOrder)}
                 onClick={handleOpenUnlockCheckout}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-[0_8px_20px_-6px_rgba(0,87,255,0.45)]"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] disabled:bg-amber-500 disabled:opacity-90 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-[0_8px_20px_-6px_rgba(0,87,255,0.45)]"
               >
-                <Sparkles className="w-4 h-4" />
-                <span>باز کردن قفل و فعال‌سازی افزونه</span>
+                {pendingWorkshopsOrder ? (
+                  <>
+                    <Clock className="w-4 h-4" />
+                    <span>در انتظار تایید مدیر کل...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    <span>پرداخت و درخواست فعال‌سازی افزونه</span>
+                  </>
+                )}
               </button>
+
+              <p className="text-[10px] text-slate-500 leading-relaxed text-center">
+                پس از پرداخت آنلاین، اطلاع‌رسانی به مدیر کل انجام شده و با تایید ایشان قفل این بخش باز می‌شود.
+              </p>
+
+              {/* روش دوم: پلن VIP */}
+              <div className="rounded-xl bg-[#FAF8FF] border border-[#DDD6FE] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-black text-[#4C1D95]">
+                    <Crown className="w-3.5 h-3.5 text-amber-500" />
+                    <span>روش دوم: رایگان همراه با پلن VIP</span>
+                  </span>
+                </div>
+                <p className="text-[10.5px] text-slate-600 leading-relaxed">
+                  در پکیج سالن و کلینیک VIP (۱,۶۹۰,۰۰۰ تومان)، این بخش به‌طور خودکار و رایگان برایتان باز است.
+                </p>
+                <Link
+                  to="/app/plans"
+                  className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#6D28D9] hover:text-[#4C1D95]"
+                >
+                  <span>مشاهده و ارتقا به پلن VIP</span>
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </Link>
+              </div>
             </div>
           </div>
         </section>
 
+        {/* بخش ۲: چرا گرفتن این بخش برای کسب‌وکار شما فایده دارد؟ */}
+        <section className="space-y-3">
+          <div className="px-1">
+            <h2 className="text-sm sm:text-base font-black text-[#061138]">
+              چرا فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها به نفع کسب‌وکار شماست؟
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              تفاوت مدیریت حرفه‌ای ثبت‌نام هنرجو در مقایسه با روش سنتی دایرکت و فیش واریزی
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {ADDON_VALUE_PILLARS.map((pillar) => (
+              <div
+                key={pillar.title}
+                className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-2.5"
+              >
+                <div className="w-10 h-10 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center">
+                  {pillar.icon}
+                </div>
+                <h3 className="text-xs sm:text-sm font-black text-[#061138]">
+                  {pillar.title}
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-600 leading-relaxed">
+                  {pillar.desc}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* بخش ۳: روند کار در ۴ قدم ساده */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5">
+          <h2 className="text-sm font-black text-[#061138]">
+            پس از باز شدن قفل، چطور در چند دقیقه هنرجو جذب می‌کنید؟
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              {
+                step: '۱',
+                title: 'تعریف دوره و سرفصل‌ها',
+                desc: 'عنوان، تاریخ، ظرفیت، شهریه کامل یا پیش‌پرداخت و اقساط را ثبت می‌کنید.',
+              },
+              {
+                step: '۲',
+                title: 'انتشار در ویترین و اینستاگرام',
+                desc: 'لینک اختصاصی ثبت‌نام را در بایو یا استوری می‌گذارید و در سایت هم دیده می‌شوید.',
+              },
+              {
+                step: '۳',
+                title: 'ثبت‌نام و پرداخت آنلاین هنرجو',
+                desc: 'هنرجو بدون معطلی صندلی خود را رزرو می‌کند و ظرفیت خودکار کم می‌شود.',
+              },
+              {
+                step: '۴',
+                title: 'حضور و غیاب و صدور گواهی',
+                desc: 'روز برگزاری حضور را ثبت و در پایان دوره گواهی رسمی صادر می‌کنید.',
+              },
+            ].map((item) => (
+              <div
+                key={item.step}
+                className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5"
+              >
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#061138] text-white text-[11px] font-black">
+                  {item.step}
+                </span>
+                <h3 className="text-xs font-black text-[#061138]">
+                  {item.title}
+                </h3>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {item.desc}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* بخش ۴: ۶ قابلیت تخصصی */}
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2 px-1">
             <h2 className="text-sm font-black text-[#061138]">
-              دقیقاً چه قابلیت‌ها و مزیت‌هایی با این افزونه فعال می‌شود؟
+              تمام ابزارهایی که بلافاصله پس از تایید برایتان باز می‌شود
             </h2>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -487,6 +738,42 @@ export const BusinessWorkshopsPage: React.FC = () => {
           </div>
         </section>
 
+        {/* بخش ۵: مقایسه دو راه فعال‌سازی */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
+          <h2 className="text-sm font-black text-[#061138]">
+            کدام روش فعال‌سازی برای شما به‌صرفه‌تر است؟
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-black text-[#061138]">
+                  افزونه جداگانه دوره‌ها و ورکشاپ‌ها
+                </h3>
+                <span className="text-xs font-black text-[#0057FF] tabular-nums">
+                  {formatPriceToman(WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN)} / ماه
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                مناسب مدرسان مستقل یا سالن‌هایی که پلن پایه یا حرفه‌ای دارند و فقط می‌خواهند بدون تغییر پلن، سیستم ثبت‌نام دوره را اضافه کنند.
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#DDD6FE] bg-[#FAF8FF] p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-black text-[#4C1D95] inline-flex items-center gap-1">
+                  <Crown className="w-3.5 h-3.5 text-amber-500" />
+                  <span>پکیج سالن و کلینیک VIP</span>
+                </h3>
+                <span className="text-xs font-black text-[#059669]">
+                  بخش دوره‌ها رایگان ✓
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                مناسب آکادمی‌ها و سالن‌های پرمشتری: با ۱,۶۹۰,۰۰۰ تومان علاوه بر دسترسی رایگان این بخش، تا ۴۰۰ نوبت، ۱۰ متخصص، استوری VIP، ۳۰۰ پیامک هدیه و ۳۰٪ تخفیف تبلیغات می‌گیرید.
+              </p>
+            </div>
+          </div>
+        </section>
+
         <EasyCheckoutModal
           isOpen={Boolean(checkoutItem)}
           onClose={() => setCheckoutItem(null)}
@@ -494,7 +781,6 @@ export const BusinessWorkshopsPage: React.FC = () => {
           businessId={biz.id}
           businessName={biz.name}
           onPaymentSuccess={() => {
-            unlockWorkshopsAddon(biz.id, WORKSHOPS_ADDON_DURATION_DAYS);
             setCheckoutItem(null);
           }}
         />
@@ -502,7 +788,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
     );
   }
 
-  // حالت فعال (پس از پرداخت و باز شدن قفل افزونه)
+  // حالت فعال (پس از تایید مدیر کل روی افزونه خریداری‌شده یا فعال بودن پلن VIP)
   return (
     <div
       data-testid="workshops-unlocked-workspace"
@@ -521,13 +807,22 @@ export const BusinessWorkshopsPage: React.FC = () => {
                   <h1 className="text-base sm:text-lg font-black text-[#061138]">
                     دوره‌ها و ورکشاپ‌های آموزشی
                   </h1>
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-black">
-                    افزونه فعال
-                  </span>
+                  {accessSource === 'VIP_PLAN' ? (
+                    <span className="px-2 py-0.5 rounded-md bg-[#FAF8FF] border border-[#DDD6FE] text-[#6D28D9] text-[10px] font-black inline-flex items-center gap-1">
+                      <Crown className="w-3 h-3 text-amber-500" />
+                      <span>فعال روی پلن VIP</span>
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-black">
+                      افزونه فعال (تاییدشده)
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  دوره‌های منتشرشده هم در ویترین پروفایل شما نمایش داده می‌شوند و هم لینک مستقیم ثبت‌نام دارند.
-                  {biz.workshopsAddonExpiresAtMs
+                  {accessSource === 'VIP_PLAN'
+                    ? 'این بخش به‌عنوان مزیت ویژه پلن VIP به‌صورت رایگان برایتان فعال است؛ دوره‌های منتشرشده در ویترین و لینک مستقیم نمایش داده می‌شوند.'
+                    : 'دوره‌های منتشرشده هم در ویترین پروفایل شما نمایش داده می‌شوند و هم لینک مستقیم ثبت‌نام دارند.'}
+                  {accessSource === 'PAID_ADDON' && biz.workshopsAddonExpiresAtMs
                     ? ` · اعتبار تا ${formatAddonExpiryJalali(biz.workshopsAddonExpiresAtMs)}`
                     : ''}
                 </p>

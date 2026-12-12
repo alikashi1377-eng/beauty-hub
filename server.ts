@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createApiApp } from './server/app';
 import { loadServerEnv } from './server/config/env';
+import { checkDatabaseHealth } from './server/db/pool';
 import { startAppointmentReminderScheduler } from './server/services/appointmentReminderScheduler';
 import {
   generateDynamicSitemapXml,
@@ -312,6 +313,19 @@ async function startServer() {
           'Frontend build artifacts (dist/) not found. Please run "npm run build" before starting in production.'
         );
       });
+    }
+  }
+
+  if (config.dataMode === 'real') {
+    try {
+      const dbHealth = await checkDatabaseHealth(config);
+      if (!dbHealth.connected) {
+        console.warn(
+          `[BeautyHub Server] Startup DB check degraded (${dbHealth.errorCode ?? 'UNKNOWN'}, sslMode=${dbHealth.sslMode})`
+        );
+      }
+    } catch {
+      // non-fatal startup warm check; /api/v1/health reports live status
     }
   }
 

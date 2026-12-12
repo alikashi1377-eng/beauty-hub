@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import type { Pool } from 'pg';
 import { createApiApp } from './app';
 import {
@@ -15,7 +16,16 @@ import {
   validateDatabaseUrlFormat,
 } from './config/env';
 import {
+  checkDatabaseHealth,
+  clearSslFallbackCacheForTests,
+  closeDatabasePool,
+  isSslUnsupportedByServerError,
+  resolveEffectivePoolSslMode,
+  sanitizeDatabaseError,
+} from './db/pool';
+import {
   bootstrapInitialPlatformAdminInDb,
+  fulfillVerifiedZibalBusinessOrderInDb,
   getBootstrapPayload,
   requestOtpInDb,
   updateBusinessApprovalInDb,
@@ -4682,6 +4692,151 @@ test('SQL integrity: updateBusinessApprovalInDb uses explicit PostgreSQL paramet
     'Fallback transaction must still COMMIT cleanly'
   );
 });
+
+test('SSL unsupported detection and auto-fallback: no-verify switches to disable on SSLRequest decline while require fails closed', async () => {
+  assert.equal(
+    isSslUnsupportedByServerError(
+      new Error('The server does not support SSL connections')
+    ),
+    true
+  );
+  const sanitized = sanitizeDatabaseError(
+    new Error('The server does not support SSL connections')
+  );
+  assert.equal(sanitized.errorCode, 'DB_SSL_NOT_SUPPORTED');
+
+  // Minimal PostgreSQL wire protocol mock server that rejects SSL ('N') and accepts plain TCP SELECT 1
+  const sawConnections: Array<{ sslRequested: boolean }> = [];
+  const server = net.createServer((socket) => {
+    let handledHandshake = false;
+    socket.on('data', (chunk) => {
+      if (!handledHandshake && chunk.length === 8 && chunk.readInt32BE(4) === 80877103) {
+        sawConnections.push({ sslRequested: true });
+        socket.write(Buffer.from('N'));
+        socket.end();
+        return;
+      }
+      if (!handledHandshake) {
+        handledHandshake = true;
+        sawConnections.push({ sslRequested: false });
+        // AuthenticationOk (R, len=8, authType=0) + ReadyForQuery (Z, len=5, 'I')
+        const authOk = Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0]);
+        const ready = Buffer.from([0x5a, 0, 0, 0, 5, 0x49]);
+        socket.write(Buffer.concat([authOk, ready]));
+        return;
+      }
+      // Simple Query ('Q') -> CommandComplete + ReadyForQuery
+      if (chunk[0] === 0x51) {
+        const tag = Buffer.from('SELECT 1\0');
+        const cmdComplete = Buffer.alloc(5 + tag.length);
+        cmdComplete[0] = 0x43;
+        cmdComplete.writeInt32BE(4 + tag.length, 1);
+        tag.copy(cmdComplete, 5);
+        const ready = Buffer.from([0x5a, 0, 0, 0, 5, 0x49]);
+        socket.write(Buffer.concat([cmdComplete, ready]));
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address() as net.AddressInfo;
+  const dbUrl = `postgresql://postgres:testpass@127.0.0.1:${addr.port}/postgres`;
+
+  try {
+    clearSslFallbackCacheForTests();
+    const prevDbUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = `  ${dbUrl}  `;
+    try {
+      // 1. Strict require mode must NEVER fall back to plain TCP
+      const requireConfig = loadServerEnv({
+        NODE_ENV: 'test',
+        DATA_MODE: 'real',
+        DATABASE_URL: dbUrl,
+        DATABASE_SSL: 'require',
+        DB_CONNECT_TIMEOUT_MS: '1500',
+      });
+      const requireHealth = await checkDatabaseHealth(requireConfig);
+      assert.equal(requireHealth.connected, false);
+      assert.equal(requireHealth.errorCode, 'DB_SSL_NOT_SUPPORTED');
+      assert.equal(resolveEffectivePoolSslMode(requireConfig), 'require');
+
+      // 2. Default production/no-verify mode auto-falls back cleanly to disable
+      const noVerifyConfig = loadServerEnv({
+        NODE_ENV: 'test',
+        DATA_MODE: 'real',
+        DATABASE_URL: dbUrl,
+        DATABASE_SSL: 'no-verify',
+        DB_CONNECT_TIMEOUT_MS: '1500',
+      });
+      const fallbackHealth = await checkDatabaseHealth(noVerifyConfig);
+      assert.equal(fallbackHealth.connected, true);
+      assert.equal(fallbackHealth.sslMode, 'disable');
+      assert.equal(resolveEffectivePoolSslMode(noVerifyConfig), 'disable');
+      assert.ok(sawConnections.some((c) => c.sslRequested));
+      assert.ok(sawConnections.some((c) => !c.sslRequested));
+    } finally {
+      await closeDatabasePool();
+      clearSslFallbackCacheForTests();
+      if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDbUrl;
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('SQL integrity: fulfillVerifiedZibalBusinessOrderInDb uses valid businesses.is_featured column instead of non-existent is_sponsored', async () => {
+  const executedSql: string[] = [];
+  const bizUuid = '33333333-3333-4333-8333-333333333333';
+  const mockPool = {
+    query: async () => ({ rows: [], rowCount: 0 }),
+    connect: async () => ({
+      query: async (sql: string) => {
+        executedSql.push(sql);
+        const norm = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+        if (norm.includes('from businesses') && norm.includes('limit 1')) {
+          return {
+            rows: [{ id: bizUuid, external_id: bizUuid, name: 'سالن تست' }],
+            rowCount: 1,
+          };
+        }
+        if (norm.includes('from business_meta_ext')) {
+          return { rows: [{ extra_json: {} }], rowCount: 1 };
+        }
+        if (norm.includes('from platform_kv_store')) {
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+      release: () => undefined,
+    }),
+  } as unknown as Pool;
+
+  const result = await fulfillVerifiedZibalBusinessOrderInDb(mockPool, {
+    orderId: 'ord-ad-test-1',
+    purpose: 'ad_package',
+    businessId: bizUuid,
+    amountToman: 500000,
+    trackId: 'trk-123',
+    refNumber: 'ref-456',
+    orderPayload: { durationDays: 7, adPlacement: 'FEATURED_TOP' },
+  });
+
+  assert.equal(result.fulfilled, true);
+  assert.equal(
+    executedSql.some((s) => /\bis_sponsored\b/i.test(s)),
+    false,
+    'Must never reference non-existent businesses.is_sponsored column'
+  );
+  assert.equal(
+    executedSql.some((s) => /UPDATE businesses SET is_featured = TRUE/i.test(s)),
+    true,
+    'Must update valid businesses.is_featured column'
+  );
+});
+
 
 
 

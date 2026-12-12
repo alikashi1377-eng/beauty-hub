@@ -32,6 +32,7 @@ import {
 import {
   areServiceLineSlugsEquivalent,
   areServiceLinesCompatibleForAffiliation,
+  computeNextSpecialtiesForLineToggle,
   doesInternalSpecialistOfferService,
   isHostCenterBusiness,
   resolveInternalSpecialistMatchedLineSlugs,
@@ -625,8 +626,14 @@ export const BusinessServicesGuidedFlow: React.FC<
     const catId = selectedCategoryGroup.id;
     const currentlyAssigned = isSpecialistAssignedToCategory(sp);
 
-    const nextSpecialties = currentlyAssigned
-      ? (sp.specialties || []).filter((t) => {
+    const { nextSpecialties } = computeNextSpecialtiesForLineToggle(
+      sp,
+      catSlug || catId,
+      catTitle
+    );
+
+    const sanitizedSpecialties = currentlyAssigned
+      ? nextSpecialties.filter((t) => {
           const clean = t.trim();
           return (
             clean !== catTitle &&
@@ -634,9 +641,9 @@ export const BusinessServicesGuidedFlow: React.FC<
             !areServiceLineSlugsEquivalent(clean, catId)
           );
         })
-      : Array.from(new Set([...(sp.specialties || []), catTitle]));
+      : nextSpecialties;
 
-    onUpdateSpecialist(sp.id, { specialties: nextSpecialties });
+    onUpdateSpecialist(sp.id, { specialties: sanitizedSpecialties });
 
     selectedServicesInCategory.forEach((srv) => {
       if (currentlyAssigned) {
@@ -1862,11 +1869,16 @@ export const BusinessServicesGuidedFlow: React.FC<
 
               <div className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Users className="w-4 h-4 text-[#0057FF]" />
-                    <h3 className="text-xs sm:text-sm font-black text-[#061138] tabular-nums">
-                      متخصصان این دسته‌بندی ({toPersianDigits(assignedSpecialistsCount)} نفر)
-                    </h3>
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <Users className="w-4 h-4 text-[#0057FF]" />
+                      <h3 className="text-xs sm:text-sm font-black text-[#061138] tabular-nums">
+                        متخصصان این دسته‌بندی ({toPersianDigits(assignedSpecialistsCount)} نفر)
+                      </h3>
+                    </div>
+                    <p className="text-[11px] text-[#64748B]">
+                      می‌توانید چند پرسنل داخلی و متخصص مستقل را هم‌زمان برای این لاین فعال کنید.
+                    </p>
                   </div>
                   <div className="flex items-center gap-3">
                     {onAddSpecialist ? (

@@ -16,6 +16,7 @@ import {
   buildBusinessServiceLineOptions,
   canonicalizeServiceLineSlug,
   computeHostAffiliatedTeamMetrics,
+  computeNextSpecialtiesForLineToggle,
   computeSpecialistFinancialSync,
   createCustomServiceLineSlug,
   deduplicateCanonicalServiceLineSlugs,
@@ -886,6 +887,80 @@ describe('Custom Service Lines, Strict Domain Matching, IBAN Check & Specialist 
     assert.equal(maryamCard.services.length, 2);
     assert.equal(nazaninCard.services.length, 1);
     assert.equal(nazaninCard.services[0].id, 'srv-gelish');
+  });
+
+  it('supports assigning multiple specialists to the same line and preserves inferred lines when adding another line', () => {
+    const salon = makeBiz({
+      id: 'biz-multi-line-staff',
+      type: BusinessType.WomenSalon,
+      categorySlug: 'laser-hair-removal',
+      categorySlugs: ['laser-hair-removal', 'skin-facial'],
+    });
+
+    const spFirst: SpecialistItem = {
+      id: 'sp-first',
+      businessId: 'biz-multi-line-staff',
+      slug: 'sp-first',
+      fullName: 'سارا رضایی',
+      roleTitle: 'متخصص پوست',
+      experienceYears: 4,
+      rating: 4.9,
+      reviewCount: 4,
+      specialties: ['فیشیال VIP'],
+      bio: '',
+      isIndependent: false,
+      isActive: true,
+    };
+
+    const spSecond: SpecialistItem = {
+      id: 'sp-second',
+      businessId: 'biz-multi-line-staff',
+      slug: 'sp-second',
+      fullName: 'نازنین احمدی',
+      roleTitle: 'اپراتور مجموعه',
+      experienceYears: 3,
+      rating: 4.8,
+      reviewCount: 2,
+      specialties: ['خدمات تخصصی زیبایی'],
+      bio: '',
+      isIndependent: false,
+      isActive: true,
+    };
+
+    const toggleFirstLaser = computeNextSpecialtiesForLineToggle(
+      spFirst,
+      'laser-hair-removal',
+      'لیزر موهای زائد'
+    );
+    assert.equal(toggleFirstLaser.hasLineBefore, false);
+    const updatedFirst = { ...spFirst, specialties: toggleFirstLaser.nextSpecialties };
+    assert.deepEqual(
+      resolveInternalSpecialistMatchedLineSlugs(updatedFirst).sort(),
+      ['laser-hair-removal', 'skin-facial'].sort()
+    );
+
+    const toggleSecondLaser = computeNextSpecialtiesForLineToggle(
+      spSecond,
+      'laser-hair-removal',
+      'لیزر موهای زائد'
+    );
+    assert.equal(toggleSecondLaser.hasLineBefore, false);
+    const updatedSecond = { ...spSecond, specialties: toggleSecondLaser.nextSpecialties };
+
+    const visibleForLaser = resolveHostVisibleSpecialists({
+      hostBusinessId: 'biz-multi-line-staff',
+      internalSpecialists: [updatedFirst, updatedSecond],
+      affiliations: [],
+      allBusinesses: [salon],
+      allServices: [],
+      filterCategorySlug: 'laser-hair-removal',
+    });
+
+    assert.equal(visibleForLaser.length, 2);
+    assert.deepEqual(
+      visibleForLaser.map((c) => c.id).sort(),
+      ['sp-first', 'sp-second']
+    );
   });
 });
 

@@ -1028,6 +1028,7 @@ export const AdminDashboardPage: React.FC = () => {
     services,
     specialists,
     paymentOrders,
+    reviewPaymentOrder,
     paymentConfig,
     settlementRequests,
     supportTickets,
@@ -1044,7 +1045,9 @@ export const AdminDashboardPage: React.FC = () => {
 
   const [analyticsMetric, setAnalyticsMetric] =
     useState<AdminAnalyticsMetric>('bookings');
-  const [isNotifExpanded, setIsNotifExpanded] = useState(false);
+  const [isNotifExpanded, setIsNotifExpanded] = useState(() =>
+    adminNotifications.some((n) => !n.isRead && n.type === 'NEW_PAYMENT_ORDER')
+  );
   const [bookingSearch, setBookingSearch] = useState('');
   const [bookingStatusFilter, setBookingStatusFilter] = useState<
     'ALL' | AppointmentStatus
@@ -1339,15 +1342,61 @@ export const AdminDashboardPage: React.FC = () => {
                         {notif.message || `${notif.ownerName} · ${notif.ownerPhone}`}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                       {notif.type === 'NEW_PAYMENT_ORDER' ? (
-                        <Link
-                          to="/admin/payments"
-                          onClick={() => markAdminNotificationRead(notif.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#0057FF] text-white font-bold hover:bg-[#0046CC] whitespace-nowrap"
-                        >
-                          بررسی سفارش
-                        </Link>
+                        (() => {
+                          const linkedOrder = notif.orderId
+                            ? paymentOrders.find((o) => o.id === notif.orderId)
+                            : undefined;
+                          const isPendingOrder =
+                            linkedOrder?.status === 'PENDING';
+                          const isWorkshopsOrder =
+                            linkedOrder?.itemType === 'WORKSHOPS_ADDON';
+                          return (
+                            <>
+                              {linkedOrder && isPendingOrder ? (
+                                <>
+                                  <Button
+                                    type="button"
+                                    variant="primary"
+                                    size="sm"
+                                    onClick={() =>
+                                      reviewPaymentOrder(
+                                        linkedOrder.id,
+                                        'APPROVED'
+                                      )
+                                    }
+                                  >
+                                    {isWorkshopsOrder
+                                      ? 'تایید و باز کردن قفل'
+                                      : 'تایید و فعال‌سازی'}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() =>
+                                      reviewPaymentOrder(
+                                        linkedOrder.id,
+                                        'REJECTED'
+                                      )
+                                    }
+                                    className="text-rose-600 hover:bg-rose-50"
+                                  >
+                                    رد
+                                  </Button>
+                                </>
+                              ) : null}
+                              <Link
+                                to="/admin/payments?tab=orders"
+                                onClick={() => markAdminNotificationRead(notif.id)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[#061138] font-bold hover:border-[#0057FF] hover:text-[#0057FF] whitespace-nowrap"
+                              >
+                                بررسی سفارش
+                              </Link>
+                            </>
+                          );
+                        })()
                       ) : notif.type === 'NEW_SUPPORT_TICKET' ? (
                         <Link
                           to="/admin/support"
@@ -1585,7 +1634,11 @@ export const AdminDashboardPage: React.FC = () => {
         </button>
 
         <Link
-          to="/admin/payments"
+          to={
+            executiveMetrics.pendingOrdersCount > 0
+              ? '/admin/payments?tab=orders'
+              : '/admin/payments'
+          }
           className={`text-right p-3.5 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
             executiveMetrics.pendingOrdersCount > 0
               ? 'bg-blue-50/50 border-blue-200 hover:border-[#0057FF]'

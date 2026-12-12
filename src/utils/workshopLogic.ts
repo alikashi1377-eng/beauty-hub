@@ -11,11 +11,50 @@ import { formatPriceToman, toPersianDigits } from './formatters';
 export const WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN = 390000;
 export const WORKSHOPS_ADDON_DURATION_DAYS = 30;
 
-export function isWorkshopsAddonActive(
-  business: Pick<
-    BusinessItem,
-    'workshopsAddonUnlocked' | 'workshopsAddonExpiresAtMs'
-  > | null | undefined,
+export type WorkshopsAccessSource = 'VIP_PLAN' | 'PAID_ADDON' | 'LOCKED';
+
+export function isBusinessOnActiveVipPlan(
+  business:
+    | Partial<
+        Pick<
+          BusinessItem,
+          'subscriptionPlan' | 'subscriptionStatus' | 'planExpiresAtMs'
+        >
+      >
+    | null
+    | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!business) return false;
+  const rawPlan = String(business.subscriptionPlan || '').trim();
+  if (!rawPlan) return false;
+  const normalized = rawPlan.toLowerCase();
+  const isVipPlanName =
+    normalized.includes('plan-vip-brand') ||
+    normalized.includes('vip') ||
+    rawPlan.includes('کلینیک') ||
+    rawPlan.includes('پیشرفته') ||
+    rawPlan.includes('سفیر');
+  if (!isVipPlanName) return false;
+
+  const statusUpper = String(business.subscriptionStatus || '').toUpperCase();
+  if (statusUpper === 'EXPIRED') return false;
+
+  if (
+    typeof business.planExpiresAtMs === 'number' &&
+    business.planExpiresAtMs > 0 &&
+    business.planExpiresAtMs < nowMs
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isPaidWorkshopsAddonActive(
+  business:
+    | Pick<BusinessItem, 'workshopsAddonUnlocked' | 'workshopsAddonExpiresAtMs'>
+    | null
+    | undefined,
   nowMs: number = Date.now()
 ): boolean {
   if (!business?.workshopsAddonUnlocked) return false;
@@ -27,6 +66,47 @@ export function isWorkshopsAddonActive(
     return false;
   }
   return true;
+}
+
+export function getWorkshopsAccessSource(
+  business:
+    | (Pick<BusinessItem, 'workshopsAddonUnlocked' | 'workshopsAddonExpiresAtMs'> &
+        Partial<
+          Pick<
+            BusinessItem,
+            'subscriptionPlan' | 'subscriptionStatus' | 'planExpiresAtMs'
+          >
+        >)
+    | null
+    | undefined,
+  nowMs: number = Date.now()
+): WorkshopsAccessSource {
+  if (isPaidWorkshopsAddonActive(business, nowMs)) {
+    return 'PAID_ADDON';
+  }
+  if (isBusinessOnActiveVipPlan(business, nowMs)) {
+    return 'VIP_PLAN';
+  }
+  return 'LOCKED';
+}
+
+export function isWorkshopsAddonActive(
+  business:
+    | (Pick<BusinessItem, 'workshopsAddonUnlocked' | 'workshopsAddonExpiresAtMs'> &
+        Partial<
+          Pick<
+            BusinessItem,
+            'subscriptionPlan' | 'subscriptionStatus' | 'planExpiresAtMs'
+          >
+        >)
+    | null
+    | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  return (
+    isPaidWorkshopsAddonActive(business, nowMs) ||
+    isBusinessOnActiveVipPlan(business, nowMs)
+  );
 }
 
 export function getWorkshopModeLabel(mode: WorkshopDeliveryMode): string {
@@ -112,10 +192,19 @@ export function computeWorkshopCapacityStats(
  * تنها زمانی که افزونه آموزشی برای این کسب‌وکار فعال باشد و دوره منتشرشده داشته باشد.
  */
 export function getPublicVisibleWorkshopsForBusiness(params: {
-  business: Pick<
-    BusinessItem,
-    'id' | 'workshopsAddonUnlocked' | 'workshopsAddonExpiresAtMs'
-  > | null | undefined;
+  business:
+    | (Pick<
+        BusinessItem,
+        'id' | 'workshopsAddonUnlocked' | 'workshopsAddonExpiresAtMs'
+      > &
+        Partial<
+          Pick<
+            BusinessItem,
+            'subscriptionPlan' | 'subscriptionStatus' | 'planExpiresAtMs'
+          >
+        >)
+    | null
+    | undefined;
   workshops: BusinessWorkshopItem[];
   nowMs?: number;
 }): BusinessWorkshopItem[] {

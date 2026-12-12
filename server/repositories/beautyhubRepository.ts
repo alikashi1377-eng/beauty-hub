@@ -1579,14 +1579,14 @@ async function ensureRegisteredOwnerBusinessesInDb(
             await client.query(
               `
               INSERT INTO business_customers (
-                business_id, full_name, phone, visits_count, total_spend_toman,
-                last_visit_jalali, loyalty_tier, notes
+                business_id, full_name, phone, phone_masked, total_visits, total_spent_toman,
+                last_visit_jalali, notes
               )
-              VALUES ($1, 'مراجع نوبت آنلاین', '09130004000', 1, $2, $3, 'REGULAR', 'ثبت خودکار از نوبت آنلاین')
+              VALUES ($1, 'مراجع نوبت آنلاین', '09130004000', '۰۹۱۳***۴۰۰۰', 1, $2, $3, 'ثبت خودکار از نوبت آنلاین')
               ON CONFLICT (business_id, phone)
               DO UPDATE SET
-                visits_count = GREATEST(business_customers.visits_count, 1),
-                total_spend_toman = GREATEST(business_customers.total_spend_toman, EXCLUDED.total_spend_toman),
+                total_visits = GREATEST(business_customers.total_visits, 1),
+                total_spent_toman = GREATEST(business_customers.total_spent_toman, EXCLUDED.total_spent_toman),
                 last_visit_jalali = EXCLUDED.last_visit_jalali,
                 updated_at = NOW()
               `,
@@ -2180,6 +2180,112 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
         : {};
 
     const payload = params.orderPayload || {};
+
+    if (params.purpose === 'workshops_addon') {
+      const shared = await getSharedPlatformState(client);
+      const existingOrders = Array.isArray(shared.paymentOrders)
+        ? shared.paymentOrders
+        : [];
+      const existingNotices = Array.isArray(shared.platformBusinessNotices)
+        ? shared.platformBusinessNotices
+        : [];
+      const trackingCode = params.refNumber || params.trackId;
+      const alreadyRecorded = existingOrders.some(
+        (o) =>
+          String(o?.id || '') === params.orderId ||
+          (trackingCode && String(o?.trackingCode || '') === trackingCode)
+      );
+      if (alreadyRecorded) {
+        return {
+          fulfilled: true,
+          alreadyFulfilled: true,
+          businessId: extBizId,
+          notice: null,
+        };
+      }
+
+      const durationDays = Math.max(1, Math.round(Number(payload.durationDays) || 30));
+      const itemTitle =
+        (typeof payload.packageTitle === 'string' && payload.packageTitle) ||
+        (typeof payload.title === 'string' && payload.title) ||
+        'افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی (ماهانه)';
+      const createdAtJalali =
+        (typeof payload.createdAtJalali === 'string' && payload.createdAtJalali) ||
+        'امروز';
+
+      const pendingOrderRecord = {
+        id: params.orderId,
+        businessId: extBizId,
+        businessName: resolvedBizName,
+        itemType: 'WORKSHOPS_ADDON',
+        itemId: 'workshops-addon-monthly',
+        itemTitle,
+        amountToman: params.amountToman,
+        paymentMethod: 'ZIBAL',
+        trackingCode,
+        status: 'PENDING',
+        createdAtJalali,
+        requestedDurationDays: durationDays,
+      };
+
+      const pendingNotice = {
+        id: `ntc-ord-pending-${params.orderId}`,
+        targetBusinessId: extBizId,
+        targetBusinessName: resolvedBizName,
+        title: 'پرداخت افزونه دوره‌ها ثبت شد (در انتظار تایید مدیر کل)',
+        message: `پرداخت مبلغ ${params.amountToman.toLocaleString('fa-IR')} تومان ثبت و به مدیر کل اعلام شد. پس از تایید مدیر کل، قفل بخش دوره‌ها و ورکشاپ‌ها باز می‌شود.`,
+        createdAtJalali,
+        readByBusinessIds: [],
+      };
+
+      const adminNotif = {
+        id: `notif-ord-${params.orderId}`,
+        type: 'NEW_PAYMENT_ORDER',
+        title: `پرداخت افزونه دوره‌ها و ورکشاپ‌ها: ${resolvedBizName}`,
+        message: `کسب‌وکار «${resolvedBizName}» مبلغ ${params.amountToman.toLocaleString('fa-IR')} تومان برای فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها پرداخت کرد (رهگیری: ${trackingCode}) و منتظر تایید شما برای باز شدن قفل است.`,
+        businessId: extBizId,
+        businessName: resolvedBizName,
+        ownerName: resolvedBizName,
+        ownerPhone: '',
+        city: '',
+        amountToman: params.amountToman,
+        orderId: params.orderId,
+        createdAtJalali,
+        isRead: false,
+      };
+
+      await saveSharedPlatformStateInDb(pool, {
+        paymentOrders: [pendingOrderRecord, ...existingOrders].slice(0, 500),
+        platformBusinessNotices: [pendingNotice, ...existingNotices].slice(0, 300),
+      });
+
+      await client
+        .query(
+          `
+          INSERT INTO platform_kv_store (key, value_json, updated_at)
+          VALUES ('admin_notifications', jsonb_build_array($1::jsonb), NOW())
+          ON CONFLICT (key) DO UPDATE
+          SET value_json = CASE
+            WHEN EXISTS (
+              SELECT 1 FROM jsonb_array_elements(COALESCE(platform_kv_store.value_json, '[]'::jsonb)) elem
+              WHERE elem->>'orderId' = $2 OR elem->>'id' = $3
+            ) THEN platform_kv_store.value_json
+            ELSE jsonb_build_array($1::jsonb) || COALESCE(platform_kv_store.value_json, '[]'::jsonb)
+          END,
+          updated_at = NOW()
+          `,
+          [JSON.stringify(adminNotif), params.orderId, adminNotif.id]
+        )
+        .catch(() => {});
+
+      return {
+        fulfilled: true,
+        alreadyFulfilled: false,
+        businessId: extBizId,
+        notice: pendingNotice,
+      };
+    }
+
     const computed = computeNextBusinessMetaForOrder(currentExtra, {
       orderId: params.orderId,
       businessId: extBizId,
@@ -2242,7 +2348,7 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
 
     if (params.purpose === 'ad_package') {
       await client.query(
-        `UPDATE businesses SET is_sponsored = TRUE, updated_at = NOW() WHERE id = $1`,
+        `UPDATE businesses SET is_featured = TRUE, updated_at = NOW() WHERE id = $1`,
         [dbBizId]
       );
     }
@@ -11005,6 +11111,11 @@ export async function ensureClinicAndAffiliationSchema(
       ALTER TABLE businesses
       ADD CONSTRAINT chk_businesses_type_valid
       CHECK (type IN ('WOMEN_SALON', 'MEN_BARBERSHOP', 'INDEPENDENT_SPECIALIST', 'BEAUTY_CLINIC'))
+    `);
+    await client.query(`
+      ALTER TABLE businesses
+      ADD COLUMN IF NOT EXISTS service_line_slugs TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+      ADD COLUMN IF NOT EXISTS medical_license_number VARCHAR(80) NULL
     `);
   } catch {
     // ignore if constraint already matches or table differs in isolated test DB

@@ -19,9 +19,9 @@ import {
 // تست‌های واقعی دیتابیس به صورت مجزا در فایل postgres-integration.spec.ts طراحی شده‌اند.
 // =============================================================================
 
-test('loadAndValidateMigrationFiles loads all 6 numbered SQL files in strict sequential order', () => {
+test('loadAndValidateMigrationFiles loads all 7 numbered SQL files in strict sequential order', () => {
   const files = loadAndValidateMigrationFiles();
-  assert.equal(files.length, 6);
+  assert.equal(files.length, 7);
 
   const expectedNames = [
     '001_core_helpers.sql',
@@ -30,6 +30,7 @@ test('loadAndValidateMigrationFiles loads all 6 numbered SQL files in strict seq
     '004_services_and_specialists.sql',
     '005_appointments_and_crm.sql',
     '006_showcase_billing_and_platform.sql',
+    '007_clinics_multi_lines_and_affiliations.sql',
   ];
 
   assert.deepEqual(
@@ -172,9 +173,9 @@ test('runMigrationsOnPool checks out a single dedicated PoolClient, unlocks advi
 
   // اجرای بار اول روی Pool
   const firstRun = await runMigrationsOnPool(mockPool);
-  assert.equal(firstRun.totalFiles, 6);
+  assert.equal(firstRun.totalFiles, 7);
   assert.equal(firstRun.alreadyAppliedCount, 0);
-  assert.equal(firstRun.newlyAppliedVersions.length, 6);
+  assert.equal(firstRun.newlyAppliedVersions.length, 7);
   assert.equal(connectCount, 1);
 
   // بررسی ترتیب دقیق آزاد شدن قفل پیش از آزاد شدن اتصال
@@ -186,10 +187,10 @@ test('runMigrationsOnPool checks out a single dedicated PoolClient, unlocks advi
     'client.release() must be called strictly AFTER pg_advisory_unlock'
   );
 
-  // اجرای بار دوم: همه ۶ فایل باید رد (Skip) شوند و باز هم قفل و اتصال به ترتیب آزاد شوند
+  // اجرای بار دوم: همه ۷ فایل باید رد (Skip) شوند و باز هم قفل و اتصال به ترتیب آزاد شوند
   const secondRun = await runMigrationsOnPool(mockPool);
-  assert.equal(secondRun.totalFiles, 6);
-  assert.equal(secondRun.alreadyAppliedCount, 6);
+  assert.equal(secondRun.totalFiles, 7);
+  assert.equal(secondRun.alreadyAppliedCount, 7);
   assert.equal(secondRun.newlyAppliedVersions.length, 0);
   assert.equal(connectCount, 2);
   assert.ok(

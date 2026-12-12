@@ -577,7 +577,8 @@ export function computeSelectedServicesSummary(
   availableServices: ServiceItem[],
   selectedIds?: string[],
   fallbackServiceId?: string,
-  selectedAddonKeys?: string[]
+  selectedAddonKeys?: string[],
+  fallbackToFirst = true
 ): {
   selectedServices: ServiceItem[];
   services: ServiceItem[];
@@ -600,7 +601,7 @@ export function computeSelectedServicesSummary(
   const selectedServices =
     matched.length > 0
       ? matched
-      : availableServices[0]
+      : fallbackToFirst && availableServices[0]
       ? [availableServices[0]]
       : [];
 

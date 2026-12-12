@@ -1,17 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
   Ban,
   Calendar,
-  CalendarClock,
   Check,
   Clock,
   Plus,
   Repeat,
   Scissors,
-  Sparkles,
-  Sun,
-  Moon,
   Trash2,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
@@ -24,10 +19,8 @@ import {
 } from '../../utils/formatters';
 import {
   PERSIAN_WEEKDAYS_ORDERED,
-  TIME_BLOCKER_PRESETS,
   validateBlockedTimeSlotInput,
 } from '../../utils/timeBlockerLogic';
-import { PageHeader } from '../ui/PageHeader';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 
@@ -38,10 +31,6 @@ const HALF_HOUR_OPTIONS: string[] = (() => {
   }
   return list;
 })();
-
-const TIMELINE_START_MIN = 7 * 60;
-const TIMELINE_END_MIN = 23 * 60 + 30;
-const TIMELINE_SPAN = TIMELINE_END_MIN - TIMELINE_START_MIN;
 
 export const BusinessTimeBlockerPage: React.FC = () => {
   const {
@@ -95,14 +84,6 @@ export const BusinessTimeBlockerPage: React.FC = () => {
   const startMins = parseTimeToMinutes(startTime);
   const endMins = parseTimeToMinutes(endTime);
   const durationMinutes = endMins > startMins ? endMins - startMins : 0;
-  const barLeftPercent = Math.max(
-    0,
-    Math.min(100, ((startMins - TIMELINE_START_MIN) / TIMELINE_SPAN) * 100)
-  );
-  const barWidthPercent = Math.max(
-    2,
-    Math.min(100 - barLeftPercent, (durationMinutes / TIMELINE_SPAN) * 100)
-  );
 
   const toggleWeekday = (dayName: string) => {
     setSelectedWeekdays((prev) =>
@@ -118,15 +99,6 @@ export const BusinessTimeBlockerPage: React.FC = () => {
         ? prev.filter((id) => id !== serviceId)
         : [...prev, serviceId]
     );
-  };
-
-  const handleApplyPreset = (presetId: string) => {
-    const preset = TIME_BLOCKER_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setStartTime(preset.startTime);
-    setEndTime(preset.endTime);
-    setTitle(preset.title);
-    setFormError(null);
   };
 
   const handleCreateBlock = (e: React.FormEvent) => {
@@ -194,71 +166,11 @@ export const BusinessTimeBlockerPage: React.FC = () => {
   };
 
   return (
-    <div data-testid="business-time-blocker-page" className="space-y-5">
-      <PageHeader
-        kicker="تقویم و پذیرش · کنترل لحظه‌ای ظرفیت"
-        title="بستن ساعت و مرخصی سریع"
-        subtitle="بدون تغییر دادن ساعات کاری اصلی هفته، هر بازه ساعتی (ناهار، جلسه یا کار شخصی) را برای یک روز خاص یا هر هفته ببندید تا مشتری نتواند رزرو کند."
-        routePattern="/app/time-blocker"
-        breadcrumbs={[
-          { label: 'پنل کسب‌وکار', href: '/app' },
-          { label: 'ساعات کاری', href: '/app/working-hours' },
-          { label: 'بستن ساعت' },
-        ]}
-        actions={
-          <Link
-            to="/app/working-hours"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] text-xs font-extrabold text-[#061138] transition-colors"
-          >
-            <CalendarClock className="w-4 h-4 text-[#0057FF]" />
-            <span>ساعات کاری هفته</span>
-          </Link>
-        }
-      />
-
+    <div data-testid="business-time-blocker-page" className="space-y-4">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* ستون فرم ثبت ساعت بسته جدید */}
-        <Card padding="lg" className="lg:col-span-7 space-y-5">
-          <form onSubmit={handleCreateBlock} className="space-y-5">
-            {/* ۱. انتخاب سریع (پریست‌های آماده ۱-کلیکه) */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-[#061138] flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#0057FF]" />
-                  <span>انتخاب سریع (۱ کلیک)</span>
-                </span>
-                <span className="text-[11px] font-semibold text-[#64748B]">
-                  قابل ویرایش پس از انتخاب
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {TIME_BLOCKER_PRESETS.map((preset) => {
-                  const isSelected =
-                    startTime === preset.startTime &&
-                    endTime === preset.endTime;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-testid={`time-blocker-preset-${preset.id}`}
-                      onClick={() => handleApplyPreset(preset.id)}
-                      className={`text-right p-2.5 rounded-xl border transition-all cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#EFF6FF] border-[#0057FF] text-[#0057FF]'
-                          : 'bg-[#F8FAFC] border-[#E2E8F0] hover:border-[#94A3B8] text-[#061138]'
-                      }`}
-                    >
-                      <p className="text-xs font-extrabold tabular-nums">
-                        {preset.label}
-                      </p>
-                      <p className="text-[10px] text-[#64748B] mt-0.5 truncate">
-                        {preset.description}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+        <Card padding="lg" className="lg:col-span-7 space-y-4">
+          <form onSubmit={handleCreateBlock} className="space-y-4">
 
             {/* ۲. انتخاب بازه ساعتی + نوار بصری ۲۴ ساعته */}
             <div className="rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] p-4 space-y-3.5">
@@ -328,35 +240,6 @@ export const BusinessTimeBlockerPage: React.FC = () => {
                       </option>
                     ))}
                   </select>
-                </div>
-              </div>
-
-              {/* نوار بصری ساعت روز (۰۷:۰۰ تا ۲۳:۳۰) */}
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between text-[10px] font-bold text-[#64748B] tabular-nums">
-                  <span className="inline-flex items-center gap-1">
-                    <Sun className="w-3 h-3 text-[#F59E0B]" />
-                    ۰۷:۰۰ صبح
-                  </span>
-                  <span>۱۵:۰۰ ظهر</span>
-                  <span className="inline-flex items-center gap-1">
-                    ۲۳:۳۰ شب
-                    <Moon className="w-3 h-3 text-[#061138]" />
-                  </span>
-                </div>
-                <div
-                  dir="ltr"
-                  className="relative h-4 rounded-full bg-[#E2E8F0] overflow-hidden"
-                >
-                  {durationMinutes > 0 ? (
-                    <div
-                      className="absolute top-0 bottom-0 rounded-full bg-gradient-to-r from-[#0057FF] to-[#00C6FF] transition-all duration-200"
-                      style={{
-                        left: `${barLeftPercent}%`,
-                        width: `${barWidthPercent}%`,
-                      }}
-                    />
-                  ) : null}
                 </div>
               </div>
             </div>

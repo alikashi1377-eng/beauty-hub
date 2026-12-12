@@ -55,6 +55,7 @@ import {
   areServiceLineSlugsEquivalent,
   buildBusinessServiceLineOptions,
   CLINIC_SERVICE_LINE_OPTIONS,
+  computeNextSpecialtiesForLineToggle,
   computeSpecialistFinancialSync,
   createCustomServiceLineSlug,
   getBusinessAllCategorySlugs,
@@ -65,7 +66,6 @@ import {
   isHostCenterBusiness,
   normalizeBusinessCategorySlugs,
   resolveBusinessDomainKitCategories,
-  resolveInternalSpecialistMatchedLineSlugs,
   SPECIALIST_SERVICE_LINE_OPTIONS,
   WOMEN_SALON_SERVICE_LINE_OPTIONS,
 } from '../../utils/clinicAffiliationLogic';
@@ -4926,15 +4926,19 @@ export const BusinessStaffPage: React.FC = () => {
     currentBiz?.subscriptionPlan
   );
 
-  const openAdd = (prefillName?: string) => {
+  const openAdd = (prefillName?: string, prefillLineSlug?: string) => {
     setEditingStaff(null);
     setFullName(typeof prefillName === 'string' ? prefillName : '');
-    setRoleTitle('');
+    setRoleTitle(
+      prefillLineSlug ? `متخصص ${getServiceLineLabel(prefillLineSlug)}` : ''
+    );
     setSpecialtiesText('');
     setSelectedInternalLineSlugs(
-      hostLineOptionsForInternal.length === 1
-        ? [hostLineOptionsForInternal[0].categorySlug]
-        : []
+      prefillLineSlug
+        ? [prefillLineSlug]
+        : hostLineOptionsForInternal.length === 1
+          ? [hostLineOptionsForInternal[0].categorySlug]
+          : []
     );
     setStaffAvatarUrl('');
     setStaffBio('');
@@ -5000,7 +5004,7 @@ export const BusinessStaffPage: React.FC = () => {
       return;
     }
     const lineLabels = selectedInternalLineSlugs.map((slug) =>
-      getServiceLineLabel(slug)
+      isCustomServiceLineSlug(slug) ? slug : getServiceLineLabel(slug)
     );
     const customSpecs = specialtiesText
       .split(/[,،]/)
@@ -5024,9 +5028,31 @@ export const BusinessStaffPage: React.FC = () => {
         avatarUrl: resolvedAvatar,
         experienceYears: parsedExp,
         bio: staffBio.trim() || editingStaff.bio,
-        specialties: specs.length ? specs : editingStaff.specialties,
+        specialties: specs,
         customWorkingHours: resolvedCustomHours ?? [],
       });
+      if (currentBiz) {
+        services
+          .filter(
+            (srv) =>
+              srv.businessId === currentBiz.id &&
+              Array.isArray(srv.assignedSpecialistIds)
+          )
+          .forEach((srv) => {
+            const matchesSelectedLine = selectedInternalLineSlugs.some(
+              (lineSlug) =>
+                areServiceLineSlugsEquivalent(srv.categorySlug, lineSlug) ||
+                srv.category.trim() === getServiceLineLabel(lineSlug).trim()
+            );
+            const curIds = srv.assignedSpecialistIds || [];
+            const nextIds = matchesSelectedLine
+              ? Array.from(new Set([...curIds, editingStaff.id]))
+              : curIds.filter((id) => id !== editingStaff.id);
+            if (nextIds.length !== curIds.length) {
+              updateService(srv.id, { assignedSpecialistIds: nextIds });
+            }
+          });
+      }
       setModalOpen(false);
     } else {
       const createdSpec: SpecialistItem = {
@@ -5085,21 +5111,12 @@ export const BusinessStaffPage: React.FC = () => {
             : ''
         }`}
         actions={
-          staffHubTab === 'affiliated' && isCurrentHostCenter ? (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => setInviteSpecialistModalOpen(true)}
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>دعوت متخصص مستقل</span>
-            </Button>
-          ) : (
+          !isCurrentHostCenter ? (
             <Button variant="primary" size="sm" onClick={() => openAdd()}>
               <Plus className="w-4 h-4" />
               <span>افزودن پرسنل داخلی</span>
             </Button>
-          )
+          ) : undefined
         }
       />
 
@@ -5108,17 +5125,19 @@ export const BusinessStaffPage: React.FC = () => {
           data-testid="staff-mode-selector"
           className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
         >
-          <button
-            type="button"
+          <div
             data-testid="staff-tab-internal"
-            onClick={() => setStaffHubTab('internal')}
-            className={`rounded-2xl border p-3.5 text-right transition-all cursor-pointer flex items-start justify-between gap-2 ${
+            className={`rounded-2xl border p-3.5 transition-all flex items-start justify-between gap-2.5 ${
               staffHubTab === 'internal'
                 ? 'border-[#0057FF] bg-[#EFF6FF]/75 ring-1 ring-[#0057FF]/25'
                 : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
             }`}
           >
-            <div className="space-y-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => setStaffHubTab('internal')}
+              className="space-y-1 min-w-0 flex-1 text-right cursor-pointer"
+            >
               <div className="flex items-center gap-2">
                 <span className="text-xs sm:text-sm font-black text-[#061138]">
                   پرسنل داخلی سالن ({toPersianDigits(effectiveStaffList.length)})
@@ -5130,8 +5149,27 @@ export const BusinessStaffPage: React.FC = () => {
               <p className="text-[11px] font-medium text-[#475569] leading-relaxed">
                 پنل جدا ندارد؛ نوبت‌ها، پیامک‌ها و تعرفه خدمات از همین پنل مدیریت می‌شود (با امکان تعیین روزهای حضور اختصاصی).
               </p>
-            </div>
-          </button>
+            </button>
+
+            <button
+              type="button"
+              data-testid="open-add-internal-staff-icon-btn"
+              title="افزودن پرسنل داخلی جدید"
+              aria-label="افزودن پرسنل داخلی جدید"
+              onClick={() => {
+                setStaffHubTab('internal');
+                openAdd();
+              }}
+              className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
+                staffHubTab === 'internal'
+                  ? 'border-[#0057FF] bg-[#0057FF] text-white hover:bg-[#0044CC]'
+                  : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#0057FF] hover:bg-[#0057FF] hover:text-white hover:border-[#0057FF]'
+              }`}
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>افزودن</span>
+            </button>
+          </div>
 
           <div
             data-testid="staff-tab-affiliated"
@@ -5172,14 +5210,14 @@ export const BusinessStaffPage: React.FC = () => {
                 setStaffHubTab('affiliated');
                 setInviteSpecialistModalOpen(true);
               }}
-              className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+              className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
                 staffHubTab === 'affiliated'
                   ? 'border-[#0057FF] bg-[#0057FF] text-white hover:bg-[#0044CC]'
-                  : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#0057FF] hover:bg-[#EFF6FF] hover:border-[#0057FF]/40'
+                  : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#0057FF] hover:bg-[#0057FF] hover:text-white hover:border-[#0057FF]'
               }`}
             >
               <UserPlus className="w-4 h-4" />
-              <span className="hidden sm:inline">دعوت</span>
+              <span>دعوت</span>
             </button>
           </div>
         </div>
@@ -5192,31 +5230,14 @@ export const BusinessStaffPage: React.FC = () => {
           internalSpecialists={specialists}
           affiliations={affiliations}
           allBusinesses={businesses}
-          defaultCollapsed
+          onOpenAddStaffForLine={(lineSlug) => {
+            setStaffHubTab('internal');
+            openAdd(undefined, lineSlug);
+          }}
           onToggleInternalSpecialistLine={(sp, lineSlug, lineLabel) => {
-            const cur = sp.specialties || [];
-            const matchedFromResolver = resolveInternalSpecialistMatchedLineSlugs(sp);
-            const hasLine =
-              cur.includes(lineSlug) ||
-              cur.includes(lineLabel) ||
-              cur.some(
-                (item) =>
-                  getServiceLineLabel(item) === lineLabel ||
-                  areServiceLineSlugsEquivalent(item, lineSlug)
-              ) ||
-              matchedFromResolver.some((ms) =>
-                areServiceLineSlugsEquivalent(ms, lineSlug)
-              );
-            const nextSpecs = hasLine
-              ? cur.filter(
-                  (item) =>
-                    item !== lineSlug &&
-                    item !== lineLabel &&
-                    getServiceLineLabel(item) !== lineLabel &&
-                    !areServiceLineSlugsEquivalent(item, lineSlug)
-                )
-              : [...cur, isCustomServiceLineSlug(lineSlug) ? lineSlug : lineLabel];
-            updateSpecialist(sp.id, { specialties: nextSpecs });
+            const { hasLineBefore, nextSpecialties } =
+              computeNextSpecialtiesForLineToggle(sp, lineSlug, lineLabel);
+            updateSpecialist(sp.id, { specialties: nextSpecialties });
 
             services
               .filter(
@@ -5227,7 +5248,7 @@ export const BusinessStaffPage: React.FC = () => {
               )
               .forEach((srv) => {
                 if (Array.isArray(srv.assignedSpecialistIds)) {
-                  const nextIds = hasLine
+                  const nextIds = hasLineBefore
                     ? srv.assignedSpecialistIds.filter((id) => id !== sp.id)
                     : Array.from(new Set([...srv.assignedSpecialistIds, sp.id]));
                   updateService(srv.id, { assignedSpecialistIds: nextIds });
@@ -5235,7 +5256,7 @@ export const BusinessStaffPage: React.FC = () => {
               });
 
             showToast(
-              hasLine
+              hasLineBefore
                 ? `لاین «${lineLabel}» از ${sp.fullName} برداشته شد.`
                 : `لاین «${lineLabel}» به ${sp.fullName} اختصاص یافت ✓`
             );
@@ -9049,169 +9070,164 @@ export const BusinessWorkingHoursPage: React.FC = () => {
         ]}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
-        <Card padding="lg" className="lg:col-span-8 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E6E0F5]">
-            <span className="text-xs font-extrabold text-[#061138]">
-              انتخاب بازه ساعت کاری روزهای هفته (تک‌شیفت یا دو شیفته با استراحت ظهر)
-            </span>
-            {hours.length > 0 ? (
-              <Button
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-8 space-y-3.5">
+          {/* تک دکمه اعمال به کل هفته در بالا */}
+          {hours.length > 0 ? (
+            <div className="flex items-center justify-end">
+              <button
                 type="button"
-                variant="outline"
-                size="sm"
                 onClick={() => handleApplyDayToAllWeek(0)}
+                data-testid="working-hours-apply-all-btn"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#EFF6FF] hover:bg-[#0057FF] text-[#0057FF] hover:text-white border border-[#BFDBFE] text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>اعمال برنامه شنبه روی تمام روزهای هفته</span>
-              </Button>
-            ) : null}
-          </div>
+                <span>اعمال به کل هفته</span>
+              </button>
+            </div>
+          ) : null}
 
-          <div className="divide-y divide-[#E6E0F5]">
+          <div className="space-y-3">
             {hours.map((d, idx) => (
               <div
                 key={d.dayName}
-                className="py-4 first:pt-0 last:pb-0 space-y-2.5 text-xs sm:text-sm"
+                data-testid={`working-hours-day-${idx}`}
+                className="rounded-[22px] bg-[#EEF3FA] border border-[#E2E8F0]/90 overflow-hidden transition-all"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <label className="inline-flex items-center gap-2.5 font-extrabold text-[#1E1B2E] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={d.isOpen}
-                        onChange={() => handleToggleDay(idx)}
-                        className="accent-[#8B5CF6] w-4 h-4"
-                      />
-                      <span>{d.dayName}</span>
-                    </label>
-                    {d.isOpen ? (
-                      <button
-                        type="button"
-                        onClick={() => handleToggleBreak(idx)}
-                        className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
-                          d.hasBreak
-                            ? 'bg-[#FEF3C7] text-[#92400E] border-[#F59E0B]'
-                            : 'bg-[#F8FAFC] text-[#475569] border-[#CBD5E1] hover:border-[#0057FF]'
-                        }`}
-                      >
-                        {d.hasBreak
-                          ? '☕ دو شیفته (دارای استراحت بین روز ✓)'
-                          : '+ افزودن استراحت بین روز (دو شیفته)'}
-                      </button>
-                    ) : null}
-                  </div>
+                {/* ردیف بالای هر کارت: نام روز + تاگل بدون متن باز/تعطیل */}
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <span className="text-sm font-black text-[#061138]">
+                    {d.dayName}
+                  </span>
 
-                  {d.isOpen ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      {d.hasBreak ? (
-                        <span className="text-[11px] font-bold text-[#0057FF]">
-                          شیفت صبح:
-                        </span>
-                      ) : null}
-                      <select
-                        value={d.openTime}
-                        onChange={(e) =>
-                          handleTimeChange(idx, 'openTime', e.target.value)
-                        }
-                        aria-label={`ساعت شروع ${d.dayName}`}
-                        className="rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#061138] tabular-nums focus:outline-none focus:border-[#0057FF] cursor-pointer"
-                      >
-                        {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
-                          <option key={`open-${d.dayName}-${t}`} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-                      <span className="text-[#6B6480] text-xs font-bold">تا</span>
-                      <select
-                        value={d.closeTime}
-                        onChange={(e) =>
-                          handleTimeChange(idx, 'closeTime', e.target.value)
-                        }
-                        aria-label={`ساعت پایان شیفت اول ${d.dayName}`}
-                        className="rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#061138] tabular-nums focus:outline-none focus:border-[#0057FF] cursor-pointer"
-                      >
-                        {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
-                          <option key={`close-${d.dayName}-${t}`} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-                      {idx === 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => handleApplyDayToAllWeek(idx)}
-                          className="text-[11px] font-extrabold text-[#0057FF] bg-[#E0ECFF] hover:bg-[#0057FF] hover:text-white px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
-                        >
-                          اعمال به کل هفته
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <StatusBadge label="تعطیل" tone="neutral" />
-                  )}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={d.isOpen}
+                    aria-label={d.dayName}
+                    onClick={() => handleToggleDay(idx)}
+                    className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+                      d.isOpen
+                        ? 'bg-[#061138]'
+                        : 'bg-[#CBD5E1] hover:bg-[#94A3B8]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 w-5 h-5 rounded-full bg-white shadow-xs transition-all ${
+                        d.isOpen ? 'left-1' : 'right-1'
+                      }`}
+                    />
+                  </button>
                 </div>
 
-                {d.isOpen && d.hasBreak ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] text-xs">
-                    <span className="text-[11px] font-bold text-[#92400E]">
-                      ⏸ استراحت ظهر از ساعت {d.closeTime} تا{' '}
-                      {d.secondOpenTime || '۱۶:۰۰'} (غیرقابل رزرو)
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] font-extrabold text-[#061138]">
-                        شیفت عصر:
-                      </span>
-                      <select
-                        value={d.secondOpenTime || '۱۶:۰۰'}
-                        onChange={(e) =>
-                          handleTimeChange(
-                            idx,
-                            'secondOpenTime',
-                            e.target.value
-                          )
-                        }
-                        aria-label={`شروع شیفت عصر ${d.dayName}`}
-                        className="rounded-xl border border-[#F59E0B] bg-white px-2.5 py-1 text-xs font-extrabold text-[#061138] tabular-nums cursor-pointer"
-                      >
-                        {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
-                          <option key={`s2open-${d.dayName}-${t}`} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-                      <span className="text-[#92400E] font-bold">تا</span>
-                      <select
-                        value={d.secondCloseTime || '۲۱:۰۰'}
-                        onChange={(e) =>
-                          handleTimeChange(
-                            idx,
-                            'secondCloseTime',
-                            e.target.value
-                          )
-                        }
-                        aria-label={`پایان شیفت عصر ${d.dayName}`}
-                        className="rounded-xl border border-[#F59E0B] bg-white px-2.5 py-1 text-xs font-extrabold text-[#061138] tabular-nums cursor-pointer"
-                      >
-                        {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
-                          <option key={`s2close-${d.dayName}-${t}`} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
+                {d.isOpen ? (
+                  <>
+                    <div className="px-4 pb-3.5 space-y-2.5">
+                      {/* بازه اول */}
+                      <div className="flex items-center gap-2.5">
+                        <select
+                          value={d.openTime}
+                          onChange={(e) =>
+                            handleTimeChange(idx, 'openTime', e.target.value)
+                          }
+                          aria-label={`ساعت شروع ${d.dayName}`}
+                          className="flex-1 h-11 rounded-2xl bg-white border border-[#E2E8F0] focus:border-[#0057FF] px-3 text-center text-sm font-extrabold text-[#061138] tabular-nums focus:outline-none cursor-pointer shadow-[0_1px_2px_rgba(6,17,56,0.03)] appearance-none"
+                        >
+                          {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
+                            <option key={`open-${d.dayName}-${t}`} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="text-xs font-bold text-[#64748B] shrink-0">
+                          تا
+                        </span>
+                        <select
+                          value={d.closeTime}
+                          onChange={(e) =>
+                            handleTimeChange(idx, 'closeTime', e.target.value)
+                          }
+                          aria-label={`ساعت پایان ${d.dayName}`}
+                          className="flex-1 h-11 rounded-2xl bg-white border border-[#E2E8F0] focus:border-[#0057FF] px-3 text-center text-sm font-extrabold text-[#061138] tabular-nums focus:outline-none cursor-pointer shadow-[0_1px_2px_rgba(6,17,56,0.03)] appearance-none"
+                        >
+                          {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
+                            <option key={`close-${d.dayName}-${t}`} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* بازه دوم در صورت فعال بودن */}
+                      {d.hasBreak ? (
+                        <div className="flex items-center gap-2.5">
+                          <select
+                            value={d.secondOpenTime || '۱۶:۰۰'}
+                            onChange={(e) =>
+                              handleTimeChange(
+                                idx,
+                                'secondOpenTime',
+                                e.target.value
+                              )
+                            }
+                            aria-label={`شروع بازه دوم ${d.dayName}`}
+                            className="flex-1 h-11 rounded-2xl bg-white border border-[#E2E8F0] focus:border-[#0057FF] px-3 text-center text-sm font-extrabold text-[#061138] tabular-nums focus:outline-none cursor-pointer shadow-[0_1px_2px_rgba(6,17,56,0.03)] appearance-none"
+                          >
+                            {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
+                              <option key={`s2open-${d.dayName}-${t}`} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                          <span className="text-xs font-bold text-[#64748B] shrink-0">
+                            تا
+                          </span>
+                          <select
+                            value={d.secondCloseTime || '۲۱:۰۰'}
+                            onChange={(e) =>
+                              handleTimeChange(
+                                idx,
+                                'secondCloseTime',
+                                e.target.value
+                              )
+                            }
+                            aria-label={`پایان بازه دوم ${d.dayName}`}
+                            className="flex-1 h-11 rounded-2xl bg-white border border-[#E2E8F0] focus:border-[#0057FF] px-3 text-center text-sm font-extrabold text-[#061138] tabular-nums focus:outline-none cursor-pointer shadow-[0_1px_2px_rgba(6,17,56,0.03)] appearance-none"
+                          >
+                            {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
+                              <option key={`s2close-${d.dayName}-${t}`} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : null}
                     </div>
-                  </div>
+
+                    {/* نوار تمام‌عرض پایین کارت برای افزودن یا حذف بازه دوم */}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleBreak(idx)}
+                      className={`w-full py-2.5 text-xs font-extrabold text-center transition-colors cursor-pointer ${
+                        d.hasBreak
+                          ? 'bg-[#FDF2F2] hover:bg-[#FEE2E2] text-[#DC2626]'
+                          : 'bg-[#E5EDF9] hover:bg-[#DCE7F7] text-[#0057FF]'
+                      }`}
+                    >
+                      {d.hasBreak ? 'حذف بازه دوم' : 'افزودن بازه دوم'}
+                    </button>
+                  </>
                 ) : null}
               </div>
             ))}
           </div>
 
-          <div className="pt-4 border-t border-[#E6E0F5] flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-1">
             <Button
               variant="primary"
               disabled={!currentBiz || isSavingHours}
               isLoading={isSavingHours}
+              className="w-full h-12 rounded-2xl justify-center text-sm font-extrabold bg-[#061138] hover:bg-[#0057FF]"
               onClick={async () => {
                 if (!currentBiz) return;
                 if (openDaysCount === 0) {
@@ -9240,14 +9256,14 @@ export const BusinessWorkingHoursPage: React.FC = () => {
                     const s2Close = d.secondCloseTime || '۲۱:۰۰';
                     if (toMin(s2Open) < toMin(d.closeTime)) {
                       showToast(
-                        `در روز «${d.dayName}»، شروع شیفت عصر (${s2Open}) نباید قبل از پایان شیفت صبح (${d.closeTime}) باشد.`,
+                        `در روز «${d.dayName}»، شروع بازه دوم (${s2Open}) نباید قبل از پایان بازه اول (${d.closeTime}) باشد.`,
                         'warning'
                       );
                       return;
                     }
                     if (toMin(s2Close) <= toMin(s2Open)) {
                       showToast(
-                        `در روز «${d.dayName}»، پایان شیفت عصر (${s2Close}) باید بعد از شروع شیفت عصر (${s2Open}) باشد.`,
+                        `در روز «${d.dayName}»، پایان بازه دوم (${s2Close}) باید بعد از شروع بازه دوم (${s2Open}) باشد.`,
                         'warning'
                       );
                       return;
@@ -9296,19 +9312,19 @@ export const BusinessWorkingHoursPage: React.FC = () => {
                 }
               }}
             >
-              ذخیره ساعات کاری هفتگی ✓
+              ذخیره ساعات کاری ✓
             </Button>
           </div>
-        </Card>
+        </div>
 
         <Card variant="muted" className="lg:col-span-4 space-y-3">
-          <p className="text-xs font-extrabold text-[#8B5CF6]">
+          <p className="text-xs font-extrabold text-[#0057FF]">
             خلاصه برنامه هفتگی
           </p>
-          <p className="text-2xl font-extrabold text-[#1E1B2E] tabular-nums">
+          <p className="text-2xl font-extrabold text-[#061138] tabular-nums">
             {toPersianDigits(openDaysCount)} روز کاری فعال در هفته
           </p>
-          <p className="text-xs text-[#6B6480] leading-relaxed">
+          <p className="text-xs text-[#475569] leading-relaxed">
             ساعات کاری و استراحت بین روز مستقیماً بازه‌های قابل انتخاب در تقویم رزرو آنلاین مشتریان را فیلتر می‌کند تا در ساعت استراحت نوبتی ثبت نشود.
           </p>
         </Card>
@@ -13449,6 +13465,12 @@ export const BusinessSubscriptionPage: React.FC = () => {
               { label: 'نوبت ماهانه', basic: '۵۰', pro: '۱۳۰', vip: '۴۰۰' },
               { label: 'متخصص', basic: '۱ نفر', pro: '۳ نفر', vip: '۱۰ نفر' },
               { label: 'استوری پروفایل', basic: '—', pro: '✓', vip: 'VIP ★' },
+              {
+                label: 'دوره‌ها و ورکشاپ‌ها',
+                basic: 'افزونه ۳۹۰ هـ',
+                pro: 'افزونه ۳۹۰ هـ',
+                vip: 'رایگان ✓',
+              },
               { label: 'پیامک هدیه', basic: '—', pro: '۱۰۰', vip: '۳۰۰' },
               { label: 'تخفیف بنر', basic: '—', pro: '۱۵٪', vip: '۳۰٪' },
               { label: 'نشان اعتبار', basic: '—', pro: 'تایید ✓', vip: 'منتخب ★' },

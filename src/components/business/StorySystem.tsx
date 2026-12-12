@@ -106,10 +106,11 @@ export const InstagramStoryCircle: React.FC<InstagramStoryCircleProps> = ({
       className="flex flex-col items-center gap-1.5 shrink-0 group cursor-pointer focus:outline-none"
     >
       <div className="p-[2.5px] rounded-full bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF] shadow-xs group-hover:scale-105 transition-transform">
-        <div className={`${ringDim} rounded-full p-[2.5px] bg-white`}>
+        <div className={`${ringDim} rounded-full p-[2.5px] bg-white dark:bg-slate-900`}>
           <img
             src={coverUrl}
             alt={title}
+            referrerPolicy="no-referrer"
             onError={(e) => {
               const target = e.currentTarget;
               if (!target.src.endsWith(DEFAULT_STORY_COVER_URL)) {
@@ -121,7 +122,7 @@ export const InstagramStoryCircle: React.FC<InstagramStoryCircleProps> = ({
         </div>
       </div>
       <span
-        className={`text-[11px] font-bold text-[#1E1B2E] ${labelWidth} truncate leading-tight`}
+        className={`text-[11px] font-bold text-[#1E1B2E] dark:text-slate-100 ${labelWidth} truncate leading-tight`}
       >
         {title}
       </span>
@@ -179,6 +180,7 @@ interface InstagramStoryViewerModalProps {
   canDelete?: boolean;
   onDeleteStory?: (storyId: string) => void;
   onBookingLinkClick?: (e: React.MouseEvent, targetUrl: string) => void;
+  buildStoryBookingUrl?: (story: BusinessStoryItem) => string;
 }
 
 export const InstagramStoryViewerModal: React.FC<
@@ -194,6 +196,7 @@ export const InstagramStoryViewerModal: React.FC<
   canDelete = false,
   onDeleteStory,
   onBookingLinkClick,
+  buildStoryBookingUrl,
 }) => {
   const safeIndex =
     activeIndex !== null && stories.length > 0
@@ -234,15 +237,17 @@ export const InstagramStoryViewerModal: React.FC<
     }
   };
 
-  const storyBookingUrl = businessSlug
-    ? activeStory.linkedServiceId
-      ? buildSalonBookingTargetUrl({
-          businessSlug,
-          selectedServiceIds: [activeStory.linkedServiceId],
-          specialistsCount,
-        })
-      : `/booking/${businessSlug}`
-    : null;
+  const storyBookingUrl = buildStoryBookingUrl
+    ? buildStoryBookingUrl(activeStory)
+    : businessSlug
+      ? activeStory.linkedServiceId
+        ? buildSalonBookingTargetUrl({
+            businessSlug,
+            selectedServiceIds: [activeStory.linkedServiceId],
+            specialistsCount,
+          })
+        : `/booking/${businessSlug}`
+      : null;
 
   return (
     <div
@@ -336,6 +341,7 @@ export const InstagramStoryViewerModal: React.FC<
         <img
           src={coverUrl}
           alt={activeStory.title}
+          referrerPolicy="no-referrer"
           onError={(e) => {
             const target = e.currentTarget;
             if (!target.src.endsWith(DEFAULT_STORY_COVER_URL)) {

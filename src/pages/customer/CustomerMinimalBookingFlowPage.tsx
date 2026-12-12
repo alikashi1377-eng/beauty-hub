@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link,
   useNavigate,
@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   CreditCard,
@@ -28,6 +29,7 @@ import {
   Search,
   Share2,
   ShieldCheck,
+  Sparkles,
   Star,
   Tag,
   UserCheck,
@@ -38,6 +40,11 @@ import QRCode from 'qrcode';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { CustomerMinimalSubHeader } from './CustomerAccountSubPages';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
+import {
+  DEFAULT_STORY_COVER_URL,
+  InstagramStoryCircle,
+  InstagramStoryViewerModal,
+} from '../../components/business/StorySystem';
 import { TIMETO_CUSTOMER_AVATARS } from '../../data/timetoAvatars';
 import {
   AppointmentItem,
@@ -91,7 +98,11 @@ import {
   resolveBusinessSubscriptionQuotaStatus,
 } from '../../utils/financialEngine';
 import { formatAppointmentCancellationPolicySummary } from '../../utils/panelBusinessLogic';
-import { countBusinessActiveServices } from '../../utils/customerPortalLogic';
+import {
+  buildMinimalStoryBookingUrl,
+  countBusinessActiveServices,
+  filterBusinessGalleryItems,
+} from '../../utils/customerPortalLogic';
 import {
   computeWorkshopCapacityStats,
   formatRemainingSeatsPersian,
@@ -143,6 +154,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     workshops,
     workshopRegistrations,
     registerForWorkshop,
+    gallery,
+    businessStories,
     appointments,
     customers,
     discountCodes,
@@ -188,6 +201,43 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   } | null>(null);
 
   const [step, setStep] = useState<MinimalBookingStep>(1);
+  const [stepTransition, setStepTransition] = useState<
+    'none' | 'forward' | 'backward'
+  >('none');
+  const [stepperProgressPct, setStepperProgressPct] = useState(0);
+  useEffect(() => {
+    if (step <= 1) {
+      setStepperProgressPct(0);
+      return;
+    }
+    const targetPct = step === 2 ? 50 : 100;
+    const rafId = window.requestAnimationFrame(() => {
+      setStepperProgressPct(targetPct);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [step]);
+  const initializedBookingSlugRef = useRef<string | null>(null);
+  const goToStep = (nextStep: MinimalBookingStep) => {
+    if (nextStep >= 2 && selectedServiceIds.length === 0) {
+      return;
+    }
+    setStep((prev) => {
+      if (prev === nextStep) return prev;
+      setStepTransition(nextStep > prev ? 'forward' : 'backward');
+      return nextStep;
+    });
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      // ignore
+    }
+  };
+  const stepAnimClass =
+    stepTransition === 'forward'
+      ? 'animate-timeto-step-forward'
+      : stepTransition === 'backward'
+        ? 'animate-timeto-step-backward'
+        : '';
   const [showSalonInfo, setShowSalonInfo] = useState(false);
   const [activeSalonModal, setActiveSalonModal] = useState<
     'MAP' | 'CONSULTATION' | 'SHARE' | 'REVIEWS' | null
@@ -206,6 +256,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   const [serviceCatFilter, setServiceCatFilter] = useState<string>('ALL');
   const [serviceSearch, setServiceSearch] = useState('');
   const [expandedServiceIds, setExpandedServiceIds] = useState<string[]>([]);
+  const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
+  const [lightboxPhotoIndex, setLightboxPhotoIndex] = useState<number | null>(
+    null
+  );
 
   const [realSlots, setRealSlots] = useState<TimeSlotAvailabilityItem[] | null>(
     null
@@ -377,6 +431,43 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     return srv.businessId === business.id || srv.businessId === business.slug;
   };
 
+  const bizStories = useMemo(() => {
+    if (!business) return [];
+    return [...(businessStories || [])]
+      .filter(
+        (st) =>
+          Boolean(st && st.id && st.title?.trim()) &&
+          (st.businessId === business.id || st.businessId === business.slug)
+      )
+      .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+  }, [business, businessStories]);
+
+  const bizGallery = useMemo(
+    () => filterBusinessGalleryItems({ gallery: gallery || [], business }),
+    [gallery, business]
+  );
+
+  useEffect(() => {
+    if (lightboxPhotoIndex === null || bizGallery.length === 0) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxPhotoIndex(null);
+      } else if (e.key === 'ArrowLeft' && bizGallery.length > 1) {
+        setLightboxPhotoIndex((prev) =>
+          prev === null ? null : (prev + 1) % bizGallery.length
+        );
+      } else if (e.key === 'ArrowRight' && bizGallery.length > 1) {
+        setLightboxPhotoIndex((prev) =>
+          prev === null
+            ? null
+            : (prev - 1 + bizGallery.length) % bizGallery.length
+        );
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [lightboxPhotoIndex, bizGallery.length]);
+
   const upcomingDays = useMemo(() => getUpcomingJalaliDays(14), []);
 
   useEffect(() => {
@@ -425,22 +516,27 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     setServiceCatFilter('ALL');
     const preSrv = searchParams.get('service');
     const preSpc = searchParams.get('specialist');
-    const existingValidIds = (bookingDraft.serviceIds ?? []).filter((id) =>
-      bizServices.some((s) => s.id === id)
-    );
-    const defaultSrv =
-      (preSrv && bizServices.some((s) => s.id === preSrv) ? preSrv : '') ||
-      existingValidIds[0] ||
-      bizServices[0]?.id ||
-      '';
-    const nextServiceIds =
-      preSrv && bizServices.some((s) => s.id === preSrv)
-        ? [preSrv]
-        : existingValidIds.length > 0
-          ? existingValidIds
-          : defaultSrv
-            ? [defaultSrv]
-            : [];
+    const isZibalReturn =
+      searchParams.has('zibal_booking') || searchParams.has('zibal_wallet');
+    const isFreshEntry = initializedBookingSlugRef.current !== business.slug;
+    if (isFreshEntry) {
+      initializedBookingSlugRef.current = business.slug;
+    }
+
+    const existingValidIds =
+      bookingDraft.businessSlug === business.slug
+        ? (bookingDraft.serviceIds ?? []).filter((id) =>
+            bizServices.some((s) => s.id === id)
+          )
+        : [];
+    const preRequestedValidSrv =
+      preSrv && bizServices.some((s) => s.id === preSrv) ? preSrv : '';
+    const nextServiceIds = preRequestedValidSrv
+      ? [preRequestedValidSrv]
+      : isFreshEntry && !isZibalReturn
+        ? []
+        : existingValidIds;
+    const defaultSrv = nextServiceIds[0] || '';
 
     const primaryDefaultSrvObj = bizServices.find((s) => s.id === defaultSrv);
     const defaultSpec =
@@ -483,16 +579,21 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     authUser?.phone,
   ]);
 
+  const draftBelongsToThisBusiness =
+    Boolean(business?.slug) && bookingDraft.businessSlug === business?.slug;
+
   const selectedServicesSummary = useMemo(
     () =>
       computeSelectedServicesSummary(
         bizServices,
-        bookingDraft.serviceIds,
-        bookingDraft.serviceId,
-        bookingDraft.selectedAddonKeys
+        draftBelongsToThisBusiness ? bookingDraft.serviceIds : [],
+        draftBelongsToThisBusiness ? bookingDraft.serviceId : '',
+        draftBelongsToThisBusiness ? bookingDraft.selectedAddonKeys : [],
+        false
       ),
     [
       bizServices,
+      draftBelongsToThisBusiness,
       bookingDraft.serviceIds,
       bookingDraft.serviceId,
       bookingDraft.selectedAddonKeys,
@@ -500,8 +601,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   );
 
   const selectedServiceIds = selectedServicesSummary.services.map((s) => s.id);
-  const selectedAddonKeys = bookingDraft.selectedAddonKeys ?? [];
-  const primaryService = selectedServicesSummary.services[0] ?? bizServices[0];
+  const selectedAddonKeys = draftBelongsToThisBusiness
+    ? (bookingDraft.selectedAddonKeys ?? [])
+    : [];
+  const primaryService = selectedServicesSummary.services[0];
   const eligibleStep2Specialists = useMemo(() => {
     if (selectedServicesSummary.services.length === 0) return allHostSpecialists;
     const matched = allHostSpecialists.filter((sp) =>
@@ -547,10 +650,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     business;
 
   const rawTotalServicePriceToman =
-    selectedServicesSummary.totalPriceToman ||
-    primaryService?.priceToman ||
-    business?.startingPriceToman ||
-    0;
+    selectedServiceIds.length > 0 ? selectedServicesSummary.totalPriceToman : 0;
 
   const effectiveDiscountAmountToman =
     appliedDiscount && appliedDiscount.discountAmountToman > 0
@@ -1151,19 +1251,13 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
   const handleToggleService = (serviceId: string) => {
     const exists = selectedServiceIds.includes(serviceId);
-    let nextIds: string[];
-    if (exists) {
-      nextIds =
-        selectedServiceIds.length > 1
-          ? selectedServiceIds.filter((id) => id !== serviceId)
-          : selectedServiceIds;
-    } else {
-      nextIds = [...selectedServiceIds, serviceId];
-    }
+    const nextIds = exists
+      ? selectedServiceIds.filter((id) => id !== serviceId)
+      : [...selectedServiceIds, serviceId];
 
-    const nextPrimarySrv = bizServices.find(
-      (s) => s.id === (nextIds[0] ?? serviceId)
-    );
+    const nextPrimarySrv = nextIds[0]
+      ? bizServices.find((s) => s.id === nextIds[0])
+      : undefined;
     const compatibleSpecPatch: Partial<typeof bookingDraft> = {};
     if (nextPrimarySrv && allHostSpecialists.length > 0) {
       const currentOk =
@@ -1187,7 +1281,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
     updateBookingDraft({
       serviceIds: nextIds,
-      serviceId: nextIds[0] ?? serviceId,
+      serviceId: nextIds[0] || '',
       selectedAddonKeys: pruneOrphanAddonKeys(nextIds, selectedAddonKeys),
       ...compatibleSpecPatch,
     });
@@ -1338,7 +1432,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       paymentMethod: method,
       paymentTrackingCode: tracking,
     });
-    setStep(4);
+    goToStep(4);
   };
 
   const handleCompletePayment = async () => {
@@ -1683,11 +1777,11 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       return;
     }
     if (step === 2) {
-      setStep(1);
+      goToStep(1);
       return;
     }
     if (step === 3) {
-      setStep(2);
+      goToStep(2);
       return;
     }
     navigate(-1);
@@ -1754,46 +1848,92 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           </div>
         ) : null}
 
-        {/* نوار پیشرفت مراحل رزرو */}
-        {activeSection === 'booking' && step < 4 ? (
+        {/* نوار پیشرفت به هم پیوسته مراحل رزرو (نمایش از مرحله انتخاب متخصص و زمان) */}
+        {activeSection === 'booking' && (step === 2 || step === 3) ? (
           <nav
             aria-label="مراحل رزرو"
-            className="bg-white dark:bg-slate-900 rounded-[18px] border border-[#E8EEF6] dark:border-slate-800 p-2 grid grid-cols-3 gap-1.5"
+            data-testid="minimal-booking-stepper"
+            className="animate-timeto-stepper-reveal bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 px-3 py-3 shadow-[0_8px_22px_-14px_rgba(6,17,56,0.08)]"
           >
-            {(
-              [
-                { num: 1, label: '۱. خدمات' },
-                { num: 2, label: '۲. متخصص و زمان' },
-                { num: 3, label: '۳. پرداخت و تایید' },
-              ] as const
-            ).map((item) => {
-              const isCurrent = step === item.num;
-              const isDone = step > item.num;
-              return (
-                <button
-                  key={item.num}
-                  type="button"
-                  onClick={() => {
-                    if (item.num === 1 || item.num < step) {
-                      setStep(item.num);
-                    } else if (item.num === 2 && selectedServiceIds.length > 0) {
-                      setStep(2);
-                    } else if (item.num === 3 && canProceedToPayment) {
-                      setStep(3);
-                    }
-                  }}
-                  className={`py-2 px-2 rounded-[12px] text-[11px] font-extrabold transition-all cursor-pointer ${
-                    isCurrent
-                      ? 'bg-[#0057FF] text-white shadow-[0_6px_16px_-6px_rgba(0,87,255,0.45)]'
-                      : isDone
-                        ? 'bg-[#ECFDF5] dark:bg-emerald-950/50 text-[#059669] dark:text-emerald-400'
-                        : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
-                  }`}
-                >
-                  {isDone ? `✓ ${item.label.slice(3)}` : item.label}
-                </button>
-              );
-            })}
+            <div className="relative grid grid-cols-3 items-start">
+              <div
+                aria-hidden="true"
+                dir="rtl"
+                className="pointer-events-none absolute top-[14.5px] inset-x-[16.666%] h-[3px] rounded-full bg-[#E2E8F0] dark:bg-slate-800 overflow-hidden"
+              >
+                <div
+                  className="h-full rounded-full bg-gradient-to-l from-[#10B981] to-[#0057FF] transition-all duration-500 ease-out"
+                  style={{ width: `${stepperProgressPct}%` }}
+                />
+              </div>
+
+              {(
+                [
+                  { num: 1 as const, label: 'خدمات', Icon: Sparkles },
+                  { num: 2 as const, label: 'متخصص و زمان', Icon: Calendar },
+                  { num: 3 as const, label: 'پرداخت و تایید', Icon: CreditCard },
+                ]
+              ).map((item) => {
+                const isCurrent = step === item.num;
+                const isDone = step > item.num;
+                const isReachable =
+                  item.num === 1 ||
+                  item.num < step ||
+                  (item.num === 2 && selectedServiceIds.length > 0) ||
+                  (item.num === 3 && canProceedToPayment);
+                const StepIcon = item.Icon;
+
+                return (
+                  <button
+                    key={item.num}
+                    type="button"
+                    disabled={!isReachable}
+                    onClick={() => {
+                      if (item.num === 1 || item.num < step) {
+                        goToStep(item.num);
+                      } else if (item.num === 2 && selectedServiceIds.length > 0) {
+                        goToStep(2);
+                      } else if (item.num === 3 && canProceedToPayment) {
+                        goToStep(3);
+                      }
+                    }}
+                    className={`relative z-10 flex flex-col items-center gap-1.5 min-w-0 px-1 focus:outline-none ${
+                      isReachable ? 'cursor-pointer' : 'cursor-default'
+                    }`}
+                  >
+                    <span
+                      className={`w-8 h-8 rounded-full flex items-center justify-center border-2 transition-all duration-300 ${
+                        isCurrent
+                          ? 'bg-[#0057FF] border-[#0057FF] text-white shadow-[0_6px_16px_-4px_rgba(0,87,255,0.5)] ring-4 ring-[#0057FF]/15 dark:ring-[#0057FF]/25 scale-105'
+                          : isDone
+                            ? 'bg-[#10B981] border-[#10B981] text-white shadow-[0_4px_12px_-3px_rgba(16,185,129,0.45)]'
+                            : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#DCE5F2] dark:border-slate-700 text-[#94A3B8] dark:text-slate-400'
+                      }`}
+                    >
+                      {isDone ? (
+                        <Check
+                          className="w-4 h-4 animate-timeto-step-check"
+                          strokeWidth={2.75}
+                        />
+                      ) : (
+                        <StepIcon className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                    <span
+                      className={`text-[10px] sm:text-[11px] font-extrabold whitespace-nowrap leading-none tracking-tight transition-colors ${
+                        isCurrent
+                          ? 'text-[#0057FF] dark:text-[#38BDF8]'
+                          : isDone
+                            ? 'text-[#059669] dark:text-emerald-400'
+                            : 'text-[#64748B] dark:text-slate-400'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </nav>
         ) : null}
 
@@ -1835,30 +1975,29 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 />
               </button>
 
-              <div className="absolute bottom-3 right-3.5 left-3.5 flex items-end justify-between gap-2 text-white">
-                <div className="min-w-0 text-right">
-                  <h2 className="text-base font-black truncate">
-                    {business.name}
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-white/90 mt-0.5 tabular-nums">
+              <div className="absolute bottom-3 right-3 left-3 flex items-center justify-between gap-2 text-white">
+                <div className="min-w-0 flex-1 text-right">
+                  <div className="flex flex-nowrap items-center gap-1.5 text-[10.5px] sm:text-[11px] text-white/95 tabular-nums min-w-0">
                     <button
                       type="button"
                       onClick={() => setActiveSalonModal('REVIEWS')}
                       data-testid="minimal-salon-rating-trigger"
-                      className="inline-flex items-center gap-1 font-extrabold bg-white/15 hover:bg-white/25 backdrop-blur-xs px-2 py-0.5 rounded-full transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 font-extrabold bg-white/15 hover:bg-white/25 backdrop-blur-xs px-2 py-0.5 rounded-full transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                       title="مشاهده نظرات و ثبت امتیاز ستاره‌ای"
                     >
-                      <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]" />
+                      <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B] shrink-0" />
                       <span>{toPersianDigits((business.rating || 4.8).toFixed(1))}</span>
                       <span className="text-[10px] text-white/80 font-bold">
                         ({toPersianDigits(bizReviews.length || business.reviewCount || 0)} نظر)
                       </span>
                     </button>
-                    <span>·</span>
-                    <span className="inline-flex items-center gap-0.5 truncate">
+                    <span className="shrink-0 text-white/70">·</span>
+                    <span className="inline-flex items-center gap-0.5 min-w-0 truncate whitespace-nowrap">
                       <MapPin className="w-3 h-3 shrink-0" />
-                      {business.city}
-                      {business.neighborhood ? `، ${business.neighborhood}` : ''}
+                      <span className="truncate">
+                        {business.city}
+                        {business.neighborhood ? `، ${business.neighborhood}` : ''}
+                      </span>
                     </span>
                   </div>
                 </div>
@@ -2159,7 +2298,83 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
         {/* گام ۱: انتخاب خدمات و افزودنی‌ها */}
         {activeSection === 'booking' && step === 1 ? (
-          <div data-testid="minimal-booking-step-1" className="space-y-4">
+          <div
+            data-testid="minimal-booking-step-1"
+            className={`space-y-4 ${stepAnimClass}`}
+          >
+            {/* استوری‌های فعال این مجموعه */}
+            {bizStories.length > 0 ? (
+              <section
+                aria-label="استوری‌های این مجموعه"
+                data-testid="minimal-salon-stories-strip"
+                className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 px-3.5 py-3"
+              >
+                <div className="flex items-start gap-3.5 overflow-x-auto pb-0.5 no-scrollbar">
+                  {bizStories.map((st, idx) => (
+                    <InstagramStoryCircle
+                      key={st.id}
+                      size="sm"
+                      title={st.title}
+                      imageUrl={st.imageUrl}
+                      fallbackAvatar={
+                        business.avatarUrl ||
+                        business.coverUrl ||
+                        DEFAULT_STORY_COVER_URL
+                      }
+                      testId={`minimal-salon-story-circle-${idx}`}
+                      onClick={() => setActiveStoryIndex(idx)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {/* گالری نمونه‌کارهای مجموعه */}
+            {bizGallery.length > 0 ? (
+              <section
+                aria-label="نمونه‌کارهای مجموعه"
+                data-testid="minimal-salon-portfolio-gallery"
+                className="space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <h3 className="text-xs font-black text-[#061138] dark:text-white">
+                    نمونه‌کارهای این مجموعه
+                  </h3>
+                  <span className="text-[11px] font-bold text-[#64748B] dark:text-slate-400 tabular-nums">
+                    {toPersianDigits(bizGallery.length)} تصویر
+                  </span>
+                </div>
+                <div className="flex items-stretch gap-2.5 overflow-x-auto snap-x snap-mandatory pb-1 no-scrollbar">
+                  {bizGallery.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`minimal-gallery-card-${idx}`}
+                      onClick={() => setLightboxPhotoIndex(idx)}
+                      className="group relative w-40 sm:w-44 aspect-[4/3] shrink-0 snap-start rounded-2xl overflow-hidden bg-[#EEF3FA] dark:bg-slate-800 border border-[#E8EEF6] dark:border-slate-800 text-right cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0057FF]"
+                    >
+                      <img
+                        src={item.imageUrl}
+                        alt={item.title}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/85 via-[#061138]/20 to-transparent" />
+                      <div className="absolute bottom-2 inset-x-2.5 text-white">
+                        <span className="text-[9.5px] font-bold text-white/80 block truncate">
+                          {item.categoryLabel}
+                        </span>
+                        <p className="text-[11px] font-extrabold truncate">
+                          {item.title}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
             {/* لاین‌های خدماتی مختلف کسب‌وکار (در صورت چندلاین بودن) */}
             {activeBusinessLineSlugs.length > 1 ? (
               <div
@@ -2465,7 +2680,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
         {/* گام ۲: انتخاب متخصص، روز و ساعت مراجعه */}
         {activeSection === 'booking' && step === 2 ? (
-          <div data-testid="minimal-booking-step-2" className="space-y-4">
+          <div
+            data-testid="minimal-booking-step-2"
+            className={`space-y-4 ${stepAnimClass}`}
+          >
             {/* انتخاب متخصص (در صورت وجود بیش از ۱ متخصص واجد شرایط برای خدمت انتخابی) */}
             {eligibleStep2Specialists.length > 1 ? (
               <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3">
@@ -2644,7 +2862,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
         {/* گام ۳: تایید مشخصات، کد تخفیف و پرداخت آنلاین یا کیف پول */}
         {activeSection === 'booking' && step === 3 ? (
-          <div data-testid="minimal-booking-step-3" className="space-y-4">
+          <div
+            data-testid="minimal-booking-step-3"
+            className={`space-y-4 ${stepAnimClass}`}
+          >
             {/* خلاصه نوبت انتخابی */}
             <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
@@ -2653,7 +2874,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setStep(2)}
+                  onClick={() => goToStep(2)}
                   className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] cursor-pointer"
                 >
                   تغییر زمان
@@ -2929,7 +3150,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
         {/* گام ۴: رسید تاییدیه نهایی درون محیط مینیمال */}
         {activeSection === 'booking' && step === 4 && receipt ? (
-          <div data-testid="minimal-booking-receipt" className="space-y-4">
+          <div
+            data-testid="minimal-booking-receipt"
+            className={`space-y-4 ${stepAnimClass}`}
+          >
             <div className="bg-white dark:bg-slate-900 rounded-[26px] border border-[#E8EEF6] dark:border-slate-800 p-6 text-center space-y-4 shadow-[0_14px_34px_-16px_rgba(6,17,56,0.12)]">
               <div className="w-16 h-16 mx-auto rounded-full bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#10B981] flex items-center justify-center">
                 <Check className="w-8 h-8" strokeWidth={3} />
@@ -3017,6 +3241,15 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                     {formatPriceToman(totalOnlinePayableToman)}
                   </p>
                 </>
+              ) : selectedServiceIds.length === 0 ? (
+                <>
+                  <p className="text-[10.5px] text-[#64748B] dark:text-slate-400">
+                    هنوز خدمتی انتخاب نشده
+                  </p>
+                  <p className="text-xs font-extrabold text-[#061138] dark:text-white truncate">
+                    لطفاً خدمت دلخواه را انتخاب کنید
+                  </p>
+                </>
               ) : (
                 <>
                   <p className="text-[10.5px] text-[#64748B] dark:text-slate-400">
@@ -3026,7 +3259,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                   <p className="text-xs sm:text-sm font-black text-[#061138] dark:text-white truncate">
                     {rawTotalServicePriceToman > 0
                       ? formatPriceToman(rawTotalServicePriceToman)
-                      : 'انتخاب زمان'}
+                      : 'نوبت حضوری'}
                   </p>
                 </>
               )}
@@ -3036,18 +3269,26 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
               <button
                 type="button"
                 disabled={selectedServiceIds.length === 0}
-                onClick={() => setStep(2)}
+                onClick={() => goToStep(2)}
                 data-testid="minimal-booking-next-step1"
-                className="px-6 h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                className={`px-5 h-11 rounded-full text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors shrink-0 ${
+                  selectedServiceIds.length === 0
+                    ? 'bg-[#E2E8F0] dark:bg-slate-800 text-[#94A3B8] dark:text-slate-500 cursor-not-allowed'
+                    : 'bg-[#0057FF] hover:bg-[#0044CC] text-white cursor-pointer'
+                }`}
               >
-                <span>ادامه به انتخاب زمان</span>
+                <span>
+                  {selectedServiceIds.length === 0
+                    ? 'انتخاب خدمت'
+                    : 'ادامه به انتخاب زمان'}
+                </span>
                 <ChevronLeft className="w-4 h-4" />
               </button>
             ) : step === 2 ? (
               <button
                 type="button"
                 disabled={!canProceedToPayment}
-                onClick={() => setStep(3)}
+                onClick={() => goToStep(3)}
                 data-testid="minimal-booking-next-step2"
                 className="px-6 h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
               >
@@ -3910,6 +4151,132 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           </div>
         );
       })() : null}
+
+      {/* مودال تمام‌صفحه ۹:۱۶ مشاهده استوری مجموعه */}
+      {bizStories.length > 0 ? (
+        <InstagramStoryViewerModal
+          stories={bizStories}
+          activeIndex={activeStoryIndex}
+          onChangeIndex={setActiveStoryIndex}
+          displayName={business.name}
+          avatarUrl={
+            business.avatarUrl || business.coverUrl || DEFAULT_STORY_COVER_URL
+          }
+          businessSlug={business.slug}
+          specialistsCount={allHostSpecialists.length}
+          buildStoryBookingUrl={(story) =>
+            buildMinimalStoryBookingUrl({
+              businessSlug: business.slug,
+              linkedServiceId: story.linkedServiceId,
+            })
+          }
+          onBookingLinkClick={(e) => {
+            e.preventDefault();
+            const activeSt =
+              activeStoryIndex !== null ? bizStories[activeStoryIndex] : null;
+            if (activeSt?.linkedServiceId) {
+              const matchedSrv = bizServices.find(
+                (s) => s.id === activeSt.linkedServiceId
+              );
+              if (matchedSrv) {
+                const nextIds = selectedServiceIds.includes(matchedSrv.id)
+                  ? selectedServiceIds
+                  : [matchedSrv.id];
+                updateBookingDraft({
+                  serviceId: matchedSrv.id,
+                  serviceIds: nextIds,
+                });
+                showToast(
+                  `خدمت «${matchedSrv.title}» انتخاب شد؛ زمان مراجعه را تایید کنید.`
+                );
+              }
+            }
+            setActiveSection('booking');
+            setStep(1);
+            setActiveStoryIndex(null);
+          }}
+        />
+      ) : null}
+
+      {/* مودال نمایش بزرگ نمونه‌کار (لایت‌باکس) */}
+      {lightboxPhotoIndex !== null && bizGallery[lightboxPhotoIndex] ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={bizGallery[lightboxPhotoIndex].title}
+          data-testid="minimal-gallery-lightbox-modal"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setLightboxPhotoIndex(null)}
+        >
+          <div
+            className="w-full max-w-[460px] rounded-3xl bg-white dark:bg-slate-900 border border-[#E8EEF6] dark:border-slate-800 overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 flex items-center justify-between gap-3 border-b border-[#F1F5F9] dark:border-slate-800">
+              <div className="min-w-0 text-right">
+                <h4 className="text-xs sm:text-sm font-black text-[#061138] dark:text-white truncate">
+                  {bizGallery[lightboxPhotoIndex].title}
+                </h4>
+                <p className="text-[11px] font-bold text-[#64748B] dark:text-slate-400 truncate tabular-nums">
+                  {bizGallery[lightboxPhotoIndex].categoryLabel}
+                  {' · '}
+                  {toPersianDigits(lightboxPhotoIndex + 1)} از{' '}
+                  {toPersianDigits(bizGallery.length)}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="بستن تصویر"
+                onClick={() => setLightboxPhotoIndex(null)}
+                className="w-11 h-11 rounded-full hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[#475569] dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="relative bg-[#061138] aspect-[4/3] max-h-[65vh] w-full flex items-center justify-center">
+              <img
+                src={bizGallery[lightboxPhotoIndex].imageUrl}
+                alt={bizGallery[lightboxPhotoIndex].title}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain"
+              />
+            </div>
+
+            {bizGallery.length > 1 ? (
+              <div className="px-4 py-3 flex items-center justify-between gap-2 border-t border-[#F1F5F9] dark:border-slate-800">
+                <button
+                  type="button"
+                  data-testid="minimal-gallery-lightbox-prev"
+                  onClick={() =>
+                    setLightboxPhotoIndex(
+                      (lightboxPhotoIndex - 1 + bizGallery.length) %
+                        bizGallery.length
+                    )
+                  }
+                  className="min-h-[44px] px-4 rounded-xl bg-[#F3F6FC] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 text-xs font-extrabold text-[#061138] dark:text-white inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                  <span>قبلی</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="minimal-gallery-lightbox-next"
+                  onClick={() =>
+                    setLightboxPhotoIndex(
+                      (lightboxPhotoIndex + 1) % bizGallery.length
+                    )
+                  }
+                  className="min-h-[44px] px-4 rounded-xl bg-[#F3F6FC] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 text-xs font-extrabold text-[#061138] dark:text-white inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <span>بعدی</span>
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 };

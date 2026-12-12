@@ -4,6 +4,7 @@ import {
   AppointmentStatus,
   BusinessItem,
   BusinessSpecialistAffiliation,
+  BusinessStoryItem,
   BusinessType,
   BusinessWorkshopItem,
   CategoryItem,
@@ -1816,7 +1817,148 @@ export const SAMPLE_REVIEWS: ReviewItem[] = [
   },
 ];
 
-export const SAMPLE_GALLERY: GalleryItem[] = [];
+export const SAMPLE_GALLERY: GalleryItem[] = [
+  {
+    id: 'gal-ayra-1',
+    businessId: 'biz-real-ayra',
+    title: 'فیشیال تخصصی VIP و آبرسانی عمقی پوست',
+    categoryLabel: 'پوست و فیشیال',
+    theme: 'violet',
+    imageUrl: '/assets/beauty/skin-facial-1.jpg',
+  },
+  {
+    id: 'gal-ayra-2',
+    businessId: 'biz-real-ayra',
+    title: 'فضای VIP اتاق لیزر کندلا ۲۰۲۴ آیرا',
+    categoryLabel: 'لیزر موهای زائد',
+    theme: 'slate',
+    imageUrl: '/assets/beauty/salon-women-1.jpg',
+  },
+  {
+    id: 'gal-ayra-3',
+    businessId: 'biz-real-ayra',
+    title: 'پاکسازی و درمان لک با کوکتل‌های تخصصی',
+    categoryLabel: 'پوست و فیشیال',
+    theme: 'emerald',
+    imageUrl: '/assets/beauty/salon-women-2.jpg',
+  },
+  {
+    id: 'gal-jazini-1',
+    businessId: 'biz-real-jazini',
+    title: 'فید ژورنالی و اصلاح تخصصی مو (Skin Fade)',
+    categoryLabel: 'کوتاهی و فید آقایان',
+    theme: 'slate',
+    imageUrl: '/assets/beauty/barber-men-1.jpg',
+  },
+  {
+    id: 'gal-jazini-2',
+    businessId: 'biz-real-jazini',
+    title: 'استایل ریش و گریم سینمایی داماد',
+    categoryLabel: 'گریم و استایل داماد',
+    theme: 'slate',
+    imageUrl: '/assets/beauty/barber-men-2.jpg',
+  },
+  {
+    id: 'gal-roza-1',
+    businessId: 'biz-preview-roza-clinic',
+    title: 'تزریق فیلر لب و زاویه‌سازی طبیعی فک',
+    categoryLabel: 'تزریقات و جوانسازی',
+    theme: 'rose',
+    imageUrl: '/assets/beauty/salon-women-2.jpg',
+  },
+  {
+    id: 'gal-roza-2',
+    businessId: 'biz-preview-roza-clinic',
+    title: 'پروتکل لیزر کندلا بدون درد با کولینگ',
+    categoryLabel: 'لیزر موهای زائد',
+    theme: 'emerald',
+    imageUrl: '/assets/beauty/skin-facial-1.jpg',
+  },
+  {
+    id: 'gal-nikoo-1',
+    businessId: 'biz-sample-academy-nikoo',
+    title: 'میکاپ عروس لایت و پوست مخملی ۲۰۲۵',
+    categoryLabel: 'میکاپ و عروس',
+    theme: 'rose',
+    imageUrl: '/assets/beauty/makeup-bridal-1.jpg',
+  },
+  {
+    id: 'gal-nikoo-2',
+    businessId: 'biz-sample-academy-nikoo',
+    title: 'تکنیک بالیاژ کاراملی و آمبره بدون آسیب',
+    categoryLabel: 'رنگ و لایت',
+    theme: 'violet',
+    imageUrl: '/assets/beauty/hair-color-1.jpg',
+  },
+];
+
+export const SAMPLE_STORIES: BusinessStoryItem[] = [
+  {
+    id: 'story-ayra-1',
+    businessId: 'biz-real-ayra',
+    title: 'نوبت خالی امروز',
+    badgeLabel: 'تخفیف ویژه امروز',
+    caption:
+      '۲ نوبت خالی امروز برای پکیج فیشیال VIP و آبرسانی عمقی با دستگاه هیدرودرم باز شد.',
+    imageUrl: '/assets/beauty/skin-facial-1.jpg',
+    ctaLabel: 'رزرو فیشیال VIP ←',
+    linkedServiceId: 'srv-ayra-2',
+    createdAtJalali: 'امروز',
+    createdAtMs: Date.now() - 1 * 60 * 60 * 1000,
+  },
+  {
+    id: 'story-ayra-2',
+    businessId: 'biz-real-ayra',
+    title: 'لیزر کندلا ۲۰۲۴',
+    badgeLabel: 'پکیج ویژه',
+    caption:
+      'فول‌بادی کاربردی بانوان با سری شخصی استریل و خنک‌کننده قوی بدون درد.',
+    imageUrl: '/assets/beauty/salon-women-1.jpg',
+    ctaLabel: 'رزرو پکیج لیزر ←',
+    linkedServiceId: 'srv-ayra-1',
+    createdAtJalali: 'امروز',
+    createdAtMs: Date.now() - 2 * 60 * 60 * 1000,
+  },
+  {
+    id: 'story-jazini-1',
+    businessId: 'biz-real-jazini',
+    title: 'فید ژورنالی امروز',
+    badgeLabel: 'نوبت خالی امروز',
+    caption:
+      'ظرفیت محدود بعدازظهر برای اصلاح فید مدرن و استایل تخصصی مو و ریش باز است.',
+    imageUrl: '/assets/beauty/barber-men-1.jpg',
+    ctaLabel: 'رزرو تایم اصلاح ←',
+    linkedServiceId: 'srv-jazini-1',
+    createdAtJalali: 'امروز',
+    createdAtMs: Date.now() - 3 * 60 * 60 * 1000,
+  },
+  {
+    id: 'story-roza-1',
+    businessId: 'biz-preview-roza-clinic',
+    title: 'پیشنهاد کلینیک رزا',
+    badgeLabel: 'پیشنهاد لحظه‌آخری',
+    caption:
+      'مشاوره و انجام تخصصی لیزر کندلا و خدمات پوستی زیر نظر پزشکان و متخصصان مجموعه.',
+    imageUrl: '/assets/beauty/salon-women-2.jpg',
+    ctaLabel: 'مشاهده نوبت‌های رزا ←',
+    linkedServiceId: 'srv-roza-laser-1',
+    createdAtJalali: 'امروز',
+    createdAtMs: Date.now() - 4 * 60 * 60 * 1000,
+  },
+  {
+    id: 'story-nikoo-1',
+    businessId: 'biz-sample-academy-nikoo',
+    title: 'میکاپ عروس ۲۰۲۵',
+    badgeLabel: 'نمونه‌کار جدید',
+    caption:
+      'نمونه‌کار جدید میکاپ نچرال محفلی و تکمیل ظرفیت کارورزی دوره جدید آکادمی نیکو.',
+    imageUrl: '/assets/beauty/makeup-bridal-1.jpg',
+    ctaLabel: 'رزرو میکاپ تخصصی ←',
+    linkedServiceId: 'srv-nikoo-1',
+    createdAtJalali: 'امروز',
+    createdAtMs: Date.now() - 5 * 60 * 60 * 1000,
+  },
+];
 
 const TODAY_JALALI_PREVIEW = (() => {
   try {
@@ -2039,6 +2181,7 @@ export const SAMPLE_SUBSCRIPTION_PLANS: SubscriptionPlanItem[] = [
       'انتشار استوری نامحدود با کادر طلایی VIP + نشان طلایی «منتخب شهر ★»',
       'تعریف تا ۱۰ متخصص با تقویم و خدمات مجزا + ساخت پکیج‌های ترکیبی VIP ✓',
       'اولویت نمایش بالاتر در لیست شهر + ۳۰۰ پیامک تبلیغاتی هدیه ماهانه',
+      'فعال‌سازی رایگان بخش «دوره‌ها و ورکشاپ‌های آموزشی» (به ارزش ۳۹۰ هزار تومان) ✓',
     ],
     comparison: {
       onlineBooking: 'نامحدود (تا ۴۰۰ نوبت · تا ۱۰ متخصص + استوری VIP)',

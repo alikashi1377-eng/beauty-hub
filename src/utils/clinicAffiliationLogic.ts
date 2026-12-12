@@ -414,6 +414,83 @@ export function resolveInternalSpecialistMatchedLineSlugs(
   return deduplicateCanonicalServiceLineSlugs(inferred);
 }
 
+/**
+ * محاسبه دقیق آرایه جدید specialties هنگام افزودن یا حذف یک لاین برای پرسنل داخلی:
+ * - از چندلاینه بودن هم‌زمان پرسنل و افزوده شدن چند متخصص به یک لاین پشتیبانی می‌کند
+ * - هنگام تبدیل از تطبیق کلیدواژه‌ای (legacy) به انتخاب صریح، سایر لاین‌های قبلی را حفظ می‌کند تا ناخواسته پاک نشوند
+ */
+export function computeNextSpecialtiesForLineToggle(
+  sp: Pick<SpecialistItem, 'roleTitle' | 'specialties'>,
+  lineSlug: string,
+  lineLabel: string
+): { hasLineBefore: boolean; nextSpecialties: string[] } {
+  const cur = Array.isArray(sp.specialties) ? sp.specialties : [];
+  const cleanLabel = lineLabel.trim();
+  const matchedFromResolver = resolveInternalSpecialistMatchedLineSlugs(sp);
+
+  const explicitSlugsBefore = deduplicateCanonicalServiceLineSlugs(
+    cur
+      .map((token) => matchExplicitLineSlugFromToken(token))
+      .filter((slug): slug is string => Boolean(slug))
+  );
+
+  const hasLineBefore =
+    cur.includes(lineSlug) ||
+    (Boolean(cleanLabel) && cur.includes(cleanLabel)) ||
+    cur.some(
+      (item) =>
+        (Boolean(cleanLabel) && getServiceLineLabel(item) === cleanLabel) ||
+        areServiceLineSlugsEquivalent(item, lineSlug)
+    ) ||
+    matchedFromResolver.some((ms) =>
+      areServiceLineSlugsEquivalent(ms, lineSlug)
+    );
+
+  const targetToken = isCustomServiceLineSlug(lineSlug)
+    ? lineSlug
+    : cleanLabel || getServiceLineLabel(lineSlug) || lineSlug;
+
+  if (hasLineBefore) {
+    const filtered = cur.filter(
+      (item) =>
+        item !== lineSlug &&
+        (!cleanLabel || item !== cleanLabel) &&
+        (!cleanLabel || getServiceLineLabel(item) !== cleanLabel) &&
+        !areServiceLineSlugsEquivalent(item, lineSlug)
+    );
+
+    if (explicitSlugsBefore.length === 0 && matchedFromResolver.length > 1) {
+      const preservedOtherLabels = matchedFromResolver
+        .filter((ms) => !areServiceLineSlugsEquivalent(ms, lineSlug))
+        .map((ms) => (isCustomServiceLineSlug(ms) ? ms : getServiceLineLabel(ms)))
+        .filter(Boolean);
+      return {
+        hasLineBefore: true,
+        nextSpecialties: Array.from(new Set([...filtered, ...preservedOtherLabels])),
+      };
+    }
+
+    return {
+      hasLineBefore: true,
+      nextSpecialties: filtered,
+    };
+  }
+
+  const preservedImplicitLabels =
+    explicitSlugsBefore.length === 0 && matchedFromResolver.length > 0
+      ? matchedFromResolver
+          .map((ms) => (isCustomServiceLineSlug(ms) ? ms : getServiceLineLabel(ms)))
+          .filter(Boolean)
+      : [];
+
+  return {
+    hasLineBefore: false,
+    nextSpecialties: Array.from(
+      new Set([...cur, ...preservedImplicitLabels, targetToken])
+    ),
+  };
+}
+
 export const CUSTOM_SERVICE_LINE_PREFIX = 'custom:';
 
 export function isCustomServiceLineSlug(slug: string): boolean {

@@ -33,6 +33,26 @@ const SAFE_PG_ERROR_CODES: Record<string, string> = {
   SELF_SIGNED_CERT_IN_CHAIN: 'DB_SSL_CERT_CHAIN_ERROR',
 };
 
+export function isSslUnsupportedByServerError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const msg =
+    'message' in err && typeof (err as { message?: unknown }).message === 'string'
+      ? (err as { message: string }).message
+      : '';
+  return /the server does not support ssl connections|server does not support ssl/i.test(
+    msg
+  );
+}
+
+function isTransientPoolConnectionResetError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code =
+    'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  return code === 'ECONNRESET' || code === '57P01';
+}
+
 /**
  * تبدیل خطای داخلی درایور دیتابیس به کد امن بدون افشای رمز عبور، میزبان، Connection String یا Stack Trace
  */
@@ -40,6 +60,14 @@ export function sanitizeDatabaseError(err: unknown): {
   errorCode: string;
   safeMessage: string;
 } {
+  if (isSslUnsupportedByServerError(err)) {
+    return {
+      errorCode: 'DB_SSL_NOT_SUPPORTED',
+      safeMessage:
+        'سرور دیتابیس PostgreSQL از اتصال رمزنگاری‌شده SSL پشتیبانی نمی‌کند. در محیط شبکه داخلی لیارا مقدار DATABASE_SSL=disable را تنظیم کنید.',
+    };
+  }
+
   if (err && typeof err === 'object') {
     const code =
       'code' in err && typeof (err as { code?: unknown }).code === 'string'
@@ -71,7 +99,19 @@ function buildSslConfig(
 }
 
 let activePool: pg.Pool | null = null;
-let activePoolUrl: string | null = null;
+let activePoolKey: string | null = null;
+const sslFallbackDisabledUrls = new Set<string>();
+
+export function resolveEffectivePoolSslMode(config: ServerEnvConfig): SslMode {
+  if (
+    config.databaseSslMode === 'no-verify' &&
+    config.databaseUrl &&
+    sslFallbackDisabledUrls.has(config.databaseUrl)
+  ) {
+    return 'disable';
+  }
+  return config.databaseSslMode;
+}
 
 export function getOrCreatePool(
   config: ServerEnvConfig = loadServerEnv()
@@ -85,7 +125,10 @@ export function getOrCreatePool(
     return null;
   }
 
-  if (activePool && activePoolUrl === config.databaseUrl) {
+  const effectiveSslMode = resolveEffectivePoolSslMode(config);
+  const nextPoolKey = `${config.databaseUrl}::${effectiveSslMode}`;
+
+  if (activePool && activePoolKey === nextPoolKey) {
     return activePool;
   }
 
@@ -93,14 +136,14 @@ export function getOrCreatePool(
     void activePool.end().catch(() => {});
   }
 
-  activePoolUrl = config.databaseUrl;
+  activePoolKey = nextPoolKey;
   activePool = new Pool({
     connectionString: config.databaseUrl,
-    ssl: buildSslConfig(config.databaseSslMode),
+    ssl: buildSslConfig(effectiveSslMode),
     max: config.poolMax,
     connectionTimeoutMillis: config.connectionTimeoutMs,
     idleTimeoutMillis: 30000,
-    query_timeout: config.connectionTimeoutMs,
+    query_timeout: Math.max(config.connectionTimeoutMs, 15000),
   });
 
   // جلوگیری از کرش پروسه Node در صورت بروز خطای شبکه روی کلاینت‌های Idle در Pool
@@ -115,9 +158,13 @@ export async function closeDatabasePool(): Promise<void> {
   if (activePool) {
     const poolToClose = activePool;
     activePool = null;
-    activePoolUrl = null;
+    activePoolKey = null;
     await poolToClose.end().catch(() => {});
   }
+}
+
+export function clearSslFallbackCacheForTests(): void {
+  sslFallbackDisabledUrls.clear();
 }
 
 /**
@@ -157,22 +204,59 @@ export async function checkDatabaseHealth(
     };
   }
 
-  const startMs = Date.now();
-  let tempPool: pg.Pool | null = null;
+  const normalizedProcessUrl = process.env.DATABASE_URL?.trim() || null;
+  const useSharedPool = config.databaseUrl === normalizedProcessUrl;
 
-  try {
-    const pool =
-      config.databaseUrl === process.env.DATABASE_URL
-        ? getOrCreatePool(config)
+  const probeOnce = async (
+    sslModeOverride?: SslMode
+  ): Promise<{ latencyMs: number; sslMode: SslMode }> => {
+    const effectiveConfig: ServerEnvConfig = sslModeOverride
+      ? { ...config, databaseSslMode: sslModeOverride }
+      : config;
+    const effectiveSslMode = resolveEffectivePoolSslMode(effectiveConfig);
+    const startMs = Date.now();
+    let tempPool: pg.Pool | null = null;
+
+    try {
+      const pool = useSharedPool
+        ? getOrCreatePool(effectiveConfig)
         : (tempPool = new Pool({
-            connectionString: config.databaseUrl,
-            ssl: buildSslConfig(config.databaseSslMode),
+            connectionString: effectiveConfig.databaseUrl!,
+            ssl: buildSslConfig(effectiveSslMode),
             max: 1,
-            connectionTimeoutMillis: config.connectionTimeoutMs,
-            query_timeout: config.connectionTimeoutMs,
+            connectionTimeoutMillis: effectiveConfig.connectionTimeoutMs,
+            query_timeout: effectiveConfig.connectionTimeoutMs,
           }));
 
-    if (!pool) {
+      if (!pool) {
+        throw new Error('POOL_NOT_INITIALIZED');
+      }
+
+      await pool.query('SELECT 1 AS ok');
+      return {
+        latencyMs: Date.now() - startMs,
+        sslMode: effectiveSslMode,
+      };
+    } finally {
+      if (tempPool) {
+        await tempPool.end().catch(() => {});
+      }
+    }
+  };
+
+  try {
+    const result = await probeOnce();
+    return {
+      mode: 'real',
+      configured: true,
+      connected: true,
+      status: 'connected',
+      sslMode: result.sslMode,
+      latencyMs: result.latencyMs,
+      message: 'اتصال به دیتابیس PostgreSQL برقرار است.',
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message === 'POOL_NOT_INITIALIZED') {
       return {
         mode: 'real',
         configured: false,
@@ -185,33 +269,81 @@ export async function checkDatabaseHealth(
       };
     }
 
-    await pool.query('SELECT 1 AS ok');
-    const latencyMs = Date.now() - startMs;
+    // اگر حالت SSL روی no-verify (پیش‌فرض Production) بوده و سرور داخلی لیارا SSL را پشتیبانی نکند،
+    // به صورت خودکار به اتصال غیررمزنگاری‌شده (disable) سوئیچ می‌کنیم (حالت strict یعنی require هرگز تنزل نمی‌یابد)
+    if (
+      config.databaseSslMode === 'no-verify' &&
+      isSslUnsupportedByServerError(err)
+    ) {
+      sslFallbackDisabledUrls.add(config.databaseUrl);
+      if (useSharedPool) {
+        await closeDatabasePool();
+      }
+      try {
+        const retryResult = await probeOnce('disable');
+        return {
+          mode: 'real',
+          configured: true,
+          connected: true,
+          status: 'connected',
+          sslMode: retryResult.sslMode,
+          latencyMs: retryResult.latencyMs,
+          message: 'اتصال به دیتابیس PostgreSQL برقرار است.',
+        };
+      } catch (retryErr) {
+        const { errorCode, safeMessage } = sanitizeDatabaseError(retryErr);
+        return {
+          mode: 'real',
+          configured: true,
+          connected: false,
+          status: 'error',
+          sslMode: 'disable',
+          latencyMs: null,
+          errorCode,
+          message: safeMessage,
+        };
+      }
+    }
 
-    return {
-      mode: 'real',
-      configured: true,
-      connected: true,
-      status: 'connected',
-      sslMode: config.databaseSslMode,
-      latencyMs,
-      message: 'اتصال به دیتابیس PostgreSQL برقرار است.',
-    };
-  } catch (err) {
+    // در صورت قطع موقت اتصال قدیمی در Pool (مانند ریست شدن کانتینر دیتابیس)، یک بار Pool بازسازی و تست می‌شود
+    if (useSharedPool && isTransientPoolConnectionResetError(err)) {
+      await closeDatabasePool();
+      try {
+        const retryResult = await probeOnce();
+        return {
+          mode: 'real',
+          configured: true,
+          connected: true,
+          status: 'connected',
+          sslMode: retryResult.sslMode,
+          latencyMs: retryResult.latencyMs,
+          message: 'اتصال به دیتابیس PostgreSQL برقرار است.',
+        };
+      } catch (retryErr) {
+        const { errorCode, safeMessage } = sanitizeDatabaseError(retryErr);
+        return {
+          mode: 'real',
+          configured: true,
+          connected: false,
+          status: 'error',
+          sslMode: resolveEffectivePoolSslMode(config),
+          latencyMs: null,
+          errorCode,
+          message: safeMessage,
+        };
+      }
+    }
+
     const { errorCode, safeMessage } = sanitizeDatabaseError(err);
     return {
       mode: 'real',
       configured: true,
       connected: false,
       status: 'error',
-      sslMode: config.databaseSslMode,
+      sslMode: resolveEffectivePoolSslMode(config),
       latencyMs: null,
       errorCode,
       message: safeMessage,
     };
-  } finally {
-    if (tempPool) {
-      await tempPool.end().catch(() => {});
-    }
   }
 }

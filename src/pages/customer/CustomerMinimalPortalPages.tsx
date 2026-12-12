@@ -4,8 +4,10 @@ import {
   Award,
   Bell,
   Calendar,
+  CheckCircle2,
   ChevronRight,
   Clock,
+  Copy,
   GraduationCap,
   Heart,
   MapPin,
@@ -14,19 +16,29 @@ import {
   Star,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
-import { TimetoLogo } from '../../components/ui/TimetoLogo';
+import { TimetoIconMark, TimetoLogo } from '../../components/ui/TimetoLogo';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
+import { CustomerHeroSlider } from '../../components/customer/CustomerHeroSlider';
 import {
-  TIMETO_3D_CATEGORY_ICONS,
-  TIMETO_CUSTOMER_HERO_BANNER,
-} from '../../data/timetoAvatars';
+  DEFAULT_STORY_COVER_URL,
+  InstagramStoryCircle,
+  InstagramStoryViewerModal,
+} from '../../components/business/StorySystem';
+import { TIMETO_3D_CATEGORY_ICONS } from '../../data/timetoAvatars';
 import {
+  buildMinimalStoryBookingUrl,
   classifyCustomerAppointmentTab,
+  classifyWorkshopRegistrationStatus,
   countBusinessActiveServices,
   CUSTOMER_DASHBOARD_CATEGORIES,
+  CustomerBookingsSectionMode,
   CustomerBookingsTab,
   CustomerDashboardCategoryId,
+  CustomerWorkshopsFilterTab,
   filterBusinessesByCustomerCategory,
+  filterCustomerWorkshopRegistrations,
+  getWorkshopPaymentStatusLabel,
+  groupActiveBusinessStories,
   normalizeIranianCustomerPhone,
 } from '../../utils/customerPortalLogic';
 import {
@@ -81,12 +93,13 @@ const WELCOME_TOUR_SLIDES: WelcomeTourSlide[] = [
 export const CustomerMinimalDashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { theme } = useCustomerTheme();
+  useCustomerTheme();
   const {
     authUser,
     businesses,
     services,
     workshops,
+    businessStories,
     workshopRegistrations,
     favoriteBusinessIds,
     toggleFavoriteBusiness,
@@ -114,6 +127,10 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
     }
   });
   const [notifEnabled, setNotifEnabled] = useState(false);
+  const [activeStoryBusinessId, setActiveStoryBusinessId] = useState<
+    string | null
+  >(null);
+  const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
 
   // نمایش تور خوش‌آمدگویی ۴ مرحله‌ای پس از اولین ثبت‌نام مشتری
   useEffect(() => {
@@ -188,6 +205,25 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
     );
   }, [activeCategoryMeta, businesses, services, categorySearch, workshops]);
 
+  const groupedStories = useMemo(
+    () =>
+      groupActiveBusinessStories({
+        stories: businessStories || [],
+        businesses,
+      }),
+    [businessStories, businesses]
+  );
+
+  const selectedStoryGroup = useMemo(
+    () =>
+      activeStoryBusinessId
+        ? groupedStories.find(
+            (group) => group.business.id === activeStoryBusinessId
+          ) || null
+        : null,
+    [groupedStories, activeStoryBusinessId]
+  );
+
   const currentSlide = WELCOME_TOUR_SLIDES[tourIndex];
 
   return (
@@ -199,29 +235,49 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
         {!activeCategoryMeta ? (
           /* نمای اصلی داشبورد مشتری */
           <div className="space-y-6">
-            {/* بنر بالای برند تایم تو */}
-            <div className="relative rounded-[26px] overflow-hidden bg-[#061138] shadow-[0_18px_42px_-16px_rgba(6,17,56,0.34)]">
-              <div className="relative aspect-[16/9] w-full">
-                <img
-                  src={TIMETO_CUSTOMER_HERO_BANNER}
-                  alt="تایم تو — همه رزروهای زیبایی اینجاست"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-b from-[#061138]/60 via-transparent to-[#061138]/40" />
+            {/* اسلایدر ۳ مرحله‌ای بنر برند تایم تو با لوگو و نام برند در بالا سمت چپ */}
+            <CustomerHeroSlider
+              onSelectWorkshops={() => handleSelectCategory('workshops')}
+            />
 
-                {/* لوگوی تایم تو وسط بالا */}
-                <div className="absolute top-3.5 inset-x-0 flex items-center justify-center">
-                  <div className="inline-flex items-center justify-center px-2.5 py-1 rounded-full bg-[#061138]/45 backdrop-blur-sm border border-white/15">
-                    <TimetoLogo
-                      size="sm"
-                      theme="dark"
-                      showPersianSubtitle={false}
-                    />
-                  </div>
+            {/* نوار استوری‌های فعال سالن‌ها و مراکز زیبایی */}
+            {groupedStories.length > 0 ? (
+              <section
+                aria-label="استوری و پیشنهادهای امروز"
+                data-testid="customer-minimal-stories-strip"
+                className="space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <h2 className="text-xs font-extrabold text-[#061138] dark:text-white">
+                    استوری و پیشنهادهای امروز
+                  </h2>
+                  <span className="text-[11px] font-bold text-[#64748B] dark:text-slate-400 tabular-nums">
+                    {toPersianDigits(groupedStories.length)} مجموعه فعال
+                  </span>
                 </div>
 
-              </div>
-            </div>
+                <div className="flex items-start gap-3.5 overflow-x-auto pb-1 px-0.5 no-scrollbar">
+                  {groupedStories.map((group) => (
+                    <InstagramStoryCircle
+                      key={group.business.id}
+                      size="sm"
+                      title={group.business.name}
+                      imageUrl={group.latestStory.imageUrl}
+                      fallbackAvatar={
+                        group.business.avatarUrl ||
+                        group.business.coverUrl ||
+                        DEFAULT_STORY_COVER_URL
+                      }
+                      testId={`customer-story-circle-${group.business.slug}`}
+                      onClick={() => {
+                        setActiveStoryBusinessId(group.business.id);
+                        setActiveStoryIndex(0);
+                      }}
+                    />
+                  ))}
+                </div>
+              </section>
+            ) : null}
 
             {/* خط جداکننده تیتر دسته‌بندی‌ها */}
             <div className="flex items-center gap-3 px-2">
@@ -303,6 +359,32 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                 </div>
               </div>
             ) : null}
+
+            {selectedStoryGroup ? (
+              <InstagramStoryViewerModal
+                stories={selectedStoryGroup.stories}
+                activeIndex={activeStoryIndex}
+                onChangeIndex={(nextIndex) => {
+                  setActiveStoryIndex(nextIndex);
+                  if (nextIndex === null) {
+                    setActiveStoryBusinessId(null);
+                  }
+                }}
+                displayName={selectedStoryGroup.business.name}
+                avatarUrl={
+                  selectedStoryGroup.business.avatarUrl ||
+                  selectedStoryGroup.business.coverUrl ||
+                  DEFAULT_STORY_COVER_URL
+                }
+                businessSlug={selectedStoryGroup.business.slug}
+                buildStoryBookingUrl={(story) =>
+                  buildMinimalStoryBookingUrl({
+                    businessSlug: selectedStoryGroup.business.slug,
+                    linkedServiceId: story.linkedServiceId,
+                  })
+                }
+              />
+            ) : null}
           </div>
         ) : (
           /* نمای نمایش کسب‌وکارهای دسته انتخاب‌شده با همان حال‌وهوای مینیمال */
@@ -332,30 +414,41 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                   <h1 className="text-sm font-black text-[#061138] dark:text-white truncate">
                     {activeCategoryMeta.title}
                   </h1>
-                  <p className="text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums">
+                  <p className="text-[10.5px] sm:text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums whitespace-nowrap truncate">
                     {activeCategoryMeta.id === 'workshops'
-                      ? `${toPersianDigits(matchedBusinesses.length)} مدرس و مرکز دارای دوره فعال`
-                      : `${toPersianDigits(matchedBusinesses.length)} کسب‌وکار فعال برای رزرو`}
+                      ? `${toPersianDigits(matchedBusinesses.length)} مدرس و مرکز فعال`
+                      : `${toPersianDigits(matchedBusinesses.length)} کسب‌وکار فعال`}
                   </p>
                 </div>
               </div>
-              <TimetoLogo
-                size="sm"
-                theme={theme === 'dark' ? 'dark' : 'light'}
-                showPersianSubtitle={false}
-              />
+              <div
+                aria-label="تایم تو"
+                className="relative w-9 h-9 shrink-0 flex items-center justify-center"
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-xl bg-[#00D4FF]/25 blur-[6px] animate-timeto-aura-breathe pointer-events-none"
+                />
+                <div className="relative w-9 h-9 rounded-xl overflow-hidden animate-timeto-core-breathe">
+                  <TimetoIconMark size="sm" />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-timeto-core-shimmer"
+                  />
+                </div>
+              </div>
             </div>
 
             {/* جستجوی سریع در همین دسته‌بندی */}
             <div className="relative">
-              <Search className="w-4 h-4 text-[#94A3B8] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#94A3B8] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={categorySearch}
                 onChange={(e) => setCategorySearch(e.target.value)}
                 placeholder={`جستجو در ${activeCategoryMeta.title} (نام سالن، محله یا خدمت)...`}
                 data-testid="customer-cat-search-input"
-                className="w-full h-11 pr-10 pl-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5ECF6] dark:border-slate-800 focus:border-[#0057FF] text-xs font-semibold text-[#061138] dark:text-white placeholder:text-[#94A3B8] focus:outline-none transition-colors"
+                className="timeto-compact-search-input w-full h-11 pr-9 pl-3 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5ECF6] dark:border-slate-800 focus:border-[#0057FF] text-[11.5px] placeholder:text-[11px] font-medium text-[#061138] dark:text-white placeholder:text-[#94A3B8] focus:outline-none transition-colors"
               />
             </div>
 
@@ -727,15 +820,44 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
 };
 
 /**
- * ۲. صفحه رزروهای قبلی و جاری مشتری (/me/appointments)
+ * ۲. صفحه رزروهای قبلی و جاری + دوره‌ها و ورکشاپ‌های شرکت‌شده مشتری (/me/appointments)
  */
 export const CustomerMinimalBookingsPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { theme } = useCustomerTheme();
-  const { authUser, appointments, businesses, updateAppointmentStatus } =
-    usePrototypeData();
+  const {
+    authUser,
+    appointments,
+    businesses,
+    workshops,
+    workshopRegistrations,
+    updateAppointmentStatus,
+    showToast,
+  } = usePrototypeData();
 
+  const requestedTabParam = searchParams.get('tab');
+  const [sectionMode, setSectionMode] = useState<CustomerBookingsSectionMode>(
+    requestedTabParam === 'workshops' ? 'workshops' : 'appointments'
+  );
   const [activeTab, setActiveTab] = useState<CustomerBookingsTab>('active');
+  const [workshopFilter, setWorkshopFilter] =
+    useState<CustomerWorkshopsFilterTab>('all');
+
+  useEffect(() => {
+    setSectionMode(
+      requestedTabParam === 'workshops' ? 'workshops' : 'appointments'
+    );
+  }, [requestedTabParam]);
+
+  const handleSwitchSectionMode = (nextMode: CustomerBookingsSectionMode) => {
+    setSectionMode(nextMode);
+    if (nextMode === 'workshops') {
+      setSearchParams({ tab: 'workshops' });
+    } else {
+      setSearchParams({});
+    }
+  };
 
   const myAppointments = useMemo(() => {
     const normalizedUserPhone = normalizeIranianCustomerPhone(
@@ -761,6 +883,47 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
     [myAppointments, activeTab]
   );
 
+  const myWorkshopRegistrations = useMemo(
+    () =>
+      filterCustomerWorkshopRegistrations(
+        workshopRegistrations,
+        authUser?.phone,
+        isAutoPreviewDemoUser(authUser)
+      ),
+    [workshopRegistrations, authUser]
+  );
+
+  const filteredWorkshopEntries = useMemo(() => {
+    return myWorkshopRegistrations
+      .map((reg) => {
+        const workshop = workshops.find((w) => w.id === reg.workshopId) || null;
+        const business =
+          businesses.find(
+            (b) => b.id === reg.businessId || b.id === workshop?.businessId
+          ) || null;
+        const statusKind = classifyWorkshopRegistrationStatus({
+          registration: reg,
+          workshop,
+        });
+        return { reg, workshop, business, statusKind };
+      })
+      .filter((entry) => {
+        if (workshopFilter === 'all') return true;
+        return entry.statusKind === workshopFilter;
+      });
+  }, [myWorkshopRegistrations, workshops, businesses, workshopFilter]);
+
+  const handleCopyCertificateCode = async (code: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        showToast('کد گواهی پایان دوره کپی شد.', 'success');
+      }
+    } catch {
+      showToast('کپی کد در حافظه انجام نشد.', 'warning');
+    }
+  };
+
   const emptyTextMap: Record<CustomerBookingsTab, string> = {
     active: 'رزرو در جریانی ندارید.',
     completed: 'هنوز رزرو تکمیل‌شده‌ای ندارید.',
@@ -776,7 +939,9 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
         {/* نوار بالای مینیمال */}
         <div className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 px-4 py-3 flex items-center justify-between shadow-[0_6px_20px_-14px_rgba(6,17,56,0.08)]">
           <h1 className="text-base font-black text-[#061138] dark:text-white">
-            رزروهای قبلی
+            {sectionMode === 'workshops'
+              ? 'دوره‌ها و ورکشاپ‌های من'
+              : 'رزروهای قبلی'}
           </h1>
           <TimetoLogo
             size="sm"
@@ -785,126 +950,430 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
           />
         </div>
 
-        {/* تب سه‌تایی: در جریان | تکمیل شده | کنسل شده */}
+        {/* سوییچر اصلی: نوبت‌های من | دوره‌ها و ورکشاپ‌های من */}
         <div
           role="tablist"
-          aria-label="فیلتر وضعیت رزروها"
-          className="bg-[#ECEFF5] dark:bg-slate-800 rounded-[16px] p-1 grid grid-cols-3 gap-1"
+          aria-label="بخش رزروها و دوره‌های آموزشی"
+          data-testid="customer-bookings-section-switcher"
+          className="bg-[#ECEFF5] dark:bg-slate-800 rounded-[16px] p-1 grid grid-cols-2 gap-1"
         >
-          {(
-            [
-              { id: 'active', label: 'در جریان' },
-              { id: 'completed', label: 'تکمیل شده' },
-              { id: 'cancelled', label: 'کنسل شده' },
-            ] as const
-          ).map((tab) => {
-            const isSelected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => setActiveTab(tab.id)}
-                data-testid={`customer-bookings-tab-${tab.id}`}
-                className={`py-2.5 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer ${
-                  isSelected
-                    ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
-                    : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionMode === 'appointments'}
+            onClick={() => handleSwitchSectionMode('appointments')}
+            data-testid="customer-section-tab-appointments"
+            className={`min-h-[44px] py-2 px-3 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+              sectionMode === 'appointments'
+                ? 'bg-white dark:bg-slate-900 text-[#061138] dark:text-white shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
+                : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+            }`}
+          >
+            <span>نوبت‌های زیبایی</span>
+            {myAppointments.length > 0 ? (
+              <span className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
+                ({toPersianDigits(myAppointments.length)})
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionMode === 'workshops'}
+            onClick={() => handleSwitchSectionMode('workshops')}
+            data-testid="customer-section-tab-workshops"
+            className={`min-h-[44px] py-2 px-3 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+              sectionMode === 'workshops'
+                ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
+                : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+            }`}
+          >
+            <GraduationCap className="w-4 h-4 shrink-0" />
+            <span>دوره‌ها و ورکشاپ‌ها</span>
+            {myWorkshopRegistrations.length > 0 ? (
+              <span className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
+                ({toPersianDigits(myWorkshopRegistrations.length)})
+              </span>
+            ) : null}
+          </button>
         </div>
 
-        {/* فهرست نوبت‌ها یا کارت خالی تمیز */}
-        {filteredAppointments.length === 0 ? (
-          <div
-            data-testid="customer-bookings-empty"
-            className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 px-6 py-11 text-center space-y-3"
-          >
-            <p className="text-xs font-semibold text-[#94A3B8]">
-              {emptyTextMap[activeTab]}
-            </p>
-            <button
-              type="button"
-              onClick={() => navigate('/me')}
-              className="px-4 py-2 rounded-[10px] bg-[#EEF3FA] dark:bg-slate-800 hover:bg-[#061138] hover:text-white text-[#061138] dark:text-white text-xs font-extrabold transition-colors cursor-pointer"
+        {sectionMode === 'appointments' ? (
+          <>
+            {/* تب سه‌تایی: در جریان | تکمیل شده | کنسل شده */}
+            <div
+              role="tablist"
+              aria-label="فیلتر وضعیت رزروها"
+              className="bg-[#ECEFF5] dark:bg-slate-800 rounded-[16px] p-1 grid grid-cols-3 gap-1"
             >
-              انتخاب خدمت و رزرو آنلاین
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {filteredAppointments.map((apt) => {
-              const biz = businesses.find((b) => b.id === apt.businessId);
-              const targetSlug = biz?.slug || apt.businessSlug || '';
-              return (
-                <article
-                  key={apt.id}
-                  className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3 shadow-[0_6px_18px_-14px_rgba(6,17,56,0.08)]"
+              {(
+                [
+                  { id: 'active', label: 'در جریان' },
+                  { id: 'completed', label: 'تکمیل شده' },
+                  { id: 'cancelled', label: 'کنسل شده' },
+                ] as const
+              ).map((tab) => {
+                const isSelected = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => setActiveTab(tab.id)}
+                    data-testid={`customer-bookings-tab-${tab.id}`}
+                    className={`min-h-[40px] py-2 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
+                        : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* فهرست نوبت‌ها یا کارت خالی تمیز */}
+            {filteredAppointments.length === 0 ? (
+              <div
+                data-testid="customer-bookings-empty"
+                className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 px-6 py-11 text-center space-y-3"
+              >
+                <p className="text-xs font-semibold text-[#94A3B8]">
+                  {emptyTextMap[activeTab]}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigate('/me')}
+                  className="px-4 py-2.5 rounded-[10px] bg-[#EEF3FA] dark:bg-slate-800 hover:bg-[#061138] hover:text-white text-[#061138] dark:text-white text-xs font-extrabold transition-colors cursor-pointer"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="text-right min-w-0">
-                      <h2 className="text-sm font-black text-[#061138] dark:text-white truncate">
-                        {apt.serviceTitle}
-                      </h2>
-                      <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5 truncate">
-                        {biz?.name || apt.businessName || 'کسب‌وکار تایم تو'}
-                        {apt.specialistName ? ` · ${apt.specialistName}` : ''}
-                      </p>
-                    </div>
-                    <span className="px-2.5 py-1 rounded-lg bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8] text-[10.5px] font-extrabold shrink-0">
-                      {apt.status}
-                    </span>
-                  </div>
+                  انتخاب خدمت و رزرو آنلاین
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredAppointments.map((apt) => {
+                  const biz = businesses.find((b) => b.id === apt.businessId);
+                  const targetSlug = biz?.slug || apt.businessSlug || '';
+                  return (
+                    <article
+                      key={apt.id}
+                      className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3 shadow-[0_6px_18px_-14px_rgba(6,17,56,0.08)]"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="text-right min-w-0">
+                          <h2 className="text-sm font-black text-[#061138] dark:text-white truncate">
+                            {apt.serviceTitle}
+                          </h2>
+                          <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5 truncate">
+                            {biz?.name || apt.businessName || 'کسب‌وکار تایم تو'}
+                            {apt.specialistName ? ` · ${apt.specialistName}` : ''}
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] shrink-0">
+                          {apt.status}
+                        </span>
+                      </div>
 
-                  <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#475569] dark:text-slate-300 tabular-nums pt-1 border-t border-[#F1F5F9] dark:border-slate-800">
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5 text-[#0057FF]" />
-                      {apt.dateJalali}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
-                      ساعت {toPersianDigits(apt.timeSlot)}
-                    </span>
-                    {apt.priceToman > 0 ? (
-                      <span className="mr-auto font-extrabold text-[#061138] dark:text-white">
-                        {formatPriceToman(apt.priceToman)}
-                      </span>
-                    ) : null}
-                  </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#475569] dark:text-slate-300 tabular-nums pt-2 border-t border-[#F1F5F9] dark:border-slate-800">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5 text-[#0057FF]" />
+                          {apt.dateJalali}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
+                          ساعت {toPersianDigits(apt.timeSlot)}
+                        </span>
+                        {apt.priceToman > 0 ? (
+                          <span className="mr-auto font-extrabold text-[#061138] dark:text-white">
+                            {formatPriceToman(apt.priceToman)}
+                          </span>
+                        ) : null}
+                      </div>
 
-                  <div className="flex items-center gap-2 pt-1">
-                    {targetSlug ? (
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/me/book/${targetSlug}`)}
-                        className="flex-1 py-2 rounded-[10px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold transition-colors cursor-pointer"
+                      <div className="flex items-center gap-2 pt-1">
+                        {targetSlug ? (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/me/book/${targetSlug}`)}
+                            className="flex-1 min-h-[42px] py-2 rounded-[10px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold transition-colors cursor-pointer"
+                          >
+                            رزرو مجدد
+                          </button>
+                        ) : null}
+                        {activeTab === 'active' ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateAppointmentStatus(
+                                apt.id,
+                                AppointmentStatus.Cancelled
+                              )
+                            }
+                            className="min-h-[42px] px-3.5 py-2 rounded-[10px] bg-[#FEF2F2] dark:bg-red-950/40 hover:bg-[#FEE2E2] text-[#DC2626] dark:text-red-400 text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            لغو نوبت
+                          </button>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : (
+          /* نمای دوره‌ها و ورکشاپ‌های ثبت‌نام‌شده کاربر */
+          <div data-testid="customer-my-workshops-view" className="space-y-3.5">
+            {myWorkshopRegistrations.length > 0 ? (
+              <div
+                role="tablist"
+                aria-label="فیلتر وضعیت دوره‌ها"
+                className="bg-[#ECEFF5] dark:bg-slate-800 rounded-[16px] p-1 grid grid-cols-3 gap-1"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'همه' },
+                    { id: 'upcoming', label: 'پیش‌رو' },
+                    { id: 'completed', label: 'برگزار شده' },
+                  ] as const
+                ).map((tab) => {
+                  const isSelected = workshopFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => setWorkshopFilter(tab.id)}
+                      data-testid={`customer-workshops-filter-${tab.id}`}
+                      className={`min-h-[40px] py-2 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
+                          : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {filteredWorkshopEntries.length === 0 ? (
+              <div
+                data-testid="customer-workshops-empty"
+                className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 px-6 py-11 text-center space-y-3.5"
+              >
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-[#EEF3FA] dark:bg-slate-800 text-[#0057FF] dark:text-[#38BDF8] flex items-center justify-center">
+                  <GraduationCap className="w-6 h-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                    {myWorkshopRegistrations.length === 0
+                      ? 'هنوز در دوره یا ورکشاپی شرکت نکرده‌اید'
+                      : 'دوره‌ای در این بخش یافت نشد'}
+                  </h2>
+                  <p className="text-xs text-[#64748B] dark:text-slate-400 leading-6">
+                    {myWorkshopRegistrations.length === 0
+                      ? 'پس از ثبت‌نام در هر دوره یا ورکشاپ زیبایی، مشخصات کلاس، وضعیت حضور و مدرک شما در اینجا نمایش داده می‌شود.'
+                      : 'فیلتر «همه» را انتخاب کنید یا دوره‌های جدید را ببینید.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    myWorkshopRegistrations.length === 0
+                      ? navigate('/me?cat=workshops')
+                      : setWorkshopFilter('all')
+                  }
+                  data-testid="customer-workshops-explore-cta"
+                  className="min-h-[44px] px-5 py-2.5 rounded-[12px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold transition-colors cursor-pointer"
+                >
+                  {myWorkshopRegistrations.length === 0
+                    ? 'مشاهده دوره‌ها و ورکشاپ‌ها'
+                    : 'نمایش همه دوره‌های من'}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredWorkshopEntries.map(
+                  ({ reg, workshop, business, statusKind }) => {
+                    const paymentLabel = getWorkshopPaymentStatusLabel(
+                      reg.paymentStatus
+                    );
+                    const workshopTitle =
+                      workshop?.title || 'دوره و ورکشاپ تخصصی زیبایی';
+                    const instructorText =
+                      workshop?.instructorName ||
+                      business?.name ||
+                      'مدرس تایم تو';
+                    const workshopHref = business?.slug
+                      ? `/me/book/${business.slug}?tab=workshops&workshop=${encodeURIComponent(
+                          reg.workshopId
+                        )}`
+                      : null;
+
+                    return (
+                      <article
+                        key={reg.id}
+                        data-testid={`customer-my-workshop-card-${reg.id}`}
+                        className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3 shadow-[0_6px_18px_-14px_rgba(6,17,56,0.08)]"
                       >
-                        رزرو مجدد
-                      </button>
-                    ) : null}
-                    {activeTab === 'active' ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateAppointmentStatus(
-                            apt.id,
-                            AppointmentStatus.Cancelled
-                          )
-                        }
-                        className="px-3.5 py-2 rounded-[10px] bg-[#FEF2F2] dark:bg-red-950/40 hover:bg-[#FEE2E2] text-[#DC2626] dark:text-red-400 text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        لغو نوبت
-                      </button>
-                    ) : null}
-                  </div>
-                </article>
-              );
-            })}
+                        {/* عنوان و متادیتای بدون شلوغی */}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="text-right min-w-0 space-y-1">
+                            <h2 className="text-sm font-black text-[#061138] dark:text-white leading-snug">
+                              {workshopTitle}
+                            </h2>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                              <span>{instructorText}</span>
+                              {business?.name &&
+                              business.name !== instructorText ? (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{business.name}</span>
+                                </>
+                              ) : null}
+                              {workshop?.mode ? (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {getWorkshopModeLabel(workshop.mode)}
+                                  </span>
+                                </>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-extrabold shrink-0 ${
+                              reg.certificateIssued || statusKind === 'completed'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-[#0057FF] dark:text-[#38BDF8]'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {reg.certificateIssued
+                                ? 'گواهی صادر شد'
+                                : reg.attended
+                                  ? 'حضور ثبت شد'
+                                  : statusKind === 'completed'
+                                    ? 'برگزار شده'
+                                    : 'ثبت‌نام قطعی'}
+                            </span>
+                          </span>
+                        </div>
+
+                        {/* زمان و مکان برگزاری */}
+                        <div className="pt-2.5 border-t border-[#F1F5F9] dark:border-slate-800 space-y-1.5 text-[11.5px] text-[#475569] dark:text-slate-300 tabular-nums">
+                          {workshop ? (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="w-3.5 h-3.5 text-[#0057FF]" />
+                                <span>{workshop.dateJalali}</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
+                                <span>
+                                  {workshop.timeLabel}
+                                  {workshop.durationLabel
+                                    ? ` · ${workshop.durationLabel}`
+                                    : ''}
+                                </span>
+                              </span>
+                            </div>
+                          ) : null}
+
+                          {workshop?.locationText ? (
+                            <p className="inline-flex items-start gap-1 text-[11px] text-[#64748B] dark:text-slate-400 leading-5">
+                              <MapPin className="w-3.5 h-3.5 text-[#64748B] shrink-0 mt-0.5" />
+                              <span>{workshop.locationText}</span>
+                            </p>
+                          ) : null}
+                        </div>
+
+                        {/* وضعیت پرداخت و کد پیگیری */}
+                        <div className="pt-2.5 border-t border-[#F1F5F9] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+                          <div className="flex items-center gap-2 text-[#475569] dark:text-slate-300 font-semibold">
+                            <span>{paymentLabel}</span>
+                            {reg.trackingCode ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>کد پیگیری: {toPersianDigits(reg.trackingCode)}</span>
+                              </>
+                            ) : null}
+                          </div>
+                          <span className="font-black text-[#061138] dark:text-white">
+                            {reg.amountPaidToman > 0
+                              ? formatPriceToman(reg.amountPaidToman)
+                              : 'رایگان'}
+                          </span>
+                        </div>
+
+                        {/* بخش گواهی پایان دوره در صورت صدور یا شمول مدرک */}
+                        {reg.certificateIssued ? (
+                          <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 px-3 py-2.5 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0 text-right">
+                              <Award className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                                  گواهی پایان دوره شما صادر شد
+                                </p>
+                                {reg.certificateCode ? (
+                                  <p
+                                    dir="ltr"
+                                    className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums text-right truncate"
+                                  >
+                                    {reg.certificateCode}
+                                  </p>
+                                ) : null}
+                              </div>
+                            </div>
+                            {reg.certificateCode ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopyCertificateCode(
+                                    reg.certificateCode || ''
+                                  )
+                                }
+                                aria-label="کپی کد گواهی"
+                                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-[10.5px] font-extrabold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <Copy className="w-3 h-3" />
+                                <span>کپی</span>
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : workshop?.certificateIncluded ? (
+                          <p className="text-[11px] font-semibold text-[#64748B] dark:text-slate-400 inline-flex items-center gap-1.5">
+                            <Award className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            <span>
+                              دارای مدرک پایان دوره پس از حضور در کلاس
+                            </span>
+                          </p>
+                        ) : null}
+
+                        {workshopHref ? (
+                          <button
+                            type="button"
+                            onClick={() => navigate(workshopHref)}
+                            data-testid={`customer-my-workshop-detail-${reg.id}`}
+                            className="w-full min-h-[42px] py-2 rounded-[10px] bg-[#EEF3FA] dark:bg-slate-800 hover:bg-[#061138] dark:hover:bg-[#0057FF] hover:text-white text-[#061138] dark:text-white text-xs font-extrabold transition-colors cursor-pointer"
+                          >
+                            مشاهده صفحه دوره و جزئیات
+                          </button>
+                        ) : null}
+                      </article>
+                    );
+                  }
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

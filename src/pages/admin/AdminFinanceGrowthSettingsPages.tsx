@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowUpLeft,
@@ -107,6 +107,7 @@ export const AdminSubscriptionsPage: React.FC = () => {
     paymentOrders,
     reviewPaymentOrder,
     syncAdminLiveNow,
+    dataMode,
     showToast,
   } = usePrototypeData();
 
@@ -163,9 +164,13 @@ export const AdminSubscriptionsPage: React.FC = () => {
   const realPendingOrders = useMemo(
     () =>
       paymentOrders.filter(
-        (o) => o.status === 'PENDING' && isRealPaymentOrder(o)
+        (o) =>
+          o.status === 'PENDING' &&
+          (dataMode === 'mock' ||
+            isRealPaymentOrder(o) ||
+            o.itemType === 'WORKSHOPS_ADDON')
       ),
-    [paymentOrders]
+    [paymentOrders, dataMode]
   );
 
   const businessRows = useMemo(
@@ -1529,12 +1534,28 @@ export const AdminPaymentsPage: React.FC = () => {
     markSettlementPaid,
     runNightlyBatchSettlement,
     syncAdminLiveNow,
+    dataMode,
     showToast,
   } = usePrototypeData();
 
+  const [searchParams] = useSearchParams();
+  const initialPaymentTab = (() => {
+    const t = searchParams.get('tab');
+    if (t === 'orders' || t === 'ledger' || t === 'gateway' || t === 'settlements') {
+      return t;
+    }
+    return 'settlements';
+  })();
   const [activeTab, setActiveTab] =
-    useState<PaymentsWorkspaceTab>('settlements');
+    useState<PaymentsWorkspaceTab>(initialPaymentTab);
   const [isSyncing, setIsSyncing] = useState(false);
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'orders' || t === 'ledger' || t === 'gateway' || t === 'settlements') {
+      setActiveTab(t);
+    }
+  }, [searchParams]);
 
   // فیلتر دفتر بیعانه نوبت‌ها
   const [depositLedgerFilter, setDepositLedgerFilter] = useState<
@@ -1596,8 +1617,14 @@ export const AdminPaymentsPage: React.FC = () => {
   );
 
   const realOrders = useMemo(
-    () => paymentOrders.filter((o) => isRealPaymentOrder(o)),
-    [paymentOrders]
+    () =>
+      paymentOrders.filter(
+        (o) =>
+          dataMode === 'mock' ||
+          isRealPaymentOrder(o) ||
+          o.itemType === 'WORKSHOPS_ADDON'
+      ),
+    [paymentOrders, dataMode]
   );
 
   const pendingOrdersCount = useMemo(

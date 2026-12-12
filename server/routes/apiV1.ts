@@ -3753,6 +3753,65 @@ export function createApiV1Router(
               )
           : undefined,
       });
+
+      // همگام‌سازی خودکار اعلان سفارش معلق (به‌خصوص افزونه دوره‌ها) برای مدیر کل در دیتابیس
+      if (Array.isArray(body.paymentOrders)) {
+        const submittedPendingOrders = body.paymentOrders.filter(
+          (po) =>
+            po &&
+            typeof po === 'object' &&
+            String(po.status || '').toUpperCase() === 'PENDING' &&
+            (authUser.isPlatformAdmin ||
+              userOwnsBusiness(authUser, [String(po.businessId || '')]))
+        );
+        for (const po of submittedPendingOrders) {
+          const orderId = String(po.id || '').trim();
+          if (!orderId) continue;
+          const isWorkshops = String(po.itemType || '') === 'WORKSHOPS_ADDON';
+          const bizName = String(po.businessName || 'کسب‌وکار تایم تو');
+          const itemTitle = String(po.itemTitle || 'سفارش سرویس تایم تو');
+          const amountToman = Math.max(0, Number(po.amountToman) || 0);
+          const trackingCode = String(po.trackingCode || orderId);
+          const notifItem = {
+            id: `notif-ord-${orderId}`,
+            type: 'NEW_PAYMENT_ORDER',
+            title: isWorkshops
+              ? `پرداخت افزونه دوره‌ها و ورکشاپ‌ها: ${bizName}`
+              : `سفارش مالی جدید: ${itemTitle}`,
+            message: isWorkshops
+              ? `کسب‌وکار «${bizName}» مبلغ ${amountToman.toLocaleString('fa-IR')} تومان برای فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها پرداخت کرد (رهگیری: ${trackingCode}) و منتظر تایید شما برای باز شدن قفل است.`
+              : `کسب‌وکار «${bizName}» سفارش «${itemTitle}» به مبلغ ${amountToman.toLocaleString('fa-IR')} تومان ثبت کرد.`,
+            businessId: String(po.businessId || ''),
+            businessName: bizName,
+            ownerName: bizName,
+            ownerPhone: authUser.phone || '',
+            city: '',
+            amountToman,
+            orderId,
+            createdAtJalali: String(po.createdAtJalali || 'امروز'),
+            isRead: false,
+          };
+          await pool
+            .query(
+              `
+              INSERT INTO platform_kv_store (key, value_json, updated_at)
+              VALUES ('admin_notifications', jsonb_build_array($1::jsonb), NOW())
+              ON CONFLICT (key) DO UPDATE
+              SET value_json = CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(COALESCE(platform_kv_store.value_json, '[]'::jsonb)) elem
+                  WHERE elem->>'orderId' = $2 OR elem->>'id' = $3
+                ) THEN platform_kv_store.value_json
+                ELSE jsonb_build_array($1::jsonb) || COALESCE(platform_kv_store.value_json, '[]'::jsonb)
+              END,
+              updated_at = NOW()
+              `,
+              [JSON.stringify(notifItem), orderId, notifItem.id]
+            )
+            .catch(() => {});
+        }
+      }
+
       const data = await getSharedPlatformState(pool);
       res.status(200).json({ ok: true, mode: 'real', data });
     } catch (err) {
@@ -4319,7 +4378,8 @@ export function createApiV1Router(
         } else if (
           storedOrder.purpose === 'sms_pack' ||
           storedOrder.purpose === 'subscription_plan' ||
-          storedOrder.purpose === 'ad_package'
+          storedOrder.purpose === 'ad_package' ||
+          storedOrder.purpose === 'workshops_addon'
         ) {
           const resBiz = await persistVerifiedZibalBusinessOrder(
             storedOrder,
@@ -4413,7 +4473,8 @@ export function createApiV1Router(
         } else if (
           storedOrder.purpose === 'sms_pack' ||
           storedOrder.purpose === 'subscription_plan' ||
-          storedOrder.purpose === 'ad_package'
+          storedOrder.purpose === 'ad_package' ||
+          storedOrder.purpose === 'workshops_addon'
         ) {
           const resBiz = await persistVerifiedZibalBusinessOrder(
             storedOrder,

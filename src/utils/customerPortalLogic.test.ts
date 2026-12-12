@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildMinimalStoryBookingUrl,
   classifyCustomerAppointmentTab,
+  classifyWorkshopRegistrationStatus,
   clearCustomerAuthDraftStorage,
   countBusinessActiveServices,
   CUSTOMER_DASHBOARD_CATEGORIES,
+  filterBusinessGalleryItems,
   filterBusinessesByCustomerCategory,
+  filterCustomerRewardsDiscountCodes,
+  filterCustomerWorkshopRegistrations,
   generateCustomerReferralCode,
+  getWorkshopPaymentStatusLabel,
+  groupActiveBusinessStories,
   hasResumableCustomerAuthDraft,
   normalizeIranianCustomerPhone,
   normalizeOtpCodeDigits,
@@ -292,4 +299,366 @@ test('persists, resumes, validates, and clears half-completed customer auth draf
   clearCustomerAuthDraftStorage(mockStorage);
   assert.equal(readCustomerAuthDraftFromStorage(mockStorage), null);
 });
+
+test('filters customer workshop registrations by normalized phone and classifies status cleanly', () => {
+  const sampleRegs = [
+    {
+      id: 'reg-1',
+      workshopId: 'ws-1',
+      businessId: 'b1',
+      attendeeName: 'سارا محمدی',
+      attendeePhone: '۰۹۱۲۳۴۵۶۷۸۹',
+      paymentStatus: 'DEPOSIT_PAID' as const,
+      amountPaidToman: 900000,
+      trackingCode: 'TT-101',
+      attended: false,
+      registeredAtJalali: '۱۴۰۵/۰۲/۱۰',
+      registeredAtMs: 1000,
+    },
+    {
+      id: 'reg-2',
+      workshopId: 'ws-2',
+      businessId: 'b2',
+      attendeeName: 'مریم رضایی',
+      attendeePhone: '09351112233',
+      paymentStatus: 'PAID' as const,
+      amountPaidToman: 2500000,
+      attended: true,
+      certificateIssued: true,
+      certificateCode: 'CERT-77',
+      registeredAtJalali: '۱۴۰۵/۰۲/۱۲',
+      registeredAtMs: 2000,
+    },
+    {
+      id: 'reg-3',
+      workshopId: 'ws-3',
+      businessId: 'b1',
+      attendeeName: 'سارا محمدی',
+      attendeePhone: '+989123456789',
+      paymentStatus: 'FREE' as const,
+      amountPaidToman: 0,
+      attended: true,
+      registeredAtJalali: '۱۴۰۵/۰۲/۱۵',
+      registeredAtMs: 3000,
+    },
+  ];
+
+  const saraRegs = filterCustomerWorkshopRegistrations(
+    sampleRegs,
+    '09123456789',
+    false
+  );
+  assert.deepEqual(
+    saraRegs.map((r) => r.id),
+    ['reg-3', 'reg-1']
+  );
+
+  const demoRegs = filterCustomerWorkshopRegistrations(sampleRegs, '', true);
+  assert.equal(demoRegs.length, 3);
+
+  const guestNoDemoRegs = filterCustomerWorkshopRegistrations(
+    sampleRegs,
+    '',
+    false
+  );
+  assert.equal(guestNoDemoRegs.length, 0);
+
+  assert.equal(
+    classifyWorkshopRegistrationStatus({
+      registration: saraRegs[1],
+      workshop: { isCompleted: false },
+    }),
+    'upcoming'
+  );
+  assert.equal(
+    classifyWorkshopRegistrationStatus({
+      registration: saraRegs[0],
+      workshop: { isCompleted: false },
+    }),
+    'completed'
+  );
+  assert.equal(
+    classifyWorkshopRegistrationStatus({
+      registration: saraRegs[1],
+      workshop: { isCompleted: true },
+    }),
+    'completed'
+  );
+
+  assert.equal(getWorkshopPaymentStatusLabel('FREE'), 'ثبت‌نام رایگان');
+  assert.equal(getWorkshopPaymentStatusLabel('PAID'), 'پرداخت کامل');
+  assert.equal(
+    getWorkshopPaymentStatusLabel('DEPOSIT_PAID'),
+    'بیعانه پرداخت‌شده'
+  );
+});
+
+test('groups active business stories by visible business, filters gallery, and builds minimal story booking URLs', () => {
+  const businesses = [
+    {
+      id: 'b1',
+      slug: 'ayra-laser',
+      name: 'کلینیک آیرا',
+      approvalStatus: 'APPROVED',
+      status: 'PUBLISHED',
+    },
+    {
+      id: 'b2',
+      slug: 'rejected-salon',
+      name: 'سالن رد شده',
+      approvalStatus: 'REJECTED',
+    },
+    {
+      id: 'b3',
+      slug: 'jazini-barber',
+      name: 'پیرایش جزینی',
+      approvalStatus: 'APPROVED',
+    },
+  ];
+
+  const stories = [
+    {
+      id: 'st-1',
+      businessId: 'b1',
+      title: 'نوبت خالی امروز',
+      badgeLabel: 'تخفیف ویژه',
+      caption: 'ظرفیت محدود',
+      imageUrl: '/assets/beauty/skin-facial-1.jpg',
+      linkedServiceId: 'srv-1',
+      createdAtJalali: '۱۴۰۵/۰۹/۲۰',
+      createdAtMs: 1000,
+    },
+    {
+      id: 'st-2',
+      businessId: 'b2',
+      title: 'استوری سالن رد شده',
+      badgeLabel: 'تست',
+      caption: 'نباید نمایش داده شود',
+      createdAtJalali: '۱۴۰۵/۰۹/۲۰',
+      createdAtMs: 5000,
+    },
+    {
+      id: 'st-3',
+      businessId: 'jazini-barber',
+      title: 'فید ژورنالی',
+      badgeLabel: 'نمونه‌کار جدید',
+      caption: 'استایل جدید',
+      createdAtJalali: '۱۴۰۵/۰۹/۲۱',
+      createdAtMs: 3000,
+    },
+    {
+      id: 'st-4',
+      businessId: 'b1',
+      title: 'پکیج فیشیال',
+      badgeLabel: 'پکیج ویژه',
+      caption: 'جدیدترین استوری آیرا',
+      createdAtJalali: '۱۴۰۵/۰۹/۲۲',
+      createdAtMs: 4000,
+    },
+  ];
+
+  const grouped = groupActiveBusinessStories({ stories, businesses });
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].business.id, 'b1');
+  assert.equal(grouped[0].latestStory.id, 'st-4');
+  assert.deepEqual(
+    grouped[0].stories.map((s) => s.id),
+    ['st-4', 'st-1']
+  );
+  assert.equal(grouped[1].business.id, 'b3');
+
+  assert.equal(
+    buildMinimalStoryBookingUrl({
+      businessSlug: 'ayra-laser',
+      linkedServiceId: 'srv-1',
+    }),
+    '/me/book/ayra-laser?service=srv-1'
+  );
+  assert.equal(
+    buildMinimalStoryBookingUrl({ businessSlug: 'jazini-barber' }),
+    '/me/book/jazini-barber'
+  );
+
+  const gallery = [
+    {
+      id: 'g1',
+      businessId: 'b1',
+      title: 'فیشیال VIP',
+      categoryLabel: 'پوست و فیشیال',
+      imageUrl: '/assets/beauty/skin-facial-1.jpg',
+    },
+    {
+      id: 'g2',
+      businessId: 'ayra-laser',
+      title: 'بدون عکس',
+      categoryLabel: 'پوست',
+      imageUrl: '',
+    },
+    {
+      id: 'g3',
+      businessId: 'b3',
+      title: 'فید مدرن',
+      categoryLabel: 'آرایشگاه مردانه',
+      imageUrl: '/assets/beauty/barber-men-1.jpg',
+    },
+  ];
+
+  const b1Gallery = filterBusinessGalleryItems({
+    gallery,
+    business: { id: 'b1', slug: 'ayra-laser' },
+  });
+  assert.deepEqual(
+    b1Gallery.map((g) => g.id),
+    ['g1']
+  );
+});
+
+test('filters active usable discount codes for favorite and visited salons only', () => {
+  const nowMs = 1_750_000_000_000;
+  const businesses = [
+    { id: 'b-fav', slug: 'fav-salon', name: 'سالن منتخب', status: 'PUBLISHED' },
+    { id: 'b-vis', slug: 'vis-salon', name: 'سالن مراجعه‌شده', status: 'PUBLISHED' },
+    { id: 'b-both', slug: 'both-salon', name: 'سالن منتخب و مراجعه‌شده', status: 'PUBLISHED' },
+    { id: 'b-canc', slug: 'canc-salon', name: 'فقط لغوشده', status: 'PUBLISHED' },
+    { id: 'b-other', slug: 'other-salon', name: 'سالن نامرتبط', status: 'PUBLISHED' },
+    { id: 'b-susp', slug: 'susp-salon', name: 'سالن تعلیق‌شده', status: 'SUSPENDED' },
+  ];
+
+  const customerAppointments = [
+    { businessId: 'b-vis', status: 'انجام شده' },
+    { businessId: '', businessSlug: 'both-salon', status: 'تایید شده' },
+    { businessId: 'b-canc', status: 'لغو شده' },
+  ];
+
+  const discountCodes = [
+    {
+      id: 'c-fav-first',
+      businessId: 'b-fav',
+      code: 'FAVFIRST',
+      title: 'خوش‌آمدگویی منتخب',
+      discountType: 'PERCENT' as const,
+      discountValue: 15,
+      usedCount: 1,
+      firstVisitOnly: true,
+      isActive: true,
+      createdAtMs: 1000,
+    },
+    {
+      id: 'c-vis-ok',
+      businessId: 'b-vis',
+      code: 'VIS20',
+      title: 'تخفیف مراجعه‌کنندگان',
+      discountType: 'PERCENT' as const,
+      discountValue: 20,
+      isTimeLimited: true,
+      expiresAtMs: nowMs + 86_400_000,
+      usedCount: 2,
+      maxTotalUses: 10,
+      isActive: true,
+      createdAtMs: 2000,
+    },
+    {
+      id: 'c-vis-first-hidden',
+      businessId: 'b-vis',
+      code: 'FIRSTONLY',
+      title: 'فقط مراجعه اول',
+      discountType: 'PERCENT' as const,
+      discountValue: 10,
+      usedCount: 0,
+      firstVisitOnly: true,
+      isActive: true,
+      createdAtMs: 3000,
+    },
+    {
+      id: 'c-both',
+      businessId: 'b-both',
+      code: 'BOTH50',
+      title: 'هدیه وفاداری',
+      discountType: 'FIXED' as const,
+      discountValue: 50000,
+      usedCount: 0,
+      isActive: true,
+      createdAtMs: 500,
+    },
+    {
+      id: 'c-expired',
+      businessId: 'b-fav',
+      code: 'OLD10',
+      title: 'منقضی شده',
+      discountType: 'PERCENT' as const,
+      discountValue: 10,
+      isTimeLimited: true,
+      expiresAtMs: nowMs - 1000,
+      usedCount: 0,
+      isActive: true,
+      createdAtMs: 4000,
+    },
+    {
+      id: 'c-exhausted',
+      businessId: 'b-fav',
+      code: 'FULL10',
+      title: 'ظرفیت پر',
+      discountType: 'PERCENT' as const,
+      discountValue: 10,
+      maxTotalUses: 5,
+      usedCount: 5,
+      isActive: true,
+      createdAtMs: 4100,
+    },
+    {
+      id: 'c-cancelled-salon',
+      businessId: 'b-canc',
+      code: 'CANC15',
+      title: 'سالن لغو شده',
+      discountType: 'PERCENT' as const,
+      discountValue: 15,
+      usedCount: 0,
+      isActive: true,
+      createdAtMs: 4200,
+    },
+    {
+      id: 'c-other',
+      businessId: 'b-other',
+      code: 'OTHER15',
+      title: 'نامرتبط',
+      discountType: 'PERCENT' as const,
+      discountValue: 15,
+      usedCount: 0,
+      isActive: true,
+      createdAtMs: 4300,
+    },
+    {
+      id: 'c-suspended',
+      businessId: 'b-susp',
+      code: 'SUSP15',
+      title: 'تعلیق‌شده',
+      discountType: 'PERCENT' as const,
+      discountValue: 15,
+      usedCount: 0,
+      isActive: true,
+      createdAtMs: 4400,
+    },
+  ];
+
+  const results = filterCustomerRewardsDiscountCodes({
+    discountCodes,
+    businesses,
+    favoriteBusinessIds: ['fav-salon', 'b-both', 'b-susp'],
+    customerAppointments,
+    nowMs,
+  });
+
+  assert.deepEqual(
+    results.map((r) => r.coupon.code),
+    ['BOTH50', 'FAVFIRST', 'VIS20']
+  );
+  assert.equal(results[0].isFavorite, true);
+  assert.equal(results[0].isVisited, true);
+  assert.equal(results[1].isFavorite, true);
+  assert.equal(results[1].isVisited, false);
+  assert.equal(results[2].isFavorite, false);
+  assert.equal(results[2].isVisited, true);
+});
+
+
 
