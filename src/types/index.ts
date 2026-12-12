@@ -63,6 +63,10 @@ export interface ServiceItem {
   priceToman: number;
   pricingType?: 'FIXED' | 'RANGE' | 'STARTING_FROM';
   maxPriceToman?: number;
+  requiresConsultation?: boolean;
+  prepBufferMinutes?: number;
+  onlineBookingEnabled?: boolean;
+  assignedSpecialistIds?: string[];
   packageIncludes?: string[];
   addons?: ServiceAddonItem[];
   description: string;
@@ -101,6 +105,24 @@ export interface WorkingHourItem {
   hasBreak?: boolean;
   secondOpenTime?: string;
   secondCloseTime?: string;
+}
+
+export type BlockedTimeMode = 'SINGLE_DAY' | 'WEEKLY';
+
+export interface BlockedTimeSlotItem {
+  id: string;
+  title: string;
+  mode: BlockedTimeMode;
+  /** تاریخ شمسی برای انسداد تک‌روزه (مثلاً ۱۴۰۵/۰۹/۱۶) */
+  dateJalali?: string;
+  /** روزهای هفته برای انسداد تکرارشونده هفتگی (مثلاً ['شنبه', 'دوشنبه']) */
+  weekdays?: string[];
+  startTime: string;
+  endTime: string;
+  scope: 'ALL' | 'SPECIFIC_SERVICES';
+  serviceIds?: string[];
+  isActive: boolean;
+  createdAtMs: number;
 }
 
 export interface ReviewItem {
@@ -166,6 +188,9 @@ export interface BusinessItem {
   sponsoredImpressions?: number;
   sponsoredClicks?: number;
   trialDaysRemaining?: number;
+  freeTrialStartedAtMs?: number;
+  freeTrialDurationDays?: number;
+  createdAtMs?: number;
   planExpiresAtMs?: number;
   extraSmsBalance?: number;
   smsSentCount?: number;
@@ -182,6 +207,8 @@ export interface BusinessItem {
   depositEnabled?: boolean;
   depositPercent?: number;
   cancellationDeadlineHours?: number;
+  minAdvanceNoticeMinutes?: number;
+  maxFutureBookingDays?: number;
   lateCancellationPenaltyPercent?: number;
   walletBalanceToman?: number;
   autoNightlySettlement?: boolean;
@@ -200,6 +227,21 @@ export interface BusinessItem {
   /** وضعیت فعال‌سازی افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی */
   workshopsAddonUnlocked?: boolean;
   workshopsAddonExpiresAtMs?: number;
+  /** بازه‌های ساعتی مسدودشده (بستن ساعت تک‌روزه یا هفتگی) */
+  blockedTimeSlots?: BlockedTimeSlotItem[];
+  /** جزییات حین کار / آپسل‌های پیش‌فرض سالن برای افزودن سریع در فاکتور باز */
+  defaultInServiceAddons?: ServiceAddonItem[];
+  /** کد معرف اختصاصی این کسب‌وکار برای دعوت از سایر همکاران و سالن‌ها */
+  businessReferralCode?: string;
+  /** کد معرف ثبت‌شده هنگام ثبت‌نام یا پیش از خرید اولین پلن */
+  referralCode?: string;
+  referredByCode?: string;
+  referredByName?: string;
+  referredByType?: 'CUSTOMER' | 'BUSINESS';
+  referredByEntityId?: string;
+  referredByPhone?: string;
+  /** آیا تخفیف ۵۰٪ اولین پلن از طریق کد معرف استفاده شده است */
+  referralDiscountRedeemed?: boolean;
 }
 
 export type AffiliationStatus =
@@ -367,6 +409,13 @@ export interface PaymentOrderItem {
   itemId: string;
   itemTitle: string;
   amountToman: number;
+  originalAmountToman?: number;
+  referralCode?: string;
+  referralDiscountToman?: number;
+  referrerName?: string;
+  referrerType?: 'CUSTOMER' | 'BUSINESS';
+  referrerEntityId?: string;
+  referrerPhone?: string;
   paymentMethod: 'ZIBAL' | 'BALEPAY' | 'CARD_TO_CARD';
   trackingCode: string;
   createdAtJalali: string;
@@ -377,6 +426,26 @@ export interface PaymentOrderItem {
   requestedCategorySlug?: string;
   requestedNeighborhood?: string;
   requestedSmsCount?: number;
+}
+
+export interface ReferralRedemptionItem {
+  id: string;
+  referralCode: string;
+  referrerType: 'CUSTOMER' | 'BUSINESS';
+  referrerEntityId: string;
+  referrerName: string;
+  referrerPhone?: string;
+  referredBusinessId: string;
+  referredBusinessName: string;
+  paymentOrderId: string;
+  planId: string;
+  planTitle: string;
+  originalAmountToman: number;
+  discountAmountToman: number;
+  finalAmountToman: number;
+  rewardAmountToman: number;
+  redeemedAtJalali: string;
+  redeemedAtMs: number;
 }
 
 export interface SettlementRequestItem {
@@ -482,6 +551,10 @@ export interface CustomerRecord {
   favoriteService: string;
   notes: string;
   sourceLabel?: 'MANUAL' | 'BULK_IMPORT' | 'ONLINE_BOOKING';
+  /** مسدودسازی مشتری بدحساب از دریافت نوبت آنلاین */
+  isBlocked?: boolean;
+  blockedReason?: string;
+  blockedAtJalali?: string;
 }
 
 export interface CategoryItem {
@@ -572,6 +645,20 @@ export interface OnboardingDraft {
   phone: string;
   instagramHandle?: string;
   avatarUrl?: string;
+  coverUrl?: string;
+  referralCode?: string;
+  teamEnvironment?: 'SOLO' | 'TEAM';
+  includeOwnerAsSpecialist?: boolean;
+  enableServiceBooking?: boolean;
+  enableWorkshopBooking?: boolean;
+  minAdvanceNoticeMinutes?: number;
+  maxFutureBookingDays?: number;
+  cancellationDeadlineHours?: number;
+  lateCancellationPenaltyPercent?: number;
+  depositPercent?: number;
+  bankCardNumber?: string;
+  bankShebaNumber?: string;
+  bankAccountHolder?: string;
   city: string;
   neighborhood: string;
   address: string;
@@ -582,16 +669,24 @@ export interface OnboardingDraft {
     id: string;
     title: string;
     category: string;
+    categorySlug?: string;
     durationMinutes: number;
     priceToman: number;
     pricingType?: 'FIXED' | 'RANGE' | 'STARTING_FROM';
     maxPriceToman?: number;
     packageIncludes?: string[];
+    addons?: ServiceAddonItem[];
+    description?: string;
   }>;
   staff: Array<{
     id: string;
     fullName: string;
     roleTitle: string;
+    staffKind?: 'INTERNAL' | 'AFFILIATED_INVITE';
+    phone?: string;
+    specialtySlugs?: string[];
+    settlementMode?: AffiliationSettlementMode;
+    commissionPercent?: number;
   }>;
   workingHours: WorkingHourItem[];
   licenseCode: string;
@@ -660,6 +755,7 @@ export interface BusinessStoryItem {
 
 export type WorkshopDeliveryMode = 'IN_PERSON' | 'ONLINE' | 'HYBRID';
 export type WorkshopPricingType = 'FREE' | 'PAID_FULL' | 'PAID_DEPOSIT';
+export type WorkshopLevel = 'ALL' | 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED';
 
 export interface BusinessWorkshopItem {
   id: string;
@@ -682,6 +778,13 @@ export interface BusinessWorkshopItem {
   isPublished: boolean;
   createdAtJalali: string;
   createdAtMs: number;
+  /** سطح آموزشی دوره */
+  level?: WorkshopLevel;
+  /** تعداد مراحل پرداخت (یکجا=۱، دو مرحله=۲، سه مرحله=۳) */
+  installmentCount?: 1 | 2 | 3;
+  secondInstallmentDateJalali?: string;
+  thirdInstallmentDateJalali?: string;
+  isCompleted?: boolean;
 }
 
 export interface WorkshopRegistrationItem {
@@ -697,6 +800,8 @@ export interface WorkshopRegistrationItem {
   notes?: string;
   registeredAtJalali: string;
   registeredAtMs: number;
+  certificateIssued?: boolean;
+  certificateCode?: string;
 }
 
 

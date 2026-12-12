@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import {
   computeBusinessFinancialDossier,
   computePlatformAdminSummary,
+  FREE_TRIAL_BOOKING_QUOTA,
+  FREE_TRIAL_DAYS_QUOTA,
+  FREE_TRIAL_POLICY_ROLLOUT_AT_MS,
   resolveAppointmentFinancialBreakdown,
+  resolveBusinessSubscriptionQuotaStatus,
+  resolveInitialFreeTrialStartMs,
 } from './financialEngine';
 import {
   AppointmentItem,
@@ -281,3 +286,149 @@ test('computePlatformAdminSummary matches sum of per-business dossiers with zero
   assert.equal(dossierA.netPayableToman, 100_000);
   assert.equal(dossierA.approvedSubscriptionToman, 1_090_000);
 });
+
+test('resolveBusinessSubscriptionQuotaStatus enforces 7-day countdown from profile completion AND 10-booking cap', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const startMs = 1_700_000_000_000;
+
+  // Before profile completion (freeTrialStartedAtMs unset): full 7 days & 10 bookings remain
+  const unstartedBiz = makeBusiness({
+    freeTrialStartedAtMs: undefined,
+    trialDaysRemaining: undefined,
+  });
+  const unstartedStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: unstartedBiz,
+    appointments: [],
+    nowMs: startMs + 20 * dayMs,
+  });
+  assert.equal(unstartedStatus.isFreeTrial, true);
+  assert.equal(unstartedStatus.isTrialStarted, false);
+  assert.equal(unstartedStatus.trialDaysRemaining, FREE_TRIAL_DAYS_QUOTA);
+  assert.equal(unstartedStatus.remainingBookingsCount, FREE_TRIAL_BOOKING_QUOTA);
+  assert.equal(unstartedStatus.isQuotaExhausted, false);
+
+  // Day 5 after completion with 3 bookings: 2 days left & 7 bookings left (still active)
+  const midTrialBiz = makeBusiness({
+    freeTrialStartedAtMs: startMs,
+    freeTrialDurationDays: 7,
+  });
+  const threeApts = [1, 2, 3].map((i) =>
+    makeAppointment({ id: `apt-${i}`, referenceCode: `TT-${i}` })
+  );
+  const midStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: midTrialBiz,
+    appointments: threeApts,
+    nowMs: startMs + 5 * dayMs + 1000,
+  });
+  assert.equal(midStatus.isTrialStarted, true);
+  assert.equal(midStatus.trialDaysRemaining, 2);
+  assert.equal(midStatus.remainingBookingsCount, 7);
+  assert.equal(midStatus.isTrialTimeExpired, false);
+  assert.equal(midStatus.isQuotaExhausted, false);
+  assert.equal(midStatus.isBookingPaused, false);
+
+  // Day 8 after completion with only 2 bookings: time expired -> paused
+  const expiredTimeStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: midTrialBiz,
+    appointments: threeApts.slice(0, 2),
+    nowMs: startMs + 7 * dayMs + 5000,
+  });
+  assert.equal(expiredTimeStatus.trialDaysRemaining, 0);
+  assert.equal(expiredTimeStatus.remainingBookingsCount, 8);
+  assert.equal(expiredTimeStatus.isTrialTimeExpired, true);
+  assert.equal(expiredTimeStatus.trialEndReason, 'TIME_EXPIRED');
+  assert.equal(expiredTimeStatus.isQuotaExhausted, true);
+  assert.equal(expiredTimeStatus.isBookingPaused, true);
+
+  // Day 2 after completion with 10 bookings: quota reached -> paused
+  const tenApts = Array.from({ length: 10 }, (_, idx) =>
+    makeAppointment({ id: `apt-q-${idx}`, referenceCode: `TQ-${idx}` })
+  );
+  const quotaReachedStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: midTrialBiz,
+    appointments: tenApts,
+    nowMs: startMs + 1 * dayMs,
+  });
+  assert.equal(quotaReachedStatus.trialDaysRemaining, 6);
+  assert.equal(quotaReachedStatus.remainingBookingsCount, 0);
+  assert.equal(quotaReachedStatus.isTrialTimeExpired, false);
+  assert.equal(quotaReachedStatus.trialEndReason, 'QUOTA_REACHED');
+  assert.equal(quotaReachedStatus.isQuotaExhausted, true);
+  assert.equal(quotaReachedStatus.isBookingPaused, true);
+});
+
+test('pre-existing businesses count 7-day trial from rollout day (2026-12-12) while new registrations count from registration time', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const oldCreatedAtMs = FREE_TRIAL_POLICY_ROLLOUT_AT_MS - 15 * dayMs;
+  const rolloutCheckNowMs = FREE_TRIAL_POLICY_ROLLOUT_AT_MS + 10 * 60 * 60 * 1000; // today 2026-12-12 midday
+
+  // 1) Pre-existing business with old createdAtMs & previously expired/early freeTrialStartedAtMs gets 7 full days starting today
+  const preExistingBiz = makeBusiness({
+    createdAtMs: oldCreatedAtMs,
+    freeTrialStartedAtMs: oldCreatedAtMs + 2 * dayMs,
+  });
+  const preExistingToday = resolveBusinessSubscriptionQuotaStatus({
+    business: preExistingBiz,
+    appointments: [],
+    nowMs: rolloutCheckNowMs,
+  });
+  assert.equal(preExistingToday.isTrialStarted, true);
+  assert.equal(preExistingToday.trialStartedAtMs, FREE_TRIAL_POLICY_ROLLOUT_AT_MS);
+  assert.equal(preExistingToday.trialDaysRemaining, 7);
+  assert.equal(preExistingToday.isTrialTimeExpired, false);
+  assert.equal(preExistingToday.isBookingPaused, false);
+
+  // Even without prior freeTrialStartedAtMs, createdAtMs < rollout starts the 7-day clock from today
+  const preExistingWithoutStamp = makeBusiness({
+    createdAtMs: oldCreatedAtMs,
+    freeTrialStartedAtMs: undefined,
+  });
+  const preExistingNoStampStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: preExistingWithoutStamp,
+    appointments: [],
+    nowMs: FREE_TRIAL_POLICY_ROLLOUT_AT_MS + 6 * dayMs + 1000,
+  });
+  assert.equal(preExistingNoStampStatus.trialStartedAtMs, FREE_TRIAL_POLICY_ROLLOUT_AT_MS);
+  assert.equal(preExistingNoStampStatus.trialDaysRemaining, 1);
+  assert.equal(preExistingNoStampStatus.isTrialTimeExpired, false);
+
+  const preExistingExpiredAfter7Days = resolveBusinessSubscriptionQuotaStatus({
+    business: preExistingWithoutStamp,
+    appointments: [],
+    nowMs: FREE_TRIAL_POLICY_ROLLOUT_AT_MS + 7 * dayMs + 1000,
+  });
+  assert.equal(preExistingExpiredAfter7Days.trialDaysRemaining, 0);
+  assert.equal(preExistingExpiredAfter7Days.isTrialTimeExpired, true);
+  assert.equal(preExistingExpiredAfter7Days.isBookingPaused, true);
+
+  // Also resolveInitialFreeTrialStartMs floors old createdAtMs to rollout date
+  assert.equal(
+    resolveInitialFreeTrialStartMs(oldCreatedAtMs, rolloutCheckNowMs),
+    FREE_TRIAL_POLICY_ROLLOUT_AT_MS
+  );
+
+  // 2) Newly registered business on/after rollout day counts 7 days strictly from its own registration timestamp
+  const newRegAtMs = FREE_TRIAL_POLICY_ROLLOUT_AT_MS + 2 * dayMs + 3_600_000;
+  const newBiz = makeBusiness({
+    createdAtMs: newRegAtMs,
+    freeTrialStartedAtMs: newRegAtMs,
+  });
+  const newBizAtDay8FromRollout = resolveBusinessSubscriptionQuotaStatus({
+    business: newBiz,
+    appointments: [],
+    nowMs: FREE_TRIAL_POLICY_ROLLOUT_AT_MS + 8 * dayMs, // day 6 of its own 7-day window
+  });
+  assert.equal(newBizAtDay8FromRollout.trialStartedAtMs, newRegAtMs);
+  assert.equal(newBizAtDay8FromRollout.trialDaysRemaining, 2);
+  assert.equal(newBizAtDay8FromRollout.isTrialTimeExpired, false);
+
+  const newBizExpired = resolveBusinessSubscriptionQuotaStatus({
+    business: newBiz,
+    appointments: [],
+    nowMs: newRegAtMs + 7 * dayMs + 1,
+  });
+  assert.equal(newBizExpired.trialDaysRemaining, 0);
+  assert.equal(newBizExpired.isTrialTimeExpired, true);
+});
+
+

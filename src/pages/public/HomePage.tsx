@@ -1,897 +1,1600 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
-  Sparkles,
-  Gem,
-  Scissors,
-  Droplets,
-  Eye,
-  UserCheck,
-  Award,
-  HeartHandshake,
-  ShieldCheck,
-  Star,
+  CalendarCheck,
+  Check,
   ChevronLeft,
-  ChevronsDown,
-  Zap,
-  Percent,
-  Heart,
+  ChevronRight,
+  Clock,
+  Headphones,
+  Instagram,
+  Minus,
+  Phone,
+  Plus,
+  Sparkles,
+  Star,
+  X,
 } from 'lucide-react';
-import { BusinessType } from '../../types';
-import {
-  computeFairRotationScore,
-  formatPriceToman,
-  formatStartingTariff,
-  toPersianDigits,
-} from '../../utils/formatters';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
-import { Button } from '../../components/ui/Button';
+import { TimetoLogo } from '../../components/ui/TimetoLogo';
 import {
-  getBeautyPhotoUrl,
-  getSpecialistAvatarUrl,
-} from '../../components/ui/VisualMediaIllustration';
-import {
-  BusinessCard,
-  ProfessionalCard,
-} from '../../components/ui/MarketplaceComponents';
-import { isBusinessReadyForPublicDisplay } from '../../components/business/BusinessProfileCompletionWidget';
-import { HomeSeoDiscoverySection } from '../../components/seo/HomeSeoDiscoverySection';
+  isAutoPreviewDemoUser,
+  resolveHomeLandingRedirect,
+} from '../../utils/landingRedirectLogic';
+import { readOnboardingProgressFromStorage } from '../../utils/businessOnboardingCatalog';
+import { readCustomerAuthDraftFromStorage } from '../../utils/customerPortalLogic';
+import bookingCalendar3DIcon from '../../assets/images/timeto_booking_calendar_1796730691657.jpg';
 
-const TIMETO_HERO_SPA_WEBP_URL = '/assets/beauty/timeto-hero-spa.webp';
+interface CategoryTile {
+  id: string;
+  title: string;
+  image: string;
+  href: string;
+}
 
-const CATEGORY_ICON_MAP: Record<string, React.ReactNode> = {
-  Sparkles: <Sparkles className="w-4 h-4 text-[#0057FF]" />,
-  Gem: <Gem className="w-4 h-4 text-[#0057FF]" />,
-  Scissors: <Scissors className="w-4 h-4 text-[#0057FF]" />,
-  Droplets: <Droplets className="w-4 h-4 text-[#10B981]" />,
-  Eye: <Eye className="w-4 h-4 text-[#0057FF]" />,
-  UserCheck: <UserCheck className="w-4 h-4 text-[#334155]" />,
-  Award: <Award className="w-4 h-4 text-[#0057FF]" />,
-  HeartHandshake: <HeartHandshake className="w-4 h-4 text-[#10B981]" />,
-};
+interface TestimonialItem {
+  id: string;
+  quoteTitle: string;
+  quoteBody: string;
+  authorName: string;
+  businessTitle: string;
+  avatar?: string;
+  featuredPhoto?: string;
+}
+
+interface KpiItem {
+  id: string;
+  metric: string;
+  title: string;
+  description: string;
+}
+
+interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+const SERVICE_CATEGORIES: CategoryTile[] = [
+  {
+    id: 'salon',
+    title: 'آرایشگر و سالن زیبایی',
+    image: '/assets/beauty/salon-women-1.jpg',
+    href: '/search?category=hair',
+  },
+  {
+    id: 'barber',
+    title: 'آرایشگاه مردانه',
+    image: '/assets/beauty/barber-men-1.jpg',
+    href: '/search?category=barber',
+  },
+  {
+    id: 'nail',
+    title: 'ناخن‌کارها',
+    image: '/assets/beauty/nail-art-1.jpg',
+    href: '/search?category=nail',
+  },
+  {
+    id: 'skin',
+    title: 'پوست، فیشیال و لیزر',
+    image: '/assets/beauty/skin-facial-1.jpg',
+    href: '/search?category=skin',
+  },
+];
+
+const CORE_VALUE_COLUMNS = [
+  {
+    id: 'book',
+    title: 'نوبت بده',
+    description:
+      'خدمات، قیمت‌ها و مدت‌زمان هر کار رو یک‌بار وارد کن؛ از اون به بعد مشتری‌هات خودشون از روی وقت‌های خالیت نوبت می‌گیرن.',
+  },
+  {
+    id: 'grow',
+    title: 'مشتری بیشتر بگیر',
+    description:
+      'لینک رزروت رو توی بیو اینستاگرام و واتساپ بذار تا هر کسی کارت رو دید، همون لحظه بدون معطلی نوبت بگیره.',
+  },
+  {
+    id: 'time',
+    title: 'وقتت رو پس بگیر',
+    description:
+      'دیگه لازم نیست وسط کار جواب دایرکت و تلفن بدی؛ تایم تو نوبت‌ها رو هماهنگ می‌کنه و یادآوری پیامکی می‌فرسته.',
+  },
+];
+
+const TESTIMONIALS: TestimonialItem[] = [
+  {
+    id: 't-1',
+    quoteTitle: 'دیگه وسط کار گوشی به دست نیستم',
+    quoteBody:
+      'از وقتی لینک تایم تو رو گذاشتم تو بیو، مشتری‌هام خودشون ساعت خالی رو می‌بینن و نوبت می‌گیرن. نظم سالن از این رو به اون رو شده.',
+    authorName: 'زهرا ساروخی',
+    businessTitle: 'مدیریت سالن زیبایی رُز طلایی',
+    featuredPhoto: '/assets/beauty/specialist-w-1.jpg',
+  },
+  {
+    id: 't-2',
+    quoteTitle: 'دیگه لازم نیست وسط اصلاح جواب تلفن بدم',
+    quoteBody:
+      'قبلاً وقتی مشغول اصلاح مشتری بودم، مدام تلفنم زنگ می‌خورد و برای هماهنگی نوبت کارم متوقف می‌شد. الان مشتری‌هام خودشون ساعت خالی رو می‌بینن و نوبت می‌گیرن.',
+    authorName: 'محسن قدرتی',
+    businessTitle: 'مدیر آرایشگاه حس خوب',
+    avatar: '/assets/beauty/specialist-m-1.jpg',
+  },
+  {
+    id: 't-3',
+    quoteTitle: 'مدیریت پرسنل خیلی راحت‌تر شده',
+    quoteBody:
+      'توی سالن ما هر کدوم از متخصصان خدمات و ساعت کاری متفاوتی دارن. با تایم تو برنامه هر نفر، خدمات و نوبت‌هاش جداگانه و دقیق مدیریت می‌شه و تداخلی پیش نمیاد.',
+    authorName: 'سارا رضایی',
+    businessTitle: 'مدیر سالن زیبایی نگار',
+    avatar: '/assets/beauty/specialist-w-2.jpg',
+  },
+  {
+    id: 't-4',
+    quoteTitle: 'مشتری‌هامون خیلی راضی‌تر شدن',
+    quoteBody:
+      'یادآوری خودکار پیامکی باعث شده کنسلی‌های لحظه آخری تقریباً صفر بشه. مشتری‌هام هم حس حرفه‌ای و راحتی بیشتری موقع رزرو آنلاین دارن.',
+    authorName: 'فاطمه نیرومند',
+    businessTitle: 'مدیر مرکز ناخن و پوست آوا',
+    avatar: '/assets/beauty/specialist-w-3.jpg',
+  },
+];
+
+const KPI_CARDS: KpiItem[] = [
+  {
+    id: 'kpi-247',
+    metric: '۲۴/۷',
+    title: 'رزرو آنلاین شبانه‌روزی',
+    description:
+      'مشتری‌هات حتی خارج از ساعات کاری هم می‌تونن خدماتت رو ببینن و برای وقت‌های آزاد نوبت رزرو کنن.',
+  },
+  {
+    id: 'kpi-360',
+    metric: '۳۶۰°',
+    title: 'دید کامل به مشتری‌هات',
+    description:
+      'اطلاعات مشتری‌ها، سوابق نوبت‌ها و خدمات دریافتی رو یکجا ببین و ارتباط بهتری با مراجعه‌کننده‌هات بساز.',
+  },
+  {
+    id: 'kpi-100',
+    metric: '۱۰۰٪',
+    title: 'مدیریت آنلاین نوبت‌ها',
+    description:
+      'از ثبت و جابه‌جایی نوبت تا بستن ساعت‌های استراحت، همه‌چیز رو سریع از توی گوشیت انجام بده.',
+  },
+  {
+    id: 'kpi-always',
+    metric: '۲۴ ساعته',
+    title: 'پنل همیشه همراه',
+    description:
+      'روی موبایل و دسکتاپ بدون نیاز به نصب سنگین، هر جا باشی تقویم و نوبت‌های امروز و فردا همراهته.',
+  },
+];
+
+const SUPPORT_PILLARS = [
+  {
+    id: 'p-1',
+    title: 'آموزش و راه‌اندازی آسان',
+    description:
+      'از ثبت کسب‌وکار تا دریافت اولین رزرو آنلاین، با راهنماهای قدم‌به‌قدم تایم تو کنارت هستیم.',
+  },
+  {
+    id: 'p-2',
+    title: 'متناسب با کار تو',
+    description:
+      'خدمات، قیمت‌ها، بیعانه و ساعت‌های کاریت رو دقیقاً همون‌طور که کار می‌کنی تنظیم کن؛ چه تنها باشی چه با تیم.',
+  },
+  {
+    id: 'p-3',
+    title: 'انتقال آسان به رزرو آنلاین',
+    description:
+      'با صفحه رزرو اختصاصی و ابزار استوری‌ساز وقت‌های خالی، مشتری‌هات رو خیلی سریع به رزرو آنلاین عادت بده.',
+  },
+  {
+    id: 'p-4',
+    title: 'توسعه بر اساس نیازهای تو',
+    description:
+      'ما به بازخورد سالن‌ها و متخصصان گوش می‌دیم و امکانات تایم تو رو هر روز کاربردی‌تر و ساده‌تر می‌کنیم.',
+  },
+];
+
+const FAQ_ITEMS: FaqItem[] = [
+  {
+    id: 'faq-1',
+    question: 'تایم تو چیه؟',
+    answer:
+      'تایم تو (Timeto) پلتفرم رزرو آنلاین نوبت و مدیریت هوشمند کسب‌وکارهای زیبایی و خدماتی است. با ساخت صفحه اختصاصی در تایم تو، مشتری‌ها در هر ساعت از شبانه‌روز وقت‌های خالی شما را می‌بینند و بدون تماس و دایرکت نوبت می‌گیرند.',
+  },
+  {
+    id: 'faq-2',
+    question: 'تایم تو چه کمکی به کسب‌وکار من می‌کنه؟',
+    answer:
+      'تایم تو تداخل نوبت‌ها را حذف می‌کند، پاسخ‌گویی تکراری در تلفن و اینستاگرام را به حداقل می‌رساند، با پیامک یادآوری از فراموشی نوبت جلوگیری می‌کند و گزارش منظمی از نوبت‌ها، پرسنل و درآمدتان در اختیارتان می‌گذارد.',
+  },
+  {
+    id: 'faq-3',
+    question: 'شروع کار با تایم تو رایگانه؟',
+    answer:
+      'بله! می‌توانید بدون نیاز به کارت بانکی ثبت‌نام کنید، صفحه رزرو اختصاصی خود را بسازید و اولین نوبت‌های آنلاین خود را رایگان تجربه کنید. هر زمان آماده بودید می‌توانید پلن متناسب با اندازه تیم‌تان را انتخاب کنید.',
+  },
+  {
+    id: 'faq-4',
+    question: 'آیا برای استفاده از تایم تو به دانش فنی نیاز دارم؟',
+    answer:
+      'اصلاً. تمام مراحل راه‌اندازی در پیشخوان تایم تو بسیار ساده و فارسی طراحی شده است و ظرف چند دقیقه می‌توانید خدمات، ساعت کاری و لینک رزرو خود را فعال کنید.',
+  },
+  {
+    id: 'faq-5',
+    question: 'تایم تو فقط برای سالن‌های بزرگه یا متخصص مستقل هم می‌تونه استفاده کنه؟',
+    answer:
+      'هر دو! چه به‌صورت مستقل به‌عنوان ناخن‌کار، آرایشگر، میکاپ‌آرتیست یا اسکین‌تراپیست کار کنید و چه سالنی با چند متخصص داشته باشید، تایم تو دقیقاً متناسب با ساختار کاری شما تنظیم می‌شود.',
+  },
+  {
+    id: 'faq-6',
+    question: 'مشتری‌ها چطور از طریق تایم تو نوبت می‌گیرن؟',
+    answer:
+      'کافی است لینک اختصاصی صفحه رزروتان را در بیو اینستاگرام، استوری یا واتساپ قرار دهید. مشتری روی لینک می‌زند، خدمت و ساعت خالی دلخواهش را انتخاب می‌کند و نوبتش در چند ثانیه ثبت می‌شود.',
+  },
+  {
+    id: 'faq-7',
+    question: 'آیا پرسنل به شماره تماس مشتریان و رزروهای سایر همکاران دسترسی دارند؟',
+    answer:
+      'خیر. سطح دسترسی هر متخصص در پنل مدیریت قابل کنترل است و هر همکار فقط برنامه و نوبت‌های مرتبط با خودش را مشاهده می‌کند تا حریم خصوصی مشتریان و کسب‌وکار شما کاملاً محفوظ بماند.',
+  },
+];
+
+const MINIMAL_PLAN_FEATURES = [
+  'مدیریت رزروهای روزانه و تقویم هوشمند',
+  'پیامک‌های اطلاع‌رسانی و یادآوری نوبت',
+  'صفحه رزرو اختصاصی برای بیو اینستاگرام',
+  'بستن ساعت استراحت و استوری‌ساز وقت‌های خالی',
+  'مشاهده سوابق رزرو و پرونده مشتریان',
+  'ثبت و قیمت‌گذاری نامحدود خدمات',
+  'امکان ثبت بیعانه و مدیریت کنسلی',
+];
+
+const PRO_PLAN_FEATURES = [
+  'تمام امکانات اشتراک پایه و مینیمال',
+  'مدیریت نامحدود پرسنل و تقویم مجزا برای هر متخصص',
+  'گزارش‌گیری عملکرد، درآمد و درصد سهم پرسنل',
+  'باشگاه مشتریان، کد تخفیف و کمپین بازگشت مشتری',
+  'پشتیبانی اختصاصی و اولویت در راه‌اندازی تیمی',
+];
 
 export const HomePage: React.FC = () => {
   const {
+    authUser,
+    ownedBusinessId,
+    currentBusiness,
     isLoadingInitialData,
-    businesses,
-    services,
-    specialists,
-    categories,
-    favoriteBusinessIds,
-    toggleFavoriteBusiness,
-    favoriteSpecialistIds,
-    toggleFavoriteSpecialist,
+    openAuthModal,
   } = usePrototypeData();
+  const navigate = useNavigate();
+  const location = useLocation();
 
-  const [proSpecialtyFilter, setProSpecialtyFilter] = useState<string>('ALL');
-  const [genderAudienceFilter, setGenderAudienceFilter] = useState<
-    'ALL' | 'FEMALE' | 'MALE'
-  >('ALL');
+  const [openFaqId, setOpenFaqId] = useState<string | null>('faq-1');
+  const [selectedPlan, setSelectedPlan] = useState<'minimal' | 'pro'>('minimal');
+  const [consultationOpen, setConsultationOpen] = useState(false);
+  const [consultName, setConsultName] = useState('');
+  const [consultPhone, setConsultPhone] = useState('');
+  const [consultError, setConsultError] = useState('');
+  const [consultSubmitted, setConsultSubmitted] = useState(false);
 
-  const approvedSalons = businesses.filter((b) =>
-    isBusinessReadyForPublicDisplay({ business: b, services, specialists })
+  const testimonialsRef = useRef<HTMLDivElement | null>(null);
+  const kpiRef = useRef<HTMLDivElement | null>(null);
+
+  const onboardingProgress = readOnboardingProgressFromStorage();
+  const customerAuthDraft = readCustomerAuthDraftFromStorage();
+  const ownedBusinessIsCompleted = Boolean(
+    currentBusiness &&
+      !currentBusiness.isSampleShowcase &&
+      currentBusiness.workingHoursConfigured &&
+      currentBusiness.address
   );
-  const showHomeSkeleton = isLoadingInitialData && approvedSalons.length === 0;
-  const approvedSalonIds = new Set(
-    approvedSalons.flatMap((b) => [b.id, b.slug])
-  );
-  const sortedHomeSalons = [...approvedSalons].sort((a, b) => {
-    const aSpon = Number(Boolean(a.isSponsored));
-    const bSpon = Number(Boolean(b.isSponsored));
-    if (bSpon !== aSpon) return bSpon - aSpon;
-    if (aSpon && bSpon) {
-      const aOrd = a.sponsoredOrder ?? 2;
-      const bOrd = b.sponsoredOrder ?? 2;
-      if (aOrd !== bOrd) return aOrd - bOrd;
-      return computeFairRotationScore(a.id) - computeFairRotationScore(b.id);
-    }
-    const aReal = Number(!a.isSampleShowcase && !/^biz-[1-8]$/.test(a.id));
-    const bReal = Number(!b.isSampleShowcase && !/^biz-[1-8]$/.test(b.id));
-    if (bReal !== aReal) return bReal - aReal;
-    return b.rating - a.rating;
+
+  const redirectTarget = resolveHomeLandingRedirect({
+    pathname: location.pathname,
+    search: location.search,
+    authUser,
+    ownedBusinessId,
+    isLoadingInitialData,
+    onboardingProgress,
+    customerAuthDraft,
+    ownedBusinessIsCompleted,
   });
-
-  const genderFilteredHomeSalons = sortedHomeSalons.filter((b) => {
-    if (genderAudienceFilter === 'MALE') {
-      return b.type === BusinessType.MenBarbershop;
-    }
-    if (genderAudienceFilter === 'FEMALE') {
-      return b.type !== BusinessType.MenBarbershop;
-    }
-    return true;
-  });
-
-  const effectiveHomeSalons =
-    genderFilteredHomeSalons.length > 0
-      ? genderFilteredHomeSalons
-      : sortedHomeSalons;
-
-  const featuredBusinesses = effectiveHomeSalons.slice(0, 12);
-  const homeBannerPrimary =
-    sortedHomeSalons.find(
-      (b) =>
-        b.isSponsored &&
-        (b.sponsoredPlacement === 'HOME_BANNER' ||
-          b.sponsoredPlacement === 'HERO_SPOTLIGHT')
-    ) ?? sortedHomeSalons[0];
-  const homeBannerSecondary =
-    sortedHomeSalons.find(
-      (b) => b.id !== homeBannerPrimary?.id && b.isSponsored
-    ) ??
-    sortedHomeSalons.find((b) => b.id !== homeBannerPrimary?.id) ??
-    sortedHomeSalons[0];
-  const extraSponsoredSalons = sortedHomeSalons.filter(
-    (b) =>
-      b.isSponsored &&
-      b.id !== homeBannerPrimary?.id &&
-      b.id !== homeBannerSecondary?.id
-  );
-
-  const publicSpecialists = specialists.filter(
-    (sp) => sp.isActive !== false && approvedSalonIds.has(sp.businessId)
-  );
-
-  const filteredProfessionals = publicSpecialists.filter((sp) => {
-    if (proSpecialtyFilter === 'ALL') return true;
-    if (proSpecialtyFilter === 'laser') {
-      return (
-        sp.roleTitle.includes('لیزر') ||
-        sp.specialties.some((s) => s.includes('لیزر'))
-      );
-    }
-    if (proSpecialtyFilter === 'hair') {
-      return (
-        sp.roleTitle.includes('مو') ||
-        sp.specialties.some((s) => s.includes('مو') || s.includes('بالیاژ'))
-      );
-    }
-    if (proSpecialtyFilter === 'skin') {
-      return (
-        sp.roleTitle.includes('پوست') ||
-        sp.roleTitle.includes('میکاپ') ||
-        sp.specialties.some((s) => s.includes('فیشیال') || s.includes('میکاپ'))
-      );
-    }
-    if (proSpecialtyFilter === 'nails') {
-      return (
-        sp.roleTitle.includes('ناخن') ||
-        sp.roleTitle.includes('مژه') ||
-        sp.specialties.some((s) => s.includes('ناخن') || s.includes('مژه'))
-      );
-    }
-    if (proSpecialtyFilter === 'massage') {
-      return (
-        sp.roleTitle.includes('ماساژ') ||
-        sp.roleTitle.includes('اسپا') ||
-        sp.specialties.some((s) => s.includes('ماساژ') || s.includes('اسپا'))
-      );
-    }
-    if (proSpecialtyFilter === 'men') {
-      return (
-        sp.roleTitle.includes('مردانه') ||
-        sp.specialties.some((s) => s.includes('فید') || s.includes('داماد'))
-      );
-    }
-    return true;
-  });
-
-  const spotlightSalon =
-    sortedHomeSalons.find(
-      (b) => b.isSponsored && b.sponsoredPlacement === 'HERO_SPOTLIGHT'
-    ) ??
-    sortedHomeSalons.find((b) => b.featured) ??
-    null;
-
-  const spotlightSpecialist =
-    (spotlightSalon
-      ? publicSpecialists.find(
-          (sp) =>
-            sp.businessId === spotlightSalon.id ||
-            sp.businessId === spotlightSalon.slug
-        )
-      : undefined) ??
-    publicSpecialists.find((sp) => {
-      const parent = approvedSalons.find(
-        (b) => b.id === sp.businessId || b.slug === sp.businessId
-      );
-      return Boolean(sp.avatarUrl || parent?.avatarUrl);
-    }) ??
-    publicSpecialists[0];
-
-  const spotlightParentBiz = spotlightSpecialist
-    ? approvedSalons.find(
-        (b) =>
-          b.id === spotlightSpecialist.businessId ||
-          b.slug === spotlightSpecialist.businessId
-      )
-    : undefined;
-
-  const spotlightAvatarSrc =
-    spotlightSpecialist?.avatarUrl ||
-    spotlightParentBiz?.avatarUrl ||
-    (spotlightSpecialist
-      ? getSpecialistAvatarUrl(
-          spotlightSpecialist.fullName,
-          spotlightSpecialist.roleTitle
-        )
-      : '');
-
-  const isSpotlightFav = spotlightSpecialist
-    ? favoriteSpecialistIds.includes(spotlightSpecialist.id)
-    : false;
-
-  const categoryScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const [isCatScrollPaused, setIsCatScrollPaused] = useState(false);
 
   useEffect(() => {
-    const el = categoryScrollRef.current;
-    if (!el || isCatScrollPaused) return;
-    let intervalId: number | null = null;
-    // تاخیر در شروع اسکرول خودکار تا در حین بارگذاری اولیه صفحه هیچ Forced Reflow رخ ندهد
-    const delayTimer = window.setTimeout(() => {
-      intervalId = window.setInterval(() => {
-        if (!el || document.hidden) return;
-        el.scrollBy({ left: -120, behavior: 'smooth' });
-      }, 5500);
-    }, 10000);
-    return () => {
-      window.clearTimeout(delayTimer);
-      if (intervalId !== null) window.clearInterval(intervalId);
-    };
-  }, [isCatScrollPaused, categories.length]);
+    if (redirectTarget) {
+      navigate(redirectTarget, { replace: true });
+    }
+  }, [redirectTarget, navigate]);
+
+  useEffect(() => {
+    if (!location.hash) return;
+    const id = location.hash.replace('#', '');
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [location.hash]);
+
+  if (redirectTarget) {
+    return (
+      <div
+        data-testid="landing-auto-redirecting"
+        className="min-h-[60vh] flex items-center justify-center bg-white"
+      >
+        <div className="text-center space-y-2">
+          <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#0057FF] border-t-transparent animate-spin" />
+          <p className="text-xs font-bold text-[#64748B]">
+            در حال انتقال به پنل شما...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const isRealLoggedInUser = Boolean(authUser && !isAutoPreviewDemoUser(authUser));
+
+  const handleBusinessStart = () => {
+    if (
+      isRealLoggedInUser &&
+      (ownedBusinessId || authUser?.roles?.includes('BUSINESS_OWNER'))
+    ) {
+      navigate('/app');
+      return;
+    }
+    navigate('/business/register');
+  };
+
+  const handleCustomerEnter = () => {
+    if (isRealLoggedInUser) {
+      navigate('/me');
+      return;
+    }
+    navigate('/login');
+  };
+
+  const scrollTrack = (
+    ref: React.RefObject<HTMLDivElement | null>,
+    direction: 'next' | 'prev'
+  ) => {
+    if (!ref.current) return;
+    const delta = direction === 'next' ? -320 : 320;
+    ref.current.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+
+  const handleConsultSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const cleanedPhone = consultPhone.replace(/[^\d۰-۹]/g, '');
+    if (consultName.trim().length < 2) {
+      setConsultError('لطفاً نام خود یا نام سالن را وارد کنید.');
+      return;
+    }
+    if (cleanedPhone.length < 10) {
+      setConsultError('لطفاً شماره موبایل معتبر ۱۱ رقمی وارد کنید.');
+      return;
+    }
+    setConsultError('');
+    setConsultSubmitted(true);
+  };
+
+  const closeConsultationModal = () => {
+    setConsultationOpen(false);
+    setTimeout(() => {
+      setConsultSubmitted(false);
+      setConsultError('');
+    }, 200);
+  };
 
   return (
-    <div className="space-y-7 sm:space-y-10">
-      {/* ۱. بخش Hero صفحه اصلی — ارتفاع 100vh در موبایل، بدون بردر ردیوس در موبایل، و بخش ویژگی‌ها با پس‌زمینه کاملاً شفاف */}
-      <section className="relative overflow-hidden -mx-3.5 -mt-4 rounded-none sm:mx-0 sm:mt-0 sm:rounded-[32px] border-b sm:border border-[#0057FF]/25 bg-[#04123B] shadow-[0_20px_50px_-16px_rgba(4,14,46,0.55)] h-[calc(100dvh-56px)] min-h-[calc(100vh-56px)] sm:h-auto sm:min-h-[480px] flex flex-col justify-between">
-        {/* تصویر پس‌زمینه اسپا با وضوح بالا (HD WebP) بدون تداخل رنگ آبی روی تصویر چهره */}
-        <div className="absolute inset-0 pointer-events-none select-none">
-          <img
-            src={TIMETO_HERO_SPA_WEBP_URL}
-            srcSet="/assets/beauty/timeto-hero-spa.webp 1x, /assets/beauty/timeto-hero-spa-hd.webp 2x"
-            alt="رزرو آنلاین خدمات زیبایی و مراقبت فردی در تایم تو"
-            width={1024}
-            height={1024}
-            fetchPriority="high"
-            decoding="sync"
-            className="w-full h-full object-cover object-[24%_center] sm:object-left"
-          />
-          {/* گرادیان نرم فقط در سمت راست برای خوانایی تیتر، بدون پوشاندن چهره در سمت چپ */}
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                'linear-gradient(270deg, rgba(4,16,54,0.72) 0%, rgba(5,22,74,0.34) 38%, rgba(5,22,74,0) 64%)',
-            }}
-          />
-          <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-[#04123B]/80 via-[#04123B]/25 to-transparent" />
-        </div>
+    <div id="top" className="w-full bg-white text-[#061138] overflow-x-clip">
+      {/* ۱. بخش هیرو (Hero) — سفید، تمیز، مینیمال با موکاپ‌های تایم تو */}
+      <section className="pt-7 pb-14 sm:pt-11 sm:pb-20 px-4 sm:px-6 lg:px-8">
+        <div className="max-w-5xl mx-auto text-center">
+          <h1 className="text-[32px] sm:text-[44px] lg:text-[50px] font-black text-[#061138] leading-[1.26] tracking-tight">
+            تایم تو: پلتفرم
+            <br />
+            رزرو آنلاین نوبت
+            <br />
+            برای هر خدمت‌دهنده
+          </h1>
 
-        {/* محتوای اصلی راست‌چین شده: در موبایل تیتر و توضیح در بالا و دکمه مشاهده سالن‌ها دقیقاً در پایین قاب (بالای نوار شیشه‌ای) در تمام ابعاد گوشی‌ها */}
-        <div className="relative z-20 px-4 pt-6 pb-16 sm:px-10 sm:pt-16 sm:pb-6 flex flex-col justify-between flex-1 gap-4">
-          <div className="max-w-md w-full mr-0 ml-auto text-right mt-1 sm:mt-4 flex-1 sm:flex-initial flex flex-col justify-between sm:block">
-            <div className="space-y-2">
-              <h1 className="text-2xl sm:text-4xl lg:text-[42px] font-black text-white leading-[1.3] tracking-tight drop-shadow-xs">
-                <span className="block">وقت زیبایی تو،</span>
-                <span className="relative inline-block mt-0.5 bg-gradient-to-l from-[#38BDF8] via-[#22D3EE] to-[#60A5FA] bg-clip-text text-transparent pb-1.5">
-                  به انتخاب تو
-                  <svg
-                    viewBox="0 0 240 24"
-                    fill="none"
-                    className="w-36 sm:w-52 h-3.5 sm:h-4 mt-0.5 mr-auto ml-0"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M8 18C68 4 154 3 232 12"
-                      stroke="url(#timetoHeroArc)"
-                      strokeWidth="4"
-                      strokeLinecap="round"
-                    />
-                    <defs>
-                      <linearGradient
-                        id="timetoHeroArc"
-                        x1="232"
-                        y1="12"
-                        x2="8"
-                        y2="18"
-                        gradientUnits="userSpaceOnUse"
-                      >
-                        <stop stopColor="#38BDF8" stopOpacity="0.15" />
-                        <stop offset="0.5" stopColor="#38BDF8" />
-                        <stop offset="1" stopColor="#E0F2FE" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                </span>
-              </h1>
+          <p className="mt-4 max-w-xl mx-auto text-[14px] sm:text-[15.5px] leading-7 text-[#475569] font-medium">
+            برای آرایشگرها، ناخن‌کارها، سالن‌های زیبایی و مراکز پوست و لیزر؛ لینک
+            رزروت رو بذار تا مشتری‌هات خودشون وقت خالی رو ببینن و نوبت بگیرن.
+          </p>
 
-              <p className="pt-1 text-xs sm:text-sm lg:text-base text-white/95 font-semibold leading-relaxed max-w-xs sm:max-w-sm drop-shadow-xs">
-                رزرو آنلاین خدمات زیبایی{' '}
-                <br />
-                و مراقبت فردی در بهترین سالن‌ها
-              </p>
-            </div>
-
-            <div className="mt-auto pt-[220px] pb-2 sm:pt-0 sm:pb-0 sm:mt-6 flex flex-wrap items-center gap-2.5">
-              <Link
-                to="/search"
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 sm:px-6 sm:py-3 rounded-full bg-gradient-to-l from-[#0077FF] via-[#0062FF] to-[#0047FF] hover:from-[#0088FF] hover:to-[#0055FF] text-white text-xs sm:text-sm font-extrabold shadow-[0_10px_24px_-6px_rgba(0,102,255,0.65)] border border-[#60A5FA]/35 transition-all active:scale-95"
-              >
-                <span>مشاهده سالن‌های زیبایی</span>
-                <ChevronLeft className="w-4 h-4 stroke-[2.5]" />
-              </Link>
-            </div>
-          </div>
-
-          {/* نوار ۳ ستونه با پس‌زمینه نیمه‌شفاف ملایم برای خوانایی دیداری بهتر در حالی که تصویر پشت آن پیداست */}
-          <div className="space-y-3">
-            <div className="max-w-md sm:max-w-lg mx-auto w-full rounded-2xl bg-[#04123B]/45 backdrop-blur-md border border-white/25 px-2.5 py-2.5 sm:px-4 sm:py-3 shadow-sm">
-              <div className="grid grid-cols-3 text-center">
-                <Link
-                  to="/search"
-                  className="px-1.5 flex flex-col items-center justify-center gap-1 group"
-                >
-                  <Zap className="w-4 h-4 sm:w-5 sm:h-5 text-[#38BDF8] fill-[#38BDF8] drop-shadow-xs transition-transform group-hover:scale-110" />
-                  <span className="text-[11px] sm:text-xs font-extrabold text-white drop-shadow-xs leading-tight">
-                    رزرو سریع و آنلاین
-                  </span>
-                </Link>
-
-                <a
-                  href="#home-salons-section"
-                  className="px-1.5 border-x border-white/25 flex flex-col items-center justify-center gap-1 group"
-                >
-                  <Star className="w-4 h-4 sm:w-5 sm:h-5 text-[#38BDF8] stroke-[2.2] drop-shadow-xs transition-transform group-hover:scale-110" />
-                  <span className="text-[11px] sm:text-xs font-extrabold text-white drop-shadow-xs leading-tight">
-                    نظرات واقعی مشتریان
-                  </span>
-                </a>
-
-                <Link
-                  to="/search"
-                  className="px-1.5 flex flex-col items-center justify-center gap-1 group"
-                >
-                  <ShieldCheck className="w-4 h-4 sm:w-5 sm:h-5 text-[#38BDF8] stroke-[2.2] drop-shadow-xs transition-transform group-hover:scale-110" />
-                  <span className="text-[11px] sm:text-xs font-extrabold text-white drop-shadow-xs leading-tight">
-                    پرداخت امن و مطمئن
-                  </span>
-                </Link>
-              </div>
-            </div>
-
-            <div className="flex justify-center">
-              <a
-                href="#home-categories-section"
-                aria-label="اسکرول به دسته‌بندی خدمات"
-                className="w-8 h-8 rounded-full bg-transparent hover:bg-white/10 border border-white/25 text-white/90 inline-flex items-center justify-center transition-all"
-              >
-                <ChevronsDown className="w-4 h-4 animate-bounce" />
-              </a>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ۱-ب. دسته‌بندی خدمات زیبایی (باکس‌های ۱×۱ مربعی با اسکرول افقی خودکار و لمسی زیر هیرو) */}
-      <section
-        id="home-categories-section"
-        className="space-y-3"
-        onMouseEnter={() => setIsCatScrollPaused(true)}
-        onMouseLeave={() => setIsCatScrollPaused(false)}
-        onTouchStart={() => setIsCatScrollPaused(true)}
-        onTouchEnd={() => setIsCatScrollPaused(false)}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base sm:text-lg font-extrabold text-[#061138]">
-              دسته‌بندی خدمات زیبایی
-            </h2>
-          </div>
-          <Link
-            to="/search"
-            className="text-xs font-bold text-[#0057FF] hover:text-[#0044CC] inline-flex items-center gap-1"
-          >
-            <span>همه خدمات</span>
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-
-        <div
-          ref={categoryScrollRef}
-          data-no-swipe="true"
-          className="flex items-center gap-2.5 sm:gap-3.5 overflow-x-auto pb-1.5 no-scrollbar scroll-smooth"
-        >
-          <Link
-            to="/search"
-            className="w-24 h-24 sm:w-28 sm:h-28 aspect-square shrink-0 rounded-2xl bg-gradient-to-br from-[#061138] to-[#0057FF] text-white p-2.5 flex flex-col items-center justify-center text-center gap-2 shadow-sm hover:shadow-md transition-all active:scale-95"
-          >
-            <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/15 flex items-center justify-center">
-              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-[#38BDF8]" />
-            </span>
-            <span className="text-[11px] sm:text-xs font-extrabold leading-tight line-clamp-1">
-              همه خدمات
-            </span>
-          </Link>
-
-          {categories.map((cat) => (
-            <Link
-              key={cat.id}
-              to={`/search?category=${cat.slug}`}
-              className="w-24 h-24 sm:w-28 sm:h-28 aspect-square shrink-0 rounded-2xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] p-2.5 flex flex-col items-center justify-center text-center gap-2 shadow-2xs hover:shadow-sm transition-all group active:scale-95"
+          {/* دو دکمه اصلی هیرو */}
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={handleBusinessStart}
+              data-testid="hero-quick-start-btn"
+              className="px-6 py-2.5 rounded-[10px] bg-[#061138] hover:bg-[#0057FF] text-white text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
             >
-              <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#EFF6FF] group-hover:bg-[#0057FF] flex items-center justify-center transition-colors">
-                <span className="group-hover:[&_svg]:!text-white transition-colors">
-                  {CATEGORY_ICON_MAP[cat.iconName] ?? (
-                    <Sparkles className="w-4 h-4 text-[#0057FF]" />
-                  )}
-                </span>
-              </span>
-              <span className="text-[11px] sm:text-xs font-extrabold text-[#061138] group-hover:text-[#0057FF] leading-tight line-clamp-1 transition-colors">
-                {cat.title}
-              </span>
-            </Link>
-          ))}
-        </div>
-      </section>
-
-      {/* ۲. بخش پیشنهادهای ویژه (Special Offers) */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-xs font-bold text-[#0057FF]">
-              تخفیف‌ها و پکیج‌های فصلی اصفهان
-            </p>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#061138]">
-              پیشنهادهای ویژه رزرو آنلاین
-            </h2>
+              راه‌اندازی سریع!
+            </button>
+            <button
+              type="button"
+              onClick={() => setConsultationOpen(true)}
+              data-testid="hero-consult-btn"
+              className="px-5 py-2.5 rounded-[10px] bg-white hover:bg-[#F3F6FC] text-[#061138] border border-[#D8E1EE] text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              درخواست مشاوره فوری
+            </button>
           </div>
-          <Link
-            to="/search"
-            className="text-xs font-bold text-[#0057FF] hover:text-[#0044CC] inline-flex items-center gap-1"
-          >
-            <span>همه پیشنهادها</span>
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </Link>
-        </div>
 
-        {showHomeSkeleton ? (
-          <div
-            className="grid grid-cols-1 lg:grid-cols-12 gap-5 animate-pulse"
-            aria-label="در حال بارگذاری پیشنهادهای ویژه"
-          >
-            <div className="lg:col-span-7 h-56 rounded-3xl bg-slate-200/80 border border-[#CBD5E1]" />
-            <div className="lg:col-span-5 h-56 rounded-3xl bg-white border border-[#CBD5E1]" />
-          </div>
-        ) : homeBannerPrimary ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div
-            className={`${
-              sortedHomeSalons.length > 1 &&
-              homeBannerSecondary &&
-              homeBannerSecondary.id !== homeBannerPrimary?.id
-                ? 'lg:col-span-7'
-                : 'lg:col-span-12'
-            } relative rounded-3xl overflow-hidden bg-gradient-to-l from-[#061138] via-[#0A2568] to-[#0057FF] text-white p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-6 shadow-[0_18px_45px_-18px_rgba(0,87,255,0.35)]`}
-          >
-            <div className="space-y-3.5 max-w-md z-10">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-xs text-xs font-extrabold text-[#00E5FF]">
-                <Percent className="w-3.5 h-3.5 text-[#F59E0B]" />
-                <span>
-                  {homeBannerPrimary.sponsoredLabel ||
-                    'پیشنهاد ویژه رزرو آنلاین'}
-                </span>
-              </span>
-              <h3 className="text-lg sm:text-2xl font-extrabold leading-snug">
-                {`${homeBannerPrimary.name} (${homeBannerPrimary.neighborhood})`}
-              </h3>
-              <p className="text-xs sm:text-sm text-white/85 leading-relaxed">
-                {homeBannerPrimary.shortDescription}
-              </p>
-              <div className="pt-1 flex flex-wrap items-center gap-2.5">
-                <Link
-                  to={`/salon/${homeBannerPrimary.slug}`}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#00E5FF] text-[#061138] hover:bg-white text-xs sm:text-sm font-extrabold transition-colors shadow-sm"
-                >
-                  <span>مشاهده پروفایل سالن</span>
-                  <ArrowLeft className="w-4 h-4" />
-                </Link>
-                <span className="text-xs font-bold text-slate-200 tabular-nums">
-                  {(() => {
-                    const count = services.filter(
-                      (s) =>
-                        s.isActive !== false &&
-                        (s.businessId === homeBannerPrimary.id ||
-                          s.businessId === homeBannerPrimary.slug)
-                    ).length;
-                    return count > 0
-                      ? `${toPersianDigits(count)} خدمت قابل رزرو آنلاین`
-                      : 'رزرو آنلاین ۲۴ ساعته';
-                  })()}
-                </span>
+          {/* باکس فشرده و شفاف ورود مشتری‌ها */}
+          <div className="mt-6 max-w-[430px] mx-auto bg-[#F8FAFC] border border-[#E6EDF7] rounded-[14px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-right">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={bookingCalendar3DIcon}
+                alt="رزرو آنلاین مشتری تایم تو"
+                className="w-10 h-10 rounded-[10px] object-cover shrink-0 border border-[#E2E8F0]"
+              />
+              <div className="min-w-0">
+                <p className="text-[13px] font-extrabold text-[#061138] leading-snug">
+                  می‌خوای نوبت بگیری؟
+                </p>
+                <p className="text-[11px] font-medium text-[#64748B] leading-5">
+                  خدمت‌دهنده‌ت رو پیدا کن و رزرو کن
+                </p>
               </div>
             </div>
-
-            <div className="w-full sm:w-44 h-44 rounded-2xl overflow-hidden border-2 border-white/25 shrink-0 shadow-lg">
-              <img
-                src={
-                  homeBannerPrimary.avatarUrl ||
-                  homeBannerPrimary.coverUrl ||
-                  getBeautyPhotoUrl(homeBannerPrimary.name, homeBannerPrimary.typeLabel)
-                }
-                alt={homeBannerPrimary.name}
-                loading="lazy"
-                decoding="async"
-                width={176}
-                height={176}
-                className="w-full h-full object-cover"
-              />
-            </div>
+            <button
+              type="button"
+              onClick={handleCustomerEnter}
+              data-testid="hero-customer-login-btn"
+              className="px-3.5 py-2 rounded-[9px] bg-[#061138] hover:bg-[#0057FF] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              ورود مشتری
+            </button>
           </div>
+        </div>
 
-          {sortedHomeSalons.length > 1 &&
-          homeBannerSecondary &&
-          homeBannerSecondary.id !== homeBannerPrimary?.id ? (
-            <div className="lg:col-span-5 rounded-3xl border border-[#CBD5E1] bg-white p-6 sm:p-7 flex flex-col justify-between gap-5 shadow-xs">
-              <div className="flex items-start justify-between gap-4">
-                <div className="space-y-2">
-                  <span className="inline-block px-3 py-1 rounded-full bg-[#E0ECFF] text-[#0057FF] text-xs font-extrabold">
-                    {homeBannerSecondary.sponsoredLabel ||
-                      'پیشنهاد ویژه · رزرو آنی'}
-                  </span>
-                  <h3 className="text-base sm:text-lg font-extrabold text-[#061138] leading-snug">
-                    {`${homeBannerSecondary.name} · ${homeBannerSecondary.neighborhood}`}
-                  </h3>
-                  <p className="text-xs text-[#334155] leading-relaxed line-clamp-2">
-                    {homeBannerSecondary.shortDescription}
-                  </p>
-                </div>
-                <div className="w-20 h-20 rounded-2xl overflow-hidden border border-[#CBD5E1] shadow-sm shrink-0">
+        {/* کارت بصری سه گوشی + ۴ مزیت کلیدی روی گرادیان آبی تایم تو */}
+        <div className="mt-8 sm:mt-10 max-w-[960px] mx-auto rounded-[28px] overflow-hidden bg-gradient-to-b from-[#EDF4FF] via-[#4D8CFF] to-[#0044DD] px-4 sm:px-8 pt-8 sm:pt-11 pb-6 sm:pb-8 shadow-[0_24px_60px_-24px_rgba(0,87,255,0.35)]">
+          {/* ردیف ۳ موکاپ موبایل واقعی رابط کاربری تایم تو */}
+          <div className="grid grid-cols-1 md:grid-cols-12 items-end gap-4 sm:gap-5 max-w-[820px] mx-auto">
+            {/* گوشی راست (پروفایل عمومی و خدمات) */}
+            <div className="hidden md:block md:col-span-4 bg-[#0B1229] p-[7px] rounded-[26px] shadow-[0_18px_40px_rgba(6,17,56,0.28)] translate-y-2">
+              <div className="bg-white rounded-[20px] overflow-hidden text-right">
+                <div className="relative h-24 overflow-hidden">
                   <img
-                    src={
-                      homeBannerSecondary.avatarUrl ||
-                      getBeautyPhotoUrl(homeBannerSecondary.name, 'پوست و فیشیال')
-                    }
-                    alt={homeBannerSecondary.name}
-                    loading="lazy"
-                    decoding="async"
-                    width={80}
-                    height={80}
+                    src="/assets/beauty/salon-women-1.jpg"
+                    alt="صفحه رزرو اختصاصی سالن در تایم تو"
                     className="w-full h-full object-cover"
                   />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] text-[#475569] font-semibold block">
-                    خدمات و تعرفه‌ها
-                  </span>
-                  <span className="text-sm font-extrabold text-[#0057FF] tabular-nums">
-                    {(() => {
-                      const count = services.filter(
-                        (s) =>
-                          s.isActive !== false &&
-                          (s.businessId === homeBannerSecondary.id ||
-                            s.businessId === homeBannerSecondary.slug)
-                      ).length;
-                      return count > 0
-                        ? `${toPersianDigits(count)} خدمت فعال`
-                        : 'رزرو آنلاین آنی';
-                    })()}
-                  </span>
-                </div>
-                <Link
-                  to={`/salon/${homeBannerSecondary.slug}`}
-                  className="px-4 py-2 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors shadow-[0_6px_16px_-4px_rgba(0,87,255,0.4)]"
-                >
-                  <span>مشاهده سالن</span>
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            </div>
-          ) : null}
-        </div>
-        ) : null}
-
-        {extraSponsoredSalons.length > 0 ? (
-          <div className="pt-2 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-extrabold text-[#061138]">
-                سایر سالن‌های دارای پیشنهاد ویژه (ورق بزنید)
-              </span>
-              <span className="text-[11px] font-semibold text-[#475569]">
-                نمایش چرخشی عادلانه ←
-              </span>
-            </div>
-            <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 pb-2 no-scrollbar">
-              {extraSponsoredSalons.map((sponBiz) => (
-                <Link
-                  key={sponBiz.id}
-                  to={`/salon/${sponBiz.slug}`}
-                  className="w-[270px] sm:w-[310px] shrink-0 snap-start rounded-2xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] p-3.5 flex items-center gap-3 shadow-2xs transition-all"
-                >
-                  <img
-                    src={
-                      sponBiz.avatarUrl ||
-                      getBeautyPhotoUrl(sponBiz.name, sponBiz.typeLabel)
-                    }
-                    alt={sponBiz.name}
-                    width={56}
-                    height={56}
-                    loading="lazy"
-                    decoding="async"
-                    className="w-14 h-14 rounded-xl object-cover border border-[#E2E8F0] shrink-0"
-                  />
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <span className="inline-block px-2 py-0.5 rounded-full bg-[#E0ECFF] text-[#0057FF] text-[10px] font-extrabold">
-                      {sponBiz.sponsoredLabel || 'پیشنهاد ویژه'}
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/80 via-transparent to-transparent" />
+                  <div className="absolute bottom-2 right-2.5 left-2.5 flex items-end justify-between text-white">
+                    <div>
+                      <p className="text-[11px] font-black leading-tight">
+                        سالن زیبایی رُز طلایی
+                      </p>
+                      <p className="text-[9px] text-white/80">تهران · الهیه</p>
+                    </div>
+                    <span className="text-[10px] font-extrabold tabular-nums">
+                      ۴.۹ ★
                     </span>
-                    <p className="text-xs font-extrabold text-[#061138] truncate">
-                      {sponBiz.name}
-                    </p>
-                    <p className="text-[11px] text-[#475569] truncate">
-                      {sponBiz.neighborhood} · ★{' '}
-                      {toPersianDigits(sponBiz.rating)}
-                    </p>
                   </div>
-                </Link>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </section>
-
-      {/* ۳. بخش متخصصان برجسته (Pro Care) */}
-      <section className="space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold text-[#0057FF] mb-1">
-              انتخاب مستقیم متخصص (Pro Care)
-            </p>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#061138]">
-              متخصصان زیبایی، پوست و پیرایش اصفهان
-            </h2>
-          </div>
-          <Link
-            to="/search"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0057FF] hover:text-[#0044CC] transition-colors shrink-0"
-          >
-            <span>مشاهده همه متخصصان</span>
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-            {[
-              { id: 'ALL', label: 'همه متخصصان' },
-              { id: 'laser', label: 'لیزر موهای زائد' },
-              { id: 'massage', label: 'ماساژ و اسپا' },
-              { id: 'hair', label: 'مو و رنگ' },
-              { id: 'skin', label: 'پوست و میکاپ' },
-              { id: 'nails', label: 'ناخن و مژه' },
-              { id: 'men', label: 'پیرایش مردانه' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setProSpecialtyFilter(tab.id)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                  proSpecialtyFilter === tab.id
-                    ? 'bg-[#0057FF] text-white shadow-2xs'
-                    : 'bg-white border border-[#CBD5E1] text-[#334155] hover:text-[#061138]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-          <span className="sm:hidden text-[11px] font-semibold text-[#475569] shrink-0">
-            ورق بزنید ←
-          </span>
-        </div>
-
-        {showHomeSkeleton ? (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-5 animate-pulse">
-            {[1, 2, 3, 4].map((idx) => (
-              <div
-                key={idx}
-                className="h-64 rounded-2xl bg-white border border-[#E2E8F0]"
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:gap-5 no-scrollbar">
-            {filteredProfessionals.map((sp) => (
-              <div
-                key={sp.id}
-                className="w-[215px] sm:w-auto shrink-0 snap-start"
-              >
-                <ProfessionalCard
-                  specialist={sp}
-                  isFavorite={favoriteSpecialistIds.includes(sp.id)}
-                  onToggleFavorite={toggleFavoriteSpecialist}
-                />
-              </div>
-            ))}
-          </div>
-        )}
-
-        {spotlightSpecialist ? (
-          <div className="rounded-3xl border border-[#CBD5E1] bg-white p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-center shadow-xs">
-            <div className="lg:col-span-4 relative h-56 sm:h-64 rounded-2xl overflow-hidden bg-slate-900">
-              <img
-                src={spotlightAvatarSrc}
-                alt={spotlightSpecialist.fullName}
-                loading="lazy"
-                decoding="async"
-                width={256}
-                height={256}
-                className="w-full h-full object-cover object-top"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/85 via-transparent to-transparent" />
-              <button
-                type="button"
-                onClick={() => toggleFavoriteSpecialist(spotlightSpecialist.id)}
-                aria-label="افزودن متخصص منتخب به علاقه‌مندی‌ها"
-                className="absolute top-3 left-3 w-9 h-9 rounded-full bg-white/90 hover:bg-white flex items-center justify-center shadow-sm cursor-pointer transition-transform active:scale-95"
-              >
-                <Heart
-                  className={`w-4 h-4 ${
-                    isSpotlightFav
-                      ? 'text-[#0057FF] fill-[#0057FF]'
-                      : 'text-[#061138]'
-                  }`}
-                />
-              </button>
-              <div className="absolute bottom-3 inset-x-4 text-white flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-extrabold">
-                    {spotlightSpecialist.fullName}
-                  </p>
-                  <p className="text-[11px] text-white/80">
-                    {spotlightSpecialist.roleTitle}
-                  </p>
                 </div>
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-bold tabular-nums">
-                  <Star className="w-3.5 h-3.5 text-[#F59E0B] fill-[#F59E0B]" />
-                  <span>{toPersianDigits(spotlightSpecialist.rating)}</span>
-                </span>
+                <div className="p-3 space-y-2">
+                  <p className="text-[10px] font-extrabold text-[#061138]">
+                    انتخاب خدمت آنلاین
+                  </p>
+                  <div className="space-y-1.5">
+                    {[
+                      { name: 'کاشت و طراحی ناخن', time: '۶۰ دقیقه', price: '۴۵۰,۰۰۰' },
+                      { name: 'پاکسازی و فیشیال پوست', time: '۷۵ دقیقه', price: '۶۸۰,۰۰۰' },
+                      { name: 'رنگ و لایت تخصصی', time: '۱۲۰ دقیقه', price: '۱,۹۰۰,۰۰۰' },
+                    ].map((srv) => (
+                      <div
+                        key={srv.name}
+                        className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#EDF2F7]"
+                      >
+                        <div>
+                          <p className="text-[10px] font-bold text-[#061138]">
+                            {srv.name}
+                          </p>
+                          <p className="text-[9px] text-[#64748B] tabular-nums">
+                            {srv.time}
+                          </p>
+                        </div>
+                        <span className="text-[10px] font-extrabold text-[#0057FF] tabular-nums">
+                          {srv.price}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className="lg:col-span-8 space-y-3 sm:space-y-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-3 py-1 rounded-full bg-[#E0ECFF] text-[#0057FF] text-xs font-bold">
-                  منتخب ماه مراجعان اصفهان
-                </span>
-                <span className="text-xs text-[#475569] tabular-nums">
-                  {toPersianDigits(spotlightSpecialist.experienceYears)} سال
-                  سابقه تخصصی · {spotlightSpecialist.city}
-                </span>
-              </div>
-              <h3 className="text-base sm:text-xl font-extrabold text-[#061138]">
-                تجربه خدمات تخصصی با {spotlightSpecialist.fullName} (
-                {spotlightSpecialist.roleTitle})
-              </h3>
-              <p className="text-xs sm:text-sm text-[#334155] leading-relaxed line-clamp-2 sm:line-clamp-none">
-                {spotlightSpecialist.bio}
-              </p>
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2E8F0]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(spotlightSpecialist.specialties || []).map((spec) => (
-                    <span
-                      key={spec}
-                      className="px-2.5 py-1 rounded-full bg-[#F8FAFC] border border-[#CBD5E1] text-[11px] font-semibold text-[#334155]"
-                    >
-                      {spec}
+            {/* گوشی وسط (بزرگ‌تر — پیشخوان و تقویم روزانه تایم تو) */}
+            <div className="md:col-span-4 bg-[#061138] p-[8px] rounded-[30px] shadow-[0_24px_48px_rgba(6,17,56,0.36)] z-10">
+              <div className="bg-white rounded-[23px] overflow-hidden text-right">
+                <div className="bg-[#061138] text-white px-4 pt-4 pb-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] text-[#60A5FA] font-bold">
+                      پیشخوان امروز
                     </span>
+                    <span className="text-[10px] font-bold text-white/75 tabular-nums">
+                      دوشنبه ۱۸ آذر
+                    </span>
+                  </div>
+                  <p className="text-sm font-black mt-1">تایم تو · تقویم هوشمند</p>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <div className="bg-white/10 rounded-xl p-2">
+                      <p className="text-[9px] text-white/70">نوبت‌های امروز</p>
+                      <p className="text-sm font-black tabular-nums mt-0.5">
+                        ۱۲ نوبت
+                      </p>
+                    </div>
+                    <div className="bg-white/10 rounded-xl p-2">
+                      <p className="text-[9px] text-white/70">وقت‌های خالی</p>
+                      <p className="text-sm font-black text-[#4DF0FF] tabular-nums mt-0.5">
+                        ۳ ساعت
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3.5 space-y-2">
+                  {[
+                    {
+                      time: '۱۰:۳۰',
+                      name: 'مهسا کریمی',
+                      service: 'ترمیم ناخن و ژلیش',
+                      status: 'تایید شده',
+                    },
+                    {
+                      time: '۱۲:۰۰',
+                      name: 'نیلوفر احمدی',
+                      service: 'فیشیال کلاسیک پوست',
+                      status: 'یادآوری ارسال شد',
+                    },
+                    {
+                      time: '۱۵:۳۰',
+                      name: 'پریسا راد',
+                      service: 'اصلاح و براشینگ',
+                      status: 'رزرو آنلاین',
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.time}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E9EEF6]"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-extrabold text-[#061138] truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-[9.5px] text-[#64748B] truncate">
+                          {item.service}
+                        </p>
+                      </div>
+                      <div className="text-left shrink-0">
+                        <p className="text-[11px] font-black text-[#0057FF] tabular-nums">
+                          {item.time}
+                        </p>
+                        <p className="text-[9px] font-bold text-[#059669]">
+                          {item.status}
+                        </p>
+                      </div>
+                    </div>
                   ))}
                 </div>
-                <Link
-                  to={`/pro/${spotlightSpecialist.slug}`}
-                  className="px-5 py-2.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-bold inline-flex items-center gap-2 transition-colors"
-                >
-                  <span>مشاهده پروفایل و تقویم آزاد</span>
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                </Link>
+              </div>
+            </div>
+
+            {/* گوشی چپ (ابزارهای هوشمند: بستن ساعت و استوری‌ساز) */}
+            <div className="hidden md:block md:col-span-4 bg-[#0B1229] p-[7px] rounded-[26px] shadow-[0_18px_40px_rgba(6,17,56,0.28)] translate-y-2">
+              <div className="bg-white rounded-[20px] overflow-hidden text-right p-3.5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-black text-[#061138]">
+                    مدیریت سریع وقت‌ها
+                  </span>
+                  <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
+                </div>
+                <div className="rounded-xl bg-[#F3F6FC] p-2.5 space-y-1.5">
+                  <p className="text-[10px] font-extrabold text-[#061138]">
+                    درآمد هفتگی ثبت‌شده
+                  </p>
+                  <p className="text-sm font-black text-[#0057FF] tabular-nums">
+                    ۱۸,۴۵۰,۰۰۰ تومان
+                  </p>
+                  <div className="flex items-end gap-1.5 h-10 pt-1">
+                    {[42, 68, 55, 85, 74, 96, 62].map((bar, idx) => (
+                      <div
+                        key={idx}
+                        style={{ height: `${bar}%` }}
+                        className={`flex-1 rounded-t-md ${
+                          idx === 5 ? 'bg-[#0057FF]' : 'bg-[#BFDBFE]'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-2.5 py-2 rounded-xl border border-[#E6EDF7] bg-white">
+                    <span className="text-[10px] font-bold text-[#061138]">
+                      بستن ساعت استراحت
+                    </span>
+                    <span className="text-[9.5px] font-extrabold text-[#0057FF] tabular-nums">
+                      ۱۳ تا ۱۴
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-[#061138] text-white">
+                    <span className="text-[10px] font-bold">
+                      استوری‌ساز وقت‌های خالی
+                    </span>
+                    <Sparkles className="w-3.5 h-3.5 text-[#4DF0FF]" />
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-        ) : null}
-      </section>
 
-      {/* ۴. سالن‌ها و مراکز منتخب اصفهان */}
-      <section id="home-salons-section" className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold text-[#0057FF] mb-1">
-              رزرو مستقیم در برترین مراکز اصفهان
-            </p>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#061138]">
-              سالن‌های زیبایی، مراکز لیزر و آرایشگاه‌های منتخب
-            </h2>
-          </div>
-
-          <div className="flex items-center justify-between sm:justify-end gap-3">
-            <Link
-              to="/search"
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0057FF] hover:text-[#0044CC] transition-colors shrink-0"
-            >
-              <span>همه سالن‌ها</span>
-              <ArrowLeft className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-white border border-[#CBD5E1] shadow-2xs">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {/* ۴ مزیت سریع زیر گوشی‌ها */}
+          <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-[780px] mx-auto">
             {[
-              { id: 'ALL', label: 'همه سالن‌ها (خانم و آقا)' },
-              {
-                id: 'FEMALE',
-                label: 'خانم (سالن‌های بانوان)',
-              },
-              {
-                id: 'MALE',
-                label: 'آقا (پیرایش آقایان)',
-              },
-            ].map((gTab) => (
-              <button
-                key={gTab.id}
-                type="button"
-                onClick={() =>
-                  setGenderAudienceFilter(
-                    gTab.id as 'ALL' | 'FEMALE' | 'MALE'
-                  )
-                }
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer ${
-                  genderAudienceFilter === gTab.id
-                    ? 'bg-[#0057FF] text-white shadow-2xs'
-                    : 'bg-[#F3F6FC] text-[#334155] hover:bg-[#E0ECFF]'
-                }`}
-              >
-                {gTab.label}
-              </button>
-            ))}
-          </div>
-          {genderFilteredHomeSalons.length === 0 &&
-          genderAudienceFilter !== 'ALL' ? (
-            <span className="text-[11px] font-bold text-[#D97706] px-2">
-              در حال حاضر همه مراکز فعال نمایش داده می‌شوند
-            </span>
-          ) : null}
-        </div>
-
-        {showHomeSkeleton ? (
-          <div
-            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-pulse"
-            aria-label="در حال بارگذاری سالن‌ها و مراکز"
-          >
-            {[1, 2, 3].map((idx) => (
+              'لینک رزرو اختصاصی برای بیو اینستاگرام',
+              'مشتری خودش وقت خالی رو می‌بینه و نوبت می‌گیره',
+              'یادآوری پیامکی تا مشتری نوبتش رو فراموش نکنه',
+              'اگه همکار داری، هر کس برنامه خودش رو می‌بینه',
+            ].map((point) => (
               <div
-                key={idx}
-                className="h-80 rounded-3xl bg-white border border-[#E2E8F0]"
-              />
+                key={point}
+                className="px-4 py-2.5 rounded-xl bg-white/14 backdrop-blur-xs border border-white/18 text-white text-xs sm:text-[13px] font-bold text-center"
+              >
+                {point}
+              </div>
             ))}
           </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {featuredBusinesses.map((biz) => (
-              <BusinessCard
-                key={biz.id}
-                business={biz}
-                isFavorite={favoriteBusinessIds.includes(biz.id)}
-                onToggleFavorite={toggleFavoriteBusiness}
-              />
-            ))}
-          </div>
-        )}
+        </div>
       </section>
 
-      {/* ۵. پرسش‌های متداول و دایرکتوری محلی سئو (کامل در دسکتاپ، جمع‌شونده در وب موبایل، مخفی در PWA) */}
-      <HomeSeoDiscoverySection businesses={businesses} />
+      {/* ۲. رزرو آنلاین برای هر خدمتی — ۴ کارت دسته‌بندی با عکاسی واقعی */}
+      <section
+        id="business-types"
+        className="py-14 sm:py-20 px-4 sm:px-6 lg:px-8 bg-white scroll-mt-16"
+      >
+        <div className="max-w-5xl mx-auto text-center">
+          <h2 className="text-2xl sm:text-[32px] font-black text-[#061138] tracking-tight">
+            رزرو آنلاین برای هر خدمتی
+          </h2>
+          <p className="mt-3.5 max-w-xl mx-auto text-[14px] sm:text-[15px] leading-7 text-[#475569]">
+            چه تنها کار کنی، چه با یک تیم حرفه‌ای؛ از زیبایی و پوست و مو تا
+            ناخن، آرایشگاه مردانه و کلینیک‌ها. تایم تو صفحه رزرو تو می‌سازه تا
+            با خیال راحت روی کاری که بهترینش هستی تمرکز کنی.
+          </p>
+
+          <div className="mt-6">
+            <button
+              type="button"
+              onClick={handleBusinessStart}
+              className="px-6 py-2.5 rounded-[10px] bg-[#061138] hover:bg-[#0057FF] text-white text-xs sm:text-sm font-extrabold transition-colors cursor-pointer"
+            >
+              راه‌اندازی سریع!
+            </button>
+          </div>
+
+          <div className="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-5 max-w-4xl mx-auto">
+            {SERVICE_CATEGORIES.map((cat) => (
+              <Link
+                key={cat.id}
+                to={cat.href}
+                className="group relative aspect-square rounded-2xl overflow-hidden bg-[#F1F5F9] shadow-[0_8px_24px_-12px_rgba(6,17,56,0.22)] focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
+              >
+                <img
+                  src={cat.image}
+                  alt={cat.title}
+                  loading="lazy"
+                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/85 via-[#061138]/20 to-transparent" />
+                <div className="absolute bottom-3.5 right-3.5 left-3.5 text-right">
+                  <span className="text-[13px] sm:text-[15px] font-extrabold text-white leading-snug block">
+                    {cat.title}
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ۳. هرچی برای نوبت آنلاین لازم داری — باند یخی خلوت با ۳ ستون تایپوگرافی */}
+      <section
+        id="features"
+        className="py-14 sm:py-20 px-4 sm:px-6 lg:px-8 bg-[#F3F6FC] scroll-mt-16"
+      >
+        <div className="max-w-5xl mx-auto">
+          <div className="max-w-xl">
+            <h2 className="text-2xl sm:text-[32px] font-black text-[#061138] tracking-tight">
+              هرچی برای نوبت آنلاین لازم داری
+            </h2>
+            <p className="mt-3 text-[14px] sm:text-[15px] leading-7 text-[#475569]">
+              تایم تو هم برای تو ساخته شده هم برای مشتری‌هات؛ برنامه‌ت رو منظم
+              نگه می‌داره و مشتری بدون تماس و دایرکت، خودش نوبت می‌گیره.
+            </p>
+          </div>
+
+          <div className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-8 lg:gap-10">
+            {CORE_VALUE_COLUMNS.map((col) => (
+              <div key={col.id} className="space-y-2.5">
+                <h3 className="text-base sm:text-lg font-black text-[#061138]">
+                  {col.title}
+                </h3>
+                <p className="text-[13.5px] sm:text-[14px] leading-7 text-[#475569]">
+                  {col.description}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ۴. رزرو آنلاین مشتری‌هات، در یک پلتفرم — دوتایی متن + موکاپ رزرو */}
+      <section className="py-16 sm:py-24 px-4 sm:px-6 lg:px-8 bg-white">
+        <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 items-center gap-10 lg:gap-12">
+          {/* ستون متن (سمت راست در RTL) */}
+          <div className="lg:col-span-6 space-y-5 text-right">
+            <h2 className="text-2xl sm:text-[32px] font-black text-[#061138] leading-snug tracking-tight">
+              رزرو آنلاین مشتری‌هات، در یک پلتفرم
+            </h2>
+            <p className="text-[14px] sm:text-[15px] leading-7 text-[#475569]">
+              تایم تو پلتفرم رزرو آنلاین برای خدمت‌دهنده‌هاست؛ یک طرفش تویی با
+              تقویم و پنلت، یک طرفش مشتری که از صفحه رزروت خدمت و ساعتش رو
+              انتخاب می‌کنه.
+            </p>
+
+            <ul className="space-y-3.5 pt-1">
+              {[
+                'با تقویم تایم تو همیشه نوبت‌هات یکجاست؛ ساعت کاری، استراحت و روزهای تعطیلت رو تعیین کن تا فقط وقت‌های واقعی خالی به مشتری نشون داده بشه.',
+                'مشتری‌هات از صفحه رزروت خدمت، قیمت و ساعت خالی رو می‌بینن و با شماره موبایل نوبت می‌گیرن؛ بدون تماس و بدون منتظر موندن برای جواب دایرکت.',
+                'سابقه هر مشتری، کارهایی که براش انجام دادی و درآمدت رو بدون یادداشت کاغذی، همیشه مرتب و دقیق پیش خودت داری.',
+              ].map((bullet) => (
+                <li
+                  key={bullet}
+                  className="flex items-start gap-3 text-[13.5px] sm:text-[14px] leading-7 text-[#334155]"
+                >
+                  <span className="mt-1.5 w-5 h-5 rounded-full bg-[#EBF2FF] text-[#0057FF] flex items-center justify-center shrink-0">
+                    <Check className="w-3.5 h-3.5" strokeWidth={2.8} />
+                  </span>
+                  <span>{bullet}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* ستون بصری موکاپ دوگانه (سمت چپ در RTL) */}
+          <div className="lg:col-span-6 flex items-end justify-center gap-3 sm:gap-4">
+            {/* گوشی جلو (انتخاب ساعت خالی توسط مشتری) */}
+            <div className="w-[230px] sm:w-[255px] bg-[#061138] p-[7px] rounded-[28px] shadow-[0_24px_50px_-18px_rgba(6,17,56,0.28)]">
+              <div className="bg-white rounded-[22px] p-4 space-y-3.5 text-right">
+                <div className="flex items-center justify-between border-b border-[#F1F5F9] pb-2.5">
+                  <div>
+                    <p className="text-[10px] font-bold text-[#64748B]">
+                      مرحله ۲ از ۳
+                    </p>
+                    <p className="text-xs font-black text-[#061138]">
+                      انتخاب روز و ساعت خالی
+                    </p>
+                  </div>
+                  <CalendarCheck className="w-4 h-4 text-[#0057FF]" />
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5 text-center">
+                  {[
+                    { day: 'شنبه', num: '۱۶', active: false },
+                    { day: 'یکشنبه', num: '۱۷', active: false },
+                    { day: 'دوشنبه', num: '۱۸', active: true },
+                    { day: 'سه‌شنبه', num: '۱۹', active: false },
+                  ].map((d) => (
+                    <div
+                      key={d.num}
+                      className={`py-2 rounded-xl text-[10px] font-bold tabular-nums ${
+                        d.active
+                          ? 'bg-[#0057FF] text-white'
+                          : 'bg-[#F3F6FC] text-[#334155]'
+                      }`}
+                    >
+                      <div className="text-[9px] opacity-80">{d.day}</div>
+                      <div className="text-xs font-black mt-0.5">{d.num}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div>
+                  <p className="text-[10px] font-bold text-[#64748B] mb-2">
+                    ساعت‌های آزاد متخصص
+                  </p>
+                  <div className="grid grid-cols-3 gap-1.5 tabular-nums">
+                    {['۱۰:۰۰', '۱۱:۳۰', '۱۳:۰۰', '۱۵:۰۰', '۱۶:۳۰', '۱۸:۰۰'].map(
+                      (slot, idx) => (
+                        <div
+                          key={slot}
+                          className={`py-2 rounded-lg text-center text-[11px] font-extrabold ${
+                            idx === 1
+                              ? 'bg-[#061138] text-white'
+                              : 'bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A]'
+                          }`}
+                        >
+                          {slot}
+                        </div>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-1">
+                  <div className="w-full py-2.5 rounded-xl bg-[#0057FF] text-white text-center text-[11px] font-extrabold">
+                    تایید و ثبت نوبت آنلاین
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* گوشی کنار (تایید پیامکی مشتری) */}
+            <div className="hidden sm:block w-[185px] bg-[#0F172A] p-[6px] rounded-[24px] shadow-[0_18px_36px_-14px_rgba(6,17,56,0.24)] mb-3">
+              <div className="bg-[#F8FAFC] rounded-[19px] p-3.5 space-y-3 text-right">
+                <div className="w-9 h-9 rounded-2xl bg-[#DCFCE7] text-[#15803D] flex items-center justify-center">
+                  <Check className="w-5 h-5" strokeWidth={2.8} />
+                </div>
+                <div>
+                  <p className="text-xs font-black text-[#061138]">
+                    نوبت شما ثبت شد
+                  </p>
+                  <p className="text-[10px] text-[#64748B] mt-0.5 leading-5">
+                    دوشنبه ۱۸ آذر ساعت ۱۱:۳۰ · سالن زیبایی رُز طلایی
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white border border-[#E6EDF7] p-2.5 text-[9.5px] text-[#475569] leading-5">
+                  پیامک یادآوری ۲ ساعت پیش از شروع نوبت به‌صورت خودکار ارسال
+                  می‌شود.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ۵. کسب‌وکارهایی که به تایم تو اعتماد کردند — اسلایدر نظرات واقعی */}
+      <section className="py-14 sm:py-20 px-4 sm:px-6 lg:px-8 bg-white">
+        <div className="max-w-5xl mx-auto">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="max-w-xl">
+              <h2 className="text-2xl sm:text-[32px] font-black text-[#061138] tracking-tight">
+                کسب‌وکارهایی که به{' '}
+                <span className="text-[#0057FF]">تایم تو</span> اعتماد کردند
+              </h2>
+              <p className="mt-2.5 text-[14px] text-[#475569]">
+                تایم تو با گوش دادن به آرایشگرها و خدمت‌دهنده‌ها ساخته شده تا
+                نوبت دادن برای تو و نوبت گرفتن برای مشتری‌هات ساده بشه.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => scrollTrack(testimonialsRef, 'prev')}
+                aria-label="دیدگاه قبلی"
+                className="w-9 h-9 rounded-full border border-[#DCE5F2] text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollTrack(testimonialsRef, 'next')}
+                aria-label="دیدگاه بعدی"
+                className="w-9 h-9 rounded-full border border-[#DCE5F2] text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={testimonialsRef}
+            className="mt-8 flex gap-4 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar"
+          >
+            {TESTIMONIALS.map((item) =>
+              item.featuredPhoto ? (
+                <article
+                  key={item.id}
+                  className="relative w-[260px] sm:w-[280px] min-h-[300px] shrink-0 snap-start rounded-2xl overflow-hidden bg-[#061138] text-white flex flex-col justify-end p-5"
+                >
+                  <img
+                    src={item.featuredPhoto}
+                    alt={item.authorName}
+                    loading="lazy"
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/92 via-[#061138]/35 to-transparent" />
+                  <div className="relative z-10 space-y-2 text-right">
+                    <p className="text-[13px] font-bold leading-6 text-white/95">
+                      «{item.quoteBody}»
+                    </p>
+                    <div className="pt-1">
+                      <p className="text-sm font-black">{item.authorName}</p>
+                      <p className="text-[11px] text-white/75">
+                        {item.businessTitle}
+                      </p>
+                    </div>
+                  </div>
+                </article>
+              ) : (
+                <article
+                  key={item.id}
+                  className="w-[270px] sm:w-[295px] min-h-[300px] shrink-0 snap-start rounded-2xl bg-[#F6F8FC] border border-[#EAEFF7] p-5 flex flex-col justify-between text-right"
+                >
+                  <div className="space-y-3">
+                    <div
+                      className="flex items-center gap-0.5 text-[#061138]"
+                      aria-label="امتیاز ۵ از ۵"
+                    >
+                      {[0, 1, 2, 3, 4].map((starIdx) => (
+                        <Star
+                          key={starIdx}
+                          className="w-3.5 h-3.5 fill-[#061138] text-[#061138]"
+                        />
+                      ))}
+                    </div>
+                    <h3 className="text-[15px] font-black text-[#061138] leading-snug">
+                      {item.quoteTitle}
+                    </h3>
+                    <p className="text-[13px] leading-6 text-[#475569]">
+                      {item.quoteBody}
+                    </p>
+                  </div>
+
+                  <div className="pt-4 mt-4 border-t border-[#E6ECF5] flex items-center gap-2.5">
+                    {item.avatar ? (
+                      <img
+                        src={item.avatar}
+                        alt={item.authorName}
+                        loading="lazy"
+                        className="w-9 h-9 rounded-full object-cover shrink-0 border border-white"
+                      />
+                    ) : null}
+                    <div>
+                      <p className="text-xs font-extrabold text-[#061138]">
+                        {item.authorName}
+                      </p>
+                      <p className="text-[11px] text-[#64748B]">
+                        {item.businessTitle}
+                      </p>
+                    </div>
+                  </div>
+                </article>
+              )
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* ۶. نوبت بیشتر، دردسر کمتر — ۴ کارت عددی KPI */}
+      <section className="py-14 sm:py-20 px-4 sm:px-6 lg:px-8 bg-white">
+        <div className="max-w-5xl mx-auto">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="max-w-xl">
+              <h2 className="text-2xl sm:text-[32px] font-black text-[#061138] tracking-tight">
+                نوبت بیشتر، دردسر کمتر
+              </h2>
+              <p className="mt-2.5 text-[14px] text-[#475569]">
+                وقتی مشتری‌ها هر ساعتی بتونن نوبت بگیرن، هیچ وقت خالی‌ای از دست
+                نمیره و مراجعه‌کننده‌هات راحت‌تر برمی‌گردن.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 md:hidden">
+              <button
+                type="button"
+                onClick={() => scrollTrack(kpiRef, 'prev')}
+                aria-label="آمار قبلی"
+                className="w-9 h-9 rounded-full border border-[#DCE5F2] text-[#061138] flex items-center justify-center cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollTrack(kpiRef, 'next')}
+                aria-label="آمار بعدی"
+                className="w-9 h-9 rounded-full border border-[#DCE5F2] text-[#061138] flex items-center justify-center cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={kpiRef}
+            className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+          >
+            {KPI_CARDS.map((card) => (
+              <div
+                key={card.id}
+                className="rounded-2xl bg-[#F6F9FE] border border-[#EAF0FA] p-5 text-right space-y-2.5"
+              >
+                <p className="text-3xl sm:text-[34px] font-black text-[#0057FF] tabular-nums tracking-tight">
+                  {card.metric}
+                </p>
+                <h3 className="text-[15px] font-black text-[#061138]">
+                  {card.title}
+                </h3>
+                <p className="text-[13px] leading-6 text-[#475569]">
+                  {card.description}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ۷. کنارت هستیم تا اولین رزرو آنلاین — باند یخی با ۴ ستون */}
+      <section className="py-14 sm:py-20 px-4 sm:px-6 lg:px-8 bg-[#F3F6FC]">
+        <div className="max-w-5xl mx-auto">
+          <div className="max-w-xl">
+            <h2 className="text-2xl sm:text-[32px] font-black text-[#061138] tracking-tight">
+              کنارت هستیم تا اولین رزرو آنلاین
+            </h2>
+            <p className="mt-3 text-[14px] sm:text-[15px] leading-7 text-[#475569]">
+              از ساختن صفحه رزروت تا اولین نوبتی که مشتری خودش می‌گیره، با آموزش
+              و پشتیبانی کنارت هستیم.
+            </p>
+          </div>
+
+          <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-7">
+            {SUPPORT_PILLARS.map((pillar) => (
+              <div key={pillar.id} className="space-y-2 text-right">
+                <h3 className="text-[15px] font-black text-[#061138]">
+                  {pillar.title}
+                </h3>
+                <p className="text-[13px] leading-6 text-[#475569]">
+                  {pillar.description}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ۸. در هر قدم، کنار تو هستیم... پشتیبانی ۲۴ ساعته ۷ روز هفته */}
+      <section className="py-16 sm:py-20 px-4 sm:px-6 lg:px-8 bg-white">
+        <div className="max-w-5xl mx-auto">
+          <h2 className="text-2xl sm:text-[34px] font-black text-[#061138] leading-[1.35] tracking-tight max-w-md">
+            در هر قدم،
+            <br />
+            کنار تو هستیم...
+            <br />
+            <span className="text-[#0057FF]">پشتیبانی ۲۴ ساعته</span>
+            <br />۷ روز هفته
+          </h2>
+
+          <div className="mt-8 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Link
+              to="/guides"
+              className="group rounded-2xl border border-[#E6EDF7] bg-white hover:border-[#0057FF]/40 hover:bg-[#FAFCFF] p-6 transition-colors flex flex-col justify-between gap-5 text-right"
+            >
+              <div className="space-y-2">
+                <h3 className="text-base font-black text-[#061138]">
+                  مرکز آموزش تایم تو
+                </h3>
+                <p className="text-[13.5px] leading-6 text-[#475569]">
+                  با آموزش‌های قدم‌به‌قدم و راهنماهای کاربردی، امکانات تایم تو رو
+                  بشناس و پاسخ سوالاتت رو سریع پیدا کن.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0057FF]">
+                <span>مشاهده آموزش‌ها</span>
+                <ArrowLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-0.5" />
+              </span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => setConsultationOpen(true)}
+              className="group rounded-2xl border border-[#E6EDF7] bg-white hover:border-[#0057FF]/40 hover:bg-[#FAFCFF] p-6 transition-colors flex flex-col justify-between gap-5 text-right cursor-pointer"
+            >
+              <div className="space-y-2">
+                <h3 className="text-base font-black text-[#061138]">
+                  ارتباط با پشتیبانی
+                </h3>
+                <p className="text-[13.5px] leading-6 text-[#475569]">
+                  سوال یا مشکلی داری؟ با تیم پشتیبانی تایم تو در ارتباط باش تا
+                  برای راه‌اندازی و استفاده بهتر راهنماییت کنیم.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0057FF]">
+                <span>تماس با پشتیبانی</span>
+                <ArrowLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-0.5" />
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* ۹. سوالات متداول (FAQ Accordion) */}
+      <section
+        id="faq"
+        className="py-14 sm:py-20 px-4 sm:px-6 lg:px-8 bg-white scroll-mt-16"
+      >
+        <div className="max-w-3xl mx-auto">
+          <h2 className="text-2xl sm:text-[32px] font-black text-[#061138] text-center tracking-tight">
+            سوالات متداول
+          </h2>
+
+          <div className="mt-8 space-y-2.5">
+            {FAQ_ITEMS.map((item) => {
+              const isOpen = openFaqId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl bg-[#F6F8FC] border border-[#EDF1F8] overflow-hidden transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setOpenFaqId(isOpen ? null : item.id)}
+                    aria-expanded={isOpen}
+                    data-testid={`faq-toggle-${item.id}`}
+                    className="w-full px-5 py-4 flex items-center justify-between gap-4 text-right cursor-pointer hover:bg-[#EFF4FB] transition-colors"
+                  >
+                    <span className="text-[14px] sm:text-[15px] font-bold text-[#061138]">
+                      {item.question}
+                    </span>
+                    <span className="w-6 h-6 rounded-full flex items-center justify-center text-[#061138] shrink-0">
+                      {isOpen ? (
+                        <Minus className="w-4 h-4" />
+                      ) : (
+                        <Plus className="w-4 h-4" />
+                      )}
+                    </span>
+                  </button>
+                  {isOpen ? (
+                    <div className="px-5 pb-4 pt-0.5 text-[13.5px] leading-7 text-[#475569] border-t border-[#E6ECF5]">
+                      {item.answer}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* ۱۰. بنر گرادیانی تمام‌عرض CTA («منتظر چی هستی؟») */}
+      <section className="py-16 sm:py-20 px-4 sm:px-6 lg:px-8 bg-gradient-to-l from-[#061138] via-[#0057FF] to-[#00B8FF] text-white text-center">
+        <div className="max-w-2xl mx-auto space-y-4">
+          <h2 className="text-2xl sm:text-[36px] font-black tracking-tight">
+            منتظر چی هستی؟
+          </h2>
+          <p className="text-[14px] sm:text-[15px] text-white/90 leading-7">
+            همین امروز صفحه رزروت رو بساز و لینکش رو برای مشتری‌هات بفرست؛ از
+            فردا خودشون آنلاین نوبت می‌گیرن.
+          </p>
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={handleBusinessStart}
+              className="px-7 py-3 rounded-[10px] bg-white hover:bg-[#F3F6FC] text-[#061138] text-sm font-black transition-colors cursor-pointer shadow-[0_12px_28px_rgba(6,17,56,0.22)]"
+            >
+              همین حالا شروع کن
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* ۱۱. اشتراک‌های تایم تو — کارت انتخابگر مینیمال و شفاف */}
+      <section
+        id="pricing"
+        className="py-16 sm:py-22 px-4 sm:px-6 lg:px-8 bg-white scroll-mt-16"
+      >
+        <div className="max-w-[460px] mx-auto">
+          <div className="text-center space-y-2">
+            <h2 className="text-2xl sm:text-[30px] font-black text-[#061138] tracking-tight">
+              اشتراک‌های تایم تو
+            </h2>
+            <p className="text-[13.5px] text-[#64748B]">
+              مدیریت حرفه‌ای کسب‌وکار با تعرفه شفاف و منعطف
+            </p>
+          </div>
+
+          <div className="mt-8 space-y-3">
+            {/* پلن ۱: مینیمال / مستقل */}
+            <div
+              onClick={() => setSelectedPlan('minimal')}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') setSelectedPlan('minimal');
+              }}
+              data-testid="pricing-plan-minimal"
+              className={`rounded-2xl border p-5 text-right transition-all cursor-pointer ${
+                selectedPlan === 'minimal'
+                  ? 'border-[#0057FF] bg-white shadow-[0_10px_28px_-14px_rgba(0,87,255,0.28)]'
+                  : 'border-[#E2E8F0] bg-[#FAFCFF] hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                      selectedPlan === 'minimal'
+                        ? 'border-[#0057FF] bg-[#0057FF] text-white'
+                        : 'border-[#CBD5E1] bg-white'
+                    }`}
+                  >
+                    {selectedPlan === 'minimal' ? (
+                      <Check className="w-3 h-3" strokeWidth={3} />
+                    ) : null}
+                  </span>
+                  <div>
+                    <p className="text-base font-black text-[#061138]">
+                      اشتراک پایه (مینیمال)
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#0057FF]">
+                      مناسب متخصص مستقل و تیم‌های کوچک (تا ۲ نفر)
+                    </p>
+                  </div>
+                </div>
+                <div className="text-left shrink-0 tabular-nums">
+                  <p className="text-base font-black text-[#061138]">رایگان</p>
+                  <p className="text-[10px] text-[#64748B]">برای شروع</p>
+                </div>
+              </div>
+
+              {selectedPlan === 'minimal' ? (
+                <ul className="mt-4 pt-4 border-t border-[#EEF2F7] space-y-2.5">
+                  {MINIMAL_PLAN_FEATURES.map((feat) => (
+                    <li
+                      key={feat}
+                      className="flex items-center gap-2.5 text-[12.5px] font-medium text-[#334155]"
+                    >
+                      <Check className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                      <span>{feat}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+
+            {/* پلن ۲: حرفه‌ای / سالن‌ها */}
+            <div
+              onClick={() => setSelectedPlan('pro')}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') setSelectedPlan('pro');
+              }}
+              data-testid="pricing-plan-pro"
+              className={`rounded-2xl border p-5 text-right transition-all cursor-pointer ${
+                selectedPlan === 'pro'
+                  ? 'border-[#0057FF] bg-white shadow-[0_10px_28px_-14px_rgba(0,87,255,0.28)]'
+                  : 'border-[#E2E8F0] bg-[#FAFCFF] hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                      selectedPlan === 'pro'
+                        ? 'border-[#0057FF] bg-[#0057FF] text-white'
+                        : 'border-[#CBD5E1] bg-white'
+                    }`}
+                  >
+                    {selectedPlan === 'pro' ? (
+                      <Check className="w-3 h-3" strokeWidth={3} />
+                    ) : null}
+                  </span>
+                  <div>
+                    <p className="text-base font-black text-[#061138]">
+                      اشتراک حرفه‌ای (تیمی)
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#0057FF]">
+                      مناسب سالن‌ها و تیم‌های پرکار (بیش از ۲ نفر)
+                    </p>
+                  </div>
+                </div>
+                <div className="text-left shrink-0 tabular-nums">
+                  <p className="text-sm font-black text-[#061138]">
+                    ۳۹۰,۰۰۰ تومان
+                  </p>
+                  <p className="text-[10px] text-[#64748B]">ماهانه</p>
+                </div>
+              </div>
+
+              {selectedPlan === 'pro' ? (
+                <ul className="mt-4 pt-4 border-t border-[#EEF2F7] space-y-2.5">
+                  {PRO_PLAN_FEATURES.map((feat) => (
+                    <li
+                      key={feat}
+                      className="flex items-center gap-2.5 text-[12.5px] font-medium text-[#334155]"
+                    >
+                      <Check className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                      <span>{feat}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleBusinessStart}
+              className="w-full mt-4 py-3.5 rounded-[10px] bg-[#061138] hover:bg-[#0057FF] text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-10px_rgba(6,17,56,0.35)]"
+            >
+              شروع با تایم تو
+            </button>
+
+            <p className="text-center text-[11.5px] font-medium text-[#64748B] pt-1">
+              ۷ روز استفاده آزمایشی بدون محدودیت · شروع بدون نیاز به کارت بانکی
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* ۱۲. فوتر تاریک مینیمال اختصاصی تایم تو */}
+      <footer className="bg-[#050B24] text-white pt-14 pb-8 px-4 sm:px-6 lg:px-8">
+        <div className="max-w-5xl mx-auto">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-10 pb-10 border-b border-white/10">
+            {/* ستون برند و دکمه وب‌اپ */}
+            <div className="space-y-4">
+              <TimetoLogo size="sm" theme="dark" showPersianSubtitle={false} />
+              <p className="text-xs leading-6 text-[#94A3B8]">
+                پلتفرم هوشمند رزرو آنلاین نوبت و مدیریت سالن‌های زیبایی و
+                متخصصان مستقل در سراسر ایران.
+              </p>
+              <button
+                type="button"
+                onClick={handleBusinessStart}
+                className="px-4 py-2 rounded-[9px] bg-white hover:bg-[#E2E8F0] text-[#061138] text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                نسخه وب اپلیکیشن
+              </button>
+            </div>
+
+            {/* ستون دسته‌بندی خدمت‌دهنده‌ها */}
+            <div className="space-y-3">
+              <h3 className="text-xs font-black text-white/95">
+                دسته‌بندی خدمت‌دهنده‌ها
+              </h3>
+              <ul className="space-y-2 text-xs text-[#94A3B8]">
+                <li>
+                  <Link
+                    to="/search?category=hair"
+                    className="hover:text-white transition-colors"
+                  >
+                    سالن‌های زیبایی
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    to="/search?category=barber"
+                    className="hover:text-white transition-colors"
+                  >
+                    آرایشگاه مردانه
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    to="/search?category=nail"
+                    className="hover:text-white transition-colors"
+                  >
+                    ناخن‌کارها و مراکز ناخن
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    to="/search?category=skin"
+                    className="hover:text-white transition-colors"
+                  >
+                    پوست، فیشیال و لیزر
+                  </Link>
+                </li>
+              </ul>
+            </div>
+
+            {/* ستون تایم تو */}
+            <div className="space-y-3">
+              <h3 className="text-xs font-black text-white/95">تایم تو</h3>
+              <ul className="space-y-2 text-xs text-[#94A3B8]">
+                <li>
+                  <button
+                    type="button"
+                    onClick={handleBusinessStart}
+                    className="hover:text-white transition-colors cursor-pointer"
+                  >
+                    ثبت‌نام کسب‌وکار
+                  </button>
+                </li>
+                <li>
+                  <a
+                    href="#pricing"
+                    className="hover:text-white transition-colors"
+                  >
+                    تعرفه پلن‌ها
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="#features"
+                    className="hover:text-white transition-colors"
+                  >
+                    ویژگی‌های تایم تو
+                  </a>
+                </li>
+                <li>
+                  <Link
+                    to="/guides"
+                    className="hover:text-white transition-colors"
+                  >
+                    مرکز آموزش
+                  </Link>
+                </li>
+              </ul>
+            </div>
+
+            {/* ستون پشتیبانی و مشتری‌ها */}
+            <div className="space-y-3">
+              <h3 className="text-xs font-black text-white/95">
+                پشتیبانی و قوانین
+              </h3>
+              <ul className="space-y-2 text-xs text-[#94A3B8]">
+                <li>
+                  <Link
+                    to="/help"
+                    className="hover:text-white transition-colors"
+                  >
+                    پشتیبانی و راهنما
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    to="/about"
+                    className="hover:text-white transition-colors"
+                  >
+                    درباره تایم تو
+                  </Link>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={handleCustomerEnter}
+                    className="hover:text-white transition-colors cursor-pointer"
+                  >
+                    ورود مشتری‌ها
+                  </button>
+                </li>
+                <li>
+                  <a href="#faq" className="hover:text-white transition-colors">
+                    سوالات متداول
+                  </a>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="pt-6 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#64748B]">
+            <p>© ۱۴۰۵ تایم تو (Timeto) — تمامی حقوق محفوظ است.</p>
+            <div className="flex items-center gap-4">
+              <span className="inline-flex items-center gap-1 text-[#94A3B8]">
+                <Instagram className="w-3.5 h-3.5" />
+                <span dir="ltr">@timeto.ir</span>
+              </span>
+              <span className="inline-flex items-center gap-1 text-[#94A3B8]">
+                <Headphones className="w-3.5 h-3.5" />
+                <span>پشتیبانی همه‌روزه</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </footer>
+
+      {/* مودال درخواست مشاوره فوری */}
+      {consultationOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="درخواست مشاوره فوری تایم تو"
+          data-testid="landing-consultation-modal"
+          className="fixed inset-0 z-[75] bg-[#061138]/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl p-6 text-right relative">
+            <button
+              type="button"
+              onClick={closeConsultationModal}
+              aria-label="بستن پنجره مشاوره"
+              className="absolute top-4 left-4 w-8 h-8 rounded-full flex items-center justify-center text-[#64748B] hover:bg-[#F1F5F9] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            {consultSubmitted ? (
+              <div className="py-5 text-center space-y-3">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-[#DCFCE7] text-[#15803D] flex items-center justify-center">
+                  <Check className="w-6 h-6" strokeWidth={2.6} />
+                </div>
+                <h3 className="text-lg font-black text-[#061138]">
+                  درخواست شما ثبت شد
+                </h3>
+                <p className="text-xs leading-6 text-[#475569]">
+                  کارشناسان راه‌اندازی تایم تو در کمتر از ۱۵ دقیقه با شماره{' '}
+                  <span className="font-bold text-[#061138] tabular-nums" dir="ltr">
+                    {consultPhone}
+                  </span>{' '}
+                  تماس می‌گیرند.
+                </p>
+                <button
+                  type="button"
+                  onClick={closeConsultationModal}
+                  className="mt-2 px-6 py-2.5 rounded-xl bg-[#061138] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  بسیار خب
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5 pr-1">
+                  <h3 className="text-lg font-black text-[#061138]">
+                    درخواست مشاوره فوری
+                  </h3>
+                  <p className="text-xs leading-6 text-[#64748B]">
+                    شماره‌ت رو وارد کن تا همکاران ما برای راه‌اندازی رایگان صفحه
+                    رزروت راهنماییت کنن.
+                  </p>
+                </div>
+
+                <form onSubmit={handleConsultSubmit} className="mt-5 space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-bold text-[#334155] mb-1.5">
+                      نام شما یا نام سالن
+                    </label>
+                    <input
+                      type="text"
+                      value={consultName}
+                      onChange={(e) => setConsultName(e.target.value)}
+                      placeholder="مثلاً سارا محمدی / سالن نگار"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] text-sm text-[#061138] focus:outline-none focus:border-[#0057FF]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#334155] mb-1.5">
+                      شماره موبایل
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        value={consultPhone}
+                        onChange={(e) => setConsultPhone(e.target.value)}
+                        placeholder="09123456789"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] text-sm text-[#061138] text-left tabular-nums focus:outline-none focus:border-[#0057FF]"
+                      />
+                      <Phone className="w-4 h-4 text-[#94A3B8] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+                  </div>
+
+                  {consultError ? (
+                    <p className="text-xs font-bold text-[#DC2626]">
+                      {consultError}
+                    </p>
+                  ) : null}
+
+                  <button
+                    type="submit"
+                    className="w-full py-3 rounded-xl bg-[#0057FF] hover:bg-[#061138] text-white text-sm font-extrabold transition-colors cursor-pointer"
+                  >
+                    ثبت درخواست تماس رایگان
+                  </button>
+                </form>
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 };

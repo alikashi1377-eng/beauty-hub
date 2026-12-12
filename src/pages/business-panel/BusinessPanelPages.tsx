@@ -36,6 +36,8 @@ import {
   Tag,
   UserPlus,
   Wallet,
+  Ban,
+  Gift,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -50,6 +52,7 @@ import {
 } from '../../types';
 import {
   ALL_SERVICE_LINE_OPTIONS,
+  areServiceLineSlugsEquivalent,
   buildBusinessServiceLineOptions,
   CLINIC_SERVICE_LINE_OPTIONS,
   computeSpecialistFinancialSync,
@@ -62,9 +65,14 @@ import {
   isHostCenterBusiness,
   normalizeBusinessCategorySlugs,
   resolveBusinessDomainKitCategories,
+  resolveInternalSpecialistMatchedLineSlugs,
   SPECIALIST_SERVICE_LINE_OPTIONS,
   WOMEN_SALON_SERVICE_LINE_OPTIONS,
 } from '../../utils/clinicAffiliationLogic';
+import {
+  buildSafeServiceCategorySlug,
+  doesServiceBelongToBusiness,
+} from '../../utils/serviceIntegrity';
 import {
   HostAffiliatedTeamHub,
   HostTeamDashboardSummaryCard,
@@ -72,6 +80,8 @@ import {
 import { SpecialistAffiliationPanel } from '../../components/business/SpecialistAffiliationPanel';
 import { ServiceLineAssignmentCard } from '../../components/business/ServiceLineAssignmentCard';
 import { DiscountCodesManager } from '../../components/business/DiscountCodesManager';
+import { BusinessNotificationPrefsPanel } from '../../components/business/BusinessPushNotificationModal';
+import { BusinessServicesGuidedFlow } from '../../components/business/BusinessServicesGuidedFlow';
 import {
   computeDiscountFinancialSummary,
   type DiscountQuickPresetId,
@@ -90,6 +100,7 @@ import {
   buildDefaultStaffWorkingHours,
   getStaffScheduleSummaryLabel,
 } from '../../utils/staffScheduleLogic';
+import { getBlockedIntervalsForDay } from '../../utils/timeBlockerLogic';
 import { SpecialistDashboardInviteBanner } from '../../components/business/SpecialistDashboardInviteBanner';
 import {
   CATEGORY_PACKAGE_STAGE_CHECKLISTS,
@@ -111,8 +122,10 @@ import {
   formatWorkingHourBreakLabel,
   formatWorkingHourDisplay,
   getAppointmentStatusMeta,
+  getJalaliMonthCalendarGrid,
   getPlanStaffLimitCount,
   getUpcomingJalaliDays,
+  type JalaliMonthCalendarDay,
   isValidIranMobile,
   normalizeIranMobileInput,
   parseNumericInput,
@@ -146,12 +159,7 @@ import {
   EasyCheckoutModal,
   CheckoutItemPayload,
 } from '../../components/ui/EasyCheckoutModal';
-import {
-  BusinessOnboardingWizardWorkspace,
-  BusinessProfileCompletionBanner,
-  computeBusinessProfileCompletion,
-  resolveNextOnboardingStepHref,
-} from '../../components/business/BusinessProfileCompletionWidget';
+import { computeBusinessProfileCompletion } from '../../components/business/BusinessProfileCompletionWidget';
 import { BusinessStoriesBar } from '../../components/business/BusinessStoriesBar';
 import {
   AddStoryCircleButton,
@@ -180,13 +188,24 @@ import {
   ALLOWED_DEPOSIT_PERCENTS,
   calculateBookingFinancialBreakdown,
   FREE_TRIAL_BOOKING_QUOTA,
+  FREE_TRIAL_DAYS_QUOTA,
   isAppointmentEligibleForSettlement,
   normalizeDepositPercent,
   resolveAppointmentFinancialBreakdown,
   resolveBusinessCommissionMeta,
   resolveBusinessSubscriptionQuotaStatus,
+  resolveInitialFreeTrialStartMs,
   TIMETO_MONTHLY_PACKAGES,
 } from '../../utils/financialEngine';
+import {
+  computeReferralFirstPlanPricing,
+  generateBusinessReferralCode,
+  isBusinessEligibleForReferralDiscount,
+  normalizeReferralCodeInput,
+  REFERRER_REWARD_TOMAN,
+  resolveReferralCodeOwner,
+  type ResolvedReferralOwner,
+} from '../../utils/referralEngine';
 
 /**
  * در مدل جدید اشتراکی تایم تو (۱۰ نوبت هدیه شروع + ۳ پکیج ماهانه با کارمزد ۰٪)،
@@ -282,9 +301,43 @@ const InPersonSettlementModal: React.FC<{
   );
 
   const [finalPriceInput, setFinalPriceInput] = useState<string>('');
+  const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([]);
+  const [customExtras, setCustomExtras] = useState<
+    Array<{ id: string; title: string; priceToman: number }>
+  >([]);
+  const [customExtraTitle, setCustomExtraTitle] = useState('');
+  const [customExtraPrice, setCustomExtraPrice] = useState('');
+
+  const availableInServiceExtras = React.useMemo(() => {
+    const serviceAddons = (matchedService?.addons || []).map((a) => ({
+      id: `srv-${a.id}`,
+      title: a.title,
+      priceToman: Math.max(0, Number(a.priceToman) || 0),
+    }));
+    const businessDefaults = (business?.defaultInServiceAddons || []).map(
+      (a) => ({
+        id: `biz-${a.id}`,
+        title: a.title,
+        priceToman: Math.max(0, Number(a.priceToman) || 0),
+      })
+    );
+    const fallbackDefaults =
+      serviceAddons.length === 0 && businessDefaults.length === 0
+        ? [
+            { id: 'def-design', title: 'طراحی یا جزییات ویژه', priceToman: 50000 },
+            { id: 'def-repair', title: 'ترمیم / مورد اضافه حین کار', priceToman: 80000 },
+            { id: 'def-material', title: 'مواد مصرفی اضافه (پریمیوم)', priceToman: 120000 },
+          ]
+        : [];
+    return [...serviceAddons, ...businessDefaults, ...fallbackDefaults, ...customExtras];
+  }, [matchedService?.addons, business?.defaultInServiceAddons, customExtras]);
 
   React.useEffect(() => {
     if (appointment && fin) {
+      setSelectedExtraIds([]);
+      setCustomExtras([]);
+      setCustomExtraTitle('');
+      setCustomExtraPrice('');
       setFinalPriceInput(
         formatNumericInputWithCommas(String(fin.totalServicePriceToman))
       );
@@ -292,6 +345,47 @@ const InPersonSettlementModal: React.FC<{
   }, [appointment?.id, fin?.totalServicePriceToman]);
 
   if (!appointment || !fin) return null;
+
+  const extrasSumToman = availableInServiceExtras
+    .filter((item) => selectedExtraIds.includes(item.id))
+    .reduce((sum, item) => sum + item.priceToman, 0);
+
+  const toggleInServiceExtra = (extraId: string) => {
+    const isCurrentlySelected = selectedExtraIds.includes(extraId);
+    const nextIds = isCurrentlySelected
+      ? selectedExtraIds.filter((id) => id !== extraId)
+      : [...selectedExtraIds, extraId];
+    setSelectedExtraIds(nextIds);
+    const nextExtrasSum = availableInServiceExtras
+      .filter((item) => nextIds.includes(item.id))
+      .reduce((sum, item) => sum + item.priceToman, 0);
+    setFinalPriceInput(
+      formatNumericInputWithCommas(String(fin.totalServicePriceToman + nextExtrasSum))
+    );
+  };
+
+  const handleAddCustomExtra = () => {
+    const cleanTitle = customExtraTitle.trim();
+    const parsedPrice = parseNumericInput(customExtraPrice);
+    if (!cleanTitle || parsedPrice <= 0) return;
+    const newItem = {
+      id: `cust-extra-${Date.now()}`,
+      title: cleanTitle,
+      priceToman: parsedPrice,
+    };
+    const nextCustom = [...customExtras, newItem];
+    const nextIds = [...selectedExtraIds, newItem.id];
+    setCustomExtras(nextCustom);
+    setSelectedExtraIds(nextIds);
+    setCustomExtraTitle('');
+    setCustomExtraPrice('');
+    const nextExtrasSum = [...availableInServiceExtras, newItem]
+      .filter((item) => nextIds.includes(item.id))
+      .reduce((sum, item) => sum + item.priceToman, 0);
+    setFinalPriceInput(
+      formatNumericInputWithCommas(String(fin.totalServicePriceToman + nextExtrasSum))
+    );
+  };
 
   const depositPaid = fin.baseDepositToman;
   const parsedFinalTotal = Math.max(
@@ -413,6 +507,73 @@ const InPersonSettlementModal: React.FC<{
           ) : null}
         </div>
 
+        {/* جزییات حین کار / آپسل فاکتور */}
+        <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-[#061138] inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[#0057FF]" />
+              <span>۲. جزییات و موارد اضافه حین کار (آپسل فاکتور):</span>
+            </span>
+            {extrasSumToman > 0 ? (
+              <span className="text-[11px] font-extrabold text-[#0057FF] tabular-nums">
+                + {formatPriceToman(extrasSumToman)}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {availableInServiceExtras.map((extra) => {
+              const active = selectedExtraIds.includes(extra.id);
+              return (
+                <button
+                  key={extra.id}
+                  type="button"
+                  onClick={() => toggleInServiceExtra(extra.id)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 tabular-nums ${
+                    active
+                      ? 'bg-[#0057FF] text-white border-[#0057FF]'
+                      : 'bg-white text-[#334155] border-[#CBD5E1] hover:border-[#0057FF]'
+                  }`}
+                >
+                  <span>{active ? '✓' : '+'}</span>
+                  <span>{extra.title}</span>
+                  <span className={active ? 'text-white/85' : 'text-[#64748B]'}>
+                    ({formatPriceToman(extra.priceToman)})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_130px_auto] gap-1.5 pt-1">
+            <input
+              type="text"
+              value={customExtraTitle}
+              onChange={(e) => setCustomExtraTitle(e.target.value)}
+              placeholder="مورد دلخواه (مثلاً طراحی فرنچ)"
+              className="rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#061138] focus:border-[#0057FF] focus:outline-none"
+            />
+            <input
+              type="text"
+              inputMode="numeric"
+              dir="ltr"
+              value={customExtraPrice}
+              onChange={(e) =>
+                setCustomExtraPrice(formatNumericInputWithCommas(e.target.value))
+              }
+              placeholder="مبلغ (تومان)"
+              className="rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#061138] text-left tabular-nums focus:border-[#0057FF] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleAddCustomExtra}
+              className="px-3 py-1.5 rounded-xl bg-[#061138] hover:bg-[#0F1E54] text-white text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+            >
+              + افزودن
+            </button>
+          </div>
+        </div>
+
         <div className="p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] space-y-2 tabular-nums">
           <div className="flex items-center justify-between text-[#475569]">
             <span>مبلغ نهایی کل خدمت:</span>
@@ -442,10 +603,10 @@ const InPersonSettlementModal: React.FC<{
 
 /** ۱. پیشخوان عملیاتی کسب‌وکار (/app) — چیدمان خلوت، اولویت‌بندی‌شده و بهینه برای حجم بالای نوبت */
 export const BusinessDashboardPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     isLoadingInitialData,
     currentBusiness,
-    businesses,
     affiliations,
     appointments,
     services,
@@ -456,17 +617,22 @@ export const BusinessDashboardPage: React.FC = () => {
     activePlanId,
     dailyIncomeLogs,
     discountCodes,
-    updateBusinessProfile,
-    updateSpecialist,
-    updateAffiliationSettings,
-    updateAppointmentStatus,
+    workshopRegistrations,
     createManualAppointment,
-    settleAppointmentInPerson,
+    updateBusinessProfile,
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
-  const [settlingApt, setSettlingApt] = useState<AppointmentItem | null>(null);
   const [manualModalOpen, setManualModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (searchParams.get('newBooking') === '1') {
+      setManualModalOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('newBooking');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const bizServicesList = currentBiz
     ? services.filter(
@@ -521,12 +687,49 @@ export const BusinessDashboardPage: React.FC = () => {
       } catch {
         // ignore
       }
+      if (currentBiz?.id && !currentBiz.freeTrialStartedAtMs) {
+        void updateBusinessProfile(
+          currentBiz.id,
+          {
+            freeTrialStartedAtMs: resolveInitialFreeTrialStartMs(
+              currentBiz.createdAtMs
+            ),
+            freeTrialDurationDays: FREE_TRIAL_DAYS_QUOTA,
+            trialDaysRemaining:
+              currentBiz.trialDaysRemaining ?? FREE_TRIAL_DAYS_QUOTA,
+          },
+          { silentToast: true }
+        );
+      }
     }
-  }, [readinessCacheKey, profileCompletion.isReadyForPublicShowcase]);
+  }, [
+    readinessCacheKey,
+    profileCompletion.isReadyForPublicShowcase,
+    currentBiz?.id,
+    currentBiz?.createdAtMs,
+    currentBiz?.freeTrialStartedAtMs,
+    currentBiz?.trialDaysRemaining,
+    updateBusinessProfile,
+  ]);
 
   const activeSpecialists = bizSpecialistsList.filter(
     (sp) => sp.isActive !== false
   );
+
+  const pendingWorkshopRegsCount = currentBiz
+    ? workshopRegistrations.filter(
+        (r) => r.businessId === currentBiz.id && !r.attended
+      ).length
+    : 0;
+  const pendingAffiliationCount = currentBiz
+    ? affiliations.filter(
+        (af) =>
+          (af.hostBusinessId === currentBiz.id ||
+            af.specialistBusinessId === currentBiz.id) &&
+          (af.status === 'INVITED_BY_HOST' ||
+            af.status === 'REQUESTED_BY_SPECIALIST')
+      ).length
+    : 0;
 
   if (isLoadingInitialData && (!currentBiz || bizServicesList.length === 0)) {
     return (
@@ -583,27 +786,11 @@ export const BusinessDashboardPage: React.FC = () => {
         customers={customers}
         dailyIncomeLogs={dailyIncomeLogs}
         discountCodes={discountCodes}
+        pendingWorkshopRegsCount={pendingWorkshopRegsCount}
+        pendingAffiliationCount={pendingAffiliationCount}
         activePlanId={activePlanId}
-        profileCompletion={profileCompletion}
-        onUpdateBusinessProfile={updateBusinessProfile}
-        onUpdateAppointmentStatus={updateAppointmentStatus}
         onOpenManualBooking={() => setManualModalOpen(true)}
-        onOpenSettlementModal={(apt) => setSettlingApt(apt)}
         onShowToast={showToast}
-      />
-
-      <InPersonSettlementModal
-        appointment={settlingApt}
-        business={currentBiz ?? undefined}
-        matchedService={bizServicesList.find(
-          (s) =>
-            s.id === settlingApt?.serviceId ||
-            s.title === settlingApt?.serviceTitle
-        )}
-        onClose={() => setSettlingApt(null)}
-        onConfirmSettle={(aptId, remToman, finalPriceToman) =>
-          settleAppointmentInPerson(aptId, remToman, finalPriceToman)
-        }
       />
 
       <ManualAppointmentModal
@@ -623,25 +810,25 @@ export const BusinessDashboardPage: React.FC = () => {
 
 /** ۲. تقویم نوبت‌ها (/app/calendar) */
 export const BusinessCalendarPage: React.FC = () => {
+  const navigate = useNavigate();
   const {
     currentBusiness,
-    businesses,
     affiliations,
     appointments,
     services,
     specialists,
     customers,
-    updateBusinessProfile,
+    businesses,
     updateAppointmentStatus,
     createManualAppointment,
     sendSingleAppointmentReminder,
     settleAppointmentInPerson,
-    showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
-  const [selectedDayIndex, setSelectedDayIndex] = useState(0);
-  const [viewMode, setViewMode] = useState<'day' | 'week'>('day');
-  const [staffFilter, setStaffFilter] = useState<string>('ALL');
+  const [monthOffset, setMonthOffset] = useState(0);
+  const [selectedSheetDayKey, setSelectedSheetDayKey] = useState<string | null>(
+    null
+  );
   const [selectedApt, setSelectedApt] = useState<AppointmentItem | null>(null);
   const [calendarConfirmStatus, setCalendarConfirmStatus] =
     useState<AppointmentStatus | null>(null);
@@ -649,7 +836,7 @@ export const BusinessCalendarPage: React.FC = () => {
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [manualPrefill, setManualPrefill] =
     useState<ManualAppointmentPrefill | null>(null);
-  const [jumpToDateJalali, setJumpToDateJalali] = useState<string | null>(null);
+
   const bizServicesList = currentBiz
     ? services.filter((s) => s.businessId === currentBiz.id)
     : [];
@@ -661,15 +848,6 @@ export const BusinessCalendarPage: React.FC = () => {
     [customers, currentBiz]
   );
 
-  const normalizeDateKey = (raw?: string) =>
-    toPersianDigits(normalizeJalaliDateKey(String(raw || '').trim()));
-  const normalizeTimeKey = (raw?: string) => {
-    const mins = parseTimeToMinutes(String(raw || '').trim());
-    return mins >= 0
-      ? formatMinutesToPersianTime(mins)
-      : toPersianDigits(String(raw || '').trim());
-  };
-
   const activeHostAffiliations = useMemo(
     () =>
       currentBiz
@@ -680,17 +858,22 @@ export const BusinessCalendarPage: React.FC = () => {
     [affiliations, currentBiz]
   );
 
-  const bizAppointments = currentBiz
-    ? appointments.filter(
-        (a) =>
-          a.businessId === currentBiz.id ||
-          a.businessSlug === currentBiz.slug ||
-          (currentBiz.name && a.businessName === currentBiz.name) ||
-          a.hostBusinessId === currentBiz.id ||
-          (a.affiliationId &&
-            activeHostAffiliations.some((aff) => aff.id === a.affiliationId))
-      )
-    : [];
+  const bizAppointments = useMemo(
+    () =>
+      currentBiz
+        ? appointments.filter(
+            (a) =>
+              a.businessId === currentBiz.id ||
+              a.businessSlug === currentBiz.slug ||
+              (currentBiz.name && a.businessName === currentBiz.name) ||
+              a.hostBusinessId === currentBiz.id ||
+              (a.affiliationId &&
+                activeHostAffiliations.some((aff) => aff.id === a.affiliationId))
+          )
+        : [],
+    [appointments, currentBiz, activeHostAffiliations]
+  );
+
   const bizSpecialistsRaw = currentBiz
     ? specialists.filter((s) => s.businessId === currentBiz.id)
     : [];
@@ -751,811 +934,322 @@ export const BusinessCalendarPage: React.FC = () => {
           },
         ];
 
-  const upcomingDays = useMemo(() => getUpcomingJalaliDays(30), []);
-  const calendarDays = useMemo(() => {
-    const base = upcomingDays.map((d) => ({
-      label: d.fullLabel,
-      date: normalizeDateKey(d.dateJalali),
-      dayName: d.dayName,
-    }));
-    const existingDates = new Set(base.map((d) => d.date));
-    for (const apt of bizAppointments) {
-      const aptDate = normalizeDateKey(apt.dateJalali);
-      if (aptDate && !existingDates.has(aptDate)) {
-        existingDates.add(aptDate);
-        base.push({
-          label: `نوبت ثبت‌شده (${aptDate})`,
-          date: aptDate,
-          dayName: 'شنبه',
-        });
-      }
-    }
-    return base;
-  }, [upcomingDays, bizAppointments]);
-
-  useEffect(() => {
-    if (!jumpToDateJalali) return;
-    const normTarget = normalizeJalaliDateKey(jumpToDateJalali);
-    const idx = calendarDays.findIndex(
-      (d) => normalizeJalaliDateKey(d.date) === normTarget
-    );
-    if (idx >= 0) {
-      setSelectedDayIndex(idx);
-      setViewMode('day');
-      setJumpToDateJalali(null);
-    }
-  }, [jumpToDateJalali, calendarDays]);
-
-  const currentDay = calendarDays[selectedDayIndex] ?? calendarDays[0];
-
-  const dayAppointments = useMemo(
-    () =>
-      bizAppointments.filter(
-        (a) =>
-          normalizeJalaliDateKey(a.dateJalali) ===
-          normalizeJalaliDateKey(currentDay?.date)
-      ),
-    [bizAppointments, currentDay]
+  const monthGrid = useMemo(
+    () => getJalaliMonthCalendarGrid(monthOffset),
+    [monthOffset]
   );
 
-  const dayWorkingHour = useMemo(() => {
-    if (!currentBiz?.workingHours || !currentDay) return undefined;
-    return findWorkingHourForDay(currentBiz.workingHours, currentDay.dayName);
-  }, [currentBiz, currentDay]);
-
-  const timeSlots = useMemo(() => {
-    const slotSet = new Set<string>();
-    const openTime = dayWorkingHour?.openTime || '۰۹:۳۰';
-    const closeTime = dayWorkingHour?.closeTime || '۲۰:۳۰';
-    const openMin = parseTimeToMinutes(openTime);
-    const closeMin = parseTimeToMinutes(closeTime);
-    const startMin = openMin >= 0 ? openMin : 9 * 60 + 30;
-    const endMin = closeMin > startMin ? closeMin : 20 * 60 + 30;
-
-    if (!dayWorkingHour || dayWorkingHour.isOpen) {
-      for (const std of STANDARD_WORKING_TIME_OPTIONS) {
-        const m = parseTimeToMinutes(std);
-        if (m >= startMin && m < endMin) {
-          slotSet.add(normalizeTimeKey(std));
-        }
-      }
-      if (
-        dayWorkingHour?.hasBreak &&
-        dayWorkingHour.secondOpenTime &&
-        dayWorkingHour.secondCloseTime
-      ) {
-        const s2Start = parseTimeToMinutes(dayWorkingHour.secondOpenTime);
-        const s2End = parseTimeToMinutes(dayWorkingHour.secondCloseTime);
-        for (const std of STANDARD_WORKING_TIME_OPTIONS) {
-          const m = parseTimeToMinutes(std);
-          if (m >= s2Start && m < s2End) {
-            slotSet.add(normalizeTimeKey(std));
-          }
-        }
-      }
+  const appointmentsByDateKey = useMemo(() => {
+    const map = new Map<string, AppointmentItem[]>();
+    for (const apt of bizAppointments) {
+      const key = normalizeJalaliDateKey(apt.dateJalali);
+      if (!key) continue;
+      const list = map.get(key) ?? [];
+      list.push(apt);
+      map.set(key, list);
     }
-
-    // تضمین نمایش تمام ساعت‌هایی که در آن روز نوبت واقعی ثبت شده است (حتی ساعت‌های ۱۵ یا ۴۵ دقیقه‌ای یا خارج از گام استاندارد)
-    for (const apt of dayAppointments) {
-      const t = normalizeTimeKey(apt.timeSlot);
-      if (t) slotSet.add(t);
+    for (const [, list] of map) {
+      list.sort(
+        (a, b) => parseTimeToMinutes(a.timeSlot) - parseTimeToMinutes(b.timeSlot)
+      );
     }
+    return map;
+  }, [bizAppointments]);
 
-    return Array.from(slotSet).sort(
-      (a, b) => parseTimeToMinutes(a) - parseTimeToMinutes(b)
+  const selectedSheetDay: JalaliMonthCalendarDay | null = useMemo(() => {
+    if (!selectedSheetDayKey) return null;
+    return (
+      monthGrid.days.find((d) => d.englishDateKey === selectedSheetDayKey) ?? null
     );
-  }, [dayWorkingHour, dayAppointments]);
+  }, [selectedSheetDayKey, monthGrid.days]);
 
-  const visibleStaff =
-    staffFilter === 'ALL'
-      ? calendarStaffList
-      : calendarStaffList.filter((s) => s.id === staffFilter);
+  const sheetDayAppointments = useMemo(() => {
+    if (!selectedSheetDay) return [];
+    return appointmentsByDateKey.get(selectedSheetDay.englishDateKey) ?? [];
+  }, [selectedSheetDay, appointmentsByDateKey]);
 
-  const isAppointmentForStaffColumn = (
-    apt: AppointmentItem,
-    sp: SpecialistItem,
-    colIndex: number
-  ): boolean => {
-    if (calendarStaffList.length === 1 && staffFilter === 'ALL') return true;
-    const directMatch =
-      apt.specialistId === sp.id ||
-      (sp.linkedSpecialistBusinessId &&
-        apt.businessId === sp.linkedSpecialistBusinessId) ||
-      (apt.specialistName &&
-        sp.fullName &&
-        apt.specialistName.trim() === sp.fullName.trim());
-    if (directMatch) return true;
-    if (staffFilter !== 'ALL') return false;
-    const matchesAnyStaff = calendarStaffList.some(
-      (staff) =>
-        apt.specialistId === staff.id ||
-        (staff.linkedSpecialistBusinessId &&
-          apt.businessId === staff.linkedSpecialistBusinessId) ||
-        (apt.specialistName &&
-          staff.fullName &&
-          apt.specialistName.trim() === staff.fullName.trim())
-    );
-    return !matchesAnyStaff && colIndex === 0;
-  };
+  const sheetPendingCount = useMemo(
+    () =>
+      sheetDayAppointments.filter(
+        (a) => a.status === AppointmentStatus.Pending
+      ).length,
+    [sheetDayAppointments]
+  );
+
+  const weekdayLabels = [
+    'شنبه',
+    'یکشنبه',
+    'دوشنبه',
+    'سه‌شنبه',
+    'چهارشنبه',
+    'پنج‌شنبه',
+    'جمعه',
+  ];
 
   return (
-    <div>
+    <div className="pb-20 lg:pb-8">
       <PageHeader
-        kicker="فعالیت روزانه · تقویم سالن"
-        title="تقویم زمان‌بندی نوبت‌ها"
-        subtitle="همگام با ساعات کاری سالن، مدت زمان دقیق خدمات و نوبت‌های ثبت‌شده مشتریان"
+        kicker="تقویم سالن"
+        title="تقویم ماهانه"
         routePattern="/app/calendar"
         breadcrumbs={[
           { label: 'پنل کسب‌وکار', href: '/app' },
-          { label: 'تقویم نوبت‌ها' },
+          { label: 'تقویم ماهانه' },
         ]}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              className="whitespace-nowrap shrink-0"
-              onClick={() => {
-                setManualPrefill({
-                  dateJalali: currentDay?.date,
-                  specialistId:
-                    staffFilter !== 'ALL' ? staffFilter : calendarStaffList[0]?.id,
-                });
-                setManualModalOpen(true);
-              }}
-            >
-              <CalendarPlus className="w-4 h-4" />
-              <span>ثبت نوبت دستی</span>
-            </Button>
-            {currentBiz ? (
-              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-[#CBD5E1] text-[11px] font-extrabold text-[#061138] cursor-pointer select-none shadow-2xs">
-                <input
-                  type="checkbox"
-                  checked={Boolean(currentBiz.autoConfirmAppointments)}
-                  onChange={(e) => {
-                    const nextVal = e.target.checked;
-                    updateBusinessProfile(currentBiz.id, {
-                      autoConfirmAppointments: nextVal,
-                    });
-                    showToast(
-                      nextVal
-                        ? 'تایید خودکار نوبت‌ها فعال شد ✓'
-                        : 'تایید خودکار نوبت‌ها غیرفعال شد.'
-                    );
-                  }}
-                  className="accent-[#0057FF] w-4 h-4 cursor-pointer"
-                />
-                <span>تایید خودکار نوبت‌ها</span>
-              </label>
-            ) : null}
-            <ClickPopover
-              iconOnly
-              title="نحوه محاسبه بازه‌های ۱۵، ۳۰ و ۴۵ دقیقه‌ای در تقویم"
-              tone="blue"
-              align="end"
-            >
-              <div className="space-y-1.5">
-                <p>
-                  تقویم سالن به‌صورت دقیق بر اساس <strong>مدت‌زمان واقعی هر خدمت</strong> کار می‌کند:
-                </p>
-                <ul className="list-disc pr-4 space-y-1">
-                  <li>اگر خدمتی <strong>۱۵ دقیقه</strong> (مثل سشوار یا اصلاح ابرو) طول بکشد، فقط همان ۱۵ دقیقه اشغال می‌شود و از دقیقه ۱۵ به بعد برای مشتری بعدی آزاد است.</li>
-                  <li>اگر خدمتی <strong>۴۵ دقیقه</strong> طول بکشد (مثلاً ۱۰:۰۰ تا ۱۰:۴۵)، نوبت خالی بعدی دقیقاً از ساعت <strong>۱۰:۴۵</strong> به مشتری نمایش داده می‌شود.</li>
-                  <li>با کلیک روی هر <strong>بازه آزاد</strong> نیز می‌توانید مستقیماً نوبت دستی یا جلسه بعدی مشتری را ثبت کنید تا این زمان برای دیگران قفل شود.</li>
-                </ul>
-              </div>
-            </ClickPopover>
-          </div>
-        }
       />
 
-      <Card className="!p-3 sm:!p-5 space-y-3 sm:space-y-4">
-        {/* نوار فشرده انتخاب سریع روزهای دارای نوبت */}
-        {bizAppointments.length > 0 ? (
-          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar pb-2.5 border-b border-[#E6E0F5]">
-            <span className="text-[11px] sm:text-xs font-extrabold text-[#6B6480] whitespace-nowrap shrink-0">
-              <span className="sm:hidden">دارای نوبت:</span>
-              <span className="hidden sm:inline">روزهای دارای نوبت در تقویم شما:</span>
+      <Card
+        className="!p-3 sm:!p-5 rounded-3xl border border-[#E2E8F0] bg-white shadow-[0_4px_20px_-6px_rgba(6,17,56,0.06)]"
+        data-testid="calendar-monthly-grid"
+      >
+        {/* نوار جابجایی بین ماه‌های شمسی */}
+        <div className="flex items-center justify-between gap-2 pb-4">
+          <button
+            type="button"
+            onClick={() => setMonthOffset((m) => m - 1)}
+            aria-label="ماه قبل"
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#64748B] hover:text-[#061138] hover:bg-[#F3F6FC] transition-colors cursor-pointer"
+          >
+            <ChevronRight className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMonthOffset(0)}
+            title={monthOffset !== 0 ? 'بازگشت به ماه جاری' : undefined}
+            className={`px-3 py-1.5 rounded-xl text-sm sm:text-base font-extrabold transition-colors ${
+              monthOffset !== 0
+                ? 'text-[#0057FF] hover:bg-[#EFF6FF] cursor-pointer'
+                : 'text-[#64748B] cursor-default'
+            }`}
+          >
+            {monthGrid.monthNamePersian} {monthGrid.yearPersian}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMonthOffset((m) => m + 1)}
+            aria-label="ماه بعد"
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#64748B] hover:text-[#061138] hover:bg-[#F3F6FC] transition-colors cursor-pointer"
+          >
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* سرستون ایام هفته (شنبه تا جمعه) */}
+        <div className="grid grid-cols-7 gap-1.5 sm:gap-2.5 pb-2.5 text-center">
+          {weekdayLabels.map((wd) => (
+            <span
+              key={wd}
+              className="text-[11px] sm:text-xs font-extrabold text-[#475569] truncate"
+            >
+              {wd}
             </span>
-            {calendarDays
-              .map((d, idx) => ({
-                ...d,
-                idx,
-                count: bizAppointments.filter(
-                  (a) => normalizeDateKey(a.dateJalali) === d.date
-                ).length,
-              }))
-              .filter((d) => d.count > 0)
-              .map((d) => (
-                <button
-                  key={d.date}
-                  type="button"
-                  onClick={() => {
-                    setSelectedDayIndex(d.idx);
-                    setViewMode('day');
-                  }}
-                  className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                    selectedDayIndex === d.idx && viewMode === 'day'
-                      ? 'bg-[#8B5CF6] text-white shadow-2xs'
-                      : 'bg-[#FAF8FF] text-[#1E1B2E] border border-[#D4C9EE] hover:border-[#8B5CF6]'
+          ))}
+        </div>
+
+        {/* شبکه شماتیک روزهای ماه */}
+        <div className="grid grid-cols-7 gap-1.5 sm:gap-2.5">
+          {Array.from({ length: monthGrid.firstDayWeekdayOffset }).map(
+            (_, blankIdx) => (
+              <div
+                key={`blank-${monthGrid.year}-${monthGrid.month}-${blankIdx}`}
+                aria-hidden="true"
+                className="min-h-[60px] sm:min-h-[70px]"
+              />
+            )
+          )}
+
+          {monthGrid.days.map((day) => {
+            const allDayApts =
+              appointmentsByDateKey.get(day.englishDateKey) ?? [];
+            const activeCount = allDayApts.filter(
+              (a) => a.status !== AppointmentStatus.Cancelled
+            ).length;
+            const hasPending = allDayApts.some(
+              (a) => a.status === AppointmentStatus.Pending
+            );
+            const isSheetSelected =
+              selectedSheetDayKey === day.englishDateKey;
+            const isHighlighted =
+              isSheetSelected || (!selectedSheetDayKey && day.isToday);
+
+            return (
+              <button
+                key={day.englishDateKey}
+                type="button"
+                onClick={() => setSelectedSheetDayKey(day.englishDateKey)}
+                aria-label={`${day.fullDatePersian}، ${toPersianDigits(activeCount)} رزرو`}
+                className={`relative rounded-2xl p-1.5 sm:p-2 min-h-[60px] sm:min-h-[70px] flex flex-col items-center justify-between gap-1 transition-all cursor-pointer select-none ${
+                  isHighlighted
+                    ? 'bg-[#061138] text-white shadow-md shadow-[#061138]/20'
+                    : day.isToday
+                      ? 'bg-[#EFF6FF] border border-[#0057FF]/35 text-[#061138] hover:bg-[#DBEAFE]/70'
+                      : day.isPast
+                        ? 'bg-[#F8FAFC] text-[#94A3B8] hover:bg-[#F1F5F9]'
+                        : 'bg-[#F3F6FC] text-[#334155] hover:bg-[#E8EFFB]'
+                }`}
+              >
+                <span
+                  className={`w-full rounded-lg py-0.5 text-[11px] sm:text-xs font-extrabold tabular-nums text-center leading-tight ${
+                    isHighlighted
+                      ? 'bg-white text-[#061138]'
+                      : activeCount > 0
+                        ? 'bg-white text-[#0057FF] shadow-2xs ring-1 ring-[#0057FF]/15'
+                        : day.isPast
+                          ? 'bg-white/75 text-[#94A3B8]'
+                          : 'bg-white text-[#334155]'
                   }`}
                 >
-                  <span className="tabular-nums">{d.date}</span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums whitespace-nowrap ${
-                      selectedDayIndex === d.idx && viewMode === 'day'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-[#EDE9FE] text-[#6D28D9]'
-                    }`}
-                  >
-                    {toPersianDigits(d.count)} نوبت
-                  </span>
-                </button>
-              ))}
-          </div>
-        ) : null}
-
-        {/* نوار کنترل فشرده تاریخ، فیلتر متخصص و تغییر نمای روزانه/هفتگی */}
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 sm:gap-3 pb-3 border-b border-[#E6E0F5]">
-          <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              className="!px-2 !h-8 sm:!h-9 shrink-0"
-              disabled={selectedDayIndex <= 0}
-              onClick={() => setSelectedDayIndex((i) => Math.max(0, i - 1))}
-              aria-label="روز قبل"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </Button>
-            <div className="flex-1 lg:flex-none flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 h-8 sm:h-9 rounded-xl bg-[#FAF8FF] border border-[#E6E0F5] min-w-0">
-              <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] truncate tabular-nums">
-                {currentDay?.label}
-              </span>
-              <span className="text-[11px] text-[#6B6480] tabular-nums whitespace-nowrap shrink-0">
-                ({currentDay?.date})
-              </span>
-              <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-[#EDE9FE] text-[#6D28D9] text-[10px] sm:text-[11px] font-extrabold tabular-nums whitespace-nowrap shrink-0">
-                {toPersianDigits(dayAppointments.length)} نوبت
-              </span>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="!px-2 !h-8 sm:!h-9 shrink-0"
-              disabled={selectedDayIndex >= calendarDays.length - 1}
-              onClick={() =>
-                setSelectedDayIndex((i) =>
-                  Math.min(calendarDays.length - 1, i + 1)
-                )
-              }
-              aria-label="روز بعد"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </Button>
-          </div>
-
-          {dayWorkingHour ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span
-                className={`px-2.5 py-1 rounded-xl font-extrabold tabular-nums ${
-                  dayWorkingHour.isOpen
-                    ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
-                    : 'bg-rose-50 text-rose-700 border border-rose-200'
-                }`}
-              >
-                {dayWorkingHour.isOpen
-                  ? `ساعات حضور: ${formatWorkingHourDisplay(dayWorkingHour)}`
-                  : `روز استراحت و تعطیل (${dayWorkingHour.dayName})`}
-              </span>
-              {formatWorkingHourBreakLabel(dayWorkingHour) ? (
-                <span className="px-2.5 py-1 rounded-xl font-bold bg-amber-50 text-amber-800 border border-amber-200 tabular-nums">
-                  ساعت استراحت: {formatWorkingHourBreakLabel(dayWorkingHour)}
+                  {toPersianDigits(activeCount)}
                 </span>
-              ) : null}
-            </div>
-          ) : null}
 
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] sm:flex sm:items-center gap-2">
-            <select
-              aria-label="فیلتر متخصص در تقویم"
-              value={staffFilter}
-              onChange={(e) => setStaffFilter(e.target.value)}
-              className="w-full sm:w-auto min-w-0 !h-8 sm:!h-9 !min-h-0 !py-0 !px-2.5 sm:!px-3 !rounded-xl border border-[#D4C9EE] bg-white !text-[11px] sm:!text-xs !font-bold text-[#1E1B2E] focus:outline-none focus:border-[#8B5CF6] truncate"
-            >
-              <option value="ALL">همه متخصصان</option>
-              {calendarStaffList.map((sp) => (
-                <option key={sp.id} value={sp.id}>
-                  {sp.fullName}
-                </option>
-              ))}
-            </select>
+                <span
+                  className={`text-xs sm:text-sm font-extrabold tabular-nums leading-none pb-0.5 ${
+                    isHighlighted
+                      ? 'text-white'
+                      : activeCount > 0
+                        ? 'text-[#061138]'
+                        : day.isPast
+                          ? 'text-[#94A3B8]'
+                          : 'text-[#64748B]'
+                  }`}
+                >
+                  {day.dayNumberPersian}
+                </span>
 
-            <div className="inline-flex items-center gap-0.5 bg-[#FAF8FF] p-0.5 rounded-xl border border-[#E6E0F5] h-8 sm:h-9 shrink-0">
-              <button
-                type="button"
-                onClick={() => setViewMode('day')}
-                className={`px-2.5 sm:px-3.5 h-full rounded-lg text-[11px] sm:text-xs font-bold cursor-pointer transition-all whitespace-nowrap ${
-                  viewMode === 'day'
-                    ? 'bg-[#8B5CF6] text-white shadow-2xs'
-                    : 'text-[#6B6480] hover:text-[#1E1B2E]'
-                }`}
-              >
-                <span className="sm:hidden">روزانه</span>
-                <span className="hidden sm:inline">نمای روزانه</span>
+                {hasPending && !isHighlighted ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-1 left-1 w-1.5 h-1.5 rounded-full bg-[#0057FF]"
+                  />
+                ) : null}
               </button>
+            );
+          })}
+        </div>
+      </Card>
+
+      {/* دکمه شناور ثبت نوبت دستی در پایین سمت چپ صفحه */}
+      <button
+        type="button"
+        onClick={() => {
+          setManualPrefill({
+            dateJalali:
+              selectedSheetDay?.dateJalali ?? monthGrid.todayDateJalali,
+            specialistId: calendarStaffList[0]?.id,
+          });
+          setManualModalOpen(true);
+        }}
+        className="fixed bottom-[88px] left-4 lg:bottom-8 lg:left-8 z-30 h-12 px-5 rounded-full bg-[#061138] hover:bg-[#0057FF] active:scale-[0.98] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-[0_12px_28px_-6px_rgba(6,17,56,0.45)] transition-all cursor-pointer whitespace-nowrap"
+      >
+        <Plus className="w-4 h-4 shrink-0" />
+        <span>ثبت نوبت دستی</span>
+      </button>
+
+      {/* کشوی اطلاعات روز انتخاب‌شده + انتقال مستقیم به لیست رزروها و تایید نوبت */}
+      {selectedSheetDay ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#061138]/40 backdrop-blur-[2px]"
+          onClick={() => setSelectedSheetDayKey(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={selectedSheetDay.fullDatePersian}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border-t sm:border border-[#E2E8F0] px-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] max-h-[82vh] flex flex-col"
+          >
+            <div className="w-10 h-1 rounded-full bg-[#E2E8F0] mx-auto mb-3 sm:hidden" />
+
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#F1F5F9]">
+              <div className="text-right">
+                <h3 className="text-base sm:text-lg font-black text-[#061138]">
+                  {selectedSheetDay.fullDatePersian}
+                </h3>
+                <p className="text-xs font-bold text-[#64748B] mt-0.5 tabular-nums">
+                  {toPersianDigits(sheetDayAppointments.length)} رزرو
+                  {sheetPendingCount > 0 ? (
+                    <span className="mr-2 text-[#0057FF]">
+                      ({toPersianDigits(sheetPendingCount)} در انتظار تایید)
+                    </span>
+                  ) : null}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setViewMode('week')}
-                className={`px-2.5 sm:px-3.5 h-full rounded-lg text-[11px] sm:text-xs font-bold cursor-pointer transition-all whitespace-nowrap ${
-                  viewMode === 'week'
-                    ? 'bg-[#8B5CF6] text-white shadow-2xs'
-                    : 'text-[#6B6480] hover:text-[#1E1B2E]'
-                }`}
+                aria-label="بستن"
+                onClick={() => setSelectedSheetDayKey(null)}
+                className="w-8 h-8 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#64748B] hover:text-[#061138] flex items-center justify-center transition-colors cursor-pointer shrink-0"
               >
-                <span className="sm:hidden">هفتگی</span>
-                <span className="hidden sm:inline">نمای هفتگی</span>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto py-4 min-h-[120px]">
+              {sheetDayAppointments.length === 0 ? (
+                <div className="py-8 text-center">
+                  <p className="text-xs sm:text-sm font-medium text-[#94A3B8]">
+                    برای این روز رزروی نیست.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {sheetDayAppointments.map((apt) => {
+                    const stMeta = getAppointmentStatusMeta(apt.status);
+                    return (
+                      <button
+                        key={apt.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSheetDayKey(null);
+                          setSelectedApt(apt);
+                        }}
+                        className="w-full text-right p-3 rounded-2xl bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#BFDBFE] transition-all cursor-pointer space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
+                            {apt.customerName}
+                          </span>
+                          <StatusBadge
+                            label={stMeta.label}
+                            tone={stMeta.tone}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B]">
+                          <span className="truncate font-bold text-[#475569]">
+                            {apt.serviceTitle}
+                            {apt.specialistName ? ` · ${apt.specialistName}` : ''}
+                          </span>
+                          <span className="font-extrabold text-[#0057FF] tabular-nums shrink-0">
+                            ساعت {toPersianDigits(apt.timeSlot)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-[#F1F5F9]">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetDate = selectedSheetDay.englishDateKey;
+                  setSelectedSheetDayKey(null);
+                  navigate(
+                    `/app/appointments?date=${encodeURIComponent(targetDate)}`
+                  );
+                }}
+                className="w-full h-12 rounded-2xl bg-[#061138] hover:bg-[#0057FF] text-white text-sm font-extrabold flex items-center justify-center transition-colors cursor-pointer"
+              >
+                مشاهده روز
               </button>
             </div>
           </div>
         </div>
-
-        {viewMode === 'day' ? (
-          timeSlots.length === 0 ? (
-            <EmptyState
-              title="این روز در تقویم کاری سالن تعطیل است"
-              description="برای این روز ساعت کاری فعالی تنظیم نشده و نوبتی نیز ثبت نگردیده است."
-            />
-          ) : (
-            <>
-              {/* نمای تایم‌لاین خوانا و تمام‌عرض اختصاصی موبایل (بدون بریدگی و اسکرول افقی) */}
-              <div className="md:hidden rounded-2xl border border-[#E6E0F5] bg-white overflow-hidden">
-                {visibleStaff.length === 1 ? (
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#FAF8FF] border-b border-[#E6E0F5]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Avatar
-                        name={visibleStaff[0].fullName}
-                        size="sm"
-                        tone="violet"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-xs font-extrabold text-[#1E1B2E] truncate">
-                          {visibleStaff[0].fullName}
-                        </p>
-                        <p className="text-[10px] font-medium text-[#6B6480] truncate">
-                          {visibleStaff[0].roleTitle}
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-[10px] font-bold text-[#6D28D9] bg-[#EDE9FE] px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 tabular-nums">
-                      {toPersianDigits(timeSlots.length)} بازه
-                    </span>
-                  </div>
-                ) : null}
-
-                <div className="divide-y divide-[#F1ECFA]">
-                  {timeSlots.map((slot) => {
-                    const slotMins = parseTimeToMinutes(slot);
-                    const slotBookedItems: Array<{
-                      apt: (typeof dayAppointments)[number];
-                      staffName: string;
-                    }> = [];
-                    const slotOccupiedItems: Array<{
-                      apt: (typeof dayAppointments)[number];
-                      staffName: string;
-                    }> = [];
-                    let freeStaffCount = 0;
-
-                    visibleStaff.forEach((sp, colIdx) => {
-                      const matchedApts = dayAppointments.filter(
-                        (a) =>
-                          normalizeTimeKey(a.timeSlot) ===
-                            normalizeTimeKey(slot) &&
-                          isAppointmentForStaffColumn(a, sp, colIdx)
-                      );
-                      if (matchedApts.length > 0) {
-                        matchedApts.forEach((apt) =>
-                          slotBookedItems.push({ apt, staffName: sp.fullName })
-                        );
-                        return;
-                      }
-                      const occupyingApt =
-                        slotMins >= 0
-                          ? dayAppointments.find((a) => {
-                              if (
-                                a.status === AppointmentStatus.Cancelled ||
-                                !isAppointmentForStaffColumn(a, sp, colIdx)
-                              ) {
-                                return false;
-                              }
-                              const st = parseTimeToMinutes(a.timeSlot);
-                              const dur = Math.max(
-                                15,
-                                Number(a.durationMinutes) || 45
-                              );
-                              return (
-                                st >= 0 && slotMins > st && slotMins < st + dur
-                              );
-                            })
-                          : undefined;
-
-                      if (occupyingApt) {
-                        slotOccupiedItems.push({
-                          apt: occupyingApt,
-                          staffName: sp.fullName,
-                        });
-                      } else {
-                        freeStaffCount += 1;
-                      }
-                    });
-
-                    const hasBusy =
-                      slotBookedItems.length > 0 || slotOccupiedItems.length > 0;
-
-                    return (
-                      <div
-                        key={`m-${slot}`}
-                        className="grid grid-cols-[50px_minmax(0,1fr)] items-stretch"
-                      >
-                        <div
-                          className={`flex items-center justify-center border-l border-[#E6E0F5] text-[11px] font-extrabold tabular-nums px-1 py-2 ${
-                            slotBookedItems.length > 0
-                              ? 'bg-[#EDE9FE]/70 text-[#5B21B6]'
-                              : slotOccupiedItems.length > 0
-                              ? 'bg-[#FEF3C7]/60 text-[#92400E]'
-                              : 'bg-[#FAF8FF]/60 text-[#6B6480]'
-                          }`}
-                        >
-                          {slot}
-                        </div>
-
-                        <div className="p-1.5 space-y-1.5 min-w-0">
-                          {slotBookedItems.map(({ apt, staffName }) => {
-                            const statusMeta = getAppointmentStatusMeta(
-                              apt.status
-                            );
-                            const endMins =
-                              parseTimeToMinutes(apt.timeSlot) +
-                              Math.max(15, Number(apt.durationMinutes) || 45);
-                            return (
-                              <button
-                                key={`m-apt-${apt.id}`}
-                                type="button"
-                                onClick={() => setSelectedApt(apt)}
-                                className="w-full text-right p-2.5 rounded-xl bg-[#F5F3FF] active:bg-[#EDE9FE] border border-[#C4B5FD] space-y-1 cursor-pointer transition-all"
-                              >
-                                <div className="flex items-center justify-between gap-1.5">
-                                  <span className="text-xs font-extrabold text-[#1E1B2E] truncate">
-                                    {apt.customerName}
-                                  </span>
-                                  <StatusBadge
-                                    label={statusMeta.label}
-                                    tone={statusMeta.tone}
-                                  />
-                                </div>
-                                <p className="text-[11px] font-bold text-[#4C1D95] leading-snug line-clamp-2">
-                                  {apt.serviceTitle}
-                                </p>
-                                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] pt-1 border-t border-[#DDD6FE] text-[#6D28D9]">
-                                  <span className="tabular-nums font-bold">
-                                    {apt.timeSlot} تا{' '}
-                                    {formatMinutesToPersianTime(endMins)} ·{' '}
-                                    {formatDurationMinutes(
-                                      apt.durationMinutes || 45
-                                    )}
-                                    {apt.bookingSource === 'MANUAL' ? ' · ثبت دستی' : ''}
-                                    {visibleStaff.length > 1
-                                      ? ` · ${staffName}`
-                                      : ''}
-                                  </span>
-                                  <span className="font-extrabold text-[#0057FF] whitespace-nowrap">
-                                    جزئیات و تسویه ←
-                                  </span>
-                                </div>
-                              </button>
-                            );
-                          })}
-
-                          {slotOccupiedItems.map(({ apt, staffName }) => {
-                            const endMins =
-                              parseTimeToMinutes(apt.timeSlot) +
-                              Math.max(15, Number(apt.durationMinutes) || 45);
-                            return (
-                              <button
-                                key={`m-occ-${apt.id}-${staffName}`}
-                                type="button"
-                                onClick={() => setSelectedApt(apt)}
-                                className="w-full text-right px-2.5 py-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11px] flex items-center justify-between gap-2 cursor-pointer"
-                              >
-                                <span className="font-bold truncate min-w-0">
-                                  در حال انجام: {apt.customerName}
-                                  {visibleStaff.length > 1
-                                    ? ` (${staffName})`
-                                    : ''}
-                                </span>
-                                <span className="text-[10px] font-extrabold whitespace-nowrap shrink-0 tabular-nums">
-                                  تا {formatMinutesToPersianTime(endMins)}
-                                </span>
-                              </button>
-                            );
-                          })}
-
-                          {!hasBusy ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setManualPrefill({
-                                  dateJalali: currentDay?.date,
-                                  timeSlot: slot,
-                                  specialistId: visibleStaff[0]?.id,
-                                });
-                                setManualModalOpen(true);
-                              }}
-                              className="w-full px-2.5 py-1.5 rounded-xl border border-dashed border-[#D4C9EE] hover:border-[#0057FF] hover:bg-[#EFF6FF]/60 text-[#64748B] hover:text-[#0057FF] text-[11px] flex items-center justify-between transition-colors cursor-pointer"
-                            >
-                              <span>بازه آزاد</span>
-                              <span className="text-[10px] font-extrabold">
-                                + ثبت دستی
-                              </span>
-                            </button>
-                          ) : freeStaffCount > 0 && visibleStaff.length > 1 ? (
-                            <div className="px-2 py-0.5 text-[10px] font-bold text-[#64748B]">
-                              {toPersianDigits(freeStaffCount)} متخصص دیگر آزاد است
-                            </div>
-                          ) : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* نمای جدول چندستونه متخصصان برای تبلت و دسکتاپ */}
-              <div className="hidden md:block overflow-x-auto rounded-2xl border border-[#E6E0F5]">
-                <table className="w-full text-xs border-collapse table-fixed min-w-[640px]">
-                  <thead>
-                    <tr className="border-b border-[#E6E0F5] bg-[#FAF8FF]">
-                      <th className="py-3 px-2.5 text-right w-16 font-extrabold text-[#6B6480]">
-                        ساعت
-                      </th>
-                      {visibleStaff.map((sp) => (
-                        <th
-                          key={sp.id}
-                          className="py-3 px-4 text-right font-extrabold text-[#1E1B2E] border-r border-[#E6E0F5]"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <Avatar name={sp.fullName} size="sm" tone="violet" />
-                            <div>
-                              <p className="text-xs font-extrabold">{sp.fullName}</p>
-                              <p className="text-[11px] font-medium text-[#6B6480]">
-                                {sp.roleTitle}
-                              </p>
-                            </div>
-                          </div>
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E6E0F5]">
-                    {timeSlots.map((slot) => {
-                      const slotMins = parseTimeToMinutes(slot);
-                      return (
-                        <tr key={slot} className="hover:bg-[#FAF8FF]/50">
-                          <td className="py-3.5 px-3 font-extrabold text-[#6B6480] tabular-nums bg-[#FAF8FF]/40">
-                            {slot}
-                          </td>
-                          {visibleStaff.map((sp, colIdx) => {
-                            const matchedApts = dayAppointments.filter(
-                              (a) =>
-                                normalizeTimeKey(a.timeSlot) ===
-                                  normalizeTimeKey(slot) &&
-                                isAppointmentForStaffColumn(a, sp, colIdx)
-                            );
-                            const occupyingApt =
-                              matchedApts.length === 0 && slotMins >= 0
-                                ? dayAppointments.find((a) => {
-                                    if (
-                                      a.status === AppointmentStatus.Cancelled ||
-                                      !isAppointmentForStaffColumn(a, sp, colIdx)
-                                    ) {
-                                      return false;
-                                    }
-                                    const st = parseTimeToMinutes(a.timeSlot);
-                                    const dur = Math.max(
-                                      15,
-                                      Number(a.durationMinutes) || 45
-                                    );
-                                    return (
-                                      st >= 0 &&
-                                      slotMins > st &&
-                                      slotMins < st + dur
-                                    );
-                                  })
-                                : undefined;
-
-                            return (
-                              <td
-                                key={sp.id}
-                                className="p-2 border-r border-[#E6E0F5] align-top"
-                              >
-                                {matchedApts.length > 0 ? (
-                                  <div className="space-y-2">
-                                    {matchedApts.map((matched) => {
-                                      const statusMeta =
-                                        getAppointmentStatusMeta(matched.status);
-                                      const endMins =
-                                        parseTimeToMinutes(matched.timeSlot) +
-                                        Math.max(
-                                          15,
-                                          Number(matched.durationMinutes) || 45
-                                        );
-                                      return (
-                                        <button
-                                          key={matched.id}
-                                          type="button"
-                                          onClick={() => setSelectedApt(matched)}
-                                          className="w-full text-right p-2.5 sm:p-3 rounded-xl bg-[#EDE9FE]/90 hover:bg-[#EDE9FE] border border-[#C4B5FD] space-y-1 cursor-pointer transition-all"
-                                        >
-                                          <div className="flex items-center justify-between gap-2">
-                                            <span className="font-extrabold text-[#1E1B2E] truncate">
-                                              {matched.customerName}
-                                            </span>
-                                            <StatusBadge
-                                              label={statusMeta.label}
-                                              tone={statusMeta.tone}
-                                            />
-                                          </div>
-                                          <p className="text-[11px] font-bold text-[#4C1D95] truncate">
-                                            {matched.serviceTitle}
-                                          </p>
-                                          <div className="flex items-center justify-between gap-2 text-[10px] pt-1 border-t border-[#DDD6FE] text-[#6D28D9]">
-                                            <span className="tabular-nums font-bold">
-                                              {matched.timeSlot} تا{' '}
-                                              {formatMinutesToPersianTime(endMins)} (
-                                              {formatDurationMinutes(
-                                                matched.durationMinutes || 45
-                                              )}
-                                              )
-                                              {matched.bookingSource === 'MANUAL'
-                                                ? ' · ثبت دستی'
-                                                : ''}
-                                            </span>
-                                            <span className="font-extrabold text-[#0057FF]">
-                                              جزئیات و تسویه ▾
-                                            </span>
-                                          </div>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                ) : occupyingApt ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedApt(occupyingApt)}
-                                    className="w-full text-right p-2.5 rounded-xl bg-[#FEF3C7]/70 border border-[#FDE68A] text-[#92400E] text-[11px] flex items-center justify-between gap-2 cursor-pointer"
-                                  >
-                                    <span className="font-bold truncate">
-                                      در حال انجام نوبت «{occupyingApt.customerName}» ({occupyingApt.serviceTitle})
-                                    </span>
-                                    <span className="text-[10px] font-extrabold whitespace-nowrap shrink-0">
-                                      اشغال تا{' '}
-                                      {formatMinutesToPersianTime(
-                                        parseTimeToMinutes(
-                                          occupyingApt.timeSlot
-                                        ) +
-                                          Math.max(
-                                            15,
-                                            Number(occupyingApt.durationMinutes) ||
-                                              45
-                                          )
-                                      )}
-                                    </span>
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setManualPrefill({
-                                        dateJalali: currentDay?.date,
-                                        timeSlot: slot,
-                                        specialistId: sp.id,
-                                      });
-                                      setManualModalOpen(true);
-                                    }}
-                                    className="w-full px-3 py-2 rounded-xl border border-dashed border-[#D4C9EE] hover:border-[#0057FF] hover:bg-[#EFF6FF]/60 text-[#6B6480] hover:text-[#0057FF] text-[11px] flex items-center justify-between transition-colors cursor-pointer"
-                                  >
-                                    <span>بازه آزاد</span>
-                                    <span className="text-[10px] font-extrabold">
-                                      + ثبت دستی
-                                    </span>
-                                  </button>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 sm:gap-4">
-            {calendarDays.slice(0, 7).map((d, dIdx) => {
-              const dayApts = bizAppointments
-                .filter((a) => normalizeDateKey(a.dateJalali) === d.date)
-                .sort(
-                  (a, b) =>
-                    parseTimeToMinutes(a.timeSlot) - parseTimeToMinutes(b.timeSlot)
-                );
-              return (
-                <div
-                  key={d.date}
-                  className="p-3 sm:p-4 rounded-2xl border border-[#E6E0F5] bg-[#FAF8FF] space-y-2 sm:space-y-3"
-                >
-                  <div className="flex items-center justify-between gap-2 border-b border-[#E6E0F5] pb-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedDayIndex(dIdx);
-                        setViewMode('day');
-                      }}
-                      className="text-xs font-extrabold text-[#1E1B2E] hover:text-[#8B5CF6] cursor-pointer truncate"
-                    >
-                      {d.label}
-                    </button>
-                    <span className="text-[10px] sm:text-[11px] text-[#6B6480] tabular-nums whitespace-nowrap shrink-0">
-                      {d.date} •{' '}
-                      <span className="font-extrabold text-[#6D28D9]">
-                        {toPersianDigits(dayApts.length)} نوبت
-                      </span>
-                    </span>
-                  </div>
-                  {dayApts.length === 0 ? (
-                    <p className="text-[11px] text-[#94A3B8] py-1.5 text-center">
-                      نوبتی ثبت نشده است
-                    </p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {dayApts.map((apt) => {
-                        const stMeta = getAppointmentStatusMeta(apt.status);
-                        return (
-                          <button
-                            key={`${d.date}-${apt.id}`}
-                            type="button"
-                            onClick={() => setSelectedApt(apt)}
-                            className="w-full text-right p-2.5 rounded-xl bg-white hover:border-[#8B5CF6] border border-[#E6E0F5] text-xs space-y-1 cursor-pointer transition-all"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <p className="font-extrabold text-[#1E1B2E] tabular-nums truncate">
-                                {apt.timeSlot} — {apt.customerName}
-                              </p>
-                              <StatusBadge
-                                label={stMeta.label}
-                                tone={stMeta.tone}
-                              />
-                            </div>
-                            <p className="text-[11px] text-[#6B6480] truncate">
-                              {apt.serviceTitle} • {formatPriceToman(apt.priceToman)}
-                              {apt.discountCode && (apt.discountAmountToman ?? 0) > 0 ? (
-                                <span className="mr-1.5 inline-block rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                                  کد {apt.discountCode}
-                                </span>
-                              ) : null}
-                            </p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Card>
+      ) : null}
 
       {/* کشوی جزئیات کامل نوبت در تقویم (Bottom Sheet / Modal) */}
       <Modal
@@ -1834,7 +1528,10 @@ export const BusinessCalendarPage: React.FC = () => {
         prefill={manualPrefill}
         onCreateManualAppointment={createManualAppointment}
         onSuccess={(created) => {
-          setJumpToDateJalali(created.dateJalali);
+          const normCreatedKey = normalizeJalaliDateKey(created.dateJalali);
+          if (normCreatedKey) {
+            setSelectedSheetDayKey(normCreatedKey);
+          }
         }}
       />
     </div>
@@ -1857,11 +1554,22 @@ export const BusinessAppointmentsPage: React.FC = () => {
     settleAppointmentInPerson,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialDateParam = normalizeJalaliDateKey(
+    searchParams.get('date') || ''
+  );
   const [statusFilter, setStatusFilter] = useState<AppointmentStatus | 'ALL'>(
     'ALL'
   );
   const [staffFilter, setStaffFilter] = useState<string>('ALL');
-  const [dateFilter, setDateFilter] = useState<string>('ALL');
+  const [dateFilter, setDateFilter] = useState<string>(
+    initialDateParam || 'ALL'
+  );
+
+  useEffect(() => {
+    const param = normalizeJalaliDateKey(searchParams.get('date') || '');
+    setDateFilter(param || 'ALL');
+  }, [searchParams]);
   const [detailApt, setDetailApt] = useState<AppointmentItem | null>(null);
   const [pendingDetailStatus, setPendingDetailStatus] = useState<{
     status: AppointmentStatus;
@@ -1985,6 +1693,42 @@ export const BusinessAppointmentsPage: React.FC = () => {
       return parseTimeToMinutes(a.timeSlot) - parseTimeToMinutes(b.timeSlot);
     });
 
+  const dateSelectOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const d of uniqueDates) {
+      const norm = normalizeJalaliDateKey(d);
+      if (norm && !seen.has(norm)) {
+        seen.set(norm, toPersianDigits(norm));
+      }
+    }
+    if (dateFilter !== 'ALL') {
+      const normActive = normalizeJalaliDateKey(dateFilter);
+      if (normActive && !seen.has(normActive)) {
+        seen.set(normActive, toPersianDigits(normActive));
+      }
+    }
+    return [
+      { value: 'ALL', label: 'همه تاریخ‌ها' },
+      ...Array.from(seen.entries()).map(([value, label]) => ({
+        value,
+        label,
+      })),
+    ];
+  }, [uniqueDates, dateFilter]);
+
+  const handleDateFilterChange = (nextDate: string) => {
+    const norm =
+      nextDate === 'ALL' ? 'ALL' : normalizeJalaliDateKey(nextDate) || 'ALL';
+    setDateFilter(norm);
+    const nextParams = new URLSearchParams(searchParams);
+    if (norm === 'ALL') {
+      nextParams.delete('date');
+    } else {
+      nextParams.set('date', norm);
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
+
   return (
     <div>
       <PageHeader
@@ -2002,7 +1746,11 @@ export const BusinessAppointmentsPage: React.FC = () => {
             size="sm"
             className="whitespace-nowrap shrink-0"
             onClick={() => {
-              setManualPrefill(null);
+              setManualPrefill(
+                dateFilter !== 'ALL'
+                  ? { dateJalali: toPersianDigits(dateFilter) }
+                  : null
+              );
               setManualModalOpen(true);
             }}
           >
@@ -2117,13 +1865,14 @@ export const BusinessAppointmentsPage: React.FC = () => {
           <FormField id="apt-date-filter" label="تاریخ مراجعه">
             <Select
               id="apt-date-filter"
-              value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value)}
+              value={
+                dateFilter === 'ALL'
+                  ? 'ALL'
+                  : normalizeJalaliDateKey(dateFilter)
+              }
+              onChange={(e) => handleDateFilterChange(e.target.value)}
               className="!py-1.5 sm:!py-2.5 !text-xs sm:!text-sm"
-              options={[
-                { value: 'ALL', label: 'همه تاریخ‌ها' },
-                ...uniqueDates.map((d) => ({ value: d, label: d })),
-              ]}
+              options={dateSelectOptions}
             />
           </FormField>
         </div>
@@ -2135,7 +1884,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
           onAction={() => {
             setStatusFilter('ALL');
             setStaffFilter('ALL');
-            setDateFilter('ALL');
+            handleDateFilterChange('ALL');
           }}
         />
       ) : (
@@ -2683,11 +2432,31 @@ export const BusinessServicesPage: React.FC = () => {
     addService,
     updateService,
     deleteService,
+    addSpecialist,
+    updateSpecialist,
+    updateAffiliationSettings,
     reorderBusinessServices,
     updateBusinessProfile,
+    setIsBusinessServicesOverview,
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
+  const [serviceViewMode, setServiceViewMode] = useState<'GUIDED' | 'ADVANCED'>(
+    'GUIDED'
+  );
+  const [isGuidedOverview, setIsGuidedOverview] = useState<boolean>(true);
+
+  useEffect(() => {
+    setIsBusinessServicesOverview(
+      serviceViewMode === 'GUIDED' && isGuidedOverview
+    );
+  }, [serviceViewMode, isGuidedOverview, setIsBusinessServicesOverview]);
+
+  useEffect(() => {
+    return () => {
+      setIsBusinessServicesOverview(true);
+    };
+  }, [setIsBusinessServicesOverview]);
 
   // تشخیص دقیق و انحصاری حوزه‌ها و لاین‌های انتخاب‌شده خود کسب‌وکار (بدون نمایش حوزه‌های نامرتبط)
   const resolvedDomainKit = React.useMemo(
@@ -2752,9 +2521,9 @@ export const BusinessServicesPage: React.FC = () => {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [stagesPickerOpen, setStagesPickerOpen] = useState(false);
   const [notesPickerOpen, setNotesPickerOpen] = useState(false);
-  const [isCreatingCustomCategory, setIsCreatingCustomCategory] =
-    useState(false);
-  const [customCategoryInput, setCustomCategoryInput] = useState('');
+  const [presetCategorySlug, setPresetCategorySlug] = useState<string | null>(
+    null
+  );
 
   const [draggedServiceId, setDraggedServiceId] = useState<string | null>(null);
   const [dragOverServiceId, setDragOverServiceId] = useState<string | null>(
@@ -2765,15 +2534,40 @@ export const BusinessServicesPage: React.FC = () => {
   );
 
   const bizServices = currentBiz
-    ? services.filter((s) => s.businessId === currentBiz.id)
+    ? services.filter((s) =>
+        doesServiceBelongToBusiness(s, currentBiz, { includeInactive: true })
+      )
     : [];
   const uniqueCats = Array.from(new Set(bizServices.map((s) => s.category)));
   const visibleServices =
     selectedCat === 'ALL'
       ? bizServices
       : bizServices.filter((s) => s.category === selectedCat);
+  const resolvedChecklistKey = CATEGORY_PACKAGE_STAGE_CHECKLISTS[category]
+    ? category
+    : category.includes('ناخن')
+      ? 'کاشت و طراحی ناخن'
+      : category.includes('میکاپ') || category.includes('عروس')
+        ? 'میکاپ و عروس'
+        : category.includes('مو') ||
+            category.includes('کوتاهی') ||
+            category.includes('استایل') ||
+            category.includes('رنگ') ||
+            category.includes('احیا') ||
+            category.includes('اکستنشن')
+          ? 'مو و رنگ'
+          : category.includes('مژه') ||
+              category.includes('ابرو') ||
+              category.includes('اصلاح') ||
+              category.includes('آرایش دائم')
+            ? 'مژه و ابرو'
+            : category.includes('لیزر')
+              ? 'لیزر موهای زائد'
+              : category.includes('مردانه') || category.includes('پیرایش')
+                ? 'پیرایش و استایل مردانه'
+                : 'پوست و فیشیال';
   const currentChecklist =
-    CATEGORY_PACKAGE_STAGE_CHECKLISTS[category] ??
+    CATEGORY_PACKAGE_STAGE_CHECKLISTS[resolvedChecklistKey] ??
     CATEGORY_PACKAGE_STAGE_CHECKLISTS['پوست و فیشیال'];
 
   const moveServiceRelativeTo = (sourceId: string, targetId: string) => {
@@ -2837,6 +2631,7 @@ export const BusinessServicesPage: React.FC = () => {
     setEditingService(null);
     setTitle(preset.title);
     setCategory(preset.category);
+    setPresetCategorySlug(null);
     setDurationMinutes(String(preset.durationMinutes));
     setPricingType(preset.pricingType);
     setPriceToman(formatNumericInputWithCommas(String(preset.priceToman)));
@@ -3122,15 +2917,22 @@ export const BusinessServicesPage: React.FC = () => {
     showToast(`«${preset.title}» در دسته لیزر موهای زائد اضافه شد ✓`);
   };
 
-  const openAddModal = (initialMode: 'SINGLE' | 'PACKAGE' = 'PACKAGE') => {
+  const openAddModal = (
+    initialMode: 'SINGLE' | 'PACKAGE' = 'PACKAGE',
+    presetCatTitle?: string,
+    presetCatSlug?: string
+  ) => {
+    const resolvedTitle =
+      presetCatTitle?.trim() || activeKitCategory || detectedPrimaryCategory;
     setEditingService(null);
     setServiceMode(initialMode);
     setTitle('');
-    setCategory(activeKitCategory || detectedPrimaryCategory);
+    setCategory(resolvedTitle);
+    setPresetCategorySlug(presetCatSlug?.trim() || null);
     setDurationMinutes('60');
     setPricingType(
-      activeKitCategory === 'پوست و فیشیال' ||
-        activeKitCategory === 'مو و رنگ' ||
+      resolvedTitle === 'پوست و فیشیال' ||
+        resolvedTitle === 'مو و رنگ' ||
         initialMode === 'PACKAGE'
         ? 'RANGE'
         : 'FIXED'
@@ -3147,8 +2949,6 @@ export const BusinessServicesPage: React.FC = () => {
     setFormErrors({});
     setStagesPickerOpen(false);
     setNotesPickerOpen(false);
-    setIsCreatingCustomCategory(false);
-    setCustomCategoryInput('');
     setModalOpen(true);
   };
 
@@ -3158,15 +2958,20 @@ export const BusinessServicesPage: React.FC = () => {
     setServiceMode(stages.length > 0 ? 'PACKAGE' : 'SINGLE');
     setTitle(srv.title);
     setCategory(srv.category?.trim() || activeKitCategory || detectedPrimaryCategory);
-    setDurationMinutes(String(srv.durationMinutes));
+    setPresetCategorySlug(srv.categorySlug || null);
+    setDurationMinutes(String(srv.durationMinutes || 45));
     setPricingType(srv.pricingType || 'FIXED');
-    setPriceToman(formatNumericInputWithCommas(String(srv.priceToman)));
+    setPriceToman(
+      srv.priceToman > 0
+        ? formatNumericInputWithCommas(String(srv.priceToman))
+        : ''
+    );
     setMaxPriceToman(
-      formatNumericInputWithCommas(
-        String(
-          srv.maxPriceToman || Math.round((srv.priceToman || 500000) * 1.4)
-        )
-      )
+      srv.maxPriceToman && srv.maxPriceToman > srv.priceToman
+        ? formatNumericInputWithCommas(String(srv.maxPriceToman))
+        : srv.priceToman > 0
+          ? formatNumericInputWithCommas(String(Math.round(srv.priceToman * 1.4)))
+          : ''
     );
     setSelectedPackageStages(stages);
     setCustomStageInput('');
@@ -3178,8 +2983,6 @@ export const BusinessServicesPage: React.FC = () => {
     setFormErrors({});
     setStagesPickerOpen(false);
     setNotesPickerOpen(false);
-    setIsCreatingCustomCategory(false);
-    setCustomCategoryInput('');
     setModalOpen(true);
   };
 
@@ -3234,7 +3037,7 @@ export const BusinessServicesPage: React.FC = () => {
     const numericMaxPrice = parseNumericInput(maxPriceToman);
     const numericDuration = parseNumericInput(durationMinutes) || 60;
     const finalCategory = (
-      isCreatingCustomCategory ? customCategoryInput : category
+      category.trim() || activeKitCategory || detectedPrimaryCategory
     ).trim();
     const validation = validateServiceForm({
       title,
@@ -3249,7 +3052,7 @@ export const BusinessServicesPage: React.FC = () => {
         validation.errors.category ||
         validation.errors.priceToman ||
         validation.errors.durationMinutes ||
-        'لطفاً فیلدهای خالی (عنوان، دسته‌بندی و قیمت) را تکمیل کنید.';
+        'لطفاً فیلدهای خالی (عنوان و قیمت) را تکمیل کنید.';
       showToast(firstErr, 'warning');
       return;
     }
@@ -3274,7 +3077,8 @@ export const BusinessServicesPage: React.FC = () => {
       categories.length > 0 ? categories : SAMPLE_CATEGORIES
     ).find((c) => c.title === finalCategory);
     const resolvedCategorySlug =
-      matchedCat?.slug ??
+      presetCategorySlug ||
+      matchedCat?.slug ||
       (finalCategory.includes('لیزر')
         ? 'laser-hair-removal'
         : finalCategory.includes('ماساژ') || finalCategory.includes('اسپا')
@@ -3290,8 +3094,8 @@ export const BusinessServicesPage: React.FC = () => {
         : finalCategory.includes('مردانه') || finalCategory.includes('پیرایش')
         ? 'men-barbershop'
         : editingService?.category === finalCategory && editingService?.categorySlug
-        ? editingService.categorySlug
-        : `custom-${encodeURIComponent(finalCategory)}`);
+        ? buildSafeServiceCategorySlug(finalCategory, editingService.categorySlug)
+        : buildSafeServiceCategorySlug(finalCategory));
 
     const resolvedMaxPrice =
       pricingType === 'RANGE'
@@ -3316,9 +3120,11 @@ export const BusinessServicesPage: React.FC = () => {
         pricingType,
         priceToman: numericPrice,
         maxPriceToman: resolvedMaxPrice,
+        requiresConsultation: false,
         packageIncludes: finalStages.length > 0 ? finalStages : undefined,
         addons: finalAddons,
         description: cleanOptionalDesc,
+        isActive: true,
       });
     } else {
       const createdSrv: ServiceItem = {
@@ -3331,6 +3137,7 @@ export const BusinessServicesPage: React.FC = () => {
         pricingType,
         priceToman: numericPrice,
         maxPriceToman: resolvedMaxPrice,
+        requiresConsultation: false,
         packageIncludes: finalStages.length > 0 ? finalStages : undefined,
         addons: finalAddons,
         description: cleanOptionalDesc,
@@ -3374,20 +3181,6 @@ export const BusinessServicesPage: React.FC = () => {
     setModalOpen(false);
   };
 
-  const servicesPageCompletion = computeBusinessProfileCompletion({
-    business: currentBiz,
-    services,
-    specialists,
-    affiliations,
-  });
-  const nextStepFromServices = resolveNextOnboardingStepHref({
-    business: currentBiz,
-    services,
-    specialists,
-    affiliations,
-    currentStepId: 'services',
-  });
-
   const activeLaserPresets = LASER_SERVICE_PRESETS.filter(
     (p) => p.group === laserFilterTab
   );
@@ -3420,95 +3213,104 @@ export const BusinessServicesPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {!servicesPageCompletion.isReadyForPublicShowcase &&
-      bizServices.length > 0 ? (
-        <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs sm:text-sm font-extrabold text-[#065F46]">
-            ✓ {toPersianDigits(bizServices.length)} خدمت ثبت شد؛ می‌توانید خدمت دیگری اضافه کنید یا به پیشخوان برگردید.
-          </p>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => navigate('/app')}
-            >
-              <span>بازگشت به پیشخوان ({toPersianDigits(servicesPageCompletion.totalPercent)}٪)</span>
-            </Button>
-            {!nextStepFromServices.isAllCompleted ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => navigate(nextStepFromServices.nextHref)}
-              >
-                <span>مورد بعدی: {nextStepFromServices.nextTitle} ←</span>
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
-      <PageHeader
-        title="خدمات و تعرفه‌های سالن"
-        subtitle={`حوزه تخصصی: «${detectedPrimaryCategory}»`}
-        actions={
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
-            <Button
-              variant="primary"
-              size="sm"
-              className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs"
-              onClick={() => openAddModal('SINGLE')}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>افزودن خدمت تکی</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs border-[#0057FF]/40 text-[#0057FF]"
-              onClick={() => openAddModal('PACKAGE')}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span className="sm:hidden">پکیج جدید</span>
-              <span className="hidden sm:inline">ساخت پکیج چندمرحله‌ای</span>
-            </Button>
-            <Link
-              to="/app/marketing?tab=discounts"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] sm:text-xs font-extrabold text-rose-700 hover:bg-rose-100 transition-colors"
-            >
-              <Tag className="w-3.5 h-3.5" />
-              <span>کدهای تخفیف</span>
-            </Link>
-            <Button
-              variant={kitPanelOpen ? 'secondary' : 'outline'}
-              size="sm"
-              className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs"
-              onClick={() => setKitPanelOpen((prev) => !prev)}
-            >
-              <span className="sm:hidden">
-                {kitPanelOpen ? 'بستن کیت' : '✨ کیت آماده'}
-              </span>
-              <span className="hidden sm:inline">
-                {kitPanelOpen
-                  ? `بستن کیت آماده «${activeKitCategory}»`
-                  : `✨ کیت آماده «${activeKitCategory}»`}
-              </span>
-            </Button>
-            {bizServices.length > 0 ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setConfirmClearAllOpen(true)}
-                className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs text-[#EF4444] border-[#FECACA] hover:bg-[#FEF2F2]"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>
-                  پاک کردن همه ({toPersianDigits(bizServices.length)})
-                </span>
-              </Button>
-            ) : null}
-          </div>
-        }
-      />
+      {serviceViewMode === 'GUIDED' ? (
+        <BusinessServicesGuidedFlow
+          currentBiz={currentBiz}
+          bizServices={bizServices}
+          allServices={services}
+          allBusinesses={businesses}
+          affiliations={affiliations}
+          specialists={specialists}
+          onAddService={addService}
+          onUpdateService={updateService}
+          onDeleteService={deleteService}
+          onAddSpecialist={addSpecialist}
+          onUpdateSpecialist={updateSpecialist}
+          onUpdateAffiliationSettings={updateAffiliationSettings}
+          onUpdateBusinessProfile={updateBusinessProfile}
+          onOpenAdvancedList={() => setServiceViewMode('ADVANCED')}
+          onOpenCustomServiceModal={(catTitle) => {
+            openAddModal('SINGLE', catTitle);
+          }}
+          onOpenProEditService={(srv) => openEditModal(srv)}
+          onOpenProAddService={(catTitle, catSlug, mode) =>
+            openAddModal(mode, catTitle, catSlug)
+          }
+          onOverviewModeChange={setIsGuidedOverview}
+          onShowToast={showToast}
+        />
+      ) : (
+        <>
+          <PageHeader
+            title="خدمات و تعرفه‌های سالن"
+            subtitle={`حوزه تخصصی: «${detectedPrimaryCategory}»`}
+            actions={
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs border-[#061138]/30 text-[#061138]"
+                  onClick={() => setServiceViewMode('GUIDED')}
+                >
+                  <span>نمای ساده و مرحله‌ای</span>
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs"
+                  onClick={() => openAddModal('SINGLE')}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>افزودن خدمت تکی</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs border-[#0057FF]/40 text-[#0057FF]"
+                  onClick={() => openAddModal('PACKAGE')}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span className="sm:hidden">پکیج جدید</span>
+                  <span className="hidden sm:inline">ساخت پکیج چندمرحله‌ای</span>
+                </Button>
+                <Link
+                  to="/app/marketing?tab=discounts"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] sm:text-xs font-extrabold text-rose-700 hover:bg-rose-100 transition-colors"
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  <span>کدهای تخفیف</span>
+                </Link>
+                <Button
+                  variant={kitPanelOpen ? 'secondary' : 'outline'}
+                  size="sm"
+                  className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs"
+                  onClick={() => setKitPanelOpen((prev) => !prev)}
+                >
+                  <span className="sm:hidden">
+                    {kitPanelOpen ? 'بستن کیت' : '✨ کیت آماده'}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {kitPanelOpen
+                      ? `بستن کیت آماده «${activeKitCategory}»`
+                      : `✨ کیت آماده «${activeKitCategory}»`}
+                  </span>
+                </Button>
+                {bizServices.length > 0 ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setConfirmClearAllOpen(true)}
+                    className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs text-[#EF4444] border-[#FECACA] hover:bg-[#FEF2F2]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      پاک کردن همه ({toPersianDigits(bizServices.length)})
+                    </span>
+                  </Button>
+                ) : null}
+              </div>
+            }
+          />
 
       {/* تایید حذف یکجای همه خدمات */}
       {confirmClearAllOpen ? (
@@ -4066,63 +3868,6 @@ export const BusinessServicesPage: React.FC = () => {
 
       {bizServices.length > 0 ? (
         <>
-          {/* نوار هوشمند هدایت به گام بعدی تکمیل نشده پنل سالن پس از ثبت خدمات */}
-          {(() => {
-            const hasBankInfo = Boolean(
-              (currentBiz?.bankCardNumber &&
-                currentBiz.bankCardNumber.replace(/\D/g, '').length >= 16) ||
-                (currentBiz?.bankShebaNumber &&
-                  currentBiz.bankShebaNumber.replace(/\D/g, '').length >= 24)
-            );
-            const hasAddressInfo = Boolean(
-              currentBiz?.address && currentBiz.address.trim().length >= 5
-            );
-            const hasAvatarInfo = Boolean(
-              currentBiz?.avatarUrl && currentBiz.avatarUrl.trim()
-            );
-
-            if (!hasBankInfo) {
-              return (
-                <div className="p-2.5 sm:p-3.5 rounded-2xl bg-[#ECFDF5] border border-[#6EE7B7] flex items-center justify-between gap-2.5 text-xs">
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-extrabold text-[#065F46] text-[11px] sm:text-xs truncate sm:whitespace-normal">
-                      ✓ خدمات ثبت شد · گام بعدی: ثبت شبا و کارت
-                    </p>
-                    <p className="hidden sm:block text-[11px] text-[#047857]">
-                      برای واریز مستقیم بیعانه نوبت‌های آنلاین به حساب شما، شماره کارت یا شبای خود را ثبت کنید.
-                    </p>
-                  </div>
-                  <Link to="/app/subscription" className="shrink-0">
-                    <Button variant="primary" size="sm" className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs">
-                      <span>ثبت شبا</span>
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </Button>
-                  </Link>
-                </div>
-              );
-            }
-            if (!hasAvatarInfo || !hasAddressInfo) {
-              return (
-                <div className="p-2.5 sm:p-3.5 rounded-2xl bg-[#EFF6FF] border border-[#93C5FD] flex items-center justify-between gap-2.5 text-xs">
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-extrabold text-[#1E3A8A] text-[11px] sm:text-xs truncate sm:whitespace-normal">
-                      ✓ خدمات ثبت شد · گام بعدی: تکمیل عکس و نشانی سالن
-                    </p>
-                    <p className="hidden sm:block text-[11px] text-[#1D4ED8]">
-                      برای نمایش کامل در نتایج جست‌وجو، تصویر پروفایل و آدرس دقیق سالن را تکمیل نمایید.
-                    </p>
-                  </div>
-                  <Link to="/app/profile" className="shrink-0">
-                    <Button variant="primary" size="sm" className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs">
-                      <span>تکمیل پروفایل</span>
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </Button>
-                  </Link>
-                </div>
-              );
-            }
-            return null;
-          })()}
 
           {/* فیلتر دسته‌بندی خدمات — اسکرول افقی نرم در موبایل و چندخطی در دسکتاپ */}
           <div
@@ -4592,6 +4337,8 @@ export const BusinessServicesPage: React.FC = () => {
           </div>
         </>
       ) : null}
+        </>
+      )}
 
       {/* مودال ساده، تمیز و کاربردی ویرایش و شخصی‌سازی خدمت / پکیج */}
       <Modal
@@ -4599,8 +4346,8 @@ export const BusinessServicesPage: React.FC = () => {
         onClose={() => setModalOpen(false)}
         title={
           editingService
-            ? 'ویرایش خدمت / پکیج'
-            : 'افزودن خدمت / پکیج جدید'
+            ? `ویرایش ${serviceMode === 'PACKAGE' ? 'پکیج' : 'خدمت'}${category ? ` · ${category}` : ''}`
+            : `افزودن ${serviceMode === 'PACKAGE' ? 'پکیج چندمرحله‌ای' : 'خدمت جدید'}${category ? ` · ${category}` : ''}`
         }
         footer={
           <div className="flex items-center justify-end gap-2 w-full">
@@ -4624,157 +4371,57 @@ export const BusinessServicesPage: React.FC = () => {
           </div>
         }
       >
-        {(() => {
-          const categoryOptions = Array.from(
-            new Set([
-              ...availableKitCategories,
-              ...uniqueCats,
-              ...(category ? [category] : []),
-            ])
-          ).filter(Boolean);
-          const commitCustomCategory = () => {
-            const clean = customCategoryInput.trim();
-            if (!clean) return;
-            setCategory(clean);
-            setIsCreatingCustomCategory(false);
-            setCustomCategoryInput('');
-            setFormErrors((prev) => {
-              const next = { ...prev };
-              delete next.category;
-              return next;
-            });
-          };
-          return (
-            <form
-              id="service-customize-form"
-              onSubmit={handleSaveService}
-              className="space-y-3.5"
-              noValidate
+        <form
+          id="service-customize-form"
+          onSubmit={handleSaveService}
+          className="space-y-3.5"
+          noValidate
+        >
+          {/* ۱. انتخاب ساده نوع خدمت (پکیج یا تکی) */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
+            <button
+              type="button"
+              onClick={() => setServiceMode('PACKAGE')}
+              className={`py-1.5 px-2.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
+                serviceMode === 'PACKAGE'
+                  ? 'bg-[#061138] text-[#00E5FF] shadow-2xs'
+                  : 'text-[#475569] hover:text-[#061138]'
+              }`}
             >
-              {/* ۱. انتخاب ساده نوع خدمت (پکیج یا تکی) */}
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
-                <button
-                  type="button"
-                  onClick={() => setServiceMode('PACKAGE')}
-                  className={`py-1.5 px-2.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
-                    serviceMode === 'PACKAGE'
-                      ? 'bg-[#061138] text-[#00E5FF] shadow-2xs'
-                      : 'text-[#475569] hover:text-[#061138]'
-                  }`}
-                >
-                  📦 پکیج چندمرحله‌ای
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setServiceMode('SINGLE')}
-                  className={`py-1.5 px-2.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
-                    serviceMode === 'SINGLE'
-                      ? 'bg-[#061138] text-white shadow-2xs'
-                      : 'text-[#475569] hover:text-[#061138]'
-                  }`}
-                >
-                  ✂️ خدمت تکی
-                </button>
-              </div>
+              📦 پکیج چندمرحله‌ای
+            </button>
+            <button
+              type="button"
+              onClick={() => setServiceMode('SINGLE')}
+              className={`py-1.5 px-2.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
+                serviceMode === 'SINGLE'
+                  ? 'bg-[#061138] text-white shadow-2xs'
+                  : 'text-[#475569] hover:text-[#061138]'
+              }`}
+            >
+              ✂️ خدمت تکی
+            </button>
+          </div>
 
-              {/* ۲. عنوان و دسته‌بندی (با امکان انتخاب یا تعریف دسته‌بندی کاملاً جدید) */}
-              <FormField
-                id="srv-form-title"
-                label={serviceMode === 'PACKAGE' ? 'عنوان پکیج' : 'عنوان خدمت'}
-                required
-                error={formErrors.title}
-              >
-                <Input
-                  id="srv-form-title"
-                  value={title}
-                  hasError={Boolean(formErrors.title)}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={
-                    serviceMode === 'PACKAGE'
-                      ? 'مثلاً: پکیج لیزر فول‌بادی یا فیشیال VIP'
-                      : 'نام خدمت را وارد کنید'
-                  }
-                />
-              </FormField>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="srv-form-cat"
-                    className="text-xs font-extrabold text-[#1E1B2E]"
-                  >
-                    دسته‌بندی خدمت <span className="text-rose-500">*</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsCreatingCustomCategory((v) => !v);
-                      setCustomCategoryInput('');
-                    }}
-                    className="text-[11px] font-extrabold text-[#0057FF] hover:underline cursor-pointer whitespace-nowrap"
-                  >
-                    {isCreatingCustomCategory
-                      ? 'بازگشت به لیست دسته‌ها'
-                      : '+ دسته‌بندی جدید'}
-                  </button>
-                </div>
-
-                {isCreatingCustomCategory ? (
-                  <div className="flex items-center gap-1.5">
-                    <Input
-                      id="srv-form-cat"
-                      value={customCategoryInput}
-                      hasError={Boolean(formErrors.category)}
-                      onChange={(e) => setCustomCategoryInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          commitCustomCategory();
-                        }
-                      }}
-                      placeholder="نام دسته جدید (مثلاً: ماساژ، بافت مو، تتو...)"
-                    />
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      onClick={commitCustomCategory}
-                      className="shrink-0"
-                    >
-                      تایید
-                    </Button>
-                  </div>
-                ) : (
-                  <Select
-                    id="srv-form-cat"
-                    value={category}
-                    hasError={Boolean(formErrors.category)}
-                    onChange={(e) => {
-                      if (e.target.value === '__ADD_NEW_CATEGORY__') {
-                        setIsCreatingCustomCategory(true);
-                        setCustomCategoryInput('');
-                      } else {
-                        setCategory(e.target.value);
-                      }
-                    }}
-                    options={[
-                      ...categoryOptions.map((titleItem) => ({
-                        value: titleItem,
-                        label: titleItem,
-                      })),
-                      {
-                        value: '__ADD_NEW_CATEGORY__',
-                        label: '+ ایجاد دسته‌بندی جدید...',
-                      },
-                    ]}
-                  />
-                )}
-                {formErrors.category ? (
-                  <p className="text-[11px] font-bold text-rose-600">
-                    {formErrors.category}
-                  </p>
-                ) : null}
-              </div>
+          {/* ۲. عنوان خدمت / پکیج (دسته‌بندی به‌صورت خودکار روی دسته فعلی قفل است) */}
+          <FormField
+            id="srv-form-title"
+            label={serviceMode === 'PACKAGE' ? 'عنوان پکیج' : 'عنوان خدمت'}
+            required
+            error={formErrors.title}
+          >
+            <Input
+              id="srv-form-title"
+              value={title}
+              hasError={Boolean(formErrors.title)}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={
+                serviceMode === 'PACKAGE'
+                  ? 'مثلاً: پکیج لیزر فول‌بادی یا فیشیال VIP'
+                  : 'نام خدمت را وارد کنید'
+              }
+            />
+          </FormField>
 
               {/* ۳. مدل قیمت‌گذاری و مبلغ + مدت زمان (دم‌دست و بدون اسکرول اضافه) */}
               <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC]/80 p-3 space-y-2.5">
@@ -4795,7 +4442,7 @@ export const BusinessServicesPage: React.FC = () => {
                         <strong>بازه‌ای:</strong> حداقل تا حداکثر قیمت (مناسب خدمات وابسته به حجم کار یا مواد).
                       </li>
                       <li>
-                        <strong>از پایه:</strong> شروع قیمت پایه + تعیین دقیق پس از مشاوره حضوری.
+                        <strong>از پایه:</strong> شروع قیمت پایه از حداقل تعرفه انتخابی شما.
                       </li>
                     </ul>
                   </ClickPopover>
@@ -5158,9 +4805,7 @@ export const BusinessServicesPage: React.FC = () => {
                   </div>
                 ) : null}
               </div>
-            </form>
-          );
-        })()}
+        </form>
       </Modal>
 
       {/* دیالوگ تایید حذف خدمت */}
@@ -5191,6 +4836,7 @@ export const BusinessStaffPage: React.FC = () => {
     setActivePlanId,
     addSpecialist,
     updateSpecialist,
+    updateService,
     updateAffiliationSettings,
     updateBusinessProfile,
     showToast,
@@ -5280,20 +4926,6 @@ export const BusinessStaffPage: React.FC = () => {
     currentBiz?.subscriptionPlan
   );
 
-  const staffPageCompletion = computeBusinessProfileCompletion({
-    business: currentBiz,
-    services,
-    specialists,
-    affiliations,
-  });
-  const nextStepFromStaff = resolveNextOnboardingStepHref({
-    business: currentBiz,
-    services,
-    specialists,
-    affiliations,
-    currentStepId: 'specialists',
-  });
-
   const openAdd = (prefillName?: string) => {
     setEditingStaff(null);
     setFullName(typeof prefillName === 'string' ? prefillName : '');
@@ -5316,16 +4948,27 @@ export const BusinessStaffPage: React.FC = () => {
     setEditingStaff(sp);
     setFullName(sp.fullName);
     setRoleTitle(sp.roleTitle);
-    const matchedSlugs = ALL_SERVICE_LINE_OPTIONS.filter(
-      (opt) =>
-        sp.specialties.includes(opt.label) ||
-        sp.specialties.includes(opt.categorySlug)
-    ).map((o) => o.categorySlug);
+    const matchedSlugs = hostLineOptionsForInternal
+      .filter((opt) =>
+        sp.specialties.some(
+          (item) =>
+            item.trim() === opt.label.trim() ||
+            item.trim() === opt.categorySlug.trim() ||
+            areServiceLineSlugsEquivalent(item, opt.categorySlug)
+        )
+      )
+      .map((o) => o.categorySlug);
     setSelectedInternalLineSlugs(matchedSlugs);
     setSpecialtiesText(
       sp.specialties
         .filter(
           (s) =>
+            !hostLineOptionsForInternal.some(
+              (o) =>
+                o.label.trim() === s.trim() ||
+                o.categorySlug.trim() === s.trim() ||
+                areServiceLineSlugsEquivalent(s, o.categorySlug)
+            ) &&
             !ALL_SERVICE_LINE_OPTIONS.some(
               (o) => o.label === s || o.categorySlug === s
             )
@@ -5428,33 +5071,6 @@ export const BusinessStaffPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {!staffPageCompletion.isReadyForPublicShowcase &&
-      effectiveStaffList.length > 0 ? (
-        <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs sm:text-sm font-extrabold text-[#065F46]">
-            ✓ متخصص سالن ثبت شد؛ می‌توانید متخصص دیگری اضافه کنید یا به پیشخوان برگردید.
-          </p>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => navigate('/app')}
-            >
-              <span>بازگشت به پیشخوان ({toPersianDigits(staffPageCompletion.totalPercent)}٪)</span>
-            </Button>
-            {!nextStepFromStaff.isAllCompleted ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => navigate(nextStepFromStaff.nextHref)}
-              >
-                <span>مورد بعدی: {nextStepFromStaff.nextTitle} ←</span>
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
       <PageHeader
         title={
           isCurrentHostCenter
@@ -5579,19 +5195,45 @@ export const BusinessStaffPage: React.FC = () => {
           defaultCollapsed
           onToggleInternalSpecialistLine={(sp, lineSlug, lineLabel) => {
             const cur = sp.specialties || [];
+            const matchedFromResolver = resolveInternalSpecialistMatchedLineSlugs(sp);
             const hasLine =
               cur.includes(lineSlug) ||
               cur.includes(lineLabel) ||
-              cur.some((item) => getServiceLineLabel(item) === lineLabel);
+              cur.some(
+                (item) =>
+                  getServiceLineLabel(item) === lineLabel ||
+                  areServiceLineSlugsEquivalent(item, lineSlug)
+              ) ||
+              matchedFromResolver.some((ms) =>
+                areServiceLineSlugsEquivalent(ms, lineSlug)
+              );
             const nextSpecs = hasLine
               ? cur.filter(
                   (item) =>
                     item !== lineSlug &&
                     item !== lineLabel &&
-                    getServiceLineLabel(item) !== lineLabel
+                    getServiceLineLabel(item) !== lineLabel &&
+                    !areServiceLineSlugsEquivalent(item, lineSlug)
                 )
               : [...cur, isCustomServiceLineSlug(lineSlug) ? lineSlug : lineLabel];
             updateSpecialist(sp.id, { specialties: nextSpecs });
+
+            services
+              .filter(
+                (srv) =>
+                  srv.businessId === currentBiz.id &&
+                  (areServiceLineSlugsEquivalent(srv.categorySlug, lineSlug) ||
+                    srv.category.trim() === lineLabel.trim())
+              )
+              .forEach((srv) => {
+                if (Array.isArray(srv.assignedSpecialistIds)) {
+                  const nextIds = hasLine
+                    ? srv.assignedSpecialistIds.filter((id) => id !== sp.id)
+                    : Array.from(new Set([...srv.assignedSpecialistIds, sp.id]));
+                  updateService(srv.id, { assignedSpecialistIds: nextIds });
+                }
+              });
+
             showToast(
               hasLine
                 ? `لاین «${lineLabel}» از ${sp.fullName} برداشته شد.`
@@ -5600,9 +5242,14 @@ export const BusinessStaffPage: React.FC = () => {
           }}
           onToggleAffiliatedSpecialistLine={(aff, lineSlug) => {
             const cur = aff.allowedCategorySlugs || [];
-            const hasLine = cur.includes(lineSlug);
+            const hasLine = cur.some(
+              (s) => s === lineSlug || areServiceLineSlugsEquivalent(s, lineSlug)
+            );
             const nextAllowed = hasLine
-              ? cur.filter((s) => s !== lineSlug)
+              ? cur.filter(
+                  (s) =>
+                    s !== lineSlug && !areServiceLineSlugsEquivalent(s, lineSlug)
+                )
               : [...cur, lineSlug];
             void updateAffiliationSettings({
               affiliationId: aff.id,
@@ -5724,11 +5371,7 @@ export const BusinessStaffPage: React.FC = () => {
                   showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
                   setTimeout(() => navigate('/app'), 250);
                 } else {
-                  showToast(
-                    `شما به عنوان متخصص ثبت شدید ✓ پیشرفت پروفایل: ${toPersianDigits(
-                      updatedCompletion.totalPercent
-                    )}٪`
-                  );
+                  showToast('شما به عنوان متخصص ثبت شدید ✓');
                 }
               }}
             >
@@ -6124,6 +5767,9 @@ export const BusinessCustomersPage: React.FC = () => {
   const [showSingleExtraFields, setShowSingleExtraFields] = useState(false);
   const [selectedLoyaltyTier, setSelectedLoyaltyTier] =
     useState<LoyaltyTier | null>(null);
+  const [customerStatusFilter, setCustomerStatusFilter] = useState<
+    'ALL' | 'AT_RISK' | 'BLOCKED'
+  >('ALL');
   const [isTierSmsModalOpen, setIsTierSmsModalOpen] = useState(false);
   const [tierSmsText, setTierSmsText] = useState('');
   const [isSendingTierSms, setIsSendingTierSms] = useState(false);
@@ -6432,6 +6078,54 @@ export const BusinessCustomersPage: React.FC = () => {
     }
   };
 
+  const atRiskCustomersCount = React.useMemo(
+    () =>
+      mergedBusinessCustomers.filter(
+        (c) => !c.isBlocked && (c.totalVisits || 0) <= 1
+      ).length,
+    [mergedBusinessCustomers]
+  );
+
+  const blockedCustomersCount = React.useMemo(
+    () => mergedBusinessCustomers.filter((c) => Boolean(c.isBlocked)).length,
+    [mergedBusinessCustomers]
+  );
+
+  const handleToggleBlockCustomer = (record: CustomerRecord) => {
+    const nextBlocked = !record.isBlocked;
+    const existsInStore = customers.some((c) => c.id === record.id);
+    if (existsInStore) {
+      updateCustomer(record.id, {
+        isBlocked: nextBlocked,
+        blockedAtJalali: nextBlocked ? 'امروز' : undefined,
+      });
+    } else if (record.phone) {
+      const created = addCustomer({
+        businessId: currentBiz?.id,
+        fullName: record.fullName,
+        phone: record.phone,
+        city: record.city,
+        favoriteService: record.favoriteService,
+        totalVisits: record.totalVisits,
+        totalSpentToman: record.totalSpentToman,
+        lastVisitJalali: record.lastVisitJalali,
+        notes: record.notes,
+      });
+      if (created) {
+        updateCustomer(created.id, {
+          isBlocked: nextBlocked,
+          blockedAtJalali: nextBlocked ? 'امروز' : undefined,
+        });
+      }
+    }
+    showToast(
+      nextBlocked
+        ? `مشتری «${record.fullName}» در لیست مسدودشده‌ها قرار گرفت و امکان رزرو آنلاین ندارد.`
+        : `مسدودیت «${record.fullName}» برطرف شد و دوباره می‌تواند نوبت بگیرد.`,
+      nextBlocked ? 'warning' : 'success'
+    );
+  };
+
   const tierFilteredCustomers = React.useMemo(
     () =>
       filterCustomersByLoyaltyTier(
@@ -6442,6 +6136,13 @@ export const BusinessCustomersPage: React.FC = () => {
   );
 
   const filtered = tierFilteredCustomers.filter((c) => {
+    if (customerStatusFilter === 'BLOCKED' && !c.isBlocked) return false;
+    if (
+      customerStatusFilter === 'AT_RISK' &&
+      (c.isBlocked || (c.totalVisits || 0) > 1)
+    ) {
+      return false;
+    }
     const q = searchQuery.trim();
     if (!q) return true;
     const qEn = toEnglishDigitsClient(q);
@@ -6911,6 +6612,42 @@ export const BusinessCustomersPage: React.FC = () => {
         );
       })()}
 
+      {/* فیلتر وضعیت عملیاتی مشتریان (همه / در معرض ریزش / مسدودشده‌ها) */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            {
+              id: 'ALL' as const,
+              label: `همه مشتریان (${toPersianDigits(mergedBusinessCustomers.length)})`,
+            },
+            {
+              id: 'AT_RISK' as const,
+              label: `در معرض ریزش / مراجعه‌اول (${toPersianDigits(atRiskCustomersCount)})`,
+            },
+            {
+              id: 'BLOCKED' as const,
+              label: `مسدودشده‌ها (${toPersianDigits(blockedCustomersCount)})`,
+            },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            data-testid={`customer-status-filter-${tab.id}`}
+            onClick={() => setCustomerStatusFilter(tab.id)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-colors cursor-pointer tabular-nums ${
+              customerStatusFilter === tab.id
+                ? tab.id === 'BLOCKED'
+                  ? 'bg-rose-600 text-white border-rose-600'
+                  : 'bg-[#0057FF] text-white border-[#0057FF]'
+                : 'bg-white text-[#475569] border-[#E2E8F0] hover:border-[#CBD5E1]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {filtered.length === 0 ? (
         selectedLoyaltyTier ? (
           <EmptyState
@@ -6969,6 +6706,12 @@ export const BusinessCustomersPage: React.FC = () => {
                         r.sourceLabel === 'BULK_IMPORT' ? (
                           <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
                             ثبت دستی
+                          </span>
+                        ) : null}
+                        {r.isBlocked ? (
+                          <span className="rounded-md bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-700 shrink-0 inline-flex items-center gap-1">
+                            <Ban className="w-3 h-3" />
+                            مسدودشده
                           </span>
                         ) : null}
                       </div>
@@ -7075,6 +6818,24 @@ export const BusinessCustomersPage: React.FC = () => {
                       >
                         پرونده و پیامک
                       </Button>
+                      <button
+                        type="button"
+                        data-testid={`toggle-block-customer-${r.id}`}
+                        onClick={() => handleToggleBlockCustomer(r)}
+                        title={
+                          r.isBlocked
+                            ? 'رفع مسدودیت و باز کردن امکان رزرو آنلاین'
+                            : 'مسدودسازی شماره مشتری از رزرو آنلاین'
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer transition-colors ${
+                          r.isBlocked
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        }`}
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>{r.isBlocked ? 'رفع مسدودیت' : 'مسدود کردن'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => openEditSingleModal(r)}
@@ -8725,11 +8486,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     }
 
     if (cameFromDashboardSetup) {
-      showToast(
-        `مشخصات و نشانی ذخیره شد ✓ پیشرفت تکمیل پروفایل: ${toPersianDigits(
-          updatedCompletion.totalPercent
-        )}٪`
-      );
+      showToast('اطلاعات و نشانی سالن ذخیره شد ✓');
       setTimeout(() => navigate('/app'), 250);
       return;
     }
@@ -9529,11 +9286,7 @@ export const BusinessWorkingHoursPage: React.FC = () => {
                       setTimeout(() => navigate('/app'), 250);
                     }
                   } else if (cameFromDashboardSetup) {
-                    showToast(
-                      `ساعات کاری ذخیره شد ✓ پیشرفت تکمیل پروفایل: ${toPersianDigits(
-                        updatedCompletion.totalPercent
-                      )}٪`
-                    );
+                    showToast('ساعات کاری هفتگی ذخیره شد ✓');
                     setTimeout(() => navigate('/app'), 250);
                   } else {
                     showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
@@ -11190,6 +10943,7 @@ export const BusinessAnalyticsPage: React.FC = () => {
     paymentConfig,
     settlementRequests,
     requestWalletSettlement,
+    referralRedemptions,
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
@@ -11323,12 +11077,22 @@ export const BusinessAnalyticsPage: React.FC = () => {
     0,
     onlineDepositsTotalToman - totalPlatformCommissionDeductedToman
   );
+  const bizReferralRewardsToman = currentBiz
+    ? referralRedemptions
+        .filter(
+          (r) =>
+            r.referrerType === 'BUSINESS' && r.referrerEntityId === currentBiz.id
+        )
+        .reduce((sum, r) => sum + (Number(r.rewardAmountToman) || 0), 0)
+    : 0;
   const totalPaidSettlementsToman = bizSettlements
     .filter((s) => s.status === 'PAID')
     .reduce((sum, s) => sum + (Number(s.netPayoutToman) || 0), 0);
   const computedWalletBalanceToman = Math.max(
     0,
-    netSalonDepositsCreditedToman - totalPaidSettlementsToman
+    netSalonDepositsCreditedToman +
+      bizReferralRewardsToman -
+      totalPaidSettlementsToman
   );
   const lockedFutureEscrowToman = activeOrDoneAppointments
     .filter((a) => !isAppointmentEligibleForSettlement(a))
@@ -12045,13 +11809,20 @@ export const BusinessAnalyticsPage: React.FC = () => {
 
           <div className="px-4 sm:px-5 py-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#FAF8FF] border border-[#EBE4F8] px-3.5 py-2.5">
-              <div className="text-xs text-[#4C3B69]">
-                موجودی آزاد برای ثبت در سیکل شنبه:{' '}
-                <strong className="font-black text-[#1E1433] tabular-nums">
-                  {releasableWalletToman > 0
-                    ? formatPriceToman(releasableWalletToman)
-                    : '۰ تومان'}
-                </strong>
+              <div className="text-xs text-[#4C3B69] space-y-0.5">
+                <div>
+                  موجودی آزاد برای ثبت در سیکل شنبه:{' '}
+                  <strong className="font-black text-[#1E1433] tabular-nums">
+                    {releasableWalletToman > 0
+                      ? formatPriceToman(releasableWalletToman)
+                      : '۰ تومان'}
+                  </strong>
+                </div>
+                {bizReferralRewardsToman > 0 ? (
+                  <p className="text-[11px] font-bold text-[#059669] tabular-nums">
+                    شامل {formatPriceToman(bizReferralRewardsToman)} پاداش معرفی همکاران تاییدشده
+                  </p>
+                ) : null}
               </div>
               <Button
                 type="button"
@@ -12990,10 +12761,15 @@ export const BusinessSubscriptionPage: React.FC = () => {
   const {
     currentBusiness,
     businesses,
+    customers,
+    adminUsers,
     services,
     specialists,
     affiliations,
     appointments,
+    referralRedemptions,
+    applyBusinessReferralCode,
+    clearBusinessReferralCode,
     updateBusinessProfile,
     showToast,
   } = usePrototypeData();
@@ -13017,6 +12793,9 @@ export const BusinessSubscriptionPage: React.FC = () => {
     useState<number>(currentBiz?.lateCancellationPenaltyPercent ?? 30);
   const [validationError, setValidationError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [referralInput, setReferralInput] = useState('');
+  const [referralApplyError, setReferralApplyError] = useState('');
+  const [copiedBizReferral, setCopiedBizReferral] = useState(false);
   const [planCheckoutItem, setPlanCheckoutItem] = useState<{
     planId: string;
     title: string;
@@ -13120,6 +12899,24 @@ export const BusinessSubscriptionPage: React.FC = () => {
       lateCancellationPenaltyPercent,
     };
 
+    const isReadyNow = computeBusinessProfileCompletion({
+      business: updatedBizSnapshot,
+      services,
+      specialists,
+      affiliations,
+    }).isReadyForPublicShowcase;
+    const trialStartFields =
+      isReadyNow && !currentBiz.freeTrialStartedAtMs
+        ? {
+            freeTrialStartedAtMs: resolveInitialFreeTrialStartMs(
+              currentBiz.createdAtMs
+            ),
+            freeTrialDurationDays: FREE_TRIAL_DAYS_QUOTA,
+            trialDaysRemaining:
+              currentBiz.trialDaysRemaining ?? FREE_TRIAL_DAYS_QUOTA,
+          }
+        : {};
+
     await updateBusinessProfile(
       currentBiz.id,
       {
@@ -13132,6 +12929,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
         contractAcceptedAtJalali: updatedBizSnapshot.contractAcceptedAtJalali,
         cancellationDeadlineHours,
         lateCancellationPenaltyPercent,
+        ...trialStartFields,
       },
       { silentToast: true }
     );
@@ -13139,7 +12937,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
     setTimeout(() => setSavedNotice(false), 3000);
 
     const updatedCompletion = computeBusinessProfileCompletion({
-      business: updatedBizSnapshot,
+      business: { ...updatedBizSnapshot, ...trialStartFields },
       services,
       specialists,
       affiliations,
@@ -13152,7 +12950,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
         // ignore
       }
       showToast(
-        'تبریک! پروفایل شما ۱۰۰٪ تکمیل شد ✓ ۱۰ نوبت هدیه شروع (کارمزد ۰٪) فعال است.'
+        'تبریک! پروفایل شما ۱۰۰٪ تکمیل شد ✓ ۱۰ نوبت هدیه طی ۷ روز (کارمزد ۰٪) فعال شد.'
       );
       if (cameFromDashboardSetup) {
         setTimeout(() => navigate('/app'), 250);
@@ -13161,16 +12959,84 @@ export const BusinessSubscriptionPage: React.FC = () => {
     }
 
     if (cameFromDashboardSetup) {
-      showToast(
-        `شبا و بیعانه ذخیره شد ✓ پیشرفت تکمیل پروفایل: ${toPersianDigits(
-          updatedCompletion.totalPercent
-        )}٪`
-      );
+      showToast('اطلاعات بانکی و درصد بیعانه ذخیره شد ✓');
       setTimeout(() => navigate('/app'), 250);
       return;
     }
 
     showToast('اطلاعات بانکی و درصد بیعانه با موفقیت ذخیره شد ✓');
+  };
+
+  const activeReferralOwner: ResolvedReferralOwner | null = useMemo(() => {
+    if (!currentBiz) return null;
+    if (currentBiz.referredByCode && currentBiz.referredByName) {
+      return {
+        code: normalizeReferralCodeInput(currentBiz.referredByCode),
+        referrerType: currentBiz.referredByType || 'CUSTOMER',
+        referrerEntityId: currentBiz.referredByEntityId || '',
+        referrerName: currentBiz.referredByName,
+        referrerPhone: currentBiz.referredByPhone,
+      };
+    }
+    const candidate = normalizeReferralCodeInput(
+      currentBiz.referredByCode || currentBiz.referralCode
+    );
+    if (!candidate) return null;
+    return (
+      resolveReferralCodeOwner({
+        code: candidate,
+        businesses,
+        customers,
+        adminUsers,
+        currentBusiness: currentBiz,
+      }).owner || null
+    );
+  }, [currentBiz, businesses, customers, adminUsers]);
+
+  const canApplyReferralDiscount =
+    isBusinessEligibleForReferralDiscount(currentBiz);
+  const ownBusinessReferralCode =
+    normalizeReferralCodeInput(currentBiz.businessReferralCode) ||
+    generateBusinessReferralCode(
+      currentBiz.ownerPhone || currentBiz.phoneDisplay || currentBiz.id
+    );
+  const bizEarnedReferrals = useMemo(
+    () =>
+      referralRedemptions.filter(
+        (r) =>
+          (r.referrerType === 'BUSINESS' && r.referrerEntityId === currentBiz.id) ||
+          normalizeReferralCodeInput(r.referralCode) === ownBusinessReferralCode
+      ),
+    [referralRedemptions, currentBiz.id, ownBusinessReferralCode]
+  );
+  const bizEarnedReferralsTotalToman = bizEarnedReferrals.reduce(
+    (sum, r) => sum + (Number(r.rewardAmountToman) || 0),
+    0
+  );
+
+  const handleApplySubscriptionReferral = (e: React.FormEvent) => {
+    e.preventDefault();
+    setReferralApplyError('');
+    const result = applyBusinessReferralCode(currentBiz.id, referralInput);
+    if (!result.ok) {
+      setReferralApplyError(result.error || 'کد معرف معتبر نیست.');
+      return;
+    }
+    setReferralInput('');
+  };
+
+  const handleCopyOwnReferralInvite = async () => {
+    const inviteUrl = `${window.location.origin}/r/${ownBusinessReferralCode}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(inviteUrl);
+      }
+    } catch {
+      // ignore
+    }
+    setCopiedBizReferral(true);
+    showToast(`لینک دعوت با کد ${ownBusinessReferralCode} کپی شد ✓`);
+    window.setTimeout(() => setCopiedBizReferral(false), 2200);
   };
 
   return (
@@ -13184,7 +13050,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
         }
         subtitle={
           showPlansView
-            ? 'پس از استفاده از ۱۰ نوبت هدیه شروع، یکی از ۳ پکیج اشتراک ۱ ماهه (با کارمزد ۰٪) را انتخاب و فعال نمایید.'
+            ? 'پس از تکمیل ۱۰ نوبت هدیه یا اتمام ۷ روز، یکی از ۳ پکیج اشتراک ۱ ماهه (با کارمزد ۰٪) را انتخاب و فعال نمایید.'
             : 'ثبت شماره کارت و شبا جهت واریز مستقیم ۱۰۰٪ بیعانه نوبت‌های مشتریان به حساب شما و انتخاب درصد بیعانه آنلاین'
         }
         routePattern="/app/subscription"
@@ -13213,14 +13079,32 @@ export const BusinessSubscriptionPage: React.FC = () => {
       {showPlansView ? (
         /* نمای مدرن و خوانای مقایسه و انتخاب پکیج‌های اشتراک ماهانه (بهینه برای موبایل و دسکتاپ) */
         <div className="space-y-4 sm:space-y-5">
-          {/* نوار وضعیت سهمیه فعلی + راهنمای امکانات مشترک همه پکیج‌ها در پاپ‌اور */}
-          <div className="rounded-3xl border border-[#E6E0F5] bg-white px-4 sm:px-5 py-3.5 shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)] flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" />
-              <span className="text-xs font-extrabold text-[#1E1433]">
-                {quotaStatus.isFreeTrial
-                  ? `${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت هدیه مانده`
-                  : `پکیج فعال: ${quotaStatus.planTitle}`}
+          {/* نوار وضعیت سهمیه فعلی + مهلت ۷ روزه */}
+          <div
+            className={`rounded-3xl border px-4 sm:px-5 py-3.5 shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)] flex flex-wrap items-center justify-between gap-2.5 ${
+              quotaStatus.isQuotaExhausted
+                ? 'border-[#FCA5A5] bg-[#FEF2F2]'
+                : 'border-[#E6E0F5] bg-white'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  quotaStatus.isQuotaExhausted ? 'bg-[#EF4444]' : 'bg-[#10B981]'
+                }`}
+              />
+              <span className="text-xs font-extrabold text-[#1E1433] tabular-nums">
+                {quotaStatus.isQuotaExhausted
+                  ? quotaStatus.trialEndReason === 'TIME_EXPIRED'
+                    ? 'مهلت ۷ روزه هدیه به پایان رسید — برای ادامه پذیرش، پکیج تهیه کنید'
+                    : 'سهمیه ۱۰ نوبت هدیه تکمیل شد — برای ادامه پذیرش، پکیج تهیه کنید'
+                  : quotaStatus.isFreeTrial
+                    ? `${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت هدیه · ${
+                        quotaStatus.isTrialStarted
+                          ? `${toPersianDigits(quotaStatus.trialDaysRemaining)} از ${toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز مانده`
+                          : '۷ روز از تکمیل پروفایل'
+                      }`
+                    : `پکیج فعال: ${quotaStatus.planTitle} (${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(quotaStatus.quotaLimit)} نوبت)`}
               </span>
               <ClickPopover
                 iconOnly
@@ -13236,6 +13120,70 @@ export const BusinessSubscriptionPage: React.FC = () => {
               کارمزد ۰٪ · تسویه هفتگی شبا
             </span>
           </div>
+
+          {/* باکس کد معرف برای تخفیف ۵۰٪ اولین پلن */}
+          {canApplyReferralDiscount ? (
+            activeReferralOwner ? (
+              <div
+                data-testid="subscription-referral-active-banner"
+                className="rounded-3xl border border-[#BBF7D0] bg-[#ECFDF5] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Gift className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 text-xs">
+                    <p className="font-black text-[#065F46]">
+                      تخفیف ۵۰٪ (نیم‌بها) برای خرید اولین پلن شما فعال است
+                    </p>
+                    <p className="text-[11px] font-bold text-[#047857] tabular-nums">
+                      معرف شما: <strong>{activeReferralOwner.referrerName}</strong> · کد{' '}
+                      <span dir="ltr" className="font-mono">
+                        {activeReferralOwner.code}
+                      </span>{' '}
+                      · پس از خرید، {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار برای معرف ثبت می‌شود.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => clearBusinessReferralCode(currentBiz.id)}
+                  className="text-[11px] font-extrabold text-[#64748B] hover:text-[#DC2626] underline cursor-pointer shrink-0"
+                >
+                  تغییر / حذف کد
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleApplySubscriptionReferral}
+                className="rounded-3xl border border-[#E6E0F5] bg-white px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#1E1433]">
+                  <Gift className="w-4 h-4 text-[#0057FF] shrink-0" />
+                  <span>کد معرف دارید؟ اولین پلن را ۵۰٪ تخفیف (نیم‌بها) بخرید:</span>
+                </div>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={referralInput}
+                    onChange={(e) => {
+                      setReferralInput(normalizeReferralCodeInput(e.target.value));
+                      if (referralApplyError) setReferralApplyError('');
+                    }}
+                    placeholder="TM-482190 یا کد ۶ رقمی"
+                    className="flex-1 sm:w-44 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs font-mono font-bold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF]"
+                  />
+                  <Button type="submit" variant="primary" size="sm">
+                    اعمال کد
+                  </Button>
+                </div>
+                {referralApplyError ? (
+                  <p className="w-full text-[11px] font-bold text-[#DC2626]">
+                    {referralApplyError}
+                  </p>
+                ) : null}
+              </form>
+            )
+          ) : null}
 
           {(() => {
             const planShortLabelMap: Record<string, string> = {
@@ -13305,6 +13253,12 @@ export const BusinessSubscriptionPage: React.FC = () => {
                 },
               ];
 
+              const planReferralPricing = computeReferralFirstPlanPricing({
+                planPriceToman: pkg.monthlyPriceToman,
+                business: currentBiz,
+                activeReferralOwner,
+              });
+
               return (
                 <div
                   key={pkg.id}
@@ -13348,16 +13302,29 @@ export const BusinessSubscriptionPage: React.FC = () => {
 
                       <div className="pt-2 border-t border-[#F0EBF9] flex items-baseline justify-between gap-2">
                         <span className="text-[11px] font-bold text-[#7D6B99]">
-                          اشتراک ماهانه
+                          {planReferralPricing.hasDiscount
+                            ? 'قیمت با ۵۰٪ تخفیف معرف'
+                            : 'اشتراک ماهانه'}
                         </span>
                         <div className="text-left">
-                          <span
-                            className={`text-lg font-black tabular-nums ${
-                              isHighlighted ? 'text-[#6D28D9]' : 'text-[#1E1433]'
-                            }`}
-                          >
-                            {formatPriceToman(pkg.monthlyPriceToman)}
-                          </span>
+                          {planReferralPricing.hasDiscount ? (
+                            <div className="space-y-0.5">
+                              <span className="text-[11px] font-bold text-[#94A3B8] line-through tabular-nums block">
+                                {formatPriceToman(pkg.monthlyPriceToman)}
+                              </span>
+                              <span className="text-lg font-black text-[#059669] tabular-nums block">
+                                {formatPriceToman(planReferralPricing.finalPayableToman)}
+                              </span>
+                            </div>
+                          ) : (
+                            <span
+                              className={`text-lg font-black tabular-nums ${
+                                isHighlighted ? 'text-[#6D28D9]' : 'text-[#1E1433]'
+                              }`}
+                            >
+                              {formatPriceToman(pkg.monthlyPriceToman)}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -13498,6 +13465,14 @@ export const BusinessSubscriptionPage: React.FC = () => {
                   >
                     {TIMETO_MONTHLY_PACKAGES.map((pkg) => {
                       const isSelected = activeMobilePkg.id === pkg.id;
+                      const tabPricing = computeReferralFirstPlanPricing({
+                        planPriceToman: pkg.monthlyPriceToman,
+                        business: currentBiz,
+                        activeReferralOwner,
+                      });
+                      const tabPriceLabel = tabPricing.hasDiscount
+                        ? `${toPersianDigits(Math.round(tabPricing.finalPayableToman / 1000).toLocaleString('en-US'))} هزار`
+                        : planShortPriceMap[pkg.id];
                       return (
                         <button
                           key={pkg.id}
@@ -13518,8 +13493,14 @@ export const BusinessSubscriptionPage: React.FC = () => {
                               <span className="text-[10px] text-[#6D28D9]">★</span>
                             ) : null}
                           </p>
-                          <p className="text-[10px] font-bold text-[#7D6B99] tabular-nums mt-0.5">
-                            {planShortPriceMap[pkg.id]}
+                          <p
+                            className={`text-[10px] font-bold tabular-nums mt-0.5 ${
+                              tabPricing.hasDiscount
+                                ? 'text-[#059669]'
+                                : 'text-[#7D6B99]'
+                            }`}
+                          >
+                            {tabPriceLabel}
                           </p>
                         </button>
                       );
@@ -13607,6 +13588,50 @@ export const BusinessSubscriptionPage: React.FC = () => {
                     ))}
                   </div>
                 </div>
+
+                {/* کارت کد معرف اختصاصی کسب‌وکار برای معرفی همکاران و دریافت پاداش ۱۰۰ هزار تومانی */}
+                <div className="rounded-3xl border border-[#E6E0F5] bg-white px-4 sm:px-5 py-4 shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)] flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <Gift className="w-4 h-4 text-[#6D28D9] shrink-0" />
+                      <h3 className="text-xs sm:text-sm font-black text-[#1E1433]">
+                        کد معرف اختصاصی کسب‌وکار شما
+                      </h3>
+                    </div>
+                    <p className="text-[11px] text-[#6E5C8A] leading-relaxed tabular-nums">
+                      با دعوت هر سالن یا متخصص جدید، آن‌ها اولین پلن را با{' '}
+                      <strong className="text-[#059669]">۵۰٪ تخفیف</strong> می‌خرند و{' '}
+                      <strong className="text-[#1E1433]">
+                        {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار
+                      </strong>{' '}
+                      به حساب شما افزوده می‌شود.
+                      {bizEarnedReferrals.length > 0
+                        ? ` · تاکنون ${toPersianDigits(bizEarnedReferrals.length)} معرفی موفق (${formatPriceToman(bizEarnedReferralsTotalToman)} پاداش)`
+                        : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      dir="ltr"
+                      data-testid="business-own-referral-code"
+                      className="px-3 py-2 rounded-xl bg-[#FAF8FF] border border-[#DDD6FE] font-mono text-xs font-black text-[#6D28D9]"
+                    >
+                      {ownBusinessReferralCode}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleCopyOwnReferralInvite()}
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>
+                        {copiedBizReferral ? 'کپی شد ✓' : 'کپی لینک دعوت'}
+                      </span>
+                    </Button>
+                  </div>
+                </div>
               </>
             );
           })()}
@@ -13619,9 +13644,9 @@ export const BusinessSubscriptionPage: React.FC = () => {
             <div className="px-4 sm:px-6 py-3.5 bg-[#FAF8FF] border-b border-[#EFEAF9] rounded-t-3xl flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" />
-                <span className="text-xs font-extrabold text-[#1E1433]">
+                <span className="text-xs font-extrabold text-[#1E1433] tabular-nums">
                   {quotaStatus.isFreeTrial
-                    ? `${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت اول رایگان · کارمزد ۰٪`
+                    ? `${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت هدیه در ${toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز اول · کارمزد ۰٪`
                     : `${quotaStatus.planTitle} · کارمزد ۰٪`}
                 </span>
                 <ClickPopover
@@ -14087,6 +14112,11 @@ export const BusinessSettingsPage: React.FC = () => {
 
         {activeTab === 'notifications' ? (
           <div className="space-y-5">
+            <BusinessNotificationPrefsPanel
+              businessId={currentBiz?.id}
+              onShowToast={showToast}
+            />
+
             {/* خلاصه اعتبار پیامک سالن */}
             <Card className="bg-gradient-to-l from-[#061138] via-[#0B1D56] to-[#0057FF] text-white border border-[#1E293B]">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

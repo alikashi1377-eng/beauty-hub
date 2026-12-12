@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   CalendarCheck,
   Home,
@@ -12,9 +12,10 @@ import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import { toPersianDigits } from '../../utils/formatters';
 
 export const PublicMobileBottomNav: React.FC = () => {
+  const navigate = useNavigate();
   const location = useLocation();
   const pathname = location.pathname;
-  const { authUser, appointments, bookingDraft, openAuthModal } =
+  const { authUser, appointments, bookingDraft } =
     usePrototypeData();
 
   const activeAppointmentsCount = authUser
@@ -91,15 +92,7 @@ export const PublicMobileBottomNav: React.FC = () => {
               onClick={(e) => {
                 if (item.requiresAuth && !authUser) {
                   e.preventDefault();
-                  openAuthModal({
-                    initialScreen: 'LOGIN',
-                    defaultRole: 'CUSTOMER',
-                    redirectTo: item.to,
-                    promptReason:
-                      item.to === '/me/appointments'
-                        ? 'برای مشاهده و مدیریت نوبت‌ها، وارد شوید یا ثبت‌نام کنید'
-                        : 'برای ورود به حساب کاربری خود، شماره موبایل را وارد کنید',
-                  });
+                  navigate(`/login?redirect=${encodeURIComponent(item.to)}`);
                   return;
                 }
                 window.scrollTo({ top: 0, left: 0, behavior: 'instant' });

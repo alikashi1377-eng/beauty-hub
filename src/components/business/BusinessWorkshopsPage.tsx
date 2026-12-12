@@ -27,6 +27,7 @@ import { usePrototypeData } from '../../context/PrototypeDataContext';
 import {
   BusinessWorkshopItem,
   WorkshopDeliveryMode,
+  WorkshopLevel,
   WorkshopPricingType,
 } from '../../types';
 import {
@@ -65,6 +66,7 @@ import {
 interface WorkshopFormState {
   title: string;
   category: string;
+  level: WorkshopLevel;
   instructorName: string;
   dateJalali: string;
   timeLabel: string;
@@ -75,6 +77,9 @@ interface WorkshopFormState {
   pricingType: WorkshopPricingType;
   priceToman: string;
   depositToman: string;
+  installmentCount: 1 | 2 | 3;
+  secondInstallmentDateJalali: string;
+  thirdInstallmentDateJalali: string;
   syllabus: string;
   certificateIncluded: boolean;
   isPublished: boolean;
@@ -83,6 +88,7 @@ interface WorkshopFormState {
 const DEFAULT_WORKSHOP_FORM: WorkshopFormState = {
   title: '',
   category: 'میکاپ و گریم تخصصی',
+  level: 'ALL',
   instructorName: '',
   dateJalali: '۱۴۰۵/۰۹/۱۵',
   timeLabel: '۱۰:۰۰ تا ۱۶:۰۰',
@@ -93,9 +99,19 @@ const DEFAULT_WORKSHOP_FORM: WorkshopFormState = {
   pricingType: 'PAID_DEPOSIT',
   priceToman: '3500000',
   depositToman: '1000000',
+  installmentCount: 1,
+  secondInstallmentDateJalali: '',
+  thirdInstallmentDateJalali: '',
   syllabus: '',
   certificateIncluded: true,
   isPublished: true,
+};
+
+const WORKSHOP_LEVEL_LABEL: Record<WorkshopLevel, string> = {
+  ALL: 'همه سطوح',
+  BEGINNER: 'مقدماتی',
+  INTERMEDIATE: 'متوسط',
+  ADVANCED: 'پیشرفته',
 };
 
 const WORKSHOP_CATEGORIES = [
@@ -153,6 +169,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
     updateBusinessWorkshop,
     deleteBusinessWorkshop,
     toggleWorkshopRegistrationAttended,
+    issueWorkshopCertificate,
     showToast,
   } = usePrototypeData();
 
@@ -224,6 +241,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
     setFormState({
       title: workshop.title,
       category: workshop.categoryLabel,
+      level: workshop.level || 'ALL',
       instructorName: workshop.instructorName,
       dateJalali: workshop.dateJalali,
       timeLabel: workshop.timeLabel,
@@ -234,6 +252,9 @@ export const BusinessWorkshopsPage: React.FC = () => {
       pricingType: workshop.pricingType,
       priceToman: String(workshop.priceToman || 0),
       depositToman: String(workshop.depositToman || 0),
+      installmentCount: workshop.installmentCount || 1,
+      secondInstallmentDateJalali: workshop.secondInstallmentDateJalali || '',
+      thirdInstallmentDateJalali: workshop.thirdInstallmentDateJalali || '',
       syllabus: workshop.syllabus,
       certificateIncluded: workshop.certificateIncluded,
       isPublished: workshop.isPublished,
@@ -285,6 +306,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
       businessId: biz.id,
       title: cleanTitle,
       categoryLabel: formState.category.trim() || 'دوره تخصصی زیبایی',
+      level: formState.level,
       instructorName:
         formState.instructorName.trim() || biz.ownerName || biz.name,
       dateJalali: formState.dateJalali.trim() || 'به‌زودی',
@@ -300,6 +322,20 @@ export const BusinessWorkshopsPage: React.FC = () => {
       pricingType: formState.pricingType,
       priceToman: priceNum,
       depositToman: depositNum,
+      installmentCount:
+        formState.pricingType === 'PAID_DEPOSIT'
+          ? formState.installmentCount
+          : (1 as const),
+      secondInstallmentDateJalali:
+        formState.pricingType === 'PAID_DEPOSIT' &&
+        formState.installmentCount >= 2
+          ? formState.secondInstallmentDateJalali.trim() || undefined
+          : undefined,
+      thirdInstallmentDateJalali:
+        formState.pricingType === 'PAID_DEPOSIT' &&
+        formState.installmentCount === 3
+          ? formState.thirdInstallmentDateJalali.trim() || undefined
+          : undefined,
       syllabus: formState.syllabus.trim(),
       certificateIncluded: formState.certificateIncluded,
       isPublished: formState.isPublished,
@@ -626,6 +662,16 @@ export const BusinessWorkshopsPage: React.FC = () => {
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#EFF6FF] text-[#0057FF]">
                             {getWorkshopModeLabel(w.mode)}
                           </span>
+                          {w.level && w.level !== 'ALL' ? (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              سطح {WORKSHOP_LEVEL_LABEL[w.level]}
+                            </span>
+                          ) : null}
+                          {w.installmentCount && w.installmentCount > 1 ? (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-50 text-violet-700 border border-violet-200">
+                              اقساطی {toPersianDigits(w.installmentCount)} مرحله
+                            </span>
+                          ) : null}
                           {w.certificateIncluded ? (
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
                               همراه با گواهی
@@ -842,18 +888,38 @@ export const BusinessWorkshopsPage: React.FC = () => {
                       ) : null}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => toggleWorkshopRegistrationAttended(reg.id)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
-                        reg.attended
-                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{reg.attended ? 'حاضر در کلاس ✓' : 'ثبت حضور'}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => toggleWorkshopRegistrationAttended(reg.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          reg.attended
+                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{reg.attended ? 'حاضر در کلاس ✓' : 'ثبت حضور'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`issue-certificate-btn-${reg.id}`}
+                        onClick={() => issueWorkshopCertificate(reg.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          reg.certificateIssued
+                            ? 'bg-amber-500 text-white hover:bg-amber-600'
+                            : 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                        }`}
+                      >
+                        <Award className="w-3.5 h-3.5" />
+                        <span>
+                          {reg.certificateIssued
+                            ? `گواهی صادر شد (${reg.certificateCode || 'تاییدشده'})`
+                            : 'صدور گواهی پایان دوره'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -912,6 +978,27 @@ export const BusinessWorkshopsPage: React.FC = () => {
                     {c}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-bold text-slate-700">
+                سطح دوره
+              </label>
+              <select
+                value={formState.level}
+                onChange={(e) =>
+                  setFormState((p) => ({
+                    ...p,
+                    level: e.target.value as WorkshopLevel,
+                  }))
+                }
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
+              >
+                <option value="ALL">همه سطوح</option>
+                <option value="BEGINNER">مقدماتی</option>
+                <option value="INTERMEDIATE">متوسط</option>
+                <option value="ADVANCED">پیشرفته (مسترکلاس)</option>
               </select>
             </div>
 
@@ -1093,6 +1180,75 @@ export const BusinessWorkshopsPage: React.FC = () => {
                       }
                       className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-[#061138] tabular-nums focus:border-[#0057FF] focus:outline-none"
                     />
+                  </div>
+                ) : null}
+
+                {formState.pricingType === 'PAID_DEPOSIT' ? (
+                  <div className="sm:col-span-2 pt-2 border-t border-slate-200/80 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-[#061138]">
+                        تقسیط مابقی شهریه (پرداخت چند مرحله‌ای)
+                      </span>
+                      <div className="inline-flex items-center gap-1 bg-white p-0.5 rounded-xl border border-slate-200">
+                        {([1, 2, 3] as const).map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() =>
+                              setFormState((p) => ({ ...p, installmentCount: cnt }))
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                              formState.installmentCount === cnt
+                                ? 'bg-[#0057FF] text-white'
+                                : 'text-slate-600 hover:text-[#061138]'
+                            }`}
+                          >
+                            {cnt === 1 ? 'یکجا روز کلاس' : `${toPersianDigits(cnt)} مرحله`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {formState.installmentCount >= 2 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="block text-[10px] font-bold text-slate-600">
+                            سررسید قسط دوم (شمسی)
+                          </label>
+                          <input
+                            type="text"
+                            value={formState.secondInstallmentDateJalali}
+                            onChange={(e) =>
+                              setFormState((p) => ({
+                                ...p,
+                                secondInstallmentDateJalali: e.target.value,
+                              }))
+                            }
+                            placeholder="مثلاً ۱۴۰۵/۱۰/۰۱"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:outline-none"
+                          />
+                        </div>
+                        {formState.installmentCount === 3 ? (
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-bold text-slate-600">
+                              سررسید قسط سوم (شمسی)
+                            </label>
+                            <input
+                              type="text"
+                              value={formState.thirdInstallmentDateJalali}
+                              onChange={(e) =>
+                                setFormState((p) => ({
+                                  ...p,
+                                  thirdInstallmentDateJalali: e.target.value,
+                                }))
+                              }
+                              placeholder="مثلاً ۱۴۰۵/۱۰/۲۰"
+                              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:outline-none"
+                            />
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>

@@ -154,12 +154,7 @@ export const PublicHeader: React.FC = () => {
             <button
               type="button"
               id="public-header-profile-trigger"
-              onClick={() =>
-                openAuthModal({
-                  initialScreen: 'LOGIN',
-                  defaultRole: 'CUSTOMER',
-                })
-              }
+              onClick={() => navigate('/login')}
               aria-label="ورود یا ثبت‌نام حساب کاربری"
               className="inline-flex items-center gap-1.5 sm:gap-2 pl-2.5 pr-1 sm:pl-3 sm:pr-1.5 py-1 rounded-full bg-white/10 hover:bg-white/18 border border-[#00E5FF]/35 transition-all cursor-pointer shrink-0"
             >
@@ -468,13 +463,7 @@ export const PublicHeader: React.FC = () => {
               onClick={(e) => {
                 if (item.requiresAuth && !authUser) {
                   e.preventDefault();
-                  openAuthModal({
-                    initialScreen: 'LOGIN',
-                    defaultRole: 'CUSTOMER',
-                    redirectTo: item.to,
-                    promptReason:
-                      'برای مشاهده نوبت‌های خود، وارد شوید یا ثبت‌نام کنید',
-                  });
+                  navigate(`/login?redirect=${encodeURIComponent(item.to)}`);
                 }
               }}
               className={({ isActive }) =>

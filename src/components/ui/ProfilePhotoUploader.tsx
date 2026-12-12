@@ -249,7 +249,7 @@ export async function renderPositionedPhotoDataUrl(
   });
 }
 
-interface InstagramCropModalProps {
+export interface InstagramCropModalProps {
   isOpen: boolean;
   imageSrc: string;
   aspectRatio: number;
@@ -268,7 +268,7 @@ interface InstagramCropModalProps {
   }) => Promise<void>;
 }
 
-const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
+export const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
   isOpen,
   imageSrc,
   aspectRatio,
@@ -607,7 +607,11 @@ const InstagramCropModal: React.FC<InstagramCropModalProps> = ({
 
           <p className="text-[11px] font-bold text-slate-300 inline-flex items-center gap-1.5">
             <Move className="w-3.5 h-3.5 text-[#38BDF8]" />
-            <span>با کشیدن عکس، دقیقاً بخش داخل دایره را انتخاب کنید</span>
+            <span>
+              {isRoundMask && !isWide
+                ? 'با کشیدن عکس، دقیقاً بخش داخل دایره را انتخاب کنید'
+                : 'با کشیدن یا زوم، کادر دلخواه تصویر را تنظیم کنید'}
+            </span>
           </p>
         </div>
 

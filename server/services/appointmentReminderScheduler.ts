@@ -243,7 +243,7 @@ export async function runDueAppointmentRemindersCycle(params: {
        a.date_jalali,
        a.time_slot_label,
        a.service_starts_at,
-       COALESCE(b.sms_reminder_24h, TRUE) AS sms_reminder_24h,
+       COALESCE(bs.sms_reminder_24h, TRUE) AS sms_reminder_24h,
        EXISTS (
          SELECT 1 FROM appointment_reminder_deliveries d24
          WHERE d24.appointment_id = a.id AND d24.stage = '24H'
@@ -254,6 +254,7 @@ export async function runDueAppointmentRemindersCycle(params: {
        ) AS sent_3h
      FROM appointments a
      INNER JOIN businesses b ON b.id = a.business_id
+     LEFT JOIN business_settings bs ON bs.business_id = b.id
      WHERE a.status IN ('PENDING', 'CONFIRMED')
        AND a.service_starts_at > $1::timestamptz
        AND a.service_starts_at <= $2::timestamptz

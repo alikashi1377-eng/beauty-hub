@@ -6,6 +6,7 @@ import {
   PaymentOrderItem,
   ServiceItem,
   SettlementRequestItem,
+  SubscriptionStatus,
 } from '../types';
 import { getUpcomingJalaliDays, toEnglishDigitsClient } from './formatters';
 
@@ -15,8 +16,70 @@ export type AllowedDepositPercent =
   | (typeof ALLOWED_DEPOSIT_PERCENTS)[number]
   | number;
 
-/** تعداد نوبت هدیه شروع فعالیت برای تمام کسب‌وکارها پیش از الزام به خرید اشتراک ماهانه */
+/** تعداد نوبت هدیه شروع فعالیت و مهلت ۷ روزه پیش از الزام به خرید اشتراک ماهانه */
 export const FREE_TRIAL_BOOKING_QUOTA = 10;
+export const FREE_TRIAL_DAYS_QUOTA = 7;
+export const FREE_TRIAL_MS = FREE_TRIAL_DAYS_QUOTA * 24 * 60 * 60 * 1000;
+
+/**
+ * مبنای اجرای محدودیت ۷ روزه برای کسب‌وکارهای قدیمی:
+ * کسب‌وکارهایی که پیش از امروز (۲۱ آذر ۱۴۰۵ / 2026-12-12 به وقت تهران) ثبت‌نام کرده‌اند،
+ * مهلت ۷ روزه آن‌ها از ابتدای امروز محاسبه می‌شود؛ کسب‌وکارهای جدید از زمان ثبت‌نام خودشان محاسبه خواهند شد.
+ */
+export const FREE_TRIAL_POLICY_ROLLOUT_AT_MS = Date.UTC(2026, 11, 11, 20, 30, 0);
+
+export function resolveEffectiveFreeTrialStartedAtMs(params: {
+  freeTrialStartedAtMs?: number | null;
+  createdAtMs?: number | null;
+  nowMs?: number;
+}): number | null {
+  const nowMs = params.nowMs ?? Date.now();
+  const rawFreeTrialStart =
+    typeof params.freeTrialStartedAtMs === 'number' &&
+    Number.isFinite(params.freeTrialStartedAtMs) &&
+    params.freeTrialStartedAtMs > 0
+      ? params.freeTrialStartedAtMs
+      : null;
+  const rawCreatedAt =
+    typeof params.createdAtMs === 'number' &&
+    Number.isFinite(params.createdAtMs) &&
+    params.createdAtMs > 0
+      ? params.createdAtMs
+      : null;
+
+  const rawStartedAtMs = rawFreeTrialStart ?? rawCreatedAt;
+  if (rawStartedAtMs === null) {
+    return null;
+  }
+
+  if (
+    nowMs >= FREE_TRIAL_POLICY_ROLLOUT_AT_MS &&
+    rawStartedAtMs < FREE_TRIAL_POLICY_ROLLOUT_AT_MS
+  ) {
+    return FREE_TRIAL_POLICY_ROLLOUT_AT_MS;
+  }
+
+  return rawStartedAtMs;
+}
+
+export function resolveInitialFreeTrialStartMs(
+  createdAtMs?: number | null,
+  nowMs = Date.now()
+): number {
+  const baseMs =
+    typeof createdAtMs === 'number' &&
+    Number.isFinite(createdAtMs) &&
+    createdAtMs > 0
+      ? createdAtMs
+      : nowMs;
+  if (
+    nowMs >= FREE_TRIAL_POLICY_ROLLOUT_AT_MS &&
+    baseMs < FREE_TRIAL_POLICY_ROLLOUT_AT_MS
+  ) {
+    return FREE_TRIAL_POLICY_ROLLOUT_AT_MS;
+  }
+  return baseMs;
+}
 
 /** کف کارمزد درگاه زیبال (۱٪ با حداقل ۲,۲۰۰ تومان) — پرداخت توسط مشتری */
 export const MIN_ZIBAL_GATEWAY_FEE_TOMAN = 2_200;
@@ -48,7 +111,7 @@ export interface TimetoMonthlyPackageSpec {
   features: string[];
 }
 
-/** ۳ پکیج اشتراک ماهانه تایم‌تو (پس از اتمام ۱۰ نوبت هدیه شروع — با کارمزد ۰٪ روی تمامی نوبت‌ها) */
+/** ۳ پکیج اشتراک ماهانه تایم‌تو (پس از اتمام ۱۰ نوبت یا مهلت ۷ روزه شروع — با کارمزد ۰٪ روی تمامی نوبت‌ها) */
 export const TIMETO_MONTHLY_PACKAGES: TimetoMonthlyPackageSpec[] = [
   {
     id: 'plan-independent',
@@ -129,6 +192,8 @@ export const TIMETO_MONTHLY_PACKAGES: TimetoMonthlyPackageSpec[] = [
   },
 ];
 
+export type TrialEndReason = 'TIME_EXPIRED' | 'QUOTA_REACHED' | null;
+
 export interface BusinessSubscriptionQuotaStatus {
   isFreeTrial: boolean;
   activePackage: TimetoMonthlyPackageSpec | null;
@@ -139,6 +204,14 @@ export interface BusinessSubscriptionQuotaStatus {
   usedBookingsCount: number;
   remainingBookingsCount: number;
   usagePercent: number;
+  freeTrialDaysLimit: number;
+  trialDaysRemaining: number;
+  trialStartedAtMs: number | null;
+  trialExpiresAtMs: number | null;
+  isTrialStarted: boolean;
+  isTrialTimeExpired: boolean;
+  trialEndReason: TrialEndReason;
+  isBookingPaused: boolean;
   isQuotaExhausted: boolean;
   requiresSubscriptionPurchase: boolean;
   canPublishStories: boolean;
@@ -150,21 +223,32 @@ export interface BusinessSubscriptionQuotaStatus {
 
 /**
  * تشخیص وضعیت فعلی اشتراک کسب‌وکار:
- * - آیا در دوره «۱۰ نوبت هدیه شروع (کارمزد ۰٪)» است یا یکی از ۳ پکیج ماهانه را فعال کرده؟
- * - چند نوبت از سقف مجاز (۱۰ نوبت هدیه یا ۵۰/۱۳۰/۴۰۰ نوبت ماهانه) استفاده شده و چند نوبت باقی مانده است؟
+ * - آیا در دوره «۱۰ نوبت هدیه شروع طی ۷ روز (کارمزد ۰٪)» است یا یکی از ۳ پکیج ماهانه را فعال کرده؟
+ * - در صورت تکمیل ۱۰ نوبت یا اتمام مهلت ۷ روزه (هر کدام زودتر فرا برسد)، ثبت نوبت جدید متوقف و خرید پلن الزامی می‌شود.
  */
 export function resolveBusinessSubscriptionQuotaStatus(params: {
-  business?: Pick<
-    BusinessItem,
-    'id' | 'slug' | 'name' | 'subscriptionPlan' | 'isVipPartner'
-  > | null;
+  business?:
+    | (Pick<BusinessItem, 'id' | 'slug' | 'name' | 'subscriptionPlan' | 'isVipPartner'> &
+        Partial<
+          Pick<
+            BusinessItem,
+            | 'subscriptionStatus'
+            | 'trialDaysRemaining'
+            | 'freeTrialStartedAtMs'
+            | 'freeTrialDurationDays'
+            | 'createdAtMs'
+            | 'planExpiresAtMs'
+          >
+        >)
+    | null;
   appointments?: Pick<
     AppointmentItem,
     'businessId' | 'businessSlug' | 'businessName' | 'status'
   >[];
   activePlanId?: string;
+  nowMs?: number;
 }): BusinessSubscriptionQuotaStatus {
-  const { business, appointments = [], activePlanId } = params;
+  const { business, appointments = [], activePlanId, nowMs = Date.now() } = params;
   const rawPlanText = `${business?.subscriptionPlan || ''} ${activePlanId || ''}`.trim();
   const normalized = rawPlanText.toLowerCase();
 
@@ -204,11 +288,52 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
     : [];
 
   const usedBookingsCount = bizAppointments.length;
+  const dayMs = 24 * 60 * 60 * 1000;
 
   if (!matchedPackage) {
     const quotaLimit = FREE_TRIAL_BOOKING_QUOTA;
+    const freeTrialDaysLimit = Math.max(
+      1,
+      Math.round(Number(business?.freeTrialDurationDays) || FREE_TRIAL_DAYS_QUOTA)
+    );
+    const trialStartedAtMs = resolveEffectiveFreeTrialStartedAtMs({
+      freeTrialStartedAtMs: business?.freeTrialStartedAtMs,
+      createdAtMs: business?.createdAtMs,
+      nowMs,
+    });
+    const trialExpiresAtMs = trialStartedAtMs
+      ? trialStartedAtMs + freeTrialDaysLimit * dayMs
+      : null;
+
+    let trialDaysRemaining = freeTrialDaysLimit;
+    if (business?.subscriptionStatus === SubscriptionStatus.Expired) {
+      trialDaysRemaining = 0;
+    } else if (trialExpiresAtMs !== null) {
+      const diffMs = trialExpiresAtMs - nowMs;
+      trialDaysRemaining = diffMs <= 0 ? 0 : Math.min(freeTrialDaysLimit, Math.ceil(diffMs / dayMs));
+    } else if (
+      typeof business?.trialDaysRemaining === 'number' &&
+      Number.isFinite(business.trialDaysRemaining)
+    ) {
+      trialDaysRemaining = Math.max(
+        0,
+        Math.min(freeTrialDaysLimit, Math.round(business.trialDaysRemaining))
+      );
+    }
+
     const remainingBookingsCount = Math.max(0, quotaLimit - usedBookingsCount);
-    const isQuotaExhausted = usedBookingsCount >= quotaLimit;
+    const isBookingQuotaReached = usedBookingsCount >= quotaLimit;
+    const isTrialTimeExpired =
+      business?.subscriptionStatus === SubscriptionStatus.Expired ||
+      (trialExpiresAtMs !== null
+        ? nowMs >= trialExpiresAtMs
+        : trialDaysRemaining <= 0);
+    const isQuotaExhausted = isBookingQuotaReached || isTrialTimeExpired;
+    const trialEndReason: TrialEndReason = isTrialTimeExpired
+      ? 'TIME_EXPIRED'
+      : isBookingQuotaReached
+        ? 'QUOTA_REACHED'
+        : null;
     const usagePercent = Math.min(
       100,
       Math.round((usedBookingsCount / quotaLimit) * 100)
@@ -218,12 +343,20 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
       isFreeTrial: true,
       activePackage: null,
       planId: 'plan-free-trial-10',
-      planTitle: 'هدیه شروع فعالیت (۱۰ نوبت رایگان با کارمزد ۰٪)',
+      planTitle: 'هدیه شروع فعالیت (۱۰ نوبت در ۷ روز · کارمزد ۰٪)',
       monthlyPriceToman: 0,
       quotaLimit,
       usedBookingsCount,
       remainingBookingsCount,
       usagePercent,
+      freeTrialDaysLimit,
+      trialDaysRemaining,
+      trialStartedAtMs,
+      trialExpiresAtMs,
+      isTrialStarted: trialStartedAtMs !== null,
+      isTrialTimeExpired,
+      trialEndReason,
+      isBookingPaused: isQuotaExhausted,
       isQuotaExhausted,
       requiresSubscriptionPurchase: isQuotaExhausted,
       canPublishStories: false,
@@ -236,7 +369,33 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
 
   const quotaLimit = matchedPackage.monthlyBookingCap;
   const remainingBookingsCount = Math.max(0, quotaLimit - usedBookingsCount);
-  const isQuotaExhausted = usedBookingsCount >= quotaLimit;
+  const planExpiresAtMs =
+    typeof business?.planExpiresAtMs === 'number' &&
+    Number.isFinite(business.planExpiresAtMs) &&
+    business.planExpiresAtMs > 0
+      ? business.planExpiresAtMs
+      : null;
+  const planDaysRemaining =
+    business?.subscriptionStatus === SubscriptionStatus.Expired
+      ? 0
+      : planExpiresAtMs !== null
+        ? planExpiresAtMs <= nowMs
+          ? 0
+          : Math.ceil((planExpiresAtMs - nowMs) / dayMs)
+        : typeof business?.trialDaysRemaining === 'number' &&
+            Number.isFinite(business.trialDaysRemaining)
+          ? Math.max(0, Math.round(business.trialDaysRemaining))
+          : 30;
+  const isTimeExpired =
+    business?.subscriptionStatus === SubscriptionStatus.Expired ||
+    (planExpiresAtMs !== null && nowMs >= planExpiresAtMs);
+  const isBookingQuotaReached = usedBookingsCount >= quotaLimit;
+  const isQuotaExhausted = isBookingQuotaReached || isTimeExpired;
+  const trialEndReason: TrialEndReason = isTimeExpired
+    ? 'TIME_EXPIRED'
+    : isBookingQuotaReached
+      ? 'QUOTA_REACHED'
+      : null;
   const usagePercent = Math.min(
     100,
     Math.round((usedBookingsCount / quotaLimit) * 100)
@@ -252,6 +411,14 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
     usedBookingsCount,
     remainingBookingsCount,
     usagePercent,
+    freeTrialDaysLimit: FREE_TRIAL_DAYS_QUOTA,
+    trialDaysRemaining: planDaysRemaining,
+    trialStartedAtMs: null,
+    trialExpiresAtMs: planExpiresAtMs,
+    isTrialStarted: true,
+    isTrialTimeExpired: isTimeExpired,
+    trialEndReason,
+    isBookingPaused: isQuotaExhausted,
     isQuotaExhausted,
     requiresSubscriptionPurchase: isQuotaExhausted,
     canPublishStories: matchedPackage.canPublishStories,
@@ -459,6 +626,53 @@ export function calculateBookingFinancialBreakdown(params: {
   };
 }
 
+export interface BusinessSmsQuotaStatus {
+  extraSmsBalance: number;
+  planSmsQuota: number;
+  smsSentSoFar: number;
+  totalSmsQuota: number;
+  remainingSms: number;
+  isLowSms: boolean;
+  isExhausted: boolean;
+}
+
+export function resolveBusinessSmsQuotaStatus(params: {
+  business?: Pick<
+    BusinessItem,
+    'id' | 'slug' | 'name' | 'subscriptionPlan' | 'isVipPartner' | 'extraSmsBalance' | 'smsSentCount'
+  > | null;
+  activePlanId?: string;
+}): BusinessSmsQuotaStatus {
+  const biz = params.business;
+  const extraSmsBalance = Math.max(0, biz?.extraSmsBalance ?? 0);
+  const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: biz,
+    appointments: [],
+    activePlanId: params.activePlanId,
+  });
+  const planSmsQuota = Math.max(0, quotaStatus.freeMarketingSmsMonthly ?? 0);
+  const smsSentSoFar = Math.max(0, biz?.smsSentCount ?? 0);
+  const totalSmsQuota = Math.max(extraSmsBalance, planSmsQuota + extraSmsBalance);
+  const remainingSms = Math.max(
+    0,
+    extraSmsBalance > 0
+      ? extraSmsBalance + Math.max(0, planSmsQuota - smsSentSoFar)
+      : Math.max(0, planSmsQuota - smsSentSoFar)
+  );
+  const isExhausted = remainingSms <= 0;
+  const isLowSms = remainingSms > 0 && remainingSms <= 25;
+
+  return {
+    extraSmsBalance,
+    planSmsQuota,
+    smsSentSoFar,
+    totalSmsQuota,
+    remainingSms,
+    isLowSms,
+    isExhausted,
+  };
+}
+
 /**
  * قفل ضدتقلب ۱: اعتبارسنجی قیمت خدمت و جلوگیری از درج شماره تماس/آیدی/قیمت توافقی
  */
@@ -466,6 +680,8 @@ export function validateServiceAntiFraud(params: {
   title: string;
   description?: string;
   priceToman: number;
+  requiresConsultation?: boolean;
+  isActive?: boolean;
   business?: Pick<
     BusinessItem,
     'type' | 'typeLabel' | 'categorySlug' | 'targetGender' | 'name'
@@ -476,7 +692,11 @@ export function validateServiceAntiFraud(params: {
   const cleanDesc = (params.description || '').trim();
   const combined = toEnglishDigitsClient(`${cleanTitle} ${cleanDesc}`);
 
-  if (params.priceToman < meta.minServicePriceToman) {
+  if (
+    params.isActive !== false &&
+    !params.requiresConsultation &&
+    params.priceToman < meta.minServicePriceToman
+  ) {
     return {
       valid: false,
       error: `کف مجاز قیمت خدمت مبلغ ${meta.minServicePriceToman.toLocaleString('fa-IR')} تومان است (ثبت قیمت‌های صوری یا غیرواقعی مجاز نیست).`,

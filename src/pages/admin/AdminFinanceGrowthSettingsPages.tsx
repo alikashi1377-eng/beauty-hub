@@ -39,6 +39,7 @@ import {
 } from '../../utils/formatters';
 import {
   FREE_TRIAL_BOOKING_QUOTA,
+  FREE_TRIAL_DAYS_QUOTA,
   TIMETO_MONTHLY_PACKAGES,
   computePlatformAdminSummary,
   normalizeDepositPercent,
@@ -596,6 +597,13 @@ export const AdminSubscriptionsPage: React.FC = () => {
                         بیعانه: {toPersianDigits(normalizeDepositPercent(biz.depositPercent))}٪ · پیامک اضافه:{' '}
                         {toPersianDigits(biz.extraSmsBalance ?? 0)}
                       </span>
+                      {biz.referredByName || biz.referredByCode ? (
+                        <span className="text-[11px] font-bold text-[#059669] block">
+                          معرف: {biz.referredByName || 'ثبت‌شده'}
+                          {biz.referredByCode ? ` (${biz.referredByCode})` : ''}
+                          {biz.referralDiscountRedeemed ? ' · استفاده‌شده' : ' · ۵۰٪ رزرو'}
+                        </span>
+                      ) : null}
                     </div>
                   ),
                 },
@@ -615,12 +623,12 @@ export const AdminSubscriptionsPage: React.FC = () => {
                           )
                         : 0;
                     return (
-                      <div className="space-y-1.5 min-w-[180px]">
+                      <div className="space-y-1.5 min-w-[195px]">
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-bold text-[#061138]">
                             {quotaInfo.activePackage
                               ? quotaInfo.activePackage.shortTitle
-                              : `${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت هدیه`}
+                              : `${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت · ${toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز`}
                           </span>
                           <span
                             className={`text-[11px] font-bold tabular-nums ${
@@ -645,6 +653,21 @@ export const AdminSubscriptionsPage: React.FC = () => {
                             style={{ width: `${ratio}%` }}
                           />
                         </div>
+                        {quotaInfo.isFreeTrial ? (
+                          <span
+                            className={`text-[10.5px] font-bold tabular-nums block ${
+                              quotaInfo.isTrialTimeExpired
+                                ? 'text-rose-700'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {!quotaInfo.isTrialStarted
+                              ? 'در انتظار تکمیل پروفایل برای شروع ۷ روز'
+                              : quotaInfo.isTrialTimeExpired
+                                ? 'مهلت ۷ روزه منقضی شده (پذیرش متوقف)'
+                                : `${toPersianDigits(quotaInfo.trialDaysRemaining)} از ${toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز مانده`}
+                          </span>
+                        ) : null}
                       </div>
                     );
                   },
@@ -687,13 +710,16 @@ export const AdminSubscriptionsPage: React.FC = () => {
                             biz.id,
                             {
                               subscriptionPlan:
-                                '۱۰ نوبت رایگان هدیه شروع (کارمزد ۰٪)',
+                                '۱۰ نوبت رایگان هدیه شروع طی ۷ روز (کارمزد ۰٪)',
                               subscriptionStatus: SubscriptionStatus.Trial,
+                              trialDaysRemaining: FREE_TRIAL_DAYS_QUOTA,
+                              freeTrialDurationDays: FREE_TRIAL_DAYS_QUOTA,
+                              freeTrialStartedAtMs: Date.now(),
                             },
                             { silentToast: true }
                           );
                           showToast(
-                            `سهمیه «${biz.name}» روی ۱۰ نوبت هدیه شروع تنظیم شد.`
+                            `سهمیه «${biz.name}» روی ۱۰ نوبت هدیه شروع (۷ روزه) تنظیم شد.`
                           );
                         }}
                         className={`h-7 px-2 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
@@ -1017,6 +1043,12 @@ export const AdminSubscriptionsPage: React.FC = () => {
                       <span className="text-xs text-slate-600 block">
                         {o.itemTitle}
                       </span>
+                      {o.referralCode || o.referrerName ? (
+                        <span className="text-[11px] font-bold text-[#059669] block">
+                          معرف: {o.referrerName || 'کد معرف'}{' '}
+                          {o.referralCode ? `(${o.referralCode})` : ''} · ۵۰٪ تخفیف
+                        </span>
+                      ) : null}
                       <span
                         dir="ltr"
                         className="font-mono text-[11px] text-slate-500 block"
@@ -1030,7 +1062,14 @@ export const AdminSubscriptionsPage: React.FC = () => {
                   key: 'amount',
                   header: 'مبلغ پرداختی',
                   render: (o) => (
-                    <div className="tabular-nums text-xs">
+                    <div className="tabular-nums text-xs space-y-0.5">
+                      {o.originalAmountToman &&
+                      o.referralDiscountToman &&
+                      o.referralDiscountToman > 0 ? (
+                        <span className="text-[11px] text-slate-400 line-through block">
+                          {formatPriceToman(o.originalAmountToman)}
+                        </span>
+                      ) : null}
                       <span className="font-black text-[#0057FF] block">
                         {formatPriceToman(o.amountToman)}
                       </span>
@@ -2245,6 +2284,12 @@ export const AdminPaymentsPage: React.FC = () => {
                           ? ` (${toPersianDigits(i.requestedDurationDays)} روز)`
                           : ''}
                       </span>
+                      {i.referralCode || i.referrerName ? (
+                        <span className="text-[11px] font-bold text-[#059669] block">
+                          کد معرف: {i.referralCode || '—'} · معرف:{' '}
+                          {i.referrerName || 'ثبت‌شده'} · ۵۰٪ تخفیف
+                        </span>
+                      ) : null}
                     </div>
                   ),
                 },
@@ -2278,9 +2323,18 @@ export const AdminPaymentsPage: React.FC = () => {
                   key: 'amount',
                   header: 'مبلغ',
                   render: (i) => (
-                    <span className="tabular-nums font-black text-[#0057FF] text-xs sm:text-sm">
-                      {formatPriceToman(i.amountToman)}
-                    </span>
+                    <div className="tabular-nums space-y-0.5">
+                      {i.originalAmountToman &&
+                      i.referralDiscountToman &&
+                      i.referralDiscountToman > 0 ? (
+                        <span className="text-[11px] text-slate-400 line-through block">
+                          {formatPriceToman(i.originalAmountToman)}
+                        </span>
+                      ) : null}
+                      <span className="font-black text-[#0057FF] text-xs sm:text-sm block">
+                        {formatPriceToman(i.amountToman)}
+                      </span>
+                    </div>
                   ),
                 },
                 {

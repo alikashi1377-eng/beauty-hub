@@ -45,6 +45,8 @@ import {
   normalizeDiscountCode,
   validateAndCalculateDiscount,
 } from '../../utils/discountCodeLogic';
+import { getBlockedIntervalsForDay } from '../../utils/timeBlockerLogic';
+import { doesServiceBelongToBusiness } from '../../utils/serviceIntegrity';
 import {
   buildCustomerBookingTimeSlots,
   computeSelectedServicesSummary,
@@ -70,6 +72,7 @@ import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import {
   calculateBookingFinancialBreakdown,
   normalizeDepositPercent,
+  resolveBusinessSubscriptionQuotaStatus,
 } from '../../utils/financialEngine';
 import {
   formatAppointmentCancellationPolicySummary,
@@ -116,6 +119,10 @@ import {
 import { TimetoUnifiedAuthCard } from '../../components/auth/TimetoAuthModal';
 import { PWAProfileInstallRow } from '../../components/ui/PWAInstallPrompt';
 import { resizeImageFileToDataUrl } from '../../components/ui/ProfilePhotoUploader';
+import {
+  isAutoPreviewDemoUser,
+  resolvePostAuthDestination,
+} from '../../utils/landingRedirectLogic';
 
 /** تشخیص دقیق تعلق نوبت به مشتری فعلی با تضمین ایزولاسیون بین حساب‌های کاربری مختلف */
 const isAppointmentOwnedByCustomer = (
@@ -265,19 +272,38 @@ export const CustomerLoginPage: React.FC = () => {
         : 'ROLE_PICKER'
       : 'LOGIN';
 
-  useEffect(() => {
-    if (!authUser) return;
-    const dest =
-      safeRedirectPath ||
-      (authUser.roles.includes('BUSINESS_OWNER')
-        ? '/app'
-        : inviteHostSlug
-          ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
-          : '/me');
-    navigate(dest, { replace: true });
-  }, [authUser, safeRedirectPath, inviteHostSlug, navigate]);
+  const hasRealSession = Boolean(authUser && !isAutoPreviewDemoUser(authUser));
 
-  if (authUser) {
+  useEffect(() => {
+    if (!hasRealSession || !authUser) return;
+    const isSuperAdmin = Boolean(
+      authUser.isPlatformAdmin && authUser.roles.includes('PLATFORM_ADMIN')
+    );
+    const dest =
+      resolvePostAuthDestination({
+        redirectTo: safeRedirectPath,
+        isPlatformAdmin: isSuperAdmin,
+        isBusinessOwner: authUser.roles.includes('BUSINESS_OWNER'),
+        defaultFallback: inviteHostSlug
+          ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
+          : '/me',
+      }) || '/me';
+    navigate(dest, { replace: true });
+  }, [hasRealSession, authUser, safeRedirectPath, inviteHostSlug, navigate]);
+
+  if (hasRealSession && authUser) {
+    const isSuperAdmin = Boolean(
+      authUser.isPlatformAdmin && authUser.roles.includes('PLATFORM_ADMIN')
+    );
+    const fallbackDest =
+      resolvePostAuthDestination({
+        redirectTo: safeRedirectPath,
+        isPlatformAdmin: isSuperAdmin,
+        isBusinessOwner: authUser.roles.includes('BUSINESS_OWNER'),
+        defaultFallback: inviteHostSlug
+          ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
+          : '/me',
+      }) || '/me';
     return (
       <div className="max-w-lg mx-auto my-6 space-y-4">
         <div className="p-5 rounded-3xl bg-[#ECFDF5] border border-[#A7F3D0] flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -294,17 +320,7 @@ export const CustomerLoginPage: React.FC = () => {
               type="button"
               variant="primary"
               size="sm"
-              onClick={() =>
-                navigate(
-                  safeRedirectPath ||
-                    (authUser.roles.includes('BUSINESS_OWNER')
-                      ? '/app'
-                      : inviteHostSlug
-                        ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
-                        : '/me'),
-                  { replace: true }
-                )
-              }
+              onClick={() => navigate(fallbackDest, { replace: true })}
             >
               ورود به پنل من
             </Button>
@@ -438,15 +454,17 @@ export const BookingStepPage: React.FC = () => {
     : undefined;
   const activeScheduleBusiness = activeLinkedSpecialistBusiness ?? business;
 
-  const linkedSpecOwnServices = activeLinkedSpecBizId
-    ? services.filter(
-        (s) => s.businessId === activeLinkedSpecBizId && s.isActive !== false
+  const linkedSpecOwnServices = activeLinkedSpecialistBusiness
+    ? services.filter((s) =>
+        doesServiceBelongToBusiness(s, activeLinkedSpecialistBusiness)
       )
-    : [];
+    : activeLinkedSpecBizId
+      ? services.filter(
+          (s) => s.businessId === activeLinkedSpecBizId && s.isActive !== false
+        )
+      : [];
   const hostOwnServices = business
-    ? services.filter(
-        (s) => s.businessId === business.id && s.isActive !== false
-      )
+    ? services.filter((s) => doesServiceBelongToBusiness(s, business))
     : [];
   const bizServices =
     linkedSpecOwnServices.length > 0 ? linkedSpecOwnServices : hostOwnServices;
@@ -769,6 +787,15 @@ export const BookingStepPage: React.FC = () => {
       };
     });
 
+  const selectedDayBlockedIntervals = getBlockedIntervalsForDay(
+    (activeScheduleBusiness || business)?.blockedTimeSlots,
+    {
+      dateJalali: bookingDraft.dateJalali,
+      dayName: selectedDayObj?.dayName,
+      serviceId: primarySelectedService?.id,
+    }
+  );
+
   const slotSchedule = buildCustomerBookingTimeSlots({
     dayWorkingHour,
     serverSlots:
@@ -777,6 +804,7 @@ export const BookingStepPage: React.FC = () => {
         : null,
     durationMinutes: totalSelectedDurationMinutes,
     bookedAppointments: bookedAppointmentsForDay,
+    blockedIntervals: selectedDayBlockedIntervals,
   });
   const timeSlotOptions = slotSchedule.allSlots;
   const effectiveDayWorkingHour = slotSchedule.effectiveWorkingHour;
@@ -829,12 +857,7 @@ export const BookingStepPage: React.FC = () => {
       ? `/booking/confirm?business=${encodeURIComponent(targetSlug)}`
       : '/booking/confirm';
     if (!authUser) {
-      openAuthModal({
-        initialScreen: 'LOGIN',
-        defaultRole: 'CUSTOMER',
-        redirectTo: confirmUrl,
-        promptReason: 'برای تکمیل و ثبت نهایی نوبت، وارد حساب کاربری خود شوید',
-      });
+      navigate(`/login?redirect=${encodeURIComponent(confirmUrl)}`);
       return;
     }
     navigate(confirmUrl);
@@ -899,11 +922,21 @@ export const BookingStepPage: React.FC = () => {
         };
       });
 
+    const dayBlockedIntervals = getBlockedIntervalsForDay(
+      (activeScheduleBusiness || business)?.blockedTimeSlots,
+      {
+        dateJalali: dayItem.date,
+        dayName: dayItem.dayName,
+        serviceId: primarySelectedService?.id,
+      }
+    );
+
     const sched = buildCustomerBookingTimeSlots({
       dayWorkingHour: wh,
       serverSlots: null,
       durationMinutes: totalSelectedDurationMinutes,
       bookedAppointments: dayBooked,
+      blockedIntervals: dayBlockedIntervals,
     });
     const availSlots = (sched.allSlots ?? []).filter((s) => s.available);
     return {
@@ -1003,6 +1036,26 @@ export const BookingStepPage: React.FC = () => {
         </span>
       </div>
 
+      {resolveBusinessSubscriptionQuotaStatus({ business, appointments })
+        .isBookingPaused ? (
+        <div
+          data-testid="booking-step-paused-card"
+          className="mb-4 p-5 rounded-3xl bg-[#FEF2F2] border border-[#FCA5A5] text-[#991B1B] space-y-3 text-center"
+        >
+          <p className="text-sm font-black">
+            پذیرش نوبت آنلاین در «{business.name}» موقتاً متوقف شده است
+          </p>
+          <p className="text-xs text-[#B91C1C] leading-relaxed">
+            مهلت استفاده از دوره هدیه یا اشتراک فعلی این مجموعه به پایان رسیده است و تا زمان تمدید اشتراک سالن، ثبت نوبت جدید امکان‌پذیر نیست.
+          </p>
+          <Link to={`/salon/${business.slug}`} className="inline-block">
+            <Button variant="outline" size="sm">
+              بازگشت به پروفایل مجموعه
+            </Button>
+          </Link>
+        </div>
+      ) : null}
+
       {business.isSampleShowcase ? (
         <div className="mb-4 p-3.5 rounded-2xl bg-[#FFFBEB] border border-[#F59E0B] text-[#92400E] flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="font-extrabold">
@@ -1015,6 +1068,10 @@ export const BookingStepPage: React.FC = () => {
           </Link>
         </div>
       ) : null}
+
+      {resolveBusinessSubscriptionQuotaStatus({ business, appointments })
+        .isBookingPaused ? null : (
+        <>
 
       {/* نوار مرحله‌به‌مرحله (در موبایل غیرچسبان تا همراه صفحه به نرمی اسکرول شود) */}
       <BookingFlowStepIndicator
@@ -1363,7 +1420,11 @@ export const BookingStepPage: React.FC = () => {
                   <div className="mt-3 pt-2.5 border-t border-[#CBD5E1]/70 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1 mb-0.5">
-                        {srv.pricingType === 'RANGE' ? (
+                        {srv.requiresConsultation ? (
+                          <span className="text-[10px] font-extrabold text-[#0057FF]">
+                            نیاز به مشاوره:
+                          </span>
+                        ) : srv.pricingType === 'RANGE' ? (
                           <span className="text-[10px] font-extrabold text-[#B45309]">
                             تعرفه بازه‌ای (متغیر)
                           </span>
@@ -1858,6 +1919,8 @@ export const BookingStepPage: React.FC = () => {
           </div>
         </Card>
       ) : null}
+        </>
+      )}
     </div>
   );
 };
@@ -1875,6 +1938,7 @@ export const BookingConfirmPage: React.FC = () => {
     services,
     specialists,
     appointments,
+    customers,
     discountCodes,
     bookingDraft,
     updateBookingDraft,
@@ -2586,6 +2650,37 @@ export const BookingConfirmPage: React.FC = () => {
     e.preventDefault();
     if (!validateCustomerFields()) return;
 
+    // بررسی لیست سیاه (مشتریان مسدودشده توسط مدیریت سالن)
+    if (business) {
+      const normalizedDraftPhone = normalizeIranMobileInput(
+        bookingDraft.customerPhone || authUser?.phone || ''
+      );
+      const isBlockedBySalon = customers.some(
+        (c) =>
+          c.isBlocked &&
+          (c.businessId === business.id || c.businessId === business.slug) &&
+          normalizeIranMobileInput(c.phone || '') === normalizedDraftPhone &&
+          normalizedDraftPhone.length >= 10
+      );
+      if (isBlockedBySalon) {
+        setFormError(
+          'امکان ثبت نوبت آنلاین با این شماره موبایل در این مجموعه توسط مدیریت سالن محدود شده است. برای هماهنگی مستقیماً با سالن تماس بگیرید.'
+        );
+        return;
+      }
+    }
+
+    if (
+      business &&
+      resolveBusinessSubscriptionQuotaStatus({ business, appointments })
+        .isBookingPaused
+    ) {
+      setFormError(
+        'پذیرش نوبت آنلاین این مجموعه به دلیل اتمام دوره هدیه یا اشتراک موقتاً متوقف شده است.'
+      );
+      return;
+    }
+
     // بررسی مجدد لحظه‌ای انقضای کد تخفیف پیش از پرداخت
     if (appliedDiscount) {
       const localMatch = discountCodes.find(
@@ -2955,6 +3050,20 @@ export const BookingConfirmPage: React.FC = () => {
       />
 
       <div className="max-w-3xl mx-auto space-y-4">
+        {resolveBusinessSubscriptionQuotaStatus({ business, appointments })
+          .isBookingPaused ? (
+          <div className="p-4 rounded-2xl bg-[#FEF2F2] border border-[#FCA5A5] flex flex-wrap items-center justify-between gap-3 text-xs text-[#991B1B]">
+            <span className="font-extrabold">
+              پذیرش نوبت آنلاین در این مجموعه موقتاً متوقف شده است (نیاز به تمدید اشتراک سالن).
+            </span>
+            <Link to={`/salon/${business.slug}`}>
+              <Button variant="outline" size="sm">
+                بازگشت به پروفایل
+              </Button>
+            </Link>
+          </div>
+        ) : null}
+
         {dataMode === 'real' && !authUser ? (
           <div className="p-3.5 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-wrap items-center justify-between gap-3 text-xs text-[#92400E]">
             <span className="font-bold">

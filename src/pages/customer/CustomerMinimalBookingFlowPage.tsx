@@ -1,0 +1,3915 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Link,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
+import {
+  AlertTriangle,
+  Award,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  Clock,
+  Copy,
+  CreditCard,
+  ExternalLink,
+  GraduationCap,
+  Heart,
+  Info,
+  Instagram,
+  Loader2,
+  MapPin,
+  MessageCircle,
+  Plus,
+  Search,
+  Share2,
+  ShieldCheck,
+  Star,
+  Tag,
+  UserCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
+import QRCode from 'qrcode';
+import { usePrototypeData } from '../../context/PrototypeDataContext';
+import { CustomerMinimalSubHeader } from './CustomerAccountSubPages';
+import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
+import { TIMETO_CUSTOMER_AVATARS } from '../../data/timetoAvatars';
+import {
+  AppointmentItem,
+  AppointmentStatus,
+  BusinessItem,
+  BusinessWorkshopItem,
+  TimeSlotAvailabilityItem,
+} from '../../types';
+import { doesServiceBelongToBusiness } from '../../utils/serviceIntegrity';
+import {
+  getMeaningfulServiceDescription,
+  makeServiceAddonKey,
+  normalizeInstagramProfileUrl,
+  pruneOrphanAddonKeys,
+  shouldShowServiceDetailsTrigger,
+} from '../../utils/servicePresentation';
+import { validateReviewContent } from '../../utils/reviewModeration';
+import {
+  areServiceLineSlugsEquivalent,
+  deduplicateCanonicalServiceLineSlugs,
+  getBusinessAllCategorySlugs,
+  getServiceLineLabel,
+  isHostCenterBusiness,
+  resolveAppointmentSettlementRouting,
+  resolveHostVisibleSpecialists,
+} from '../../utils/clinicAffiliationLogic';
+import { resolveEffectiveSpecialistWorkingHours } from '../../utils/staffScheduleLogic';
+import { getBlockedIntervalsForDay } from '../../utils/timeBlockerLogic';
+import {
+  buildBusinessShortLink,
+  buildCustomerBookingTimeSlots,
+  computeSelectedServicesSummary,
+  findWorkingHourForDay,
+  formatCompactPriceToman,
+  formatDurationMinutes,
+  formatPriceToman,
+  formatServicePriceDisplay,
+  getUpcomingJalaliDays,
+  isTimeSlotWithinWorkingHours,
+  normalizeIranMobileInput,
+  normalizeJalaliDateKey,
+  toEnglishDigitsClient,
+  toPersianDigits,
+} from '../../utils/formatters';
+import {
+  normalizeDiscountCode,
+  validateAndCalculateDiscount,
+} from '../../utils/discountCodeLogic';
+import {
+  calculateBookingFinancialBreakdown,
+  resolveBusinessSubscriptionQuotaStatus,
+} from '../../utils/financialEngine';
+import { formatAppointmentCancellationPolicySummary } from '../../utils/panelBusinessLogic';
+import { countBusinessActiveServices } from '../../utils/customerPortalLogic';
+import {
+  computeWorkshopCapacityStats,
+  formatRemainingSeatsPersian,
+  getPublicVisibleWorkshopsForBusiness,
+  getWorkshopModeLabel,
+  getWorkshopPricingSummary,
+} from '../../utils/workshopLogic';
+import { useCustomerTheme } from '../../utils/customerTheme';
+import { realApiClient } from '../../services/apiClient';
+
+type MinimalBookingStep = 1 | 2 | 3 | 4;
+
+interface CompletedMinimalReceipt {
+  appointmentId: string;
+  referenceCode: string;
+  businessName: string;
+  businessSlug: string;
+  serviceTitle: string;
+  specialistName: string;
+  dateJalali: string;
+  timeSlot: string;
+  totalPriceToman: number;
+  depositPaidToman: number;
+  remainingInSalonToman: number;
+  paymentMethod: 'GATEWAY' | 'WALLET';
+  paymentTrackingCode: string;
+}
+
+const PENDING_MINIMAL_BOOKING_KEY = 'timeto_pending_minimal_zibal_booking_v1';
+const PENDING_MINIMAL_WALLET_KEY = 'timeto_pending_minimal_zibal_wallet_v1';
+
+/**
+ * جریان یکپارچه رزرو نوبت تا مرحله پرداخت و رسید در محیط مینیمال مشتری (/me/book/:businessSlug)
+ */
+export const CustomerMinimalBookingFlowPage: React.FC = () => {
+  const { businessSlug } = useParams<{ businessSlug: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  useCustomerTheme();
+
+  const {
+    dataMode,
+    authUser,
+    isLoadingInitialData,
+    businesses,
+    affiliations,
+    services,
+    specialists,
+    workshops,
+    workshopRegistrations,
+    registerForWorkshop,
+    appointments,
+    customers,
+    discountCodes,
+    paymentConfig,
+    favoriteBusinessIds,
+    toggleFavoriteBusiness,
+    reviews,
+    addReview,
+    bookingDraft,
+    updateBookingDraft,
+    submitBooking,
+    customerWalletBalanceToman,
+    payFromCustomerWallet,
+    topUpCustomerWallet,
+    syncAdminLiveNow,
+    showToast,
+  } = usePrototypeData();
+
+  const requestedTabParam = searchParams.get('tab');
+  const requestedWorkshopId = searchParams.get('workshop') || '';
+  const [activeSection, setActiveSection] = useState<'booking' | 'workshops'>(
+    () =>
+      requestedTabParam === 'workshops' || Boolean(requestedWorkshopId)
+        ? 'workshops'
+        : 'booking'
+  );
+  const [selectedWorkshopForModal, setSelectedWorkshopForModal] =
+    useState<BusinessWorkshopItem | null>(null);
+  const [expandedWorkshopSyllabusIds, setExpandedWorkshopSyllabusIds] =
+    useState<string[]>([]);
+  const [workshopAttendeeName, setWorkshopAttendeeName] = useState(
+    authUser?.fullName || ''
+  );
+  const [workshopAttendeePhone, setWorkshopAttendeePhone] = useState(
+    authUser?.phone || ''
+  );
+  const [workshopAttendeeNote, setWorkshopAttendeeNote] = useState('');
+  const [workshopFormError, setWorkshopFormError] = useState('');
+  const [workshopSuccessReg, setWorkshopSuccessReg] = useState<{
+    workshop: BusinessWorkshopItem;
+    trackingCode: string;
+    amountPaidToman: number;
+  } | null>(null);
+
+  const [step, setStep] = useState<MinimalBookingStep>(1);
+  const [showSalonInfo, setShowSalonInfo] = useState(false);
+  const [activeSalonModal, setActiveSalonModal] = useState<
+    'MAP' | 'CONSULTATION' | 'SHARE' | 'REVIEWS' | null
+  >(null);
+  const [consultQuestion, setConsultQuestion] = useState('');
+  const [consultPhone, setConsultPhone] = useState(authUser?.phone || '');
+  const [consultSubmitted, setConsultSubmitted] = useState(false);
+  const [shareQrDataUrl, setShareQrDataUrl] = useState('');
+  const [shareLinkCopied, setShareLinkCopied] = useState(false);
+  const [reviewRating, setReviewRating] = useState(0);
+  const [reviewHoverRating, setReviewHoverRating] = useState(0);
+  const [reviewServiceTitle, setReviewServiceTitle] = useState('');
+  const [reviewComment, setReviewComment] = useState('');
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
+  const [selectedLineFilter, setSelectedLineFilter] = useState<string>('ALL');
+  const [serviceCatFilter, setServiceCatFilter] = useState<string>('ALL');
+  const [serviceSearch, setServiceSearch] = useState('');
+  const [expandedServiceIds, setExpandedServiceIds] = useState<string[]>([]);
+
+  const [realSlots, setRealSlots] = useState<TimeSlotAvailabilityItem[] | null>(
+    null
+  );
+  const [isLoadingSlots, setIsLoadingSlots] = useState(false);
+
+  const [discountInput, setDiscountInput] = useState(
+    bookingDraft.discountCode || ''
+  );
+  const [appliedDiscount, setAppliedDiscount] = useState<{
+    code: string;
+    codeId?: string;
+    discountAmountToman: number;
+    eligibleSubtotalToman: number;
+    title?: string;
+  } | null>(
+    bookingDraft.discountCode && bookingDraft.discountAmountToman
+      ? {
+          code: bookingDraft.discountCode,
+          codeId: bookingDraft.discountCodeId,
+          discountAmountToman: bookingDraft.discountAmountToman,
+          eligibleSubtotalToman: 0,
+        }
+      : null
+  );
+  const [discountFeedback, setDiscountFeedback] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [isApplyingDiscount, setIsApplyingDiscount] = useState(false);
+
+  const [paymentMethod, setPaymentMethod] = useState<'GATEWAY' | 'WALLET'>(
+    'GATEWAY'
+  );
+  const [isQuickTopUpOpen, setIsQuickTopUpOpen] = useState(false);
+  const [quickTopUpAmount, setQuickTopUpAmount] = useState(200000);
+  const [isConnectingTopUp, setIsConnectingTopUp] = useState(false);
+
+  const [formError, setFormError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isVerifyingZibal, setIsVerifyingZibal] = useState(false);
+  const [zibalRedirectCard, setZibalRedirectCard] = useState<{
+    paymentUrl: string;
+    trackId: string;
+    amountToman: number;
+  } | null>(null);
+  const [receipt, setReceipt] = useState<CompletedMinimalReceipt | null>(null);
+
+  const business: BusinessItem | undefined = useMemo(
+    () =>
+      businesses.find(
+        (b) => b.slug === businessSlug || b.id === businessSlug
+      ) ?? (dataMode === 'mock' ? businesses[0] : undefined),
+    [businesses, businessSlug, dataMode]
+  );
+
+  const publicWorkshops = useMemo(
+    () =>
+      business
+        ? getPublicVisibleWorkshopsForBusiness({ business, workshops })
+        : [],
+    [business, workshops]
+  );
+
+  const allHostSpecialists = useMemo(() => {
+    if (!business) return [];
+    if (isHostCenterBusiness(business)) {
+      return resolveHostVisibleSpecialists({
+        hostBusinessId: business.id,
+        internalSpecialists: specialists,
+        affiliations,
+        allBusinesses: businesses,
+        allServices: services,
+      });
+    }
+    return specialists.filter(
+      (sp) => sp.businessId === business.id && sp.isActive !== false
+    );
+  }, [business, specialists, affiliations, businesses, services]);
+
+  const preRequestedSpecialistParam = searchParams.get('specialist');
+  const explicitPreSpecialist = useMemo(
+    () =>
+      preRequestedSpecialistParam
+        ? allHostSpecialists.find(
+            (sp) =>
+              sp.id === preRequestedSpecialistParam ||
+              sp.slug === preRequestedSpecialistParam
+          )
+        : undefined,
+    [preRequestedSpecialistParam, allHostSpecialists]
+  );
+
+  const selectedDraftSpecialist =
+    allHostSpecialists.find((sp) => sp.id === bookingDraft.specialistId) ??
+    allHostSpecialists[0];
+
+  const activeLinkedSpecBizId =
+    bookingDraft.linkedSpecialistBusinessId ||
+    selectedDraftSpecialist?.linkedSpecialistBusinessId ||
+    '';
+  const activeLinkedSpecialistBusiness = activeLinkedSpecBizId
+    ? businesses.find((b) => b.id === activeLinkedSpecBizId)
+    : undefined;
+  const activeScheduleBusiness = activeLinkedSpecialistBusiness ?? business;
+
+  const bizServices = useMemo(() => {
+    if (!business) return [];
+    if (explicitPreSpecialist) {
+      if (
+        'services' in explicitPreSpecialist &&
+        Array.isArray(explicitPreSpecialist.services) &&
+        explicitPreSpecialist.services.length > 0
+      ) {
+        return explicitPreSpecialist.services;
+      }
+      if (explicitPreSpecialist.linkedSpecialistBusinessId) {
+        const specBiz = businesses.find(
+          (b) => b.id === explicitPreSpecialist.linkedSpecialistBusinessId
+        );
+        if (specBiz) {
+          const own = services.filter((s) =>
+            doesServiceBelongToBusiness(s, specBiz)
+          );
+          if (own.length > 0) return own;
+        }
+      }
+    }
+    const map = new Map<string, (typeof services)[number]>();
+    for (const s of services) {
+      if (doesServiceBelongToBusiness(s, business)) {
+        map.set(s.id, s);
+      }
+    }
+    for (const sp of allHostSpecialists) {
+      if ('services' in sp && Array.isArray(sp.services)) {
+        for (const s of sp.services) {
+          if (s.isActive !== false && !map.has(s.id)) {
+            map.set(s.id, s);
+          }
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [business, explicitPreSpecialist, businesses, services, allHostSpecialists]);
+
+  const doesSpecialistOfferService = (
+    sp: (typeof allHostSpecialists)[number],
+    srv: (typeof bizServices)[number]
+  ): boolean => {
+    if (!business) return true;
+    if ('isLinkedIndependent' in sp && sp.isLinkedIndependent) {
+      if ('services' in sp && Array.isArray(sp.services)) {
+        return sp.services.some((s) => s.id === srv.id);
+      }
+      return sp.linkedSpecialistBusinessId
+        ? srv.businessId === sp.linkedSpecialistBusinessId
+        : false;
+    }
+    if (Array.isArray(srv.assignedSpecialistIds)) {
+      return srv.assignedSpecialistIds.includes(sp.id);
+    }
+    if ('services' in sp && Array.isArray(sp.services) && sp.services.length > 0) {
+      return sp.services.some((s) => s.id === srv.id);
+    }
+    if (sp.linkedSpecialistBusinessId) {
+      return srv.businessId === sp.linkedSpecialistBusinessId;
+    }
+    return srv.businessId === business.id || srv.businessId === business.slug;
+  };
+
+  const upcomingDays = useMemo(() => getUpcomingJalaliDays(14), []);
+
+  useEffect(() => {
+    if (!business) return;
+    if (publicWorkshops.length === 0) {
+      if (activeSection === 'workshops') {
+        setActiveSection('booking');
+      }
+      return;
+    }
+    if (requestedTabParam === 'workshops' || requestedWorkshopId) {
+      setActiveSection('workshops');
+    } else if (bizServices.length === 0) {
+      setActiveSection('workshops');
+    }
+    if (requestedWorkshopId) {
+      const matched = publicWorkshops.find(
+        (w) => w.id === requestedWorkshopId
+      );
+      if (matched) {
+        setSelectedWorkshopForModal(matched);
+        setWorkshopSuccessReg(null);
+        setWorkshopFormError('');
+        if (authUser?.fullName && !workshopAttendeeName) {
+          setWorkshopAttendeeName(authUser.fullName);
+        }
+        if (authUser?.phone && !workshopAttendeePhone) {
+          setWorkshopAttendeePhone(authUser.phone);
+        }
+      }
+    }
+  }, [
+    business?.id,
+    requestedTabParam,
+    requestedWorkshopId,
+    publicWorkshops.length,
+    bizServices.length,
+    authUser?.fullName,
+    authUser?.phone,
+  ]);
+
+  // مقداردهی اولیه پیش‌نویس رزرو برای این کسب‌وکار
+  useEffect(() => {
+    if (!business) return;
+    setSelectedLineFilter('ALL');
+    setServiceCatFilter('ALL');
+    const preSrv = searchParams.get('service');
+    const preSpc = searchParams.get('specialist');
+    const existingValidIds = (bookingDraft.serviceIds ?? []).filter((id) =>
+      bizServices.some((s) => s.id === id)
+    );
+    const defaultSrv =
+      (preSrv && bizServices.some((s) => s.id === preSrv) ? preSrv : '') ||
+      existingValidIds[0] ||
+      bizServices[0]?.id ||
+      '';
+    const nextServiceIds =
+      preSrv && bizServices.some((s) => s.id === preSrv)
+        ? [preSrv]
+        : existingValidIds.length > 0
+          ? existingValidIds
+          : defaultSrv
+            ? [defaultSrv]
+            : [];
+
+    const primaryDefaultSrvObj = bizServices.find((s) => s.id === defaultSrv);
+    const defaultSpec =
+      (preSpc ? allHostSpecialists.find((sp) => sp.id === preSpc) : undefined) ??
+      (primaryDefaultSrvObj
+        ? allHostSpecialists.find((sp) =>
+            doesSpecialistOfferService(sp, primaryDefaultSrvObj)
+          )
+        : undefined) ??
+      allHostSpecialists.find((sp) => sp.id === bookingDraft.specialistId) ??
+      allHostSpecialists[0];
+
+    const validDate = upcomingDays.some(
+      (d) => d.date === bookingDraft.dateJalali
+    )
+      ? bookingDraft.dateJalali
+      : upcomingDays[0]?.date || bookingDraft.dateJalali;
+
+    updateBookingDraft({
+      businessSlug: business.slug,
+      serviceId: defaultSrv,
+      serviceIds: nextServiceIds,
+      selectedAddonKeys: pruneOrphanAddonKeys(
+        nextServiceIds,
+        bookingDraft.selectedAddonKeys ?? []
+      ),
+      specialistId: defaultSpec?.id || '',
+      linkedSpecialistBusinessId: defaultSpec?.linkedSpecialistBusinessId,
+      hostBusinessId: defaultSpec?.linkedSpecialistBusinessId
+        ? business.id
+        : undefined,
+      dateJalali: validDate,
+      customerName: bookingDraft.customerName || authUser?.fullName || '',
+      customerPhone: bookingDraft.customerPhone || authUser?.phone || '',
+    });
+  }, [
+    business?.slug,
+    bizServices.length,
+    allHostSpecialists.length,
+    authUser?.phone,
+  ]);
+
+  const selectedServicesSummary = useMemo(
+    () =>
+      computeSelectedServicesSummary(
+        bizServices,
+        bookingDraft.serviceIds,
+        bookingDraft.serviceId,
+        bookingDraft.selectedAddonKeys
+      ),
+    [
+      bizServices,
+      bookingDraft.serviceIds,
+      bookingDraft.serviceId,
+      bookingDraft.selectedAddonKeys,
+    ]
+  );
+
+  const selectedServiceIds = selectedServicesSummary.services.map((s) => s.id);
+  const selectedAddonKeys = bookingDraft.selectedAddonKeys ?? [];
+  const primaryService = selectedServicesSummary.services[0] ?? bizServices[0];
+  const eligibleStep2Specialists = useMemo(() => {
+    if (selectedServicesSummary.services.length === 0) return allHostSpecialists;
+    const matched = allHostSpecialists.filter((sp) =>
+      selectedServicesSummary.services.every((srv) =>
+        doesSpecialistOfferService(sp, srv)
+      )
+    );
+    return matched.length > 0 ? matched : allHostSpecialists;
+  }, [allHostSpecialists, selectedServicesSummary.services]);
+
+  const selectedSpecialist =
+    eligibleStep2Specialists.find((sp) => sp.id === bookingDraft.specialistId) ??
+    eligibleStep2Specialists[0] ??
+    allHostSpecialists.find((sp) => sp.id === bookingDraft.specialistId) ??
+    allHostSpecialists[0];
+
+  const settlementRouting = useMemo(
+    () =>
+      business
+        ? resolveAppointmentSettlementRouting({
+            bookingBusinessId: business.id,
+            selectedLinkedSpecialistBusinessId:
+              activeLinkedSpecialistBusiness?.id ||
+              selectedSpecialist?.linkedSpecialistBusinessId,
+            affiliations,
+            hostBusinessName: business.name,
+          })
+        : null,
+    [
+      business,
+      activeLinkedSpecialistBusiness,
+      selectedSpecialist,
+      affiliations,
+    ]
+  );
+  const settlementRecipientBiz =
+    (settlementRouting?.settlementRecipientBusinessId
+      ? businesses.find(
+          (b) => b.id === settlementRouting.settlementRecipientBusinessId
+        )
+      : undefined) ??
+    activeLinkedSpecialistBusiness ??
+    business;
+
+  const rawTotalServicePriceToman =
+    selectedServicesSummary.totalPriceToman ||
+    primaryService?.priceToman ||
+    business?.startingPriceToman ||
+    0;
+
+  const effectiveDiscountAmountToman =
+    appliedDiscount && appliedDiscount.discountAmountToman > 0
+      ? Math.min(rawTotalServicePriceToman, appliedDiscount.discountAmountToman)
+      : 0;
+
+  const netServicePriceAfterDiscountToman = Math.max(
+    0,
+    rawTotalServicePriceToman - effectiveDiscountAmountToman
+  );
+
+  const financialBreakdown = calculateBookingFinancialBreakdown({
+    totalServicePriceToman: netServicePriceAfterDiscountToman,
+    depositPercent:
+      settlementRecipientBiz?.depositPercent ?? business?.depositPercent,
+    business: settlementRecipientBiz || business,
+    commissionConfig: {
+      maleCommissionPercent: paymentConfig.maleCommissionPercent,
+      laserCommissionPercent: paymentConfig.laserCommissionPercent,
+      femaleCommissionPercent:
+        paymentConfig.femaleCommissionPercent ||
+        paymentConfig.platformCommissionPercent,
+    },
+  });
+
+  const depositPercent = financialBreakdown.depositPercent;
+  const depositAmountToman = financialBreakdown.baseDepositToman;
+  const customerGatewayAndTaxFeeToman =
+    financialBreakdown.customerGatewayAndTaxFeeToman;
+  const totalOnlinePayableToman =
+    financialBreakdown.totalCustomerOnlinePayableToman;
+  const remainingInSalonToman = financialBreakdown.remainingInSalonToman;
+
+  const hasEnoughWalletBalance =
+    customerWalletBalanceToman >= totalOnlinePayableToman;
+
+  const cancelPolicySummary = formatAppointmentCancellationPolicySummary(
+    settlementRecipientBiz?.cancellationDeadlineHours ??
+      business?.cancellationDeadlineHours,
+    settlementRecipientBiz?.lateCancellationPenaltyPercent ??
+      business?.lateCancellationPenaltyPercent
+  );
+
+  // استعلام زمان‌های آزاد واقعی در حالت Real
+  useEffect(() => {
+    if (dataMode !== 'real' || !activeScheduleBusiness) {
+      setRealSlots(null);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingSlots(true);
+    void realApiClient
+      .fetchBusinessAvailability(activeScheduleBusiness.slug, {
+        dateJalali: bookingDraft.dateJalali,
+        serviceId: primaryService?.id,
+        specialistId: activeLinkedSpecialistBusiness
+          ? undefined
+          : selectedSpecialist?.id,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.data?.slots) {
+          setRealSlots(res.data.slots);
+          const validCur = res.data.slots.find(
+            (s) => s.time === bookingDraft.timeSlot && s.available
+          );
+          if (!validCur) {
+            const firstFree = res.data.slots.find((s) => s.available);
+            if (firstFree) {
+              updateBookingDraft({ timeSlot: firstFree.time });
+            }
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRealSlots([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSlots(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    dataMode,
+    activeScheduleBusiness?.slug,
+    activeLinkedSpecialistBusiness?.id,
+    bookingDraft.dateJalali,
+    primaryService?.id,
+    selectedSpecialist?.id,
+  ]);
+
+  // بررسی بازگشت از درگاه پرداخت زیبال درون همین مسیر مینیمال (/me/book/:slug)
+  useEffect(() => {
+    if (isLoadingInitialData || !business) return;
+    const isBookingCb = searchParams.get('zibal_booking') === '1';
+    const isWalletCb = searchParams.get('zibal_wallet') === '1';
+    const trackId = searchParams.get('trackId')?.trim();
+    const orderIdParam = searchParams.get('orderId')?.trim() || '';
+    if ((!isBookingCb && !isWalletCb) || !trackId) return;
+
+    let cancelled = false;
+    void (async () => {
+      setIsVerifyingZibal(true);
+      setFormError('');
+      try {
+        const res = await fetch('/api/v1/payments/zibal/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trackId,
+            orderId: orderIdParam,
+            merchantId:
+              paymentConfig.zibalMerchantId ||
+              paymentConfig.zarinpalMerchantId ||
+              '',
+          }),
+        });
+        const data = (await res.json()) as {
+          verified?: boolean;
+          alreadyVerified?: boolean;
+          refNumber?: string;
+          orderMeta?: {
+            amountToman?: number;
+            businessId?: string;
+            businessSlug?: string;
+            businessName?: string;
+            customerPhone?: string;
+            customerName?: string;
+            bookingDraft?: Partial<typeof bookingDraft>;
+          } | null;
+        };
+        if (cancelled) return;
+
+        const cleanParams = new URLSearchParams(searchParams);
+        cleanParams.delete('zibal_booking');
+        cleanParams.delete('zibal_wallet');
+        cleanParams.delete('trackId');
+        cleanParams.delete('success');
+        cleanParams.delete('status');
+        cleanParams.delete('orderId');
+        setSearchParams(cleanParams, { replace: true });
+
+        if (!data?.verified) {
+          setStep(3);
+          setFormError(
+            `پرداخت در درگاه زیبال انجام نشد یا لغو گردید (کد پیگیری: ${trackId}).`
+          );
+          return;
+        }
+
+        const trackingRef = data?.refNumber || `ZBL-${trackId}`;
+
+        if (isWalletCb) {
+          let amt = data?.orderMeta?.amountToman || quickTopUpAmount;
+          try {
+            const rawPending = window.localStorage.getItem(
+              PENDING_MINIMAL_WALLET_KEY
+            );
+            if (rawPending) {
+              const parsed = JSON.parse(rawPending) as {
+                amountToman?: number;
+              };
+              if (parsed?.amountToman) amt = parsed.amountToman;
+              window.localStorage.removeItem(PENDING_MINIMAL_WALLET_KEY);
+            }
+          } catch {
+            // ignore
+          }
+          if (!data?.alreadyVerified) {
+            topUpCustomerWallet(
+              amt,
+              trackingRef,
+              authUser?.phone || bookingDraft.customerPhone,
+              authUser?.fullName || bookingDraft.customerName
+            );
+          }
+          setPaymentMethod('WALLET');
+          setStep(3);
+          showToast(
+            `کیف پول شما به مبلغ ${formatPriceToman(amt)} شارژ شد.`,
+            'success'
+          );
+          return;
+        }
+
+        let savedDraft: Partial<typeof bookingDraft> = {
+          ...(data?.orderMeta?.bookingDraft || {}),
+        };
+        let resolvedDeposit = depositAmountToman;
+        try {
+          const rawPending = window.localStorage.getItem(
+            PENDING_MINIMAL_BOOKING_KEY
+          );
+          if (rawPending) {
+            const parsed = JSON.parse(rawPending) as {
+              depositAmountToman?: number;
+              bookingDraft?: Partial<typeof bookingDraft>;
+            };
+            if (parsed?.depositAmountToman) {
+              resolvedDeposit = parsed.depositAmountToman;
+            }
+            if (parsed?.bookingDraft) {
+              savedDraft = { ...parsed.bookingDraft, ...savedDraft };
+            }
+            window.localStorage.removeItem(PENDING_MINIMAL_BOOKING_KEY);
+          }
+        } catch {
+          // ignore
+        }
+
+        const createdApt = await submitBooking(
+          {
+            depositPaidToman: resolvedDeposit,
+            paymentMethod: 'GATEWAY',
+            paymentTrackingCode: trackingRef,
+          },
+          {
+            ...savedDraft,
+            businessSlug: business.slug,
+            businessId: business.id,
+            businessName: business.name,
+          }
+        );
+        await syncAdminLiveNow().catch(() => undefined);
+        setReceipt({
+          appointmentId: createdApt.id,
+          referenceCode: createdApt.referenceCode,
+          businessName: createdApt.businessName,
+          businessSlug: createdApt.businessSlug || business.slug,
+          serviceTitle: createdApt.serviceTitle,
+          specialistName: createdApt.specialistName,
+          dateJalali: createdApt.dateJalali,
+          timeSlot: createdApt.timeSlot,
+          totalPriceToman: createdApt.priceToman,
+          depositPaidToman: resolvedDeposit,
+          remainingInSalonToman: Math.max(
+            0,
+            createdApt.priceToman - resolvedDeposit
+          ),
+          paymentMethod: 'GATEWAY',
+          paymentTrackingCode: trackingRef,
+        });
+        setStep(4);
+      } catch {
+        if (!cancelled) {
+          setStep(3);
+          setFormError(
+            'خطا در استعلام تاییدیه پرداخت از درگاه زیبال. لطفاً دوباره بررسی کنید.'
+          );
+        }
+      } finally {
+        if (!cancelled) setIsVerifyingZibal(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, isLoadingInitialData, business?.slug]);
+
+  const instagramInfo = useMemo(
+    () =>
+      business ? normalizeInstagramProfileUrl(business.instagramHandle) : null,
+    [business]
+  );
+
+  const bizReviews = useMemo(
+    () => (business ? reviews.filter((r) => r.businessId === business.id) : []),
+    [business, reviews]
+  );
+
+  const isVerifiedCustomerOfBusiness = useMemo(() => {
+    if (!authUser || !business) return false;
+    if (
+      authUser.isPlatformAdmin ||
+      authUser.roles?.includes('PLATFORM_ADMIN')
+    ) {
+      return true;
+    }
+    const cleanUserPhone = normalizeIranMobileInput(authUser.phone || '');
+    const cleanUserName = (authUser.fullName || '').trim();
+
+    const hasAppointmentWithBiz = appointments.some((apt) => {
+      if (apt.status === AppointmentStatus.Cancelled) return false;
+      const matchesBiz =
+        apt.businessId === business.id || apt.businessSlug === business.slug;
+      if (!matchesBiz) return false;
+      const aptPhone = normalizeIranMobileInput(apt.customerPhoneMasked || '');
+      if (cleanUserPhone && aptPhone && cleanUserPhone === aptPhone) {
+        return true;
+      }
+      if (
+        cleanUserPhone &&
+        apt.customerPhoneMasked &&
+        cleanUserPhone.length === 11 &&
+        apt.customerPhoneMasked.includes('***')
+      ) {
+        const prefix = cleanUserPhone.slice(0, 4);
+        const suffix = cleanUserPhone.slice(7);
+        const rawMasked = apt.customerPhoneMasked.replace(/[۰-۹]/g, (d) =>
+          String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+        );
+        if (rawMasked.startsWith(prefix) && rawMasked.endsWith(suffix)) {
+          return true;
+        }
+      }
+      return (
+        Boolean(cleanUserName) &&
+        cleanUserName !== 'کاربر تایم تو' &&
+        apt.customerName.trim() === cleanUserName
+      );
+    });
+
+    if (hasAppointmentWithBiz) return true;
+
+    return customers.some((c) => {
+      if (c.businessId && c.businessId !== business.id) return false;
+      const cPhone = normalizeIranMobileInput(c.phone || c.phoneMasked || '');
+      return Boolean(cleanUserPhone && cPhone && cleanUserPhone === cPhone);
+    });
+  }, [authUser, appointments, customers, business]);
+
+  const shareShortLink = useMemo(
+    () =>
+      business
+        ? buildBusinessShortLink(business.slug, business.name)
+        : { actualUrl: '', brandedTitle: '', displayPath: '' },
+    [business]
+  );
+
+  useEffect(() => {
+    if (activeSalonModal !== 'SHARE' || !shareShortLink.actualUrl) return;
+    let active = true;
+    QRCode.toDataURL(shareShortLink.actualUrl, {
+      width: 520,
+      margin: 1,
+      color: { dark: '#061138', light: '#FFFFFF' },
+      errorCorrectionLevel: 'M',
+    })
+      .then((url) => {
+        if (active) setShareQrDataUrl(url);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [activeSalonModal, shareShortLink.actualUrl]);
+
+  if (!business) {
+    return (
+      <div className="min-h-screen w-full bg-[#F6F8FC] dark:bg-[#070D1F] pb-28">
+        <div className="w-full max-w-[480px] mx-auto px-4 pt-4 space-y-4">
+          <CustomerMinimalSubHeader title="رزرو نوبت" backTo="/me" />
+          <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-6 text-center space-y-3">
+            <p className="text-sm font-black text-[#061138] dark:text-white">
+              کسب‌وکار مورد نظر یافت نشد
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate('/me')}
+              className="px-5 py-2.5 rounded-full bg-[#061138] dark:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer"
+            >
+              بازگشت به داشبورد
+            </button>
+          </div>
+        </div>
+        <CustomerMinimalBottomNav />
+      </div>
+    );
+  }
+
+  const isBusinessBookingPaused = business
+    ? resolveBusinessSubscriptionQuotaStatus({ business, appointments })
+        .isBookingPaused
+    : false;
+
+  if (
+    isBusinessBookingPaused &&
+    business &&
+    (activeSection !== 'workshops' || publicWorkshops.length === 0)
+  ) {
+    return (
+      <div className="min-h-screen w-full bg-[#F6F8FC] dark:bg-[#070D1F] pb-28">
+        <div className="w-full max-w-[480px] mx-auto px-4 pt-4 space-y-4">
+          <CustomerMinimalSubHeader title="رزرو نوبت" backTo="/me" />
+          <div
+            data-testid="minimal-booking-paused-card"
+            className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#FECACA] dark:border-red-900/40 p-6 text-center space-y-3"
+          >
+            <p className="text-sm font-black text-[#991B1B] dark:text-red-300">
+              پذیرش نوبت آنلاین در «{business.name}» موقتاً متوقف شده است
+            </p>
+            <p className="text-xs text-[#64748B] dark:text-slate-300 leading-relaxed">
+              اشتراک دوره فعال این مجموعه به پایان رسیده و پس از تمدید توسط مدیریت سالن، تقویم نوبت‌دهی دوباره باز می‌شود.
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate('/me')}
+              className="px-5 py-2.5 rounded-full bg-[#061138] dark:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer"
+            >
+              بازگشت به داشبورد
+            </button>
+          </div>
+        </div>
+        <CustomerMinimalBottomNav />
+      </div>
+    );
+  }
+
+  const totalSelectedDurationMinutes = Math.max(
+    15,
+    selectedServicesSummary.totalDurationMinutes ||
+      primaryService?.durationMinutes ||
+      30
+  );
+
+  const selectedInternalSpecialistRecord =
+    !activeLinkedSpecialistBusiness && selectedSpecialist
+      ? specialists.find((sp) => sp.id === selectedSpecialist.id) ?? null
+      : null;
+
+  const effectiveWorkingHours = resolveEffectiveSpecialistWorkingHours(
+    activeScheduleBusiness?.workingHours || business.workingHours,
+    selectedInternalSpecialistRecord
+  );
+
+  const selectedDayObj =
+    upcomingDays.find((d) => d.date === bookingDraft.dateJalali) ??
+    upcomingDays[0];
+  const dayWorkingHour = findWorkingHourForDay(
+    effectiveWorkingHours,
+    selectedDayObj?.dayName
+  );
+
+  const normSelectedDate = toEnglishDigitsClient(
+    String(bookingDraft.dateJalali || '')
+  ).trim();
+
+  const buildBookedForDate = (targetDate: string) => {
+    const normDate = toEnglishDigitsClient(String(targetDate || '')).trim();
+    return appointments
+      .filter((a) => {
+        if (a.status === AppointmentStatus.Cancelled) return false;
+        if (
+          toEnglishDigitsClient(String(a.dateJalali || '')).trim() !== normDate
+        ) {
+          return false;
+        }
+        if (activeLinkedSpecialistBusiness) {
+          return (
+            a.businessId === activeLinkedSpecialistBusiness.id ||
+            a.businessSlug === activeLinkedSpecialistBusiness.slug ||
+            (selectedSpecialist && a.specialistId === selectedSpecialist.id)
+          );
+        }
+        const sameBiz =
+          a.businessId === business.id || a.businessSlug === business.slug;
+        if (!sameBiz) return false;
+        if (selectedSpecialist && allHostSpecialists.length > 1) {
+          if (
+            a.specialistId &&
+            a.specialistId !== selectedSpecialist.id &&
+            a.specialistName !== selectedSpecialist.fullName
+          ) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .map((a) => ({
+        timeSlot: a.timeSlot,
+        durationMinutes:
+          a.durationMinutes && a.durationMinutes > 0 ? a.durationMinutes : 30,
+        status: a.status,
+      }));
+  };
+
+  const selectedDayBlocked = getBlockedIntervalsForDay(
+    (activeScheduleBusiness || business)?.blockedTimeSlots,
+    {
+      dateJalali: bookingDraft.dateJalali,
+      dayName: selectedDayObj?.dayName,
+      serviceId: primaryService?.id,
+    }
+  );
+
+  const slotSchedule = buildCustomerBookingTimeSlots({
+    dayWorkingHour,
+    serverSlots:
+      dataMode === 'real' && realSlots && realSlots.length > 0
+        ? realSlots
+        : null,
+    durationMinutes: totalSelectedDurationMinutes,
+    bookedAppointments: buildBookedForDate(normSelectedDate),
+    blockedIntervals: selectedDayBlocked,
+  });
+
+  const timeSlotOptions = slotSchedule.allSlots;
+  const effectiveDayWorkingHour = slotSchedule.effectiveWorkingHour;
+
+  const upcomingDaysAvailability = upcomingDays.map((dayItem) => {
+    const wh = findWorkingHourForDay(effectiveWorkingHours, dayItem.dayName);
+    const blocked = getBlockedIntervalsForDay(
+      (activeScheduleBusiness || business)?.blockedTimeSlots,
+      {
+        dateJalali: dayItem.date,
+        dayName: dayItem.dayName,
+        serviceId: primaryService?.id,
+      }
+    );
+    const daySchedule = buildCustomerBookingTimeSlots({
+      dayWorkingHour: wh,
+      serverSlots: null,
+      durationMinutes: totalSelectedDurationMinutes,
+      bookedAppointments: buildBookedForDate(dayItem.date),
+      blockedIntervals: blocked,
+    });
+    const freeCount = daySchedule.allSlots.filter((s) => s.available).length;
+    return {
+      ...dayItem,
+      isOpen: Boolean(wh?.isOpen),
+      freeCount,
+    };
+  });
+
+  const firstAvailableDay = upcomingDaysAvailability.find(
+    (d) => d.isOpen && d.freeCount > 0
+  );
+
+  const canProceedToPayment = Boolean(
+    !isLoadingSlots &&
+      effectiveDayWorkingHour?.isOpen &&
+      bookingDraft.timeSlot &&
+      timeSlotOptions.some(
+        (s) => s.available && s.time === bookingDraft.timeSlot
+      ) &&
+      isTimeSlotWithinWorkingHours(
+        bookingDraft.timeSlot,
+        effectiveDayWorkingHour,
+        totalSelectedDurationMinutes
+      )
+  );
+
+  const doesServiceMatchLine = (
+    srv: (typeof bizServices)[number],
+    lineSlug: string
+  ): boolean => {
+    if (!lineSlug || lineSlug === 'ALL') return true;
+    if (srv.categorySlug && areServiceLineSlugsEquivalent(srv.categorySlug, lineSlug)) {
+      return true;
+    }
+    const lineLabel = getServiceLineLabel(lineSlug).trim();
+    const srvCat = (srv.category || '').trim();
+    return Boolean(
+      lineLabel &&
+        srvCat &&
+        (srvCat === lineLabel ||
+          srvCat.includes(lineLabel) ||
+          lineLabel.includes(srvCat))
+    );
+  };
+
+  const activeBusinessLineSlugs = deduplicateCanonicalServiceLineSlugs([
+    ...getBusinessAllCategorySlugs(business, bizServices),
+    ...bizServices.map((s) => s.categorySlug).filter(Boolean),
+    ...allHostSpecialists.flatMap((sp) =>
+      'allowedCategorySlugs' in sp && Array.isArray(sp.allowedCategorySlugs)
+        ? sp.allowedCategorySlugs
+        : []
+    ),
+  ]);
+
+  const effectiveLineFilter =
+    selectedLineFilter === 'ALL' ||
+    activeBusinessLineSlugs.includes(selectedLineFilter)
+      ? selectedLineFilter
+      : 'ALL';
+
+  const servicesInSelectedLine = bizServices.filter((s) =>
+    doesServiceMatchLine(s, effectiveLineFilter)
+  );
+
+  const serviceCategories = Array.from(
+    new Set(servicesInSelectedLine.map((s) => s.category))
+  );
+  const normalizedServiceQ = serviceSearch.trim().toLowerCase();
+  const visibleServices = servicesInSelectedLine.filter((s) => {
+    const matchCat =
+      serviceCatFilter === 'ALL' ? true : s.category === serviceCatFilter;
+    const matchQ =
+      !normalizedServiceQ ||
+      s.title.toLowerCase().includes(normalizedServiceQ) ||
+      s.description.toLowerCase().includes(normalizedServiceQ);
+    return matchCat && matchQ;
+  });
+
+  const handleToggleService = (serviceId: string) => {
+    const exists = selectedServiceIds.includes(serviceId);
+    let nextIds: string[];
+    if (exists) {
+      nextIds =
+        selectedServiceIds.length > 1
+          ? selectedServiceIds.filter((id) => id !== serviceId)
+          : selectedServiceIds;
+    } else {
+      nextIds = [...selectedServiceIds, serviceId];
+    }
+
+    const nextPrimarySrv = bizServices.find(
+      (s) => s.id === (nextIds[0] ?? serviceId)
+    );
+    const compatibleSpecPatch: Partial<typeof bookingDraft> = {};
+    if (nextPrimarySrv && allHostSpecialists.length > 0) {
+      const currentOk =
+        selectedSpecialist &&
+        doesSpecialistOfferService(selectedSpecialist, nextPrimarySrv);
+      if (!currentOk) {
+        const matched = allHostSpecialists.find((sp) =>
+          doesSpecialistOfferService(sp, nextPrimarySrv)
+        );
+        if (matched) {
+          compatibleSpecPatch.specialistId = matched.id;
+          compatibleSpecPatch.linkedSpecialistBusinessId =
+            matched.linkedSpecialistBusinessId;
+          compatibleSpecPatch.hostBusinessId = matched.linkedSpecialistBusinessId
+            ? business.id
+            : undefined;
+          compatibleSpecPatch.timeSlot = '';
+        }
+      }
+    }
+
+    updateBookingDraft({
+      serviceIds: nextIds,
+      serviceId: nextIds[0] ?? serviceId,
+      selectedAddonKeys: pruneOrphanAddonKeys(nextIds, selectedAddonKeys),
+      ...compatibleSpecPatch,
+    });
+  };
+
+  const handleToggleAddon = (serviceId: string, addonId: string) => {
+    const key = makeServiceAddonKey(serviceId, addonId);
+    const nextAddons = selectedAddonKeys.includes(key)
+      ? selectedAddonKeys.filter((item) => item !== key)
+      : [...selectedAddonKeys, key];
+    updateBookingDraft({ selectedAddonKeys: nextAddons });
+  };
+
+  const handleApplyDiscount = async () => {
+    const cleaned = normalizeDiscountCode(discountInput);
+    if (!cleaned) {
+      setDiscountFeedback({
+        tone: 'error',
+        message: 'لطفاً کد تخفیف خود را وارد کنید.',
+      });
+      return;
+    }
+    setIsApplyingDiscount(true);
+    setDiscountFeedback(null);
+    const addonsTotal = selectedServicesSummary.selectedAddons.reduce(
+      (sum, ad) => sum + Math.max(0, Math.round(Number(ad.addon.priceToman) || 0)),
+      0
+    );
+    const servicePayload = selectedServicesSummary.services.map((s) => ({
+      id: s.id,
+      title: s.title,
+      priceToman: s.priceToman,
+    }));
+    const cleanPhone = normalizeIranMobileInput(
+      bookingDraft.customerPhone || authUser?.phone || ''
+    );
+    try {
+      let validationResult: {
+        valid: boolean;
+        error?: string;
+        discountCode?: { id?: string; code: string; title?: string };
+        discountAmountToman: number;
+        eligibleSubtotalToman: number;
+      } | null = null;
+
+      if (dataMode === 'real') {
+        try {
+          const apiRes = await realApiClient.validateDiscountCode({
+            businessId: activeLinkedSpecBizId || business.id,
+            code: cleaned,
+            selectedServices: servicePayload,
+            addonsTotalToman: addonsTotal,
+            customerPhone: cleanPhone || undefined,
+            appointmentDateJalali: bookingDraft.dateJalali,
+            appointmentTimeSlot: bookingDraft.timeSlot,
+          });
+          if (apiRes.mode === 'real' && apiRes.result) {
+            validationResult = apiRes.result;
+          }
+        } catch {
+          // fallback
+        }
+      }
+
+      if (!validationResult) {
+        validationResult = validateAndCalculateDiscount({
+          codeInput: cleaned,
+          businessId: business.id,
+          linkedSpecialistBusinessId: activeLinkedSpecBizId || undefined,
+          discountCodes,
+          selectedServices: servicePayload,
+          addonsTotalToman: addonsTotal,
+          customerPhone: cleanPhone || undefined,
+          existingAppointments: appointments,
+          appointmentDateJalali: bookingDraft.dateJalali,
+          appointmentTimeSlot: bookingDraft.timeSlot,
+          nowMs: Date.now(),
+        });
+      }
+
+      if (!validationResult.valid || validationResult.discountAmountToman <= 0) {
+        setAppliedDiscount(null);
+        updateBookingDraft({
+          discountCode: undefined,
+          discountCodeId: undefined,
+          discountAmountToman: undefined,
+        });
+        setDiscountFeedback({
+          tone: 'error',
+          message:
+            validationResult.error || 'کد تخفیف واردشده معتبر یا قابل اعمال نیست.',
+        });
+        return;
+      }
+
+      const resolvedCode = validationResult.discountCode?.code || cleaned;
+      setAppliedDiscount({
+        code: resolvedCode,
+        codeId: validationResult.discountCode?.id,
+        discountAmountToman: validationResult.discountAmountToman,
+        eligibleSubtotalToman: validationResult.eligibleSubtotalToman,
+        title: validationResult.discountCode?.title,
+      });
+      updateBookingDraft({
+        discountCode: resolvedCode,
+        discountCodeId: validationResult.discountCode?.id,
+        discountAmountToman: validationResult.discountAmountToman,
+      });
+      setDiscountInput(resolvedCode);
+      setDiscountFeedback({
+        tone: 'success',
+        message: `کد ${resolvedCode} اعمال شد (${formatPriceToman(validationResult.discountAmountToman)} کسر شد).`,
+      });
+    } finally {
+      setIsApplyingDiscount(false);
+    }
+  };
+
+  const handleRemoveDiscount = () => {
+    setAppliedDiscount(null);
+    setDiscountInput('');
+    setDiscountFeedback(null);
+    updateBookingDraft({
+      discountCode: undefined,
+      discountCodeId: undefined,
+      discountAmountToman: undefined,
+    });
+  };
+
+  const finishWithReceipt = (
+    apt: AppointmentItem,
+    paidDeposit: number,
+    method: 'GATEWAY' | 'WALLET',
+    tracking: string
+  ) => {
+    setReceipt({
+      appointmentId: apt.id,
+      referenceCode: apt.referenceCode,
+      businessName: apt.businessName,
+      businessSlug: apt.businessSlug || business.slug,
+      serviceTitle: apt.serviceTitle,
+      specialistName: apt.specialistName,
+      dateJalali: apt.dateJalali,
+      timeSlot: apt.timeSlot,
+      totalPriceToman: apt.priceToman,
+      depositPaidToman: paidDeposit,
+      remainingInSalonToman: Math.max(0, apt.priceToman - paidDeposit),
+      paymentMethod: method,
+      paymentTrackingCode: tracking,
+    });
+    setStep(4);
+  };
+
+  const handleCompletePayment = async () => {
+    setFormError('');
+    if (
+      !bookingDraft.customerName.trim() ||
+      bookingDraft.customerName.trim().length < 2
+    ) {
+      setFormError('لطفاً نام و نام خانوادگی خود را وارد کنید.');
+      return;
+    }
+    const cleanPhone = normalizeIranMobileInput(bookingDraft.customerPhone);
+    if (!/^09\d{9}$/.test(cleanPhone)) {
+      setFormError('شماره موبایل باید ۱۱ رقم و با ۰۹ شروع شود.');
+      return;
+    }
+
+    const currentQuota = resolveBusinessSubscriptionQuotaStatus({
+      business,
+      appointments,
+    });
+    if (currentQuota.isBookingPaused) {
+      setFormError(
+        'پذیرش نوبت آنلاین این مجموعه به علت اتمام مهلت اشتراک موقتاً متوقف شده است.'
+      );
+      return;
+    }
+
+    const isBlocked = customers.some(
+      (c) =>
+        c.isBlocked &&
+        (c.businessId === business.id || c.businessId === business.slug) &&
+        normalizeIranMobileInput(c.phone || '') === cleanPhone
+    );
+    if (isBlocked) {
+      setFormError(
+        'امکان رزرو آنلاین با این شماره موبایل در این مجموعه محدود شده است.'
+      );
+      return;
+    }
+
+    if (totalOnlinePayableToman === 0) {
+      setIsSubmitting(true);
+      try {
+        const tracking = `DSC-${Math.floor(100000 + Math.random() * 900000)}`;
+        const apt = await submitBooking({
+          depositPaidToman: 0,
+          paymentMethod: 'WALLET',
+          paymentTrackingCode: tracking,
+        });
+        finishWithReceipt(apt, 0, 'WALLET', tracking);
+      } catch (err) {
+        setFormError(
+          err instanceof Error ? err.message : 'خطا در ثبت نوبت. دوباره تلاش کنید.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    if (paymentMethod === 'WALLET') {
+      if (!hasEnoughWalletBalance) {
+        setFormError(
+          `موجودی کیف پول (${formatPriceToman(customerWalletBalanceToman)}) کافی نیست. می‌توانید با دکمه «شارژ فوری» همین جا کیف پول را شارژ کنید.`
+        );
+        return;
+      }
+      setIsSubmitting(true);
+      try {
+        const walletRes = payFromCustomerWallet(
+          totalOnlinePayableToman,
+          business.name,
+          selectedServicesSummary.combinedTitle || primaryService?.title || ''
+        );
+        if (!walletRes.ok) {
+          setFormError('موجودی کیف پول کافی نیست.');
+          return;
+        }
+        const apt = await submitBooking({
+          depositPaidToman: depositAmountToman,
+          paymentMethod: 'WALLET',
+          paymentTrackingCode: walletRes.trackingCode,
+        });
+        finishWithReceipt(
+          apt,
+          depositAmountToman,
+          'WALLET',
+          walletRes.trackingCode
+        );
+      } catch (err) {
+        setFormError(
+          err instanceof Error ? err.message : 'خطا در ثبت نوبت با کیف پول.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    if (dataMode === 'mock') {
+      setIsSubmitting(true);
+      try {
+        const tracking = `ZBL-${Math.floor(100000 + Math.random() * 900000)}`;
+        const apt = await submitBooking({
+          depositPaidToman: depositAmountToman,
+          paymentMethod: 'GATEWAY',
+          paymentTrackingCode: tracking,
+        });
+        finishWithReceipt(apt, depositAmountToman, 'GATEWAY', tracking);
+      } catch (err) {
+        setFormError(
+          err instanceof Error ? err.message : 'خطا در ثبت نوبت. دوباره تلاش کنید.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const orderId = `ZBL-MIN-${Date.now()}`;
+      try {
+        window.localStorage.setItem(
+          PENDING_MINIMAL_BOOKING_KEY,
+          JSON.stringify({
+            orderId,
+            depositAmountToman,
+            bookingDraft,
+          })
+        );
+      } catch {
+        // ignore
+      }
+      const callbackUrl = `${window.location.origin}/me/book/${encodeURIComponent(business.slug)}?zibal_booking=1&orderId=${encodeURIComponent(orderId)}`;
+      const res = await fetch('/api/v1/payments/zibal/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          merchantId:
+            paymentConfig.zibalMerchantId ||
+            paymentConfig.zarinpalMerchantId ||
+            '',
+          purpose: 'booking',
+          businessId: business.id,
+          businessSlug: business.slug,
+          businessName: business.name,
+          amountToman: totalOnlinePayableToman,
+          description: `بیعانه رزرو ${business.name} — ${selectedServicesSummary.combinedTitle || primaryService?.title || ''}`,
+          orderId,
+          callbackUrl,
+          mobile: cleanPhone,
+          customerPhone: cleanPhone,
+          customerName: bookingDraft.customerName.trim(),
+          bookingDraft: {
+            ...bookingDraft,
+            businessId: business.id,
+            businessSlug: business.slug,
+            businessName: business.name,
+            servicePriceToman: netServicePriceAfterDiscountToman,
+            depositAmountToman,
+          },
+        }),
+      });
+      const data = (await res.json()) as {
+        paymentUrl?: string;
+        trackId?: string;
+        message?: string;
+      };
+      if (!res.ok || !data?.paymentUrl || !data?.trackId) {
+        setFormError(
+          data?.message || 'خطا در اتصال به درگاه پرداخت زیبال. دوباره تلاش کنید.'
+        );
+        return;
+      }
+
+      const inIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+      if (!inIframe) {
+        window.location.href = data.paymentUrl;
+        return;
+      }
+      setZibalRedirectCard({
+        paymentUrl: data.paymentUrl,
+        trackId: String(data.trackId),
+        amountToman: totalOnlinePayableToman,
+      });
+    } catch {
+      setFormError('خطا در برقراری ارتباط با درگاه پرداخت زیبال.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleQuickWalletTopUp = async () => {
+    setIsConnectingTopUp(true);
+    setFormError('');
+    const custPhone =
+      authUser?.phone?.trim() || bookingDraft.customerPhone.trim();
+    const custName =
+      authUser?.fullName?.trim() || bookingDraft.customerName.trim();
+
+    if (dataMode === 'mock') {
+      const refCode = `ZBL-TOPUP-${Math.floor(100000 + Math.random() * 900000)}`;
+      topUpCustomerWallet(quickTopUpAmount, refCode, custPhone, custName);
+      setPaymentMethod('WALLET');
+      setIsQuickTopUpOpen(false);
+      setIsConnectingTopUp(false);
+      showToast(
+        `کیف پول شما به مبلغ ${formatPriceToman(quickTopUpAmount)} شارژ شد.`,
+        'success'
+      );
+      return;
+    }
+
+    try {
+      const orderId = `ZBL-MWL-${Date.now()}`;
+      window.localStorage.setItem(
+        PENDING_MINIMAL_WALLET_KEY,
+        JSON.stringify({ orderId, amountToman: quickTopUpAmount })
+      );
+      const callbackUrl = `${window.location.origin}/me/book/${encodeURIComponent(business.slug)}?zibal_wallet=1&orderId=${encodeURIComponent(orderId)}`;
+      const res = await fetch('/api/v1/payments/zibal/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          merchantId:
+            paymentConfig.zibalMerchantId ||
+            paymentConfig.zarinpalMerchantId ||
+            '',
+          purpose: 'wallet_topup',
+          amountToman: quickTopUpAmount,
+          description: `شارژ کیف پول تایم تو (${formatPriceToman(quickTopUpAmount)})`,
+          orderId,
+          callbackUrl,
+          mobile: custPhone,
+          customerPhone: custPhone,
+          customerName: custName,
+        }),
+      });
+      const data = (await res.json()) as {
+        paymentUrl?: string;
+        trackId?: string;
+        message?: string;
+      };
+      if (!res.ok || !data?.paymentUrl) {
+        setFormError(data?.message || 'خطا در اتصال به درگاه پرداخت زیبال.');
+        return;
+      }
+      window.location.href = data.paymentUrl;
+    } catch {
+      setFormError('خطا در اتصال به درگاه پرداخت زیبال.');
+    } finally {
+      setIsConnectingTopUp(false);
+    }
+  };
+
+  const activeServiceCount = Math.max(
+    countBusinessActiveServices(business.id, business.slug, services),
+    bizServices.length
+  );
+  const isFav = favoriteBusinessIds.includes(business.id);
+
+  const openMinimalWorkshopModal = (workshop: BusinessWorkshopItem) => {
+    setSelectedWorkshopForModal(workshop);
+    setWorkshopSuccessReg(null);
+    setWorkshopFormError('');
+    if (authUser?.fullName && !workshopAttendeeName) {
+      setWorkshopAttendeeName(authUser.fullName);
+    }
+    if (authUser?.phone && !workshopAttendeePhone) {
+      setWorkshopAttendeePhone(authUser.phone);
+    }
+  };
+
+  const closeMinimalWorkshopModal = () => {
+    setSelectedWorkshopForModal(null);
+    setWorkshopSuccessReg(null);
+    setWorkshopFormError('');
+    if (searchParams.has('workshop')) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('workshop');
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
+
+  const handleMinimalWorkshopSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedWorkshopForModal) return;
+    setWorkshopFormError('');
+    if (workshopAttendeeName.trim().length < 2) {
+      setWorkshopFormError('لطفاً نام و نام خانوادگی هنرجو را وارد کنید.');
+      return;
+    }
+    const cleanPhone = normalizeIranMobileInput(workshopAttendeePhone);
+    if (!/^09\d{9}$/.test(cleanPhone)) {
+      setWorkshopFormError('شماره موبایل باید ۱۱ رقم و با ۰۹ شروع شود.');
+      return;
+    }
+    const pricing = getWorkshopPricingSummary(selectedWorkshopForModal);
+    const trackingCode = `WKS-${Math.floor(100000 + Math.random() * 900000)}`;
+    const created = registerForWorkshop({
+      workshopId: selectedWorkshopForModal.id,
+      attendeeName: workshopAttendeeName.trim(),
+      attendeePhone: cleanPhone,
+      paymentStatus: pricing.paymentStatusOnSuccess,
+      amountPaidToman: pricing.payableNowToman,
+      trackingCode,
+      notes: workshopAttendeeNote.trim() || undefined,
+    });
+    if (created) {
+      setWorkshopSuccessReg({
+        workshop: selectedWorkshopForModal,
+        trackingCode: created.trackingCode || trackingCode,
+        amountPaidToman: pricing.payableNowToman,
+      });
+      setWorkshopAttendeeNote('');
+    }
+  };
+
+  const switchSection = (nextSection: 'booking' | 'workshops') => {
+    setActiveSection(nextSection);
+    const nextParams = new URLSearchParams(searchParams);
+    if (nextSection === 'workshops') {
+      nextParams.set('tab', 'workshops');
+    } else {
+      nextParams.delete('tab');
+      nextParams.delete('workshop');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  const handleHeaderBack = () => {
+    if (activeSection === 'workshops') {
+      navigate(-1);
+      return;
+    }
+    if (step === 2) {
+      setStep(1);
+      return;
+    }
+    if (step === 3) {
+      setStep(2);
+      return;
+    }
+    navigate(-1);
+  };
+
+  return (
+    <div
+      data-testid="customer-minimal-booking-flow"
+      className="min-h-screen w-full bg-[#F6F8FC] dark:bg-[#070D1F] pb-32 transition-colors"
+    >
+      <div className="w-full max-w-[480px] mx-auto px-4 pt-3.5 space-y-4">
+        <CustomerMinimalSubHeader
+          title={
+            activeSection === 'booking' && step === 4
+              ? 'تاییدیه نوبت'
+              : business.name
+          }
+          onBack={
+            activeSection === 'booking' && step === 4
+              ? () => navigate('/me')
+              : handleHeaderBack
+          }
+        />
+
+        {/* سوییچر بین رزرو نوبت و دوره‌های آموزشی (وقتی مجموعه هر دو را دارد) */}
+        {publicWorkshops.length > 0 &&
+        bizServices.length > 0 &&
+        (activeSection === 'workshops' || step === 1) ? (
+          <div
+            role="tablist"
+            aria-label="انتخاب بخش مجموعه"
+            data-testid="minimal-business-section-tabs"
+            className="bg-[#ECEFF5] dark:bg-slate-800 rounded-[16px] p-1 grid grid-cols-2 gap-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSection === 'booking'}
+              onClick={() => switchSection('booking')}
+              data-testid="minimal-section-tab-booking"
+              className={`py-2.5 px-2 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer tabular-nums ${
+                activeSection === 'booking'
+                  ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
+                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+              }`}
+            >
+              رزرو نوبت ({toPersianDigits(activeServiceCount)})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSection === 'workshops'}
+              onClick={() => switchSection('workshops')}
+              data-testid="minimal-section-tab-workshops"
+              className={`py-2.5 px-2 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer tabular-nums inline-flex items-center justify-center gap-1.5 ${
+                activeSection === 'workshops'
+                  ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
+                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+              }`}
+            >
+              <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+              <span>دوره‌ها ({toPersianDigits(publicWorkshops.length)})</span>
+            </button>
+          </div>
+        ) : null}
+
+        {/* نوار پیشرفت مراحل رزرو */}
+        {activeSection === 'booking' && step < 4 ? (
+          <nav
+            aria-label="مراحل رزرو"
+            className="bg-white dark:bg-slate-900 rounded-[18px] border border-[#E8EEF6] dark:border-slate-800 p-2 grid grid-cols-3 gap-1.5"
+          >
+            {(
+              [
+                { num: 1, label: '۱. خدمات' },
+                { num: 2, label: '۲. متخصص و زمان' },
+                { num: 3, label: '۳. پرداخت و تایید' },
+              ] as const
+            ).map((item) => {
+              const isCurrent = step === item.num;
+              const isDone = step > item.num;
+              return (
+                <button
+                  key={item.num}
+                  type="button"
+                  onClick={() => {
+                    if (item.num === 1 || item.num < step) {
+                      setStep(item.num);
+                    } else if (item.num === 2 && selectedServiceIds.length > 0) {
+                      setStep(2);
+                    } else if (item.num === 3 && canProceedToPayment) {
+                      setStep(3);
+                    }
+                  }}
+                  className={`py-2 px-2 rounded-[12px] text-[11px] font-extrabold transition-all cursor-pointer ${
+                    isCurrent
+                      ? 'bg-[#0057FF] text-white shadow-[0_6px_16px_-6px_rgba(0,87,255,0.45)]'
+                      : isDone
+                        ? 'bg-[#ECFDF5] dark:bg-emerald-950/50 text-[#059669] dark:text-emerald-400'
+                        : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+                  }`}
+                >
+                  {isDone ? `✓ ${item.label.slice(3)}` : item.label}
+                </button>
+              );
+            })}
+          </nav>
+        ) : null}
+
+        {isVerifyingZibal ? (
+          <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-6 text-center space-y-3">
+            <Loader2 className="w-7 h-7 animate-spin text-[#0057FF] mx-auto" />
+            <p className="text-xs font-extrabold text-[#061138] dark:text-white">
+              در حال استعلام و ثبت نهایی پرداخت از درگاه زیبال...
+            </p>
+          </div>
+        ) : null}
+
+        {/* کارت معرفی فشرده مجموعه (مشترک در گام ۱ رزرو و تب دوره‌ها) */}
+        {(activeSection === 'booking' && step === 1) ||
+        activeSection === 'workshops' ? (
+          <div className="bg-white dark:bg-slate-900 rounded-[24px] border border-[#E8EEF6] dark:border-slate-800 overflow-hidden shadow-[0_8px_24px_-14px_rgba(6,17,56,0.08)]">
+            <div className="relative aspect-[16/9] w-full bg-[#EEF3FA] dark:bg-slate-800">
+              <img
+                src={
+                  business.coverUrl ||
+                  business.avatarUrl ||
+                  '/assets/beauty/salon-women-1.jpg'
+                }
+                alt={business.name}
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/75 via-[#061138]/15 to-transparent" />
+
+              <button
+                type="button"
+                onClick={() => toggleFavoriteBusiness(business.id)}
+                aria-label="نشان کردن سالن"
+                className="absolute top-3 left-3 w-9 h-9 rounded-full bg-white/90 dark:bg-slate-900/90 flex items-center justify-center shadow-sm cursor-pointer"
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    isFav ? 'fill-[#EF4444] text-[#EF4444]' : 'text-[#475569]'
+                  }`}
+                />
+              </button>
+
+              <div className="absolute bottom-3 right-3.5 left-3.5 flex items-end justify-between gap-2 text-white">
+                <div className="min-w-0 text-right">
+                  <h2 className="text-base font-black truncate">
+                    {business.name}
+                  </h2>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-white/90 mt-0.5 tabular-nums">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSalonModal('REVIEWS')}
+                      data-testid="minimal-salon-rating-trigger"
+                      className="inline-flex items-center gap-1 font-extrabold bg-white/15 hover:bg-white/25 backdrop-blur-xs px-2 py-0.5 rounded-full transition-colors cursor-pointer"
+                      title="مشاهده نظرات و ثبت امتیاز ستاره‌ای"
+                    >
+                      <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]" />
+                      <span>{toPersianDigits((business.rating || 4.8).toFixed(1))}</span>
+                      <span className="text-[10px] text-white/80 font-bold">
+                        ({toPersianDigits(bizReviews.length || business.reviewCount || 0)} نظر)
+                      </span>
+                    </button>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-0.5 truncate">
+                      <MapPin className="w-3 h-3 shrink-0" />
+                      {business.city}
+                      {business.neighborhood ? `، ${business.neighborhood}` : ''}
+                    </span>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-white/20 backdrop-blur-sm text-[10.5px] font-extrabold whitespace-nowrap tabular-nums shrink-0">
+                  {activeSection === 'workshops'
+                    ? `${toPersianDigits(publicWorkshops.length)} دوره فعال`
+                    : `${toPersianDigits(activeServiceCount)} خدمت فعال`}
+                </span>
+              </div>
+            </div>
+
+            <div className="px-4 py-2.5 flex items-center justify-between border-t border-[#F1F5F9] dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowSalonInfo((prev) => !prev)}
+                data-testid="minimal-salon-info-toggle"
+                className="text-xs font-bold text-[#0057FF] dark:text-[#38BDF8] inline-flex items-center gap-1 cursor-pointer min-h-[36px]"
+              >
+                <Info className="w-3.5 h-3.5" />
+                <span>{showSalonInfo ? 'بستن اطلاعات سالن' : 'درباره مجموعه و آدرس'}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    showSalonInfo ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              <span className="text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums">
+                {activeSection === 'workshops'
+                  ? 'ثبت‌نام آنلاین دوره فعال'
+                  : `بیعانه آنلاین: ${toPersianDigits(depositPercent)}٪`}
+              </span>
+            </div>
+
+              {showSalonInfo ? (
+                <div
+                  data-testid="minimal-salon-info-panel"
+                  className="px-4 pb-4 pt-3 border-t border-[#F1F5F9] dark:border-slate-800 space-y-3 text-xs text-[#475569] dark:text-slate-300"
+                >
+                  {business.aboutText || business.shortDescription ? (
+                    <p className="leading-relaxed">
+                      {business.aboutText || business.shortDescription}
+                    </p>
+                  ) : null}
+
+                  {/* ۴ آیکون ارتباط سریع: اینستاگرام، آدرس، مشاوره و اشتراک‌گذاری */}
+                  <div
+                    data-testid="minimal-salon-quick-actions"
+                    className="grid grid-cols-4 gap-2 pt-0.5"
+                  >
+                    {instagramInfo ? (
+                      <a
+                        href={instagramInfo.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="minimal-action-instagram"
+                        title={`اینستاگرام @${instagramInfo.handle}`}
+                        className="min-h-[60px] rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 hover:bg-[#EFF6FF] dark:hover:bg-slate-800 border border-[#E8EEF6] dark:border-slate-700/80 flex flex-col items-center justify-center gap-1.5 p-2 transition-colors"
+                      >
+                        <Instagram className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
+                        <span className="text-[10.5px] font-bold text-[#061138] dark:text-slate-200">
+                          اینستاگرام
+                        </span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="minimal-action-instagram"
+                        onClick={() =>
+                          showToast(
+                            'شناسه اینستاگرام این مجموعه هنوز ثبت نشده است.',
+                            'warning'
+                          )
+                        }
+                        className="min-h-[60px] rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 hover:bg-[#EFF6FF] dark:hover:bg-slate-800 border border-[#E8EEF6] dark:border-slate-700/80 flex flex-col items-center justify-center gap-1.5 p-2 transition-colors cursor-pointer"
+                      >
+                        <Instagram className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
+                        <span className="text-[10.5px] font-bold text-[#061138] dark:text-slate-200">
+                          اینستاگرام
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid="minimal-action-address"
+                      onClick={() => setActiveSalonModal('MAP')}
+                      className="min-h-[60px] rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 hover:bg-[#EFF6FF] dark:hover:bg-slate-800 border border-[#E8EEF6] dark:border-slate-700/80 flex flex-col items-center justify-center gap-1.5 p-2 transition-colors cursor-pointer"
+                    >
+                      <MapPin className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
+                      <span className="text-[10.5px] font-bold text-[#061138] dark:text-slate-200">
+                        آدرس
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="minimal-action-consultation"
+                      onClick={() => {
+                        setConsultSubmitted(false);
+                        setConsultPhone(authUser?.phone || '');
+                        setActiveSalonModal('CONSULTATION');
+                      }}
+                      className="min-h-[60px] rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 hover:bg-[#EFF6FF] dark:hover:bg-slate-800 border border-[#E8EEF6] dark:border-slate-700/80 flex flex-col items-center justify-center gap-1.5 p-2 transition-colors cursor-pointer"
+                    >
+                      <MessageCircle className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
+                      <span className="text-[10.5px] font-bold text-[#061138] dark:text-slate-200">
+                        مشاوره
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="minimal-action-share"
+                      onClick={() => {
+                        setShareLinkCopied(false);
+                        setActiveSalonModal('SHARE');
+                      }}
+                      className="min-h-[60px] rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 hover:bg-[#EFF6FF] dark:hover:bg-slate-800 border border-[#E8EEF6] dark:border-slate-700/80 flex flex-col items-center justify-center gap-1.5 p-2 transition-colors cursor-pointer"
+                    >
+                      <Share2 className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
+                      <span className="text-[10.5px] font-bold text-[#061138] dark:text-slate-200">
+                        اشتراک‌گذاری
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* دسترسی سریع به امتیازدهی ستاره‌ای و دیدگاه مشتریان */}
+                  <button
+                    type="button"
+                    data-testid="minimal-info-reviews-trigger"
+                    onClick={() => setActiveSalonModal('REVIEWS')}
+                    className="w-full min-h-[44px] rounded-2xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#FDE68A] dark:border-amber-800/50 px-3 py-2 flex items-center justify-between gap-2 text-right transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#92400E] dark:text-amber-300">
+                      <Star className="w-3.5 h-3.5 fill-[#F59E0B] text-[#F59E0B] shrink-0" />
+                      <span>
+                        امتیاز {toPersianDigits((business.rating || 4.8).toFixed(1))} از ۵ ({toPersianDigits(bizReviews.length || business.reviewCount || 0)} دیدگاه)
+                      </span>
+                    </span>
+                    <span className="text-[11px] font-black text-[#0057FF] dark:text-[#38BDF8] inline-flex items-center gap-0.5 shrink-0">
+                      <span>ثبت ستاره و نظر</span>
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </span>
+                  </button>
+                </div>
+              ) : null}
+          </div>
+        ) : null}
+
+        {/* نمای دوره‌ها و ورکشاپ‌های آموزشی درون همان محیط مینیمال */}
+        {activeSection === 'workshops' ? (
+          <div data-testid="minimal-workshops-view" className="space-y-3.5">
+            {publicWorkshops.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-6 text-center space-y-3">
+                <p className="text-xs font-extrabold text-[#061138] dark:text-white">
+                  در حال حاضر دوره فعالی برای این مجموعه منتشر نشده است
+                </p>
+                {bizServices.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => switchSection('booking')}
+                    className="px-5 py-2.5 rounded-full bg-[#061138] dark:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    مشاهده خدمات و رزرو نوبت
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              publicWorkshops.map((w) => {
+                const stats = computeWorkshopCapacityStats(
+                  w,
+                  workshopRegistrations
+                );
+                const pricing = getWorkshopPricingSummary(w);
+                const isSyllabusOpen = expandedWorkshopSyllabusIds.includes(
+                  w.id
+                );
+                return (
+                  <article
+                    key={w.id}
+                    data-testid={`minimal-workshop-card-${w.id}`}
+                    className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3 shadow-[0_8px_24px_-14px_rgba(6,17,56,0.08)]"
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 space-y-1.5 text-right">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-lg bg-[#E0ECFF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8] text-[10.5px] font-extrabold">
+                            {getWorkshopModeLabel(w.mode)}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg bg-[#F1F5F9] dark:bg-slate-800 text-[#475569] dark:text-slate-300 text-[10.5px] font-bold">
+                            {w.categoryLabel}
+                          </span>
+                          {w.certificateIncluded ? (
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 text-[10.5px] font-bold inline-flex items-center gap-0.5">
+                              <Award className="w-3 h-3" />
+                              <span>ارائه گواهی‌نامه</span>
+                            </span>
+                          ) : null}
+                        </div>
+                        <h3 className="text-sm font-black text-[#061138] dark:text-white leading-snug">
+                          {w.title}
+                        </h3>
+                        <p className="text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                          مدرس: {w.instructorName}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 border border-[#E8EEF6] dark:border-slate-700/80 p-3 space-y-1.5 text-[11px] text-[#475569] dark:text-slate-300 tabular-nums">
+                      <div className="flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-[#0057FF] dark:text-[#38BDF8] shrink-0" />
+                        <span>
+                          {w.dateJalali} · {w.timeLabel} ({w.durationLabel})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-[#0057FF] dark:text-[#38BDF8] shrink-0" />
+                        <span className="truncate">{w.locationText}</span>
+                      </div>
+                    </div>
+
+                    {w.syllabus ? (
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedWorkshopSyllabusIds((prev) =>
+                              prev.includes(w.id)
+                                ? prev.filter((id) => id !== w.id)
+                                : [...prev, w.id]
+                            )
+                          }
+                          className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>
+                            {isSyllabusOpen
+                              ? 'بستن سرفصل‌های دوره'
+                              : 'مشاهده سرفصل‌ها و توضیحات دوره'}
+                          </span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 transition-transform ${
+                              isSyllabusOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                        {isSyllabusOpen ? (
+                          <p className="text-[11.5px] text-[#475569] dark:text-slate-300 leading-6 whitespace-pre-line bg-[#FAFBFD] dark:bg-slate-800/50 rounded-2xl p-3 border border-[#E8EEF6] dark:border-slate-800">
+                            {w.syllabus}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    <div className="pt-2.5 border-t border-[#F1F5F9] dark:border-slate-800 flex items-center justify-between gap-2 tabular-nums">
+                      <div className="text-right space-y-0.5">
+                        <p className="text-xs font-black text-[#061138] dark:text-white">
+                          {pricing.primaryLabel}
+                        </p>
+                        {pricing.subLabel ? (
+                          <p className="text-[10.5px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                            {pricing.subLabel}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span
+                        className={`text-[11px] font-extrabold ${
+                          stats.isFull
+                            ? 'text-rose-600'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {formatRemainingSeatsPersian(
+                          stats.remainingSeats,
+                          w.capacity
+                        )}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={stats.isFull}
+                      onClick={() => openMinimalWorkshopModal(w)}
+                      data-testid={`minimal-open-workshop-register-${w.id}`}
+                      className="w-full h-11 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-extrabold transition-colors cursor-pointer"
+                    >
+                      {stats.isFull
+                        ? 'ظرفیت تکمیل شد'
+                        : pricing.payableNowToman > 0
+                          ? 'ثبت‌نام و رزرو صندلی'
+                          : 'ثبت‌نام رایگان در دوره'}
+                    </button>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        ) : null}
+
+        {/* گام ۱: انتخاب خدمات و افزودنی‌ها */}
+        {activeSection === 'booking' && step === 1 ? (
+          <div data-testid="minimal-booking-step-1" className="space-y-4">
+            {/* لاین‌های خدماتی مختلف کسب‌وکار (در صورت چندلاین بودن) */}
+            {activeBusinessLineSlugs.length > 1 ? (
+              <div
+                data-testid="minimal-booking-service-lines"
+                className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[11.5px] font-black text-[#061138] dark:text-white">
+                    انتخاب لاین خدماتی
+                  </span>
+                  <span className="text-[10.5px] font-bold text-[#64748B] dark:text-slate-400 tabular-nums">
+                    {toPersianDigits(activeBusinessLineSlugs.length)} لاین فعال
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                  <button
+                    type="button"
+                    data-testid="minimal-line-tab-ALL"
+                    onClick={() => {
+                      setSelectedLineFilter('ALL');
+                      setServiceCatFilter('ALL');
+                    }}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-extrabold shrink-0 whitespace-nowrap transition-colors cursor-pointer border ${
+                      effectiveLineFilter === 'ALL'
+                        ? 'bg-[#0057FF] border-[#0057FF] text-white shadow-[0_4px_12px_-4px_rgba(0,87,255,0.45)]'
+                        : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#E2E8F0] dark:border-slate-700 text-[#475569] dark:text-slate-300 hover:border-[#93C5FD]'
+                    }`}
+                  >
+                    همه لاین‌ها ({toPersianDigits(bizServices.length)})
+                  </button>
+                  {activeBusinessLineSlugs.map((lineSlug) => {
+                    const lineCount = bizServices.filter((s) =>
+                      doesServiceMatchLine(s, lineSlug)
+                    ).length;
+                    const isLineActive = effectiveLineFilter === lineSlug;
+                    return (
+                      <button
+                        key={lineSlug}
+                        type="button"
+                        data-testid={`minimal-line-tab-${lineSlug}`}
+                        onClick={() => {
+                          setSelectedLineFilter(lineSlug);
+                          setServiceCatFilter('ALL');
+                        }}
+                        className={`min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-extrabold shrink-0 whitespace-nowrap transition-colors cursor-pointer border ${
+                          isLineActive
+                            ? 'bg-[#0057FF] border-[#0057FF] text-white shadow-[0_4px_12px_-4px_rgba(0,87,255,0.45)]'
+                            : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#E2E8F0] dark:border-slate-700 text-[#475569] dark:text-slate-300 hover:border-[#93C5FD]'
+                        }`}
+                      >
+                        {getServiceLineLabel(lineSlug)} ({toPersianDigits(lineCount)})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {/* جستجو و فیلتر خدمات */}
+            {bizServices.length > 4 ? (
+              <div className="space-y-2.5">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#94A3B8] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={serviceSearch}
+                    onChange={(e) => setServiceSearch(e.target.value)}
+                    placeholder="جستجوی خدمت در این مجموعه..."
+                    className="w-full h-11 pr-10 pl-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5ECF6] dark:border-slate-800 text-xs font-semibold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                  />
+                </div>
+                {activeBusinessLineSlugs.length <= 1 && serviceCategories.length > 1 ? (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => setServiceCatFilter('ALL')}
+                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold shrink-0 cursor-pointer ${
+                        serviceCatFilter === 'ALL'
+                          ? 'bg-[#0057FF] text-white'
+                          : 'bg-white dark:bg-slate-900 text-[#475569] dark:text-slate-300 border border-[#E5ECF6] dark:border-slate-800'
+                      }`}
+                    >
+                      همه خدمات
+                    </button>
+                    {serviceCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setServiceCatFilter(cat)}
+                        className={`px-3 py-1.5 rounded-full text-[11px] font-bold shrink-0 cursor-pointer ${
+                          serviceCatFilter === cat
+                            ? 'bg-[#0057FF] text-white'
+                            : 'bg-white dark:bg-slate-900 text-[#475569] dark:text-slate-300 border border-[#E5ECF6] dark:border-slate-800'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* لیست خدمات قابل انتخاب چندگانه */}
+            <div className="space-y-2.5">
+              {visibleServices.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 p-6 text-center space-y-2">
+                  <p className="text-xs font-extrabold text-[#061138] dark:text-white">
+                    خدمتی در این بخش یافت نشد
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedLineFilter('ALL');
+                      setServiceCatFilter('ALL');
+                      setServiceSearch('');
+                    }}
+                    className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] cursor-pointer"
+                  >
+                    نمایش همه خدمات مجموعه
+                  </button>
+                </div>
+              ) : null}
+              {visibleServices.map((srv) => {
+                const isSelected = selectedServiceIds.includes(srv.id);
+                const isExpanded = expandedServiceIds.includes(srv.id);
+                const cleanDescription = getMeaningfulServiceDescription(srv);
+                const packageItems = (srv.packageIncludes ?? []).filter((item) =>
+                  Boolean(item && item.trim())
+                );
+                const showDetailsTrigger = shouldShowServiceDetailsTrigger(srv);
+                return (
+                  <div
+                    key={srv.id}
+                    data-testid={`minimal-service-card-${srv.id}`}
+                    className={`rounded-[20px] border transition-all overflow-hidden ${
+                      isSelected
+                        ? 'bg-[#F0F6FF] dark:bg-blue-950/40 border-[#0057FF] shadow-[0_6px_18px_-10px_rgba(0,87,255,0.28)]'
+                        : 'bg-white dark:bg-slate-900 border-[#E8EEF6] dark:border-slate-800'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleService(srv.id)}
+                      className="w-full p-3.5 text-right flex items-start justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border ${
+                              isSelected
+                                ? 'bg-[#0057FF] border-[#0057FF] text-white'
+                                : 'border-[#CBD5E1] dark:border-slate-600'
+                            }`}
+                          >
+                            {isSelected ? <Check className="w-3 h-3" /> : null}
+                          </span>
+                          <h3 className="text-xs sm:text-sm font-black text-[#061138] dark:text-white truncate">
+                            {srv.title}
+                          </h3>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pr-7 text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5 text-[#0057FF] dark:text-[#38BDF8] shrink-0" />
+                            <span>{formatDurationMinutes(srv.durationMinutes)}</span>
+                          </span>
+                          <span>·</span>
+                          <span className="font-extrabold text-[#061138] dark:text-white inline-flex flex-wrap items-center gap-1.5">
+                            <span>
+                              {srv.requiresConsultation || srv.priceToman > 0
+                                ? formatServicePriceDisplay(srv)
+                                : 'قیمت توافقی'}
+                            </span>
+                            {srv.requiresConsultation ? null : srv.pricingType === 'RANGE' ? (
+                              <span className="text-[10px] font-bold text-[#B45309] dark:text-amber-400">
+                                (بازه‌ای)
+                              </span>
+                            ) : srv.pricingType === 'STARTING_FROM' ? (
+                              <span className="text-[10px] font-bold text-[#0369A1] dark:text-[#38BDF8]">
+                                (قیمت پایه)
+                              </span>
+                            ) : null}
+                          </span>
+                        </div>
+                      </div>
+
+                      {showDetailsTrigger ? (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedServiceIds((prev) =>
+                              prev.includes(srv.id)
+                                ? prev.filter((id) => id !== srv.id)
+                                : [...prev, srv.id]
+                            );
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setExpandedServiceIds((prev) =>
+                                prev.includes(srv.id)
+                                  ? prev.filter((id) => id !== srv.id)
+                                  : [...prev, srv.id]
+                              );
+                            }
+                          }}
+                          className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] shrink-0 pt-0.5 inline-flex items-center gap-1"
+                        >
+                          <span>
+                            {isExpanded
+                              ? 'بستن'
+                              : packageItems.length > 0
+                                ? `شامل ${toPersianDigits(packageItems.length)} مورد`
+                                : 'توضیحات'}
+                          </span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 transition-transform ${
+                              isExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </span>
+                      ) : null}
+                    </button>
+
+                    {isExpanded && showDetailsTrigger ? (
+                      <div className="px-4 pb-3.5 pt-2.5 border-t border-[#E2E8F0]/60 dark:border-slate-800 space-y-2.5 text-[11.5px]">
+                        {cleanDescription ? (
+                          <p className="leading-relaxed text-[#475569] dark:text-slate-300 whitespace-pre-line">
+                            {cleanDescription}
+                          </p>
+                        ) : null}
+
+                        {packageItems.length > 0 ? (
+                          <div className="space-y-1.5">
+                            <span className="text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] block">
+                              این پکیج شامل موارد زیر است:
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {packageItems.map((item, idx) => (
+                                <span
+                                  key={`${srv.id}-pkg-${idx}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-[#061138] dark:text-slate-200 text-[11px] font-bold"
+                                >
+                                  <CheckCircle2 className="w-3 h-3 text-[#10B981] shrink-0" />
+                                  <span>{item}</span>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {/* افزودنی‌های خدمت در صورت انتخاب شدن */}
+                    {isSelected && srv.addons && srv.addons.length > 0 ? (
+                      <div className="px-4 pb-3 pt-2 border-t border-[#DBEAFE] dark:border-blue-900/50 space-y-1.5">
+                        <p className="text-[10.5px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                          افزودنی‌های اختیاری این خدمت:
+                        </p>
+                        {srv.addons.map((ad) => {
+                          const key = makeServiceAddonKey(srv.id, ad.id);
+                          const addonChecked = selectedAddonKeys.includes(key);
+                          return (
+                            <label
+                              key={ad.id}
+                              className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#061138] dark:text-slate-200 cursor-pointer py-1"
+                            >
+                              <span className="inline-flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={addonChecked}
+                                  onChange={() =>
+                                    handleToggleAddon(srv.id, ad.id)
+                                  }
+                                  className="w-4 h-4 accent-[#0057FF] shrink-0"
+                                />
+                                <span className="truncate">{ad.title}</span>
+                                {ad.durationMinutes ? (
+                                  <span className="text-[10px] font-bold text-[#64748B] dark:text-slate-400 tabular-nums shrink-0">
+                                    +{toPersianDigits(ad.durationMinutes)} دقیقه
+                                  </span>
+                                ) : null}
+                              </span>
+                              <span className="tabular-nums text-[#0057FF] dark:text-[#38BDF8] shrink-0">
+                                {ad.priceToman > 0
+                                  ? `+${formatPriceToman(ad.priceToman)}`
+                                  : 'رایگان'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        {/* گام ۲: انتخاب متخصص، روز و ساعت مراجعه */}
+        {activeSection === 'booking' && step === 2 ? (
+          <div data-testid="minimal-booking-step-2" className="space-y-4">
+            {/* انتخاب متخصص (در صورت وجود بیش از ۱ متخصص واجد شرایط برای خدمت انتخابی) */}
+            {eligibleStep2Specialists.length > 1 ? (
+              <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-black text-[#061138] dark:text-white">
+                  <UserCheck className="w-4 h-4 text-[#0057FF]" />
+                  <span>انتخاب متخصص</span>
+                </div>
+                <div className="flex gap-2.5 overflow-x-auto pb-1 no-scrollbar">
+                  {eligibleStep2Specialists.map((sp) => {
+                    const isSpecActive = selectedSpecialist?.id === sp.id;
+                    return (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        onClick={() =>
+                          updateBookingDraft({
+                            specialistId: sp.id,
+                            linkedSpecialistBusinessId:
+                              sp.linkedSpecialistBusinessId,
+                            hostBusinessId: sp.linkedSpecialistBusinessId
+                              ? business.id
+                              : undefined,
+                            timeSlot: '',
+                          })
+                        }
+                        className={`min-w-[120px] p-2.5 rounded-2xl border text-center space-y-1.5 transition-all cursor-pointer shrink-0 ${
+                          isSpecActive
+                            ? 'bg-[#EFF6FF] dark:bg-blue-950/40 border-[#0057FF]'
+                            : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#E2E8F0] dark:border-slate-700'
+                        }`}
+                      >
+                        <img
+                          src={sp.avatarUrl || TIMETO_CUSTOMER_AVATARS[0].src}
+                          alt={sp.fullName}
+                          className="w-11 h-11 rounded-full object-cover mx-auto border border-white dark:border-slate-700"
+                        />
+                        <p className="text-[11.5px] font-black text-[#061138] dark:text-white truncate">
+                          {sp.fullName}
+                        </p>
+                        <p className="text-[10px] text-[#64748B] dark:text-slate-400 truncate">
+                          {sp.roleTitle}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {/* تقویم افقی ۱۴ روز آینده */}
+            <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-black text-[#061138] dark:text-white">
+                  <Calendar className="w-4 h-4 text-[#0057FF]" />
+                  <span>انتخاب روز مراجعه</span>
+                </div>
+                {firstAvailableDay &&
+                firstAvailableDay.date !== bookingDraft.dateJalali ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateBookingDraft({
+                        dateJalali: firstAvailableDay.date,
+                        timeSlot: '',
+                      })
+                    }
+                    className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] hover:underline cursor-pointer"
+                  >
+                    اولین روز خالی ({firstAvailableDay.dayName})
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                {upcomingDaysAvailability.map((d) => {
+                  const isSel = d.date === bookingDraft.dateJalali;
+                  return (
+                    <button
+                      key={d.date}
+                      type="button"
+                      onClick={() =>
+                        updateBookingDraft({
+                          dateJalali: d.date,
+                          timeSlot: '',
+                        })
+                      }
+                      data-testid={`minimal-day-btn-${d.date}`}
+                      className={`min-w-[82px] py-2.5 px-2 rounded-2xl border text-center space-y-1 transition-all cursor-pointer shrink-0 ${
+                        isSel
+                          ? 'bg-[#061138] dark:bg-[#0057FF] border-[#061138] dark:border-[#0057FF] text-white shadow-sm'
+                          : !d.isOpen || d.freeCount === 0
+                            ? 'bg-[#F8FAFC] dark:bg-slate-800/50 border-[#E2E8F0] dark:border-slate-800 text-[#94A3B8]'
+                            : 'bg-white dark:bg-slate-900 border-[#E2E8F0] dark:border-slate-800 text-[#061138] dark:text-white'
+                      }`}
+                    >
+                      <p className="text-[10.5px] font-bold">{d.dayName}</p>
+                      <p className="text-xs font-black tabular-nums">
+                        {d.date}
+                      </p>
+                      <p
+                        className={`text-[10px] font-bold tabular-nums ${
+                          isSel
+                            ? 'text-white/85'
+                            : d.isOpen && d.freeCount > 0
+                              ? 'text-[#059669] dark:text-emerald-400'
+                              : 'text-[#94A3B8]'
+                        }`}
+                      >
+                        {!d.isOpen
+                          ? 'تعطیل'
+                          : d.freeCount > 0
+                            ? `${toPersianDigits(d.freeCount)} خالی`
+                            : 'تکمیل'}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* ساعت‌های خالی این روز */}
+            <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3">
+              <div className="flex items-center justify-between text-xs font-black text-[#061138] dark:text-white">
+                <span className="inline-flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#0057FF]" />
+                  <span>ساعت مراجعه</span>
+                </span>
+                <span className="text-[11px] font-bold text-[#64748B] dark:text-slate-400 tabular-nums">
+                  مدت: {formatDurationMinutes(totalSelectedDurationMinutes)}
+                </span>
+              </div>
+
+              {isLoadingSlots ? (
+                <div className="py-6 text-center text-xs text-[#64748B]">
+                  در حال بارگذاری ساعت‌های آزاد...
+                </div>
+              ) : !effectiveDayWorkingHour?.isOpen ? (
+                <div className="py-6 text-center text-xs font-bold text-[#94A3B8]">
+                  این روز تعطیل است؛ لطفاً روز دیگری را انتخاب کنید.
+                </div>
+              ) : timeSlotOptions.filter((s) => s.available).length === 0 ? (
+                <div className="py-6 text-center text-xs font-bold text-[#94A3B8]">
+                  تمام ساعت‌های این روز پر شده‌اند؛ روز دیگری را انتخاب کنید.
+                </div>
+              ) : (
+                <div
+                  data-testid="minimal-time-slots-grid"
+                  className="grid grid-cols-3 gap-2"
+                >
+                  {timeSlotOptions.map((slot) => {
+                    const isSelected = bookingDraft.timeSlot === slot.time;
+                    return (
+                      <button
+                        key={slot.time}
+                        type="button"
+                        disabled={!slot.available}
+                        onClick={() => updateBookingDraft({ timeSlot: slot.time })}
+                        data-testid={`minimal-slot-${slot.time}`}
+                        className={`h-11 rounded-xl text-xs font-extrabold tabular-nums transition-all ${
+                          !slot.available
+                            ? 'bg-[#F1F5F9] dark:bg-slate-800/50 text-[#94A3B8] line-through cursor-not-allowed'
+                            : isSelected
+                              ? 'bg-[#0057FF] text-white shadow-[0_6px_14px_rgba(0,87,255,0.28)] cursor-pointer'
+                              : 'bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-100 hover:border hover:border-[#0057FF] cursor-pointer'
+                        }`}
+                      >
+                        {toPersianDigits(slot.time)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {/* گام ۳: تایید مشخصات، کد تخفیف و پرداخت آنلاین یا کیف پول */}
+        {activeSection === 'booking' && step === 3 ? (
+          <div data-testid="minimal-booking-step-3" className="space-y-4">
+            {/* خلاصه نوبت انتخابی */}
+            <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-black text-sm text-[#061138] dark:text-white">
+                  {business.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setStep(2)}
+                  className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] cursor-pointer"
+                >
+                  تغییر زمان
+                </button>
+              </div>
+              <p className="text-[#475569] dark:text-slate-300 font-semibold">
+                {selectedServicesSummary.combinedTitle || primaryService?.title}
+              </p>
+              <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#64748B] dark:text-slate-400 tabular-nums pt-1 border-t border-[#F1F5F9] dark:border-slate-800">
+                <span>متخصص: {selectedSpecialist?.fullName || business.ownerName}</span>
+                <span>·</span>
+                <span>
+                  {bookingDraft.dateJalali} ساعت {toPersianDigits(bookingDraft.timeSlot)}
+                </span>
+              </div>
+            </div>
+
+            {/* مشخصات مراجع */}
+            <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3">
+              <h2 className="text-xs font-black text-[#061138] dark:text-white">
+                مشخصات مراجع
+              </h2>
+              <div className="space-y-2.5">
+                <input
+                  type="text"
+                  value={bookingDraft.customerName}
+                  onChange={(e) =>
+                    updateBookingDraft({ customerName: e.target.value })
+                  }
+                  placeholder="نام و نام خانوادگی"
+                  data-testid="minimal-booking-customer-name"
+                  className="w-full h-11 px-4 rounded-xl bg-[#F3F6FC] dark:bg-slate-800 text-xs font-bold text-[#061138] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0057FF]/30"
+                />
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={bookingDraft.customerPhone}
+                  onChange={(e) =>
+                    updateBookingDraft({
+                      customerPhone: normalizeIranMobileInput(e.target.value),
+                    })
+                  }
+                  placeholder="09123456789"
+                  data-testid="minimal-booking-customer-phone"
+                  className="w-full h-11 px-4 rounded-xl bg-[#F3F6FC] dark:bg-slate-800 text-xs font-bold text-[#061138] dark:text-white tabular-nums text-left focus:outline-none focus:ring-2 focus:ring-[#0057FF]/30"
+                />
+                <textarea
+                  rows={2}
+                  value={bookingDraft.customerNotes}
+                  onChange={(e) =>
+                    updateBookingDraft({ customerNotes: e.target.value })
+                  }
+                  placeholder="توضیحات اختیاری برای متخصص (مثلاً حساسیت پوستی یا مدل دلخواه)..."
+                  className="w-full p-3 rounded-xl bg-[#F3F6FC] dark:bg-slate-800 text-xs font-semibold text-[#061138] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0057FF]/30"
+                />
+              </div>
+            </div>
+
+            {/* کد تخفیف */}
+            <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-black text-[#061138] dark:text-white">
+                <Tag className="w-4 h-4 text-[#0057FF]" />
+                <span>کد تخفیف دارید؟</span>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={discountInput}
+                  onChange={(e) => setDiscountInput(e.target.value)}
+                  disabled={Boolean(appliedDiscount)}
+                  placeholder="کد تخفیف..."
+                  data-testid="minimal-discount-input"
+                  className="flex-1 h-10 px-3 rounded-xl bg-[#F3F6FC] dark:bg-slate-800 text-xs font-bold text-[#061138] dark:text-white uppercase focus:outline-none"
+                />
+                {appliedDiscount ? (
+                  <button
+                    type="button"
+                    onClick={handleRemoveDiscount}
+                    className="px-4 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-extrabold cursor-pointer"
+                  >
+                    حذف
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isApplyingDiscount}
+                    onClick={() => void handleApplyDiscount()}
+                    data-testid="minimal-discount-apply-btn"
+                    className="px-4 h-10 rounded-xl bg-[#061138] dark:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    {isApplyingDiscount ? '...' : 'اعمال'}
+                  </button>
+                )}
+              </div>
+              {discountFeedback ? (
+                <p
+                  className={`text-[11px] font-bold ${
+                    discountFeedback.tone === 'success'
+                      ? 'text-[#059669] dark:text-emerald-400'
+                      : 'text-[#DC2626] dark:text-red-400'
+                  }`}
+                >
+                  {discountFeedback.message}
+                </p>
+              ) : null}
+            </div>
+
+            {/* جدول محاسبه بیعانه و جزئیات مالی */}
+            <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-2.5 text-xs tabular-nums">
+              <div className="flex items-center justify-between text-[#64748B] dark:text-slate-400">
+                <span>مجموع مبلغ خدمات</span>
+                <span className="font-bold text-[#061138] dark:text-white">
+                  {formatPriceToman(rawTotalServicePriceToman)}
+                </span>
+              </div>
+              {effectiveDiscountAmountToman > 0 ? (
+                <div className="flex items-center justify-between text-[#059669] dark:text-emerald-400">
+                  <span>تخفیف اعمال‌شده</span>
+                  <span className="font-bold">
+                    -{formatPriceToman(effectiveDiscountAmountToman)}
+                  </span>
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between text-[#64748B] dark:text-slate-400">
+                <span>بیعانه آنلاین ({toPersianDigits(depositPercent)}٪)</span>
+                <span className="font-bold text-[#061138] dark:text-white">
+                  {formatPriceToman(depositAmountToman)}
+                </span>
+              </div>
+              {customerGatewayAndTaxFeeToman > 0 ? (
+                <div className="flex items-center justify-between text-[#64748B] dark:text-slate-400">
+                  <span>کارمزد درگاه و مالیات</span>
+                  <span className="font-bold text-[#061138] dark:text-white">
+                    {formatPriceToman(customerGatewayAndTaxFeeToman)}
+                  </span>
+                </div>
+              ) : null}
+              <div className="pt-2 border-t border-[#F1F5F9] dark:border-slate-800 flex items-center justify-between font-black text-sm text-[#0057FF] dark:text-[#38BDF8]">
+                <span>مبلغ قابل پرداخت اکنون</span>
+                <span>{formatPriceToman(totalOnlinePayableToman)}</span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-[#64748B] dark:text-slate-400">
+                <span>مانده تسویه در سالن</span>
+                <span className="font-bold">
+                  {formatPriceToman(remainingInSalonToman)}
+                </span>
+              </div>
+              <p className="text-[10.5px] leading-relaxed text-[#64748B] dark:text-slate-400 pt-1">
+                {cancelPolicySummary.summaryText}
+              </p>
+            </div>
+
+            {/* انتخاب روش پرداخت: درگاه زیبال یا کیف پول */}
+            <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-2.5">
+              <h2 className="text-xs font-black text-[#061138] dark:text-white">
+                روش پرداخت
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('GATEWAY')}
+                data-testid="minimal-pay-gateway"
+                className={`w-full p-3.5 rounded-2xl border flex items-center justify-between text-right cursor-pointer transition-all ${
+                  paymentMethod === 'GATEWAY'
+                    ? 'bg-[#EFF6FF] dark:bg-blue-950/40 border-[#0057FF]'
+                    : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#E2E8F0] dark:border-slate-700'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <CreditCard className="w-4 h-4 text-[#0057FF]" />
+                  <span>
+                    <span className="block text-xs font-black text-[#061138] dark:text-white">
+                      درگاه پرداخت اینترنتی زیبال
+                    </span>
+                    <span className="block text-[10.5px] text-[#64748B] dark:text-slate-400">
+                      پرداخت امن با کلیه کارت‌های عضو شتاب
+                    </span>
+                  </span>
+                </span>
+                <span
+                  className={`w-4 h-4 rounded-full border-2 ${
+                    paymentMethod === 'GATEWAY'
+                      ? 'border-[#0057FF] bg-[#0057FF]'
+                      : 'border-[#CBD5E1]'
+                  }`}
+                />
+              </button>
+
+              <div
+                className={`p-3.5 rounded-2xl border transition-all space-y-2 ${
+                  paymentMethod === 'WALLET'
+                    ? 'bg-[#EFF6FF] dark:bg-blue-950/40 border-[#0057FF]'
+                    : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#E2E8F0] dark:border-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('WALLET')}
+                  data-testid="minimal-pay-wallet"
+                  className="w-full flex items-center justify-between text-right cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Wallet className="w-4 h-4 text-[#0057FF]" />
+                    <span>
+                      <span className="block text-xs font-black text-[#061138] dark:text-white">
+                        کیف پول من در تایم تو
+                      </span>
+                      <span className="block text-[10.5px] text-[#64748B] dark:text-slate-400 tabular-nums">
+                        موجودی: {formatPriceToman(customerWalletBalanceToman)}
+                      </span>
+                    </span>
+                  </span>
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 ${
+                      paymentMethod === 'WALLET'
+                        ? 'border-[#0057FF] bg-[#0057FF]'
+                        : 'border-[#CBD5E1]'
+                    }`}
+                  />
+                </button>
+
+                {!hasEnoughWalletBalance ? (
+                  <div className="flex items-center justify-between pt-1 text-[11px]">
+                    <span className="text-[#D97706] font-bold">
+                      موجودی کمتر از مبلغ بیعانه است
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickTopUpAmount(
+                          Math.max(
+                            50000,
+                            totalOnlinePayableToman - customerWalletBalanceToman
+                          )
+                        );
+                        setIsQuickTopUpOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 font-extrabold text-[#0057FF] dark:text-[#38BDF8] cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>شارژ فوری کیف پول</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {zibalRedirectCard ? (
+              <div className="bg-[#EFF6FF] dark:bg-blue-950/40 rounded-[20px] border border-[#93C5FD] p-4 text-center space-y-2.5">
+                <p className="text-xs font-black text-[#061138] dark:text-white">
+                  درگاه پرداخت زیبال آماده است
+                </p>
+                <a
+                  href={zibalRedirectCard.paymentUrl}
+                  target="_top"
+                  className="w-full h-11 rounded-full bg-[#0057FF] text-white text-xs font-extrabold inline-flex items-center justify-center"
+                >
+                  انتقال به صفحه پرداخت ({formatPriceToman(zibalRedirectCard.amountToman)})
+                </a>
+              </div>
+            ) : null}
+
+            {formError ? (
+              <p
+                role="alert"
+                className="text-xs font-bold text-[#DC2626] dark:text-red-400 bg-[#FEF2F2] dark:bg-red-950/30 rounded-2xl p-3 text-center"
+              >
+                {formError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* گام ۴: رسید تاییدیه نهایی درون محیط مینیمال */}
+        {activeSection === 'booking' && step === 4 && receipt ? (
+          <div data-testid="minimal-booking-receipt" className="space-y-4">
+            <div className="bg-white dark:bg-slate-900 rounded-[26px] border border-[#E8EEF6] dark:border-slate-800 p-6 text-center space-y-4 shadow-[0_14px_34px_-16px_rgba(6,17,56,0.12)]">
+              <div className="w-16 h-16 mx-auto rounded-full bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#10B981] flex items-center justify-center">
+                <Check className="w-8 h-8" strokeWidth={3} />
+              </div>
+
+              <div className="space-y-1">
+                <h2 className="text-base font-black text-[#061138] dark:text-white">
+                  نوبت شما با موفقیت ثبت شد!
+                </h2>
+                <p className="text-xs text-[#64748B] dark:text-slate-400">
+                  جزئیات نوبت در بخش «رزروهای قبلی» نیز همیشه در دسترس شماست.
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-[#F3F6FC] dark:bg-slate-800 p-4 space-y-2.5 text-xs tabular-nums text-right">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#64748B] dark:text-slate-400">کد پیگیری نوبت</span>
+                  <span className="font-mono font-black text-[#0057FF] dark:text-[#38BDF8]">
+                    {receipt.referenceCode}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#64748B] dark:text-slate-400">مجموعه</span>
+                  <span className="font-black text-[#061138] dark:text-white">
+                    {receipt.businessName}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#64748B] dark:text-slate-400">خدمت</span>
+                  <span className="font-bold text-[#061138] dark:text-white truncate max-w-[60%]">
+                    {receipt.serviceTitle}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#64748B] dark:text-slate-400">تاریخ و ساعت</span>
+                  <span className="font-black text-[#061138] dark:text-white">
+                    {receipt.dateJalali} · {toPersianDigits(receipt.timeSlot)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-[#E2E8F0] dark:border-slate-700">
+                  <span className="text-[#64748B] dark:text-slate-400">پرداخت‌شده</span>
+                  <span className="font-black text-[#059669] dark:text-emerald-400">
+                    {formatPriceToman(receipt.depositPaidToman)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#64748B] dark:text-slate-400">مانده در سالن</span>
+                  <span className="font-bold text-[#061138] dark:text-white">
+                    {formatPriceToman(receipt.remainingInSalonToman)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <Link
+                  to="/me/appointments"
+                  data-testid="minimal-receipt-appointments-link"
+                  className="w-full h-11 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold flex items-center justify-center transition-colors"
+                >
+                  مشاهده رزروهای قبلی
+                </Link>
+                <Link
+                  to="/me"
+                  className="w-full h-11 rounded-full bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-extrabold flex items-center justify-center"
+                >
+                  بازگشت به داشبورد
+                </Link>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* نوار اقدام پایین تک‌دکمه‌ای و خلوت در مراحل ۱ تا ۳ رزرو نوبت */}
+      {activeSection === 'booking' && step < 4 ? (
+        <div className="fixed bottom-0 inset-x-0 z-40 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] pt-2.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#E8EEF6] dark:border-slate-800">
+          <div className="max-w-[480px] mx-auto flex items-center justify-between gap-3">
+            <div className="min-w-0 text-right tabular-nums">
+              {step === 3 ? (
+                <>
+                  <p className="text-[10.5px] text-[#64748B] dark:text-slate-400">
+                    مبلغ بیعانه قابل پرداخت
+                  </p>
+                  <p className="text-xs sm:text-sm font-black text-[#0057FF] dark:text-[#38BDF8]">
+                    {formatPriceToman(totalOnlinePayableToman)}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-[10.5px] text-[#64748B] dark:text-slate-400">
+                    {toPersianDigits(selectedServiceIds.length)} خدمت ·{' '}
+                    {formatDurationMinutes(totalSelectedDurationMinutes)}
+                  </p>
+                  <p className="text-xs sm:text-sm font-black text-[#061138] dark:text-white truncate">
+                    {rawTotalServicePriceToman > 0
+                      ? formatPriceToman(rawTotalServicePriceToman)
+                      : 'انتخاب زمان'}
+                  </p>
+                </>
+              )}
+            </div>
+
+            {step === 1 ? (
+              <button
+                type="button"
+                disabled={selectedServiceIds.length === 0}
+                onClick={() => setStep(2)}
+                data-testid="minimal-booking-next-step1"
+                className="px-6 h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              >
+                <span>ادامه به انتخاب زمان</span>
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            ) : step === 2 ? (
+              <button
+                type="button"
+                disabled={!canProceedToPayment}
+                onClick={() => setStep(3)}
+                data-testid="minimal-booking-next-step2"
+                className="px-6 h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              >
+                <span>تایید و پرداخت بیعانه</span>
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => void handleCompletePayment()}
+                data-testid="minimal-booking-pay-submit"
+                className="px-6 h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-55 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>
+                  {isSubmitting
+                    ? 'در حال ثبت...'
+                    : totalOnlinePayableToman === 0
+                      ? 'ثبت نهایی نوبت'
+                      : paymentMethod === 'WALLET'
+                        ? 'پرداخت از کیف پول'
+                        : 'پرداخت آنلاین و ثبت نوبت'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <CustomerMinimalBottomNav />
+      )}
+
+      {/* مودال شارژ فوری کیف پول هنگام پرداخت */}
+      {isQuickTopUpOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setIsQuickTopUpOpen(false)}
+          className="fixed inset-0 z-[80] bg-[#061138]/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[360px] bg-white dark:bg-slate-900 rounded-[24px] p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black text-[#061138] dark:text-white">
+                شارژ فوری کیف پول
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsQuickTopUpOpen(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[#64748B] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {[100000, 200000, 500000, 1000000].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setQuickTopUpAmount(amt)}
+                  className={`py-2.5 rounded-xl border text-xs font-extrabold tabular-nums cursor-pointer ${
+                    quickTopUpAmount === amt
+                      ? 'bg-[#0057FF] text-white border-[#0057FF]'
+                      : 'bg-[#F8FAFC] dark:bg-slate-800 text-[#061138] dark:text-white border-[#E2E8F0] dark:border-slate-700'
+                  }`}
+                >
+                  {formatPriceToman(amt)}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={isConnectingTopUp}
+              onClick={() => void handleQuickWalletTopUp()}
+              className="w-full h-11 rounded-full bg-[#061138] dark:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer"
+            >
+              {isConnectingTopUp ? 'در حال انتقال...' : 'پرداخت و شارژ کیف پول'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* مودال آدرس و مسیریابی */}
+      {activeSalonModal === 'MAP' ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="minimal-salon-map-modal"
+          onClick={() => setActiveSalonModal(null)}
+          className="fixed inset-0 z-[80] bg-[#061138]/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] bg-white dark:bg-slate-900 rounded-t-[28px] sm:rounded-[28px] p-5 space-y-4 shadow-2xl border border-[#E8EEF6] dark:border-slate-800"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-[#061138] dark:text-white">
+                نشانی و مسیریابی {business.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveSalonModal(null)}
+                aria-label="بستن"
+                className="w-9 h-9 rounded-full bg-[#F1F5F9] dark:bg-slate-800 flex items-center justify-center text-[#475569] dark:text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 border border-[#E8EEF6] dark:border-slate-700 p-3.5 space-y-2 text-xs">
+              <p className="font-extrabold text-[#061138] dark:text-white flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8] shrink-0" />
+                <span>
+                  {business.city}
+                  {business.neighborhood ? ` · ${business.neighborhood}` : ''}
+                </span>
+              </p>
+              <p className="text-[#475569] dark:text-slate-300 leading-relaxed">
+                {business.address || 'نشانی دقیق پس از ثبت نوبت در رسید شما درج می‌شود.'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  const fullAddr = [
+                    business.city,
+                    business.neighborhood,
+                    business.address,
+                  ]
+                    .filter(Boolean)
+                    .join('، ');
+                  try {
+                    await navigator.clipboard.writeText(fullAddr);
+                    showToast('نشانی کامل مجموعه کپی شد.');
+                  } catch {
+                    showToast('امکان کپی خودکار وجود نداشت.', 'warning');
+                  }
+                }}
+                className="h-11 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-4 h-4" />
+                <span>کپی نشانی</span>
+              </button>
+              <a
+                href={
+                  business.address && business.address.trim().length >= 5
+                    ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+                        [business.city || 'اصفهان', business.neighborhood, business.address]
+                          .filter(Boolean)
+                          .join('، ')
+                      )}`
+                    : `https://www.google.com/maps?q=${business.mapLat ?? 32.6362},${business.mapLng ?? 51.665}`
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <span>مسیریابی نقشه</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* مودال درخواست مشاوره رایگان */}
+      {activeSalonModal === 'CONSULTATION' ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="minimal-salon-consultation-modal"
+          onClick={() => setActiveSalonModal(null)}
+          className="fixed inset-0 z-[80] bg-[#061138]/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] bg-white dark:bg-slate-900 rounded-t-[28px] sm:rounded-[28px] p-5 space-y-4 shadow-2xl border border-[#E8EEF6] dark:border-slate-800"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-[#061138] dark:text-white">
+                درخواست مشاوره رایگان با {business.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveSalonModal(null)}
+                aria-label="بستن"
+                className="w-9 h-9 rounded-full bg-[#F1F5F9] dark:bg-slate-800 flex items-center justify-center text-[#475569] dark:text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {consultSubmitted ? (
+              <div className="p-4 rounded-2xl bg-[#ECFDF5] dark:bg-emerald-950/40 border border-[#A7F3D0] dark:border-emerald-800/60 text-center space-y-2 text-xs">
+                <CheckCircle2 className="w-8 h-8 text-[#10B981] mx-auto" />
+                <p className="font-extrabold text-[#065F46] dark:text-emerald-300 text-sm">
+                  درخواست مشاوره شما برای پذیرش سالن ارسال شد
+                </p>
+                <p className="text-[#047857] dark:text-emerald-400 leading-relaxed">
+                  کارشناسان «{business.name}» در ساعات کاری با شماره شما تماس می‌گیرند.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveSalonModal(null)}
+                  className="mt-2 h-10 px-6 rounded-full bg-[#065F46] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  بستن
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!consultQuestion.trim()) {
+                    showToast(
+                      'لطفاً سوال یا خدمت مورد نظر خود را برای مشاوره بنویسید.',
+                      'warning'
+                    );
+                    return;
+                  }
+                  setConsultSubmitted(true);
+                  setConsultQuestion('');
+                  showToast('درخواست مشاوره شما با موفقیت ثبت شد.');
+                }}
+                className="space-y-3 text-xs"
+              >
+                <div className="space-y-1">
+                  <label className="block font-bold text-[#061138] dark:text-slate-200">
+                    شماره تماس جهت پاسخگویی
+                  </label>
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    value={consultPhone}
+                    onChange={(e) => setConsultPhone(e.target.value)}
+                    placeholder="09131234567"
+                    className="w-full h-11 px-3.5 rounded-2xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                    required
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-bold text-[#061138] dark:text-slate-200">
+                    موضوع یا سوال مشاوره
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={consultQuestion}
+                    onChange={(e) => setConsultQuestion(e.target.value)}
+                    placeholder="سوال خود درباره رنگ، مدل، هزینه یا زمان‌بندی خدمت را بنویسید..."
+                    className="w-full p-3.5 rounded-2xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-semibold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full h-11 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer transition-colors"
+                >
+                  ارسال درخواست مشاوره
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {/* مودال اشتراک‌گذاری صفحه و QR سالن */}
+      {activeSalonModal === 'SHARE' ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="minimal-salon-share-modal"
+          onClick={() => setActiveSalonModal(null)}
+          className="fixed inset-0 z-[80] bg-[#061138]/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[400px] bg-white dark:bg-slate-900 rounded-t-[28px] sm:rounded-[28px] p-5 space-y-4 shadow-2xl border border-[#E8EEF6] dark:border-slate-800 text-center"
+          >
+            <div className="flex items-center justify-between gap-2 text-right">
+              <h3 className="text-sm font-black text-[#061138] dark:text-white">
+                اشتراک‌گذاری {business.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveSalonModal(null)}
+                aria-label="بستن"
+                className="w-9 h-9 rounded-full bg-[#F1F5F9] dark:bg-slate-800 flex items-center justify-center text-[#475569] dark:text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {shareQrDataUrl ? (
+              <div className="mx-auto w-44 h-44 rounded-3xl bg-white p-3 border border-[#E8EEF6] shadow-xs flex items-center justify-center">
+                <img
+                  src={shareQrDataUrl}
+                  alt={`کد QR ${business.name}`}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            ) : null}
+
+            <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E8EEF6] dark:border-slate-700 px-3 py-2.5 text-[11px] font-mono text-[#475569] dark:text-slate-300 truncate" dir="ltr">
+              {shareShortLink.actualUrl}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(shareShortLink.actualUrl);
+                    setShareLinkCopied(true);
+                    showToast('لینک صفحه سالن کپی شد.');
+                    window.setTimeout(() => setShareLinkCopied(false), 2000);
+                  } catch {
+                    showToast('امکان کپی خودکار وجود نداشت.', 'warning');
+                  }
+                }}
+                className="h-11 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {shareLinkCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{shareLinkCopied ? 'کپی شد' : 'کپی لینک'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (navigator.share) {
+                    try {
+                      await navigator.share({
+                        title: business.name,
+                        text: `رزرو آنلاین نوبت در ${business.name}`,
+                        url: shareShortLink.actualUrl,
+                      });
+                      return;
+                    } catch {
+                      // fallback below
+                    }
+                  }
+                  try {
+                    await navigator.clipboard.writeText(shareShortLink.actualUrl);
+                    setShareLinkCopied(true);
+                    showToast('لینک اشتراک‌گذاری کپی شد.');
+                  } catch {
+                    showToast('امکان اشتراک‌گذاری وجود نداشت.', 'warning');
+                  }
+                }}
+                className="h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>ارسال به دیگران</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* مودال امتیازدهی ۱ تا ۵ ستاره و دیدگاه‌های مشتریان */}
+      {activeSalonModal === 'REVIEWS' ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="minimal-salon-reviews-modal"
+          onClick={() => setActiveSalonModal(null)}
+          className="fixed inset-0 z-[80] bg-[#061138]/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] max-h-[88vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-[28px] sm:rounded-[28px] p-5 space-y-4 shadow-2xl border border-[#E8EEF6] dark:border-slate-800"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-[#061138] dark:text-white">
+                امتیاز و دیدگاه مشتریان {business.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveSalonModal(null)}
+                aria-label="بستن"
+                className="w-9 h-9 rounded-full bg-[#F1F5F9] dark:bg-slate-800 flex items-center justify-center text-[#475569] dark:text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* خلاصه امتیاز */}
+            <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 border border-[#E8EEF6] dark:border-slate-700 p-4 flex items-center justify-between gap-4">
+              <div className="text-center shrink-0">
+                <p className="text-2xl font-black text-[#061138] dark:text-white tabular-nums">
+                  {toPersianDigits((business.rating || 4.8).toFixed(1))}
+                </p>
+                <div className="flex items-center justify-center gap-0.5 mt-1">
+                  {[1, 2, 3, 4, 5].map((s) => (
+                    <Star
+                      key={s}
+                      className={`w-3.5 h-3.5 ${
+                        s <= Math.round(business.rating || 4.8)
+                          ? 'fill-[#F59E0B] text-[#F59E0B]'
+                          : 'text-slate-300 dark:text-slate-600'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 mt-1 tabular-nums">
+                  {toPersianDigits(bizReviews.length || business.reviewCount || 0)} دیدگاه
+                </p>
+              </div>
+              <div className="flex-1 space-y-1.5 text-[10.5px] tabular-nums">
+                {[
+                  {
+                    label: '۵ ستاره',
+                    pct:
+                      bizReviews.length > 0
+                        ? Math.round(
+                            (bizReviews.filter((r) => r.rating === 5).length /
+                              bizReviews.length) *
+                              100
+                          )
+                        : 86,
+                  },
+                  {
+                    label: '۴ ستاره',
+                    pct:
+                      bizReviews.length > 0
+                        ? Math.round(
+                            (bizReviews.filter((r) => r.rating === 4).length /
+                              bizReviews.length) *
+                              100
+                          )
+                        : 11,
+                  },
+                  {
+                    label: '۳ و کمتر',
+                    pct:
+                      bizReviews.length > 0
+                        ? Math.round(
+                            (bizReviews.filter((r) => r.rating <= 3).length /
+                              bizReviews.length) *
+                              100
+                          )
+                        : 3,
+                  },
+                ].map((bar) => (
+                  <div key={bar.label} className="flex items-center gap-2">
+                    <span className="w-12 text-[#64748B] dark:text-slate-400">
+                      {bar.label}
+                    </span>
+                    <div className="flex-1 h-1.5 rounded-full bg-white dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#F59E0B]"
+                        style={{ width: `${bar.pct}%` }}
+                      />
+                    </div>
+                    <span className="w-8 text-left font-bold text-[#061138] dark:text-white">
+                      {toPersianDigits(bar.pct)}٪
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* باکس ثبت ستاره و نظر */}
+            <div className="rounded-2xl border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3">
+              <h4 className="text-xs font-black text-[#061138] dark:text-white">
+                ثبت امتیاز ستاره‌ای به {business.name}
+              </h4>
+              {!authUser ? (
+                <div className="space-y-2.5 text-xs text-[#475569] dark:text-slate-300">
+                  <p className="leading-relaxed">
+                    برای ثبت ستاره و نظر واقعی، ابتدا با شماره موبایل خود وارد شوید تا عضویت مشتری شما در این مجموعه بررسی شود.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSalonModal(null);
+                      navigate(
+                        `/login?redirect=${encodeURIComponent(`/me/book/${business.slug}`)}`
+                      );
+                    }}
+                    className="w-full h-10 rounded-full bg-[#061138] dark:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    ورود به حساب کاربری
+                  </button>
+                </div>
+              ) : !isVerifiedCustomerOfBusiness ? (
+                <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-1.5 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                  <p className="font-extrabold">
+                    ثبت امتیاز فقط پس از داشتن نوبت یا پرونده مشتری در این سالن فعال می‌شود
+                  </p>
+                  <p>
+                    برای جلوگیری از امتیازهای غیرواقعی، سیستم پس از ثبت اولین نوبت شما در «{business.name}» بخش انتخاب ۱ تا ۵ ستاره را برایتان باز می‌کند.
+                  </p>
+                </div>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (reviewRating < 1 || reviewRating > 5) {
+                      showToast(
+                        'لطفاً ابتدا بین ۱ تا ۵ ستاره انتخاب کنید.',
+                        'warning'
+                      );
+                      return;
+                    }
+                    const finalComment =
+                      reviewComment.trim() ||
+                      `ثبت امتیاز ${toPersianDigits(reviewRating)} ستاره توسط مشتری مجموعه`;
+                    setIsSubmittingReview(true);
+                    try {
+                      const ok = await addReview({
+                        businessId: business.id,
+                        specialistSlug: selectedSpecialist?.slug,
+                        serviceTitle:
+                          reviewServiceTitle ||
+                          bizServices[0]?.title ||
+                          'خدمات زیبایی',
+                        rating: reviewRating,
+                        comment: finalComment,
+                      });
+                      if (ok) {
+                        setReviewRating(0);
+                        setReviewComment('');
+                      }
+                    } finally {
+                      setIsSubmittingReview(false);
+                    }
+                  }}
+                  className="space-y-3 text-xs"
+                >
+                  {bizServices.length > 0 ? (
+                    <select
+                      value={reviewServiceTitle || bizServices[0]?.title || ''}
+                      onChange={(e) => setReviewServiceTitle(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                    >
+                      {bizServices.map((s) => (
+                        <option key={s.id} value={s.title}>
+                          {s.title}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700">
+                    <div
+                      className="flex items-center gap-1"
+                      onMouseLeave={() => setReviewHoverRating(0)}
+                    >
+                      {[1, 2, 3, 4, 5].map((starVal) => {
+                        const activeStars = reviewHoverRating || reviewRating;
+                        const filled = starVal <= activeStars;
+                        return (
+                          <button
+                            key={starVal}
+                            type="button"
+                            onMouseEnter={() => setReviewHoverRating(starVal)}
+                            onClick={() => setReviewRating(starVal)}
+                            data-testid={`minimal-star-btn-${starVal}`}
+                            aria-label={`ثبت ${toPersianDigits(starVal)} ستاره`}
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all cursor-pointer border ${
+                              filled
+                                ? 'bg-amber-400/20 border-amber-400 text-amber-500 scale-105'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-300 dark:text-slate-600'
+                            }`}
+                          >
+                            <Star
+                              className={`w-4 h-4 ${
+                                filled
+                                  ? 'fill-amber-400 text-amber-500'
+                                  : 'fill-transparent'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="text-[11px] font-extrabold text-[#475569] dark:text-slate-300">
+                      {reviewRating === 0
+                        ? 'ستاره بزنید'
+                        : `${toPersianDigits(reviewRating)} ستاره`}
+                    </span>
+                  </div>
+
+                  <textarea
+                    rows={2}
+                    value={reviewComment}
+                    onChange={(e) => setReviewComment(e.target.value)}
+                    placeholder="دیدگاه شما درباره کیفیت خدمات (اختیاری)..."
+                    className="w-full p-3 rounded-2xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-semibold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                  />
+
+                  {reviewComment.trim().length > 0 &&
+                  !validateReviewContent(reviewComment).valid ? (
+                    <p className="text-[11px] text-rose-600 font-bold flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{validateReviewContent(reviewComment).reason}</span>
+                    </p>
+                  ) : null}
+
+                  <button
+                    type="submit"
+                    disabled={
+                      isSubmittingReview ||
+                      reviewRating < 1 ||
+                      (reviewComment.trim().length > 0 &&
+                        !validateReviewContent(reviewComment).valid)
+                    }
+                    className="w-full h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer transition-colors"
+                  >
+                    {isSubmittingReview
+                      ? 'در حال ثبت...'
+                      : 'ثبت امتیاز و دیدگاه'}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* لیست دیدگاه‌های ثبت‌شده */}
+            <div className="space-y-2.5">
+              {bizReviews.length === 0 ? (
+                <p className="text-center text-xs text-[#64748B] dark:text-slate-400 py-3">
+                  هنوز دیدگاهی برای این مجموعه ثبت نشده است.
+                </p>
+              ) : (
+                bizReviews.slice(0, 8).map((rev) => (
+                  <div
+                    key={rev.id}
+                    className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E8EEF6] dark:border-slate-800 p-3.5 space-y-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-[#061138] dark:text-white">
+                        {rev.authorName}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#F59E0B] tabular-nums">
+                        <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]" />
+                        {toPersianDigits(rev.rating)}
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-[#64748B] dark:text-slate-400">
+                      {rev.serviceTitle} · {rev.dateJalali}
+                    </p>
+                    <p className="text-[#334155] dark:text-slate-200 leading-relaxed">
+                      {rev.comment}
+                    </p>
+                    {rev.salonReply ? (
+                      <div className="mt-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 text-[11px] text-[#475569] dark:text-slate-300">
+                        <span className="font-extrabold text-[#0057FF] dark:text-[#38BDF8]">
+                          پاسخ مجموعه:{' '}
+                        </span>
+                        {rev.salonReply}
+                      </div>
+                    ) : null}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* مودال ثبت‌نام دوره و ورکشاپ درون محیط مینیمال */}
+      {selectedWorkshopForModal ? (() => {
+        const w = selectedWorkshopForModal;
+        const pricing = getWorkshopPricingSummary(w);
+        const stats = computeWorkshopCapacityStats(w, workshopRegistrations);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="minimal-workshop-register-modal"
+            onClick={closeMinimalWorkshopModal}
+            className="fixed inset-0 z-[80] bg-[#061138]/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[440px] max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-[28px] sm:rounded-[28px] p-5 space-y-4 shadow-2xl border border-[#E8EEF6] dark:border-slate-800"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-black text-[#061138] dark:text-white truncate">
+                  {workshopSuccessReg
+                    ? 'تاییدیه ثبت‌نام دوره'
+                    : `ثبت‌نام در ${w.title}`}
+                </h3>
+                <button
+                  type="button"
+                  onClick={closeMinimalWorkshopModal}
+                  aria-label="بستن"
+                  className="w-9 h-9 rounded-full bg-[#F1F5F9] dark:bg-slate-800 flex items-center justify-center text-[#475569] dark:text-slate-300 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {workshopSuccessReg ? (
+                <div
+                  data-testid="minimal-workshop-registration-success"
+                  className="space-y-4 text-center"
+                >
+                  <div className="w-14 h-14 mx-auto rounded-full bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#10B981] flex items-center justify-center">
+                    <CheckCircle2 className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-sm font-black text-[#061138] dark:text-white">
+                      صندلی شما با موفقیت رزرو شد
+                    </h4>
+                    <p className="text-xs text-[#64748B] dark:text-slate-400">
+                      {workshopSuccessReg.workshop.title}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#F3F6FC] dark:bg-slate-800 p-4 space-y-2 text-xs tabular-nums text-right">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#64748B] dark:text-slate-400">
+                        کد پیگیری ثبت‌نام
+                      </span>
+                      <span
+                        dir="ltr"
+                        className="font-mono font-black text-[#0057FF] dark:text-[#38BDF8]"
+                      >
+                        {workshopSuccessReg.trackingCode}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#64748B] dark:text-slate-400">
+                        تاریخ و ساعت برگزاری
+                      </span>
+                      <span className="font-bold text-[#061138] dark:text-white">
+                        {workshopSuccessReg.workshop.dateJalali} ·{' '}
+                        {workshopSuccessReg.workshop.timeLabel}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#64748B] dark:text-slate-400">
+                        مبلغ پرداخت‌شده
+                      </span>
+                      <span className="font-black text-[#059669] dark:text-emerald-400">
+                        {workshopSuccessReg.amountPaidToman > 0
+                          ? formatPriceToman(workshopSuccessReg.amountPaidToman)
+                          : 'رایگان'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={closeMinimalWorkshopModal}
+                      className="w-full h-11 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer transition-colors"
+                    >
+                      بازگشت به لیست دوره‌ها
+                    </button>
+                    <Link
+                      to="/me"
+                      className="w-full h-11 rounded-full bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-extrabold flex items-center justify-center"
+                    >
+                      بازگشت به داشبورد
+                    </Link>
+                  </div>
+                </div>
+              ) : (
+                <form
+                  onSubmit={handleMinimalWorkshopSubmit}
+                  data-testid="minimal-workshop-register-form"
+                  className="space-y-4"
+                >
+                  <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 border border-[#E8EEF6] dark:border-slate-700 p-3.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-[#061138] dark:text-white">
+                        {getWorkshopModeLabel(w.mode)} · {w.dateJalali}
+                      </span>
+                      <span className="font-black text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
+                        {pricing.primaryLabel}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#64748B] dark:text-slate-400">
+                      مدرس: {w.instructorName} · {w.timeLabel} ({w.durationLabel})
+                    </p>
+                    <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {formatRemainingSeatsPersian(
+                        stats.remainingSeats,
+                        w.capacity
+                      )}
+                      {pricing.subLabel ? ` · ${pricing.subLabel}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="space-y-3 text-xs">
+                    <div className="space-y-1">
+                      <label className="block font-bold text-[#061138] dark:text-slate-200">
+                        نام و نام خانوادگی هنرجو *
+                      </label>
+                      <input
+                        type="text"
+                        value={workshopAttendeeName}
+                        onChange={(e) => setWorkshopAttendeeName(e.target.value)}
+                        placeholder="مثلاً نگین محمدی"
+                        data-testid="minimal-workshop-attendee-name-input"
+                        className="w-full h-11 px-3.5 rounded-2xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-bold text-[#061138] dark:text-slate-200">
+                        شماره موبایل (برای ارسال هماهنگی و لینک کلاس) *
+                      </label>
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        value={workshopAttendeePhone}
+                        onChange={(e) =>
+                          setWorkshopAttendeePhone(e.target.value)
+                        }
+                        placeholder="09123456789"
+                        data-testid="minimal-workshop-attendee-phone-input"
+                        className="w-full h-11 px-3.5 rounded-2xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-[#061138] dark:text-white text-left tabular-nums focus:border-[#0057FF] focus:outline-none"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-bold text-[#061138] dark:text-slate-200">
+                        یادداشت یا سطح مهارت فعلی (اختیاری)
+                      </label>
+                      <input
+                        type="text"
+                        value={workshopAttendeeNote}
+                        onChange={(e) => setWorkshopAttendeeNote(e.target.value)}
+                        placeholder="مثلاً مبتدی / سابقه ۱ سال کار"
+                        className="w-full h-11 px-3.5 rounded-2xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-medium text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {workshopFormError ? (
+                    <p
+                      role="alert"
+                      className="text-xs font-bold text-[#DC2626] dark:text-red-400 bg-[#FEF2F2] dark:bg-red-950/30 rounded-2xl p-3 text-center"
+                    >
+                      {workshopFormError}
+                    </p>
+                  ) : null}
+
+                  <button
+                    type="submit"
+                    disabled={stats.isFull}
+                    data-testid="minimal-workshop-register-confirm-btn"
+                    className="w-full h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer transition-colors"
+                  >
+                    {pricing.payableNowToman > 0
+                      ? `تایید و پرداخت ${formatCompactPriceToman(
+                          pricing.payableNowToman
+                        )}`
+                      : 'تکمیل ثبت‌نام رایگان'}
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        );
+      })() : null}
+    </div>
+  );
+};

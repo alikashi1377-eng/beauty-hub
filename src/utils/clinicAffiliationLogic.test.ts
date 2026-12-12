@@ -11,12 +11,16 @@ import {
   SubscriptionStatus,
 } from '../types';
 import {
+  areServiceLineSlugsEquivalent,
   buildAffiliationInviteShareMessage,
   buildBusinessServiceLineOptions,
+  canonicalizeServiceLineSlug,
   computeHostAffiliatedTeamMetrics,
   computeSpecialistFinancialSync,
   createCustomServiceLineSlug,
+  deduplicateCanonicalServiceLineSlugs,
   doesBusinessMatchCategorySlug,
+  doesInternalSpecialistOfferService,
   getServiceLineLabel,
   hasValidIranianSheba,
   isCustomServiceLineSlug,
@@ -25,6 +29,7 @@ import {
   resolveAppointmentSettlementRouting,
   resolveBusinessDomainKitCategories,
   resolveHostVisibleSpecialists,
+  resolveInternalSpecialistMatchedLineSlugs,
   resolveSettlementProposalDecision,
   validateAffiliationTransition,
 } from './clinicAffiliationLogic';
@@ -652,6 +657,235 @@ describe('Custom Service Lines, Strict Domain Matching, IBAN Check & Specialist 
     assert.equal(intRow.totalAppointmentsCount, 1);
     assert.equal(intRow.hostAccountDepositToman, 200000);
     assert.equal(intRow.specialistOwnDepositToman, 0);
+  });
+
+  it('computes exact per-line specialist counts across alias slugs, free-text specialties, and unassigned staff without cross-line inflation', () => {
+    assert.equal(canonicalizeServiceLineSlug('skincare-facial'), 'skin-facial');
+    assert.equal(canonicalizeServiceLineSlug('nails'), 'nail-services');
+    assert.equal(canonicalizeServiceLineSlug('brows-lashes'), 'lash-brow');
+    assert.equal(areServiceLineSlugsEquivalent('skincare-facial', 'skin-facial'), true);
+    assert.deepEqual(
+      deduplicateCanonicalServiceLineSlugs([
+        'laser-hair-removal',
+        'skincare-facial',
+        'skin-facial',
+        'nails',
+        'nail-services',
+      ]),
+      ['laser-hair-removal', 'skin-facial', 'nail-services']
+    );
+
+    const ayraClinic = makeBiz({
+      id: 'biz-ayra-test',
+      categorySlug: 'laser-hair-removal',
+      categorySlugs: ['laser-hair-removal', 'skincare-facial', 'nail-services'],
+    });
+    const laserOperator: SpecialistItem = {
+      id: 'sp-ayra-laser',
+      businessId: 'biz-ayra-test',
+      slug: 'sara-laser',
+      fullName: 'سارا محمدی',
+      roleTitle: 'اپراتور ارشد لیزر کندلا',
+      experienceYears: 6,
+      rating: 4.9,
+      reviewCount: 12,
+      specialties: ['لیزر فول‌بادی', 'کندلا ۲۰۲۴', 'مشاوره تیپ پوستی'],
+      bio: '',
+      isIndependent: false,
+      isActive: true,
+    };
+    const facialSpecialist: SpecialistItem = {
+      id: 'sp-ayra-facial',
+      businessId: 'biz-ayra-test',
+      slug: 'negin-facial',
+      fullName: 'نگین راد',
+      roleTitle: 'متخصص اسکین‌کر و فیشیال درمانی',
+      experienceYears: 5,
+      rating: 4.9,
+      reviewCount: 8,
+      specialties: ['فیشیال VIP', 'اسیدتراپی', 'پاکسازی عمقی'],
+      bio: '',
+      isIndependent: false,
+      isActive: true,
+    };
+    const unassignedStaff: SpecialistItem = {
+      id: 'sp-unassigned',
+      businessId: 'biz-ayra-test',
+      slug: 'new-member',
+      fullName: 'همکار جدید',
+      roleTitle: 'همکار پذیرش',
+      experienceYears: 1,
+      rating: 4.8,
+      reviewCount: 0,
+      specialties: [],
+      bio: '',
+      isIndependent: false,
+      isActive: true,
+    };
+
+    assert.deepEqual(resolveInternalSpecialistMatchedLineSlugs(laserOperator), [
+      'laser-hair-removal',
+    ]);
+    assert.deepEqual(resolveInternalSpecialistMatchedLineSlugs(facialSpecialist), [
+      'skin-facial',
+    ]);
+    assert.deepEqual(resolveInternalSpecialistMatchedLineSlugs(unassignedStaff), []);
+
+    const laserCount = resolveHostVisibleSpecialists({
+      hostBusinessId: 'biz-ayra-test',
+      internalSpecialists: [laserOperator, facialSpecialist, unassignedStaff],
+      affiliations: [],
+      allBusinesses: [ayraClinic],
+      allServices: [],
+      filterCategorySlug: 'laser-hair-removal',
+    });
+    assert.deepEqual(
+      laserCount.map((c) => c.id),
+      ['sp-ayra-laser']
+    );
+
+    // Alias slug skincare-facial matches skin-facial and NEVER includes laser operator or unassigned staff
+    const facialCount = resolveHostVisibleSpecialists({
+      hostBusinessId: 'biz-ayra-test',
+      internalSpecialists: [laserOperator, facialSpecialist, unassignedStaff],
+      affiliations: [],
+      allBusinesses: [ayraClinic],
+      allServices: [],
+      filterCategorySlug: 'skincare-facial',
+    });
+    assert.deepEqual(
+      facialCount.map((c) => c.id),
+      ['sp-ayra-facial']
+    );
+
+    // Unassigned line has 0 specialists (unassignedStaff must NOT inflate count to 1)
+    const nailCount = resolveHostVisibleSpecialists({
+      hostBusinessId: 'biz-ayra-test',
+      internalSpecialists: [laserOperator, facialSpecialist, unassignedStaff],
+      affiliations: [],
+      allBusinesses: [ayraClinic],
+      allServices: [],
+      filterCategorySlug: 'nail-services',
+    });
+    assert.equal(nailCount.length, 0);
+  });
+
+  it('respects per-service internal specialist restrictions and matches guided lines with independent specialist own menus', () => {
+    const salon = makeBiz({
+      id: 'biz-multi-salon',
+      type: BusinessType.WomenSalon,
+      categorySlug: 'nails',
+      categorySlugs: ['nails', 'haircut', 'brows'],
+    });
+    const spAllNails: SpecialistItem = {
+      id: 'sp-nail-all',
+      businessId: 'biz-multi-salon',
+      slug: 'maryam-nail',
+      fullName: 'مریم کاشت',
+      roleTitle: 'ناخن‌کار',
+      experienceYears: 4,
+      rating: 4.9,
+      reviewCount: 5,
+      specialties: ['ناخن'],
+      bio: '',
+      isIndependent: false,
+      isActive: true,
+    };
+    const spOnlyGelish: SpecialistItem = {
+      id: 'sp-nail-gel',
+      businessId: 'biz-multi-salon',
+      slug: 'nazanin-gel',
+      fullName: 'نازنین ژلیش',
+      roleTitle: 'ناخن‌کار',
+      experienceYears: 2,
+      rating: 4.8,
+      reviewCount: 2,
+      specialties: ['ناخن'],
+      bio: '',
+      isIndependent: false,
+      isActive: true,
+    };
+    const srvKasht: ServiceItem = {
+      id: 'srv-kasht',
+      businessId: 'biz-multi-salon',
+      categorySlug: 'nails',
+      category: 'ناخن',
+      title: 'کاشت ناخن',
+      durationMinutes: 90,
+      priceToman: 650000,
+      description: '',
+      assignedSpecialistIds: ['sp-nail-all'],
+      isActive: true,
+    };
+    const srvGelish: ServiceItem = {
+      id: 'srv-gelish',
+      businessId: 'biz-multi-salon',
+      categorySlug: 'nails',
+      category: 'ناخن',
+      title: 'ژلیش ناخن طبیعی',
+      durationMinutes: 45,
+      priceToman: 320000,
+      description: '',
+      isActive: true,
+    };
+
+    assert.equal(doesInternalSpecialistOfferService(spAllNails, srvKasht), true);
+    assert.equal(doesInternalSpecialistOfferService(spOnlyGelish, srvKasht), false);
+    assert.equal(doesInternalSpecialistOfferService(spOnlyGelish, srvGelish), true);
+
+    // Independent specialist granted 'brows' keeps her own 'lash-brow' profile service & price
+    const indieBrowBiz = makeBiz({
+      id: 'biz-indie-brow',
+      type: BusinessType.IndependentSpecialist,
+      categorySlug: 'lash-brow',
+      categorySlugs: ['lash-brow'],
+      ownerName: 'رها ابرو',
+    });
+    const indieOwnBrowService: ServiceItem = {
+      id: 'srv-indie-brow',
+      businessId: 'biz-indie-brow',
+      categorySlug: 'lash-brow',
+      category: 'مژه، ابرو و لیفت',
+      title: 'لیفت ابرو اختصاصی رها',
+      durationMinutes: 45,
+      priceToman: 590000,
+      description: '',
+      isActive: true,
+    };
+    const affBrow: BusinessSpecialistAffiliation = {
+      id: 'aff-brow-1',
+      hostBusinessId: 'biz-multi-salon',
+      specialistBusinessId: 'biz-indie-brow',
+      specialistName: 'رها ابرو',
+      specialistPhone: '09131119988',
+      status: 'ACTIVE',
+      initiatedBy: 'HOST',
+      settlementMode: 'INDEPENDENT_PAYOUT',
+      commissionPercent: 0,
+      allowedCategorySlugs: ['brows'],
+      showAffiliationPublicly: true,
+      createdAtJalali: '۱۴۰۵/۱۰/۰۱',
+    };
+
+    const visible = resolveHostVisibleSpecialists({
+      hostBusinessId: 'biz-multi-salon',
+      internalSpecialists: [spAllNails, spOnlyGelish],
+      affiliations: [affBrow],
+      allBusinesses: [salon, indieBrowBiz],
+      allServices: [srvKasht, srvGelish, indieOwnBrowService],
+      filterCategorySlug: 'ALL',
+    });
+
+    const indieCard = visible.find((c) => c.isLinkedIndependent)!;
+    assert.equal(indieCard.services.length, 1);
+    assert.equal(indieCard.services[0].id, 'srv-indie-brow');
+    assert.equal(indieCard.services[0].priceToman, 590000);
+
+    const maryamCard = visible.find((c) => c.id === 'sp-nail-all')!;
+    const nazaninCard = visible.find((c) => c.id === 'sp-nail-gel')!;
+    assert.equal(maryamCard.services.length, 2);
+    assert.equal(nazaninCard.services.length, 1);
+    assert.equal(nazaninCard.services[0].id, 'srv-gelish');
   });
 });
 

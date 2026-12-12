@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink, Link } from 'react-router-dom';
+import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   CalendarDays,
@@ -18,15 +18,13 @@ import {
   GraduationCap,
   Plus,
   Lock,
+  Ban,
+  Wand2,
+  LogOut,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../ui/TimetoLogo';
-import {
-  computeBusinessProfileCompletion,
-  SidebarProfileCompletionRing,
-} from '../business/BusinessProfileCompletionWidget';
 import { isWorkshopsAddonActive } from '../../utils/workshopLogic';
-import { toPersianDigits } from '../../utils/formatters';
 
 export interface BusinessSidebarItem {
   to: string;
@@ -77,6 +75,12 @@ export const BUSINESS_NAV_ITEMS: BusinessSidebarItem[] = [
     group: 'کسب‌وکار',
   },
   {
+    to: '/app/time-blocker',
+    label: 'بستن ساعت',
+    icon: <Ban className="w-4 h-4" />,
+    group: 'کسب‌وکار',
+  },
+  {
     to: '/app/gallery',
     label: 'نمونه‌کارها',
     icon: <Image className="w-4 h-4" />,
@@ -93,6 +97,12 @@ export const BUSINESS_NAV_ITEMS: BusinessSidebarItem[] = [
     to: '/app/marketing',
     label: 'باشگاه و کمپین‌ها',
     icon: <Megaphone className="w-4 h-4" />,
+    group: 'مشتریان',
+  },
+  {
+    to: '/app/story-maker',
+    label: 'استوری‌ساز اینستاگرام',
+    icon: <Wand2 className="w-4 h-4" />,
     group: 'مشتریان',
   },
   // ۴. مالی
@@ -138,30 +148,16 @@ export const BUSINESS_NAV_GROUPS = [
 ];
 
 export const BusinessSidebar: React.FC = () => {
+  const navigate = useNavigate();
   const {
     isLoadingInitialData,
     currentBusiness,
-    services,
-    specialists,
-    affiliations,
-    gallery,
-    plans,
+    logoutUser,
   } = usePrototypeData();
   const isWaitingForBusiness = isLoadingInitialData && !currentBusiness;
   const businessName = currentBusiness?.name || 'پنل مدیریت کسب‌وکار';
   const businessSlug = currentBusiness?.slug || '';
   const workshopsActive = isWorkshopsAddonActive(currentBusiness);
-
-  const completionSummary = computeBusinessProfileCompletion({
-    business: currentBusiness,
-    services,
-    specialists,
-    affiliations,
-    gallery,
-    plans,
-  });
-
-  const isOnboardingIncomplete = !completionSummary.isReadyForPublicShowcase;
 
   return (
     <aside
@@ -171,15 +167,11 @@ export const BusinessSidebar: React.FC = () => {
       {/* هدر برند سایدبار */}
       <div className="p-5 border-b border-[#CBD5E1] bg-[#061138] text-white">
         <div className="flex items-center justify-between gap-2">
-          <Link to="/" className="min-w-0">
+          <Link to="/intro" className="min-w-0">
             <TimetoLogo size="sm" theme="dark" subtitle="پنل مدیریت سالن" />
           </Link>
           {isWaitingForBusiness ? (
             <span className="h-5 w-14 rounded-full bg-white/15 animate-pulse shrink-0" />
-          ) : isOnboardingIncomplete ? (
-            <span className="whitespace-nowrap shrink-0 text-[10px] font-bold text-[#00E5FF] bg-white/10 px-2.5 py-0.5 rounded-full border border-white/15 tabular-nums">
-              تکمیل {toPersianDigits(completionSummary.totalPercent)}٪
-            </span>
           ) : (
             <span className="whitespace-nowrap shrink-0 text-[10px] font-bold text-[#10B981] bg-[#10B981]/15 px-2.5 py-0.5 rounded-full border border-[#10B981]/40">
               فعال
@@ -210,11 +202,6 @@ export const BusinessSidebar: React.FC = () => {
             </>
           )}
         </div>
-
-        {/* حلقه و نوار مینیمال درصد تکمیل پروفایل نسبت به پلن */}
-        {!isWaitingForBusiness ? (
-          <SidebarProfileCompletionRing summary={completionSummary} />
-        ) : null}
       </div>
 
       {/* آیتم‌های ناوبری کامل پیشخوان (از همان ابتدا بدون قفل در دسترس) */}
@@ -275,11 +262,22 @@ export const BusinessSidebar: React.FC = () => {
           <span>ثبت نوبت و تقویم</span>
         </Link>
         <Link
-          to="/"
-          className="w-full py-2 px-3.5 rounded-full bg-white hover:bg-[#FEF2F2] border border-[#CBD5E1] hover:border-[#EF4444]/40 text-[#DC2626] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
+          to="/intro"
+          className="w-full py-2 px-3.5 rounded-full bg-white hover:bg-[#E0ECFF] border border-[#CBD5E1] text-[#0057FF] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
         >
-          <span>خروج از پیشخوان و بازگشت به سایت</span>
+          <span>بازگشت به صفحه اصلی سایت</span>
         </Link>
+        <button
+          type="button"
+          onClick={() => {
+            void logoutUser();
+            navigate('/');
+          }}
+          className="w-full py-2 px-3.5 rounded-full bg-white hover:bg-[#FEF2F2] border border-[#CBD5E1] hover:border-[#EF4444]/40 text-[#DC2626] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>خروج از حساب کاربری</span>
+        </button>
       </div>
     </aside>
   );

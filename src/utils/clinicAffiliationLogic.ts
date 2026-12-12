@@ -132,12 +132,287 @@ const SERVICE_LINE_LABEL_MAP = new Map<string, string>([
   ['hair-keratin', 'کراتین و احیای مو'],
   ['skincare-facial', 'پوست، فیشیال و پاکسازی'],
   ['men-barber', 'پیرایش و استایل مردانه'],
+  ['men-barbershop', 'پیرایش و استایل مردانه'],
+  ['grooming', 'پیرایش و استایل مردانه'],
   ['eyebrow-lash', 'مژه، ابرو و لیفت'],
+  ['eyelash-eyebrow', 'مژه، ابرو و لیفت'],
+  ['eyelash-brow', 'مژه، ابرو و لیفت'],
+  ['brows-lashes', 'مژه، ابرو و لیفت'],
   ['makeup-bridal', 'میکاپ و گریم عروس'],
+  ['makeup', 'میکاپ و گریم عروس'],
+  ['bridal', 'میکاپ و گریم عروس'],
+  ['makeup-chignon', 'میکاپ و گریم عروس'],
   ['nail-art', 'کاشت و طراحی ناخن'],
+  ['nail-care', 'کاشت و طراحی ناخن'],
+  ['nail-design', 'کاشت و طراحی ناخن'],
+  ['nails', 'کاشت و طراحی ناخن'],
+  ['haircut', 'کوتاهی مو'],
+  ['hair-style', 'استایل مو'],
+  ['hair-care', 'احیا و مراقبت مو'],
+  ['hair-extension', 'اکستنشن مو'],
+  ['face-wax', 'اصلاح و وکس صورت'],
+  ['brows', 'ابرو'],
+  ['eyelash', 'مژه'],
+  ['permanent-makeup', 'آرایش دائم و پیگمنتیشن'],
   ['bridal-vip', 'پکیج عروس'],
   ['body-care', 'مراقبت بدن و اسپا'],
 ]);
+
+const CANONICAL_SERVICE_LINE_ALIAS_MAP: Record<string, string> = {
+  'skincare-facial': 'skin-facial',
+  nails: 'nail-services',
+  'nail-art': 'nail-services',
+  'nail-care': 'nail-services',
+  'nail-design': 'nail-services',
+  'brows-lashes': 'lash-brow',
+  'eyebrow-lash': 'lash-brow',
+  'eyelash-eyebrow': 'lash-brow',
+  'eyelash-brow': 'lash-brow',
+  makeup: 'bridal-makeup',
+  'makeup-bridal': 'bridal-makeup',
+  bridal: 'bridal-makeup',
+  'bridal-vip': 'bridal-makeup',
+  'makeup-chignon': 'bridal-makeup',
+  'men-barber': 'men-grooming',
+  'men-barbershop': 'men-grooming',
+  grooming: 'men-grooming',
+  'body-care': 'massage-spa',
+};
+
+/**
+ * تبدیل اسلاگ‌های هم‌ارز یک لاین خدماتی به اسلاگ استاندارد واحد
+ * (مثلاً skincare-facial -> skin-facial، nails -> nail-services، brows-lashes -> lash-brow)
+ */
+export function canonicalizeServiceLineSlug(slug: string): string {
+  const raw = String(slug || '').trim();
+  if (!raw) return '';
+  if (isCustomServiceLineSlug(raw)) {
+    const label = getServiceLineLabel(raw);
+    return label ? `${CUSTOM_SERVICE_LINE_PREFIX}${label}` : raw;
+  }
+  const lower = raw.toLowerCase();
+  return CANONICAL_SERVICE_LINE_ALIAS_MAP[lower] || lower;
+}
+
+/**
+ * مقایسه دو اسلاگ یا برچسب لاین خدماتی با لحاظ هم‌ارزهای استاندارد
+ */
+export function areServiceLineSlugsEquivalent(a: string, b: string): boolean {
+  const cleanA = String(a || '').trim();
+  const cleanB = String(b || '').trim();
+  if (!cleanA || !cleanB) return false;
+  if (cleanA.toLowerCase() === cleanB.toLowerCase()) return true;
+  const canonA = canonicalizeServiceLineSlug(cleanA);
+  const canonB = canonicalizeServiceLineSlug(cleanB);
+  if (canonA && canonB && canonA === canonB) return true;
+  const labelA = getServiceLineLabel(cleanA).trim();
+  const labelB = getServiceLineLabel(cleanB).trim();
+  return Boolean(labelA && labelB && labelA === labelB);
+}
+
+/**
+ * حذف لاین‌های تکراری یا هم‌ارز (مثلاً جلوگیری از نمایش دو دکمه مجزا برای skin-facial و skincare-facial)
+ */
+export function deduplicateCanonicalServiceLineSlugs(slugs: string[]): string[] {
+  const seenCanon = new Set<string>();
+  const seenLabels = new Set<string>();
+  const result: string[] = [];
+  for (const raw of slugs || []) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const canon = canonicalizeServiceLineSlug(clean);
+    const label = getServiceLineLabel(canon || clean).trim();
+    if (!canon || !label) continue;
+    if (seenCanon.has(canon) || seenLabels.has(label)) continue;
+    seenCanon.add(canon);
+    seenLabels.add(label);
+    result.push(canon);
+  }
+  return result;
+}
+
+const SERVICE_LINE_FALLBACK_KEYWORDS: Array<{
+  canonicalSlug: string;
+  keywords: string[];
+}> = [
+  {
+    canonicalSlug: 'laser-hair-removal',
+    keywords: ['لیزر', 'کندلا', 'تیتانیوم', 'الکساندرایت', 'دایود'],
+  },
+  {
+    canonicalSlug: 'skin-facial',
+    keywords: [
+      'فیشیال',
+      'اسکین',
+      'پاکسازی',
+      'اسیدتراپی',
+      'پوست و فیشیال',
+      'متخصص پوست',
+      'درمان پوست',
+      'پاکسازی پوست',
+      'هیدرودرم',
+    ],
+  },
+  {
+    canonicalSlug: 'injectables-filler',
+    keywords: ['تزریق ژل', 'ژل لب', 'فیلر', 'بوتاکس', 'تزریقات', 'مزوژل'],
+  },
+  {
+    canonicalSlug: 'rejuvenation-hifu',
+    keywords: ['هایفو', 'مزوتراپی', 'جوانسازی', 'میکرونیدلینگ'],
+  },
+  {
+    canonicalSlug: 'hair-transplant',
+    keywords: ['کاشت مو', 'کاشت ابرو', 'پی‌آرپی'],
+  },
+  {
+    canonicalSlug: 'hair-color',
+    keywords: [
+      'رنگ مو',
+      'رنگ و لایت',
+      'بالیاژ',
+      'هایلایت',
+      'آمبره',
+      'سامبره',
+      'مش مو',
+      'کراتین',
+      'پروتئین‌تراپی',
+      'پروتئین تراپی',
+      'احیای مو',
+      'کوتاهی مو',
+      'شینیون',
+      'براشینگ',
+      'مو و رنگ',
+    ],
+  },
+  {
+    canonicalSlug: 'nail-services',
+    keywords: ['ناخن', 'مانیکور', 'پدیکور', 'ژلیش', 'لمینت ناخن', 'کاشت پودر'],
+  },
+  {
+    canonicalSlug: 'lash-brow',
+    keywords: [
+      'مژه',
+      'اکستنشن مژه',
+      'لیفت مژه',
+      'لیفت ابرو',
+      'فیبروز',
+      'میکروبلیدینگ',
+      'ابرو و مژه',
+      'مژه و ابرو',
+      'طراحی ابرو',
+      'اصلاح ابرو',
+    ],
+  },
+  {
+    canonicalSlug: 'bridal-makeup',
+    keywords: ['میکاپ', 'عروس', 'گریم عروس', 'آرایش عروس', 'آرایش و میکاپ'],
+  },
+  {
+    canonicalSlug: 'massage-spa',
+    keywords: ['ماساژ', 'اسپا', 'لاغری', 'مراقبت بدن'],
+  },
+  {
+    canonicalSlug: 'men-grooming',
+    keywords: [
+      'پیرایش',
+      'آقایان',
+      'مردانه',
+      'فید تخصصی',
+      'فید ژورنالی',
+      'گریم داماد',
+      'اصلاح ریش',
+      'اصلاح سر',
+    ],
+  },
+];
+
+function matchExplicitLineSlugFromToken(token: string): string | null {
+  const clean = String(token || '').trim();
+  if (!clean) return null;
+  if (isCustomServiceLineSlug(clean)) {
+    return canonicalizeServiceLineSlug(clean);
+  }
+  const lower = clean.toLowerCase();
+  if (
+    SERVICE_LINE_LABEL_MAP.has(lower) ||
+    Object.prototype.hasOwnProperty.call(CANONICAL_SERVICE_LINE_ALIAS_MAP, lower)
+  ) {
+    return canonicalizeServiceLineSlug(lower);
+  }
+  const byPresetLabel = ALL_SERVICE_LINE_OPTIONS.find(
+    (opt) => opt.label.trim() === clean || opt.title.trim() === clean
+  );
+  if (byPresetLabel) return byPresetLabel.categorySlug;
+
+  const byKitCategory = Object.entries(SLUG_TO_KIT_CATEGORY_MAP).find(
+    ([, kitLabel]) => kitLabel.trim() === clean
+  );
+  if (byKitCategory) return canonicalizeServiceLineSlug(byKitCategory[0]);
+
+  const guidedExactAlias: Record<string, string> = {
+    ناخن: 'nail-services',
+    میکاپ: 'bridal-makeup',
+    'رنگ و لایت': 'hair-color',
+    'کوتاهی مو': 'haircut',
+    'استایل مو': 'hair-style',
+    'احیا و مراقبت مو': 'hair-care',
+    'اکستنشن مو': 'hair-extension',
+    'اصلاح و وکس صورت': 'face-wax',
+    ابرو: 'brows',
+    مژه: 'eyelash',
+    'آرایش دائم و پیگمنتیشن': 'permanent-makeup',
+    'پیرایش و استایل مردانه': 'men-grooming',
+    'ماساژ و اسپا': 'massage-spa',
+  };
+  if (guidedExactAlias[clean]) {
+    return guidedExactAlias[clean];
+  }
+
+  for (const [slugKey, labelVal] of SERVICE_LINE_LABEL_MAP.entries()) {
+    if (labelVal.trim() === clean) {
+      return canonicalizeServiceLineSlug(slugKey);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * استخراج دقیق لاین‌های خدماتی یک پرسنل داخلی:
+ * ۱) اگر در specialties اسلاگ یا عنوان دقیق لاین ثبت شده باشد، فقط همان تخصیص‌های صریح ملاک است.
+ * ۲) در غیر این صورت (تگ‌های متنی آزاد قدیمی مثل «لیزر فول‌بادی» یا «فیشیال VIP»)، از کلمات کلیدی دقیق حوزه استخراج می‌شود.
+ * ۳) اگر هیچ تخصیص یا کلیدواژه‌ای نباشد، آرایه خالی برمی‌گرداند تا به اشتباه در همه لاین‌ها شمارش نشود.
+ */
+export function resolveInternalSpecialistMatchedLineSlugs(
+  sp: Pick<SpecialistItem, 'roleTitle' | 'specialties'>
+): string[] {
+  const rawSpecs = Array.isArray(sp.specialties) ? sp.specialties : [];
+  const explicitSlugs: string[] = [];
+
+  for (const token of rawSpecs) {
+    const matched = matchExplicitLineSlugFromToken(token);
+    if (matched) explicitSlugs.push(matched);
+  }
+
+  if (explicitSlugs.length > 0) {
+    return deduplicateCanonicalServiceLineSlugs(explicitSlugs);
+  }
+
+  const combinedText = [sp.roleTitle || '', ...rawSpecs]
+    .join(' ')
+    .toLowerCase()
+    .trim();
+  if (!combinedText) return [];
+
+  const inferred: string[] = [];
+  for (const rule of SERVICE_LINE_FALLBACK_KEYWORDS) {
+    if (rule.keywords.some((kw) => combinedText.includes(kw.toLowerCase()))) {
+      inferred.push(rule.canonicalSlug);
+    }
+  }
+  return deduplicateCanonicalServiceLineSlugs(inferred);
+}
 
 export const CUSTOM_SERVICE_LINE_PREFIX = 'custom:';
 
@@ -228,9 +503,62 @@ const SLUG_TO_KIT_CATEGORY_MAP: Record<string, string> = {
   'rejuvenation-hifu': 'جوانسازی و هایفو',
   'hair-transplant': 'کاشت و تقویت مو',
   'hair-color': 'مو و رنگ',
+  haircut: 'کوتاهی مو',
   'haircut-blowdry': 'مو و رنگ',
+  'hair-style': 'استایل مو',
+  'hair-care': 'احیا و مراقبت مو',
   'hair-keratin': 'مو و رنگ',
+  'hair-extension': 'اکستنشن مو',
+  'face-wax': 'اصلاح و وکس صورت',
+  brows: 'ابرو',
+  eyelash: 'مژه',
+  'permanent-makeup': 'آرایش دائم و پیگمنتیشن',
 };
+
+const BROAD_LINE_FAMILY_MAP: Record<string, string> = {
+  haircut: 'hair-color',
+  'haircut-blowdry': 'hair-color',
+  'hair-style': 'hair-color',
+  'hair-care': 'hair-color',
+  'hair-keratin': 'hair-color',
+  'hair-extension': 'hair-color',
+  brows: 'lash-brow',
+  eyelash: 'lash-brow',
+  'face-wax': 'lash-brow',
+  'permanent-makeup': 'bridal-makeup',
+};
+
+export function areServiceLinesCompatibleForAffiliation(
+  a: string,
+  b: string
+): boolean {
+  if (areServiceLineSlugsEquivalent(a, b)) return true;
+  const canonA = canonicalizeServiceLineSlug(a);
+  const canonB = canonicalizeServiceLineSlug(b);
+  if (!canonA || !canonB) return false;
+  const famA = BROAD_LINE_FAMILY_MAP[canonA] || canonA;
+  const famB = BROAD_LINE_FAMILY_MAP[canonB] || canonB;
+  return famA === famB;
+}
+
+export function doesInternalSpecialistOfferService(
+  sp: Pick<SpecialistItem, 'id' | 'roleTitle' | 'specialties'>,
+  srv: Pick<ServiceItem, 'category' | 'categorySlug' | 'assignedSpecialistIds'>,
+  matchedLineSlugs?: string[]
+): boolean {
+  if (Array.isArray(srv.assignedSpecialistIds)) {
+    return srv.assignedSpecialistIds.includes(sp.id);
+  }
+  const slugs = matchedLineSlugs ?? resolveInternalSpecialistMatchedLineSlugs(sp);
+  if (slugs.length === 0) return false;
+  const sLabel = getServiceLineLabel(srv.categorySlug);
+  return slugs.some(
+    (ms) =>
+      areServiceLineSlugsEquivalent(ms, srv.categorySlug) ||
+      getServiceLineLabel(ms) === srv.category ||
+      (Boolean(sLabel) && getServiceLineLabel(ms) === sLabel)
+  );
+}
 
 export function mapServiceLineSlugToKitCategory(slug: string): string {
   const raw = String(slug || '').trim();
@@ -488,26 +816,37 @@ export function resolveHostVisibleSpecialists(params: {
       (s) => s.businessId === specBiz.id && s.isActive !== false
     );
 
-    const allowedSlugs =
+    const allowedSlugs = deduplicateCanonicalServiceLineSlugs(
       aff.allowedCategorySlugs && aff.allowedCategorySlugs.length > 0
         ? aff.allowedCategorySlugs
-        : getBusinessAllCategorySlugs(specBiz, specOwnServices);
+        : getBusinessAllCategorySlugs(specBiz, specOwnServices)
+    );
 
     const effectiveServices =
       specOwnServices.length > 0
         ? aff.allowedCategorySlugs && aff.allowedCategorySlugs.length > 0
           ? specOwnServices.filter((s) =>
-              aff.allowedCategorySlugs.includes(s.categorySlug)
+              allowedSlugs.some((slug) =>
+                areServiceLinesCompatibleForAffiliation(slug, s.categorySlug)
+              )
             )
           : specOwnServices
         : hostServices.filter(
-            (s) => allowedSlugs.length === 0 || allowedSlugs.includes(s.categorySlug)
+            (s) =>
+              allowedSlugs.length === 0 ||
+              allowedSlugs.some((slug) =>
+                areServiceLinesCompatibleForAffiliation(slug, s.categorySlug)
+              )
           );
 
     if (filterCategorySlug !== 'ALL') {
       const matchesLine =
-        allowedSlugs.includes(filterCategorySlug) ||
-        effectiveServices.some((s) => s.categorySlug === filterCategorySlug);
+        allowedSlugs.some((slug) =>
+          areServiceLineSlugsEquivalent(slug, filterCategorySlug)
+        ) ||
+        effectiveServices.some((s) =>
+          areServiceLineSlugsEquivalent(s.categorySlug, filterCategorySlug)
+        );
       if (!matchesLine) continue;
     }
 
@@ -550,47 +889,42 @@ export function resolveHostVisibleSpecialists(params: {
   );
 
   for (const sp of hostInternal) {
-    const specText = [sp.roleTitle, ...(sp.specialties || [])].join(' ');
-    const presetMatchedSlugs = ALL_SERVICE_LINE_OPTIONS.filter((opt) => {
-      const hasSlug = (sp.specialties || []).includes(opt.categorySlug);
-      const hasLabel = specText.includes(opt.label);
-      return hasSlug || hasLabel;
-    }).map((opt) => opt.categorySlug);
-
-    const customMatchedSlugs = (sp.specialties || [])
-      .filter((item) => isCustomServiceLineSlug(item))
-      .map((item) => item.trim());
-
-    const matchedLineSlugs = Array.from(
-      new Set([...presetMatchedSlugs, ...customMatchedSlugs])
-    );
+    const matchedLineSlugs = resolveInternalSpecialistMatchedLineSlugs(sp);
 
     if (filterCategorySlug !== 'ALL') {
-      const lineLabel = getServiceLineLabel(filterCategorySlug);
+      const filterLabel = getServiceLineLabel(filterCategorySlug);
       const matches =
-        matchedLineSlugs.includes(filterCategorySlug) ||
-        specText.includes(lineLabel) ||
-        (sp.specialties || []).includes(filterCategorySlug) ||
-        (sp.specialties || []).includes(lineLabel);
-      if (!matches && (sp.specialties || []).length > 0) {
+        matchedLineSlugs.some((ms) =>
+          areServiceLineSlugsEquivalent(ms, filterCategorySlug)
+        ) ||
+        (sp.specialties || []).some(
+          (item) =>
+            areServiceLineSlugsEquivalent(item, filterCategorySlug) ||
+            (Boolean(filterLabel) && item.trim() === filterLabel.trim())
+        );
+      if (!matches) {
         continue;
       }
     }
 
-    const lineScopedServices =
+    const lineCategoryServices =
       matchedLineSlugs.length > 0
         ? hostServices.filter((s) => {
             const sLabel = getServiceLineLabel(s.categorySlug);
-            return (
-              matchedLineSlugs.includes(s.categorySlug) ||
-              matchedLineSlugs.some(
-                (ms) => getServiceLineLabel(ms) === s.category || getServiceLineLabel(ms) === sLabel
-              )
+            return matchedLineSlugs.some(
+              (ms) =>
+                areServiceLineSlugsEquivalent(ms, s.categorySlug) ||
+                getServiceLineLabel(ms) === s.category ||
+                (Boolean(sLabel) && getServiceLineLabel(ms) === sLabel)
             );
           })
         : hostServices;
+
+    const lineScopedServices = lineCategoryServices.filter((s) =>
+      doesInternalSpecialistOfferService(sp, s, matchedLineSlugs)
+    );
     const effectiveInternalServices =
-      lineScopedServices.length > 0 ? lineScopedServices : hostServices;
+      lineCategoryServices.length > 0 ? lineScopedServices : hostServices;
 
     cards.push({
       id: sp.id,

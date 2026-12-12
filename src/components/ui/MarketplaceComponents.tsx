@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Clock,
   Heart,
@@ -268,10 +268,10 @@ export const BusinessCard: React.FC<{
   compact?: boolean;
 }> = ({ business, isFavorite, onToggleFavorite, compact = false }) => {
   const [imgErr, setImgErr] = useState(false);
+  const navigate = useNavigate();
   const {
     authUser,
     services,
-    openAuthModal,
     favoriteBusinessIds,
     toggleFavoriteBusiness,
   } = usePrototypeData();
@@ -292,11 +292,7 @@ export const BusinessCard: React.FC<{
     e.preventDefault();
     e.stopPropagation();
     if (!authUser) {
-      openAuthModal({
-        initialScreen: 'LOGIN',
-        defaultRole: 'CUSTOMER',
-        promptReason: `برای ذخیره «${business.name}» در علاقه‌مندی‌ها، وارد شوید یا ثبت‌نام کنید`,
-      });
+      navigate('/login');
       return;
     }
     handleToggleFavorite(business.id);
@@ -306,12 +302,7 @@ export const BusinessCard: React.FC<{
     if (!authUser) {
       e.preventDefault();
       e.stopPropagation();
-      openAuthModal({
-        initialScreen: 'LOGIN',
-        defaultRole: 'CUSTOMER',
-        redirectTo: `/booking/${business.slug}`,
-        promptReason: `برای رزرو نوبت در «${business.name}»، وارد شوید یا ثبت‌نام کنید`,
-      });
+      navigate(`/login?redirect=${encodeURIComponent(`/booking/${business.slug}`)}`);
     }
   };
 
@@ -690,9 +681,9 @@ export const ProfessionalCard: React.FC<{
   isFavorite?: boolean;
   onToggleFavorite?: (id: string) => void;
 }> = ({ specialist, businessSlug, isFavorite, onToggleFavorite }) => {
+  const navigate = useNavigate();
   const {
     authUser,
-    openAuthModal,
     businesses,
     favoriteSpecialistIds,
     toggleFavoriteSpecialist,
@@ -727,11 +718,7 @@ export const ProfessionalCard: React.FC<{
           e.preventDefault();
           e.stopPropagation();
           if (!authUser) {
-            openAuthModal({
-              initialScreen: 'LOGIN',
-              defaultRole: 'CUSTOMER',
-              promptReason: `برای ذخیره «${specialist.fullName}» در علاقه‌مندی‌ها، وارد شوید`,
-            });
+            navigate('/login');
             return;
           }
           handleToggleFavorite(specialist.id);
@@ -805,12 +792,7 @@ export const ProfessionalCard: React.FC<{
         onClick={(e) => {
           if (!authUser) {
             e.preventDefault();
-            openAuthModal({
-              initialScreen: 'LOGIN',
-              defaultRole: 'CUSTOMER',
-              redirectTo: bookingUrl,
-              promptReason: `برای رزرو نوبت با «${specialist.fullName}»، وارد شوید یا ثبت‌نام کنید`,
-            });
+            navigate(`/login?redirect=${encodeURIComponent(bookingUrl)}`);
           }
         }}
         className="w-full"
@@ -832,7 +814,8 @@ export const PopularServicePastelCard: React.FC<{
   bookingHref: string;
   toneIndex?: number;
 }> = ({ service, bookingHref, toneIndex = 0 }) => {
-  const { authUser, openAuthModal } = usePrototypeData();
+  const navigate = useNavigate();
+  const { authUser } = usePrototypeData();
   const tones = [
     {
       bg: 'bg-[#EDE9FE] border-[#DDD6FE]',
@@ -858,12 +841,7 @@ export const PopularServicePastelCard: React.FC<{
       onClick={(e) => {
         if (!authUser) {
           e.preventDefault();
-          openAuthModal({
-            initialScreen: 'LOGIN',
-            defaultRole: 'CUSTOMER',
-            redirectTo: bookingHref,
-            promptReason: `برای رزرو خدمت «${service.title}»، وارد شوید یا ثبت‌نام کنید`,
-          });
+          navigate(`/login?redirect=${encodeURIComponent(bookingHref)}`);
         }
       }}
       className={`group rounded-3xl border p-5 flex flex-col justify-between min-h-[155px] transition-all hover:-translate-y-0.5 hover:shadow-[0_12px_28px_-8px_rgba(139,92,246,0.20)] ${style.bg}`}
@@ -925,7 +903,8 @@ export const ServiceCard: React.FC<{
   selectedAddonKeys = [],
   onToggleAddon,
 }) => {
-  const { authUser, openAuthModal } = usePrototypeData();
+  const navigate = useNavigate();
+  const { authUser } = usePrototypeData();
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
   const showPopular = Boolean(service.isPopular || isPopularBadge);
   const cleanDescription = getMeaningfulServiceDescription(service);
@@ -1135,12 +1114,7 @@ export const ServiceCard: React.FC<{
               e.stopPropagation();
               if (!authUser) {
                 e.preventDefault();
-                openAuthModal({
-                  initialScreen: 'LOGIN',
-                  defaultRole: 'CUSTOMER',
-                  redirectTo: bookingHref,
-                  promptReason: `برای رزرو خدمت «${service.title}»، وارد شوید یا ثبت‌نام کنید`,
-                });
+                navigate(`/login?redirect=${encodeURIComponent(bookingHref)}`);
               }
             }}
             className="px-4 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors shadow-2xs shrink-0"

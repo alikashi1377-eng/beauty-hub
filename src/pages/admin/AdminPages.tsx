@@ -693,11 +693,19 @@ export const BusinessFullInspectModal: React.FC<{
             <div className="p-2.5 rounded-xl bg-white border border-[#CBD5E1]">
               <span className="text-[11px] text-[#64748B] block">۱. اشتراک و سهمیه نوبت:</span>
               <strong className="text-xs font-black text-[#061138] block truncate">
-                {q.isFreeTrial ? '۱۰ نوبت هدیه شروع' : q.planTitle}
+                {q.isFreeTrial ? '۱۰ نوبت هدیه (۷ روز)' : q.planTitle}
               </strong>
               <span className="text-[10px] text-[#0057FF] font-bold block">
                 {toPersianDigits(q.usedBookingsCount)} از {toPersianDigits(q.quotaLimit)} نوبت ({toPersianDigits(q.remainingBookingsCount)} مانده)
+                {q.isFreeTrial && q.isTrialStarted
+                  ? ` · ${toPersianDigits(q.trialDaysRemaining)} روز`
+                  : ''}
               </span>
+              {business.referredByName || business.referredByCode ? (
+                <span className="text-[10px] text-[#059669] font-bold block truncate">
+                  معرف: {business.referredByName || business.referredByCode}
+                </span>
+              ) : null}
             </div>
             <div className="p-2.5 rounded-xl bg-white border border-[#CBD5E1]">
               <span className="text-[11px] text-[#64748B] block">۲. جمع کل خدمات:</span>

@@ -11,6 +11,7 @@ import {
   Route,
   Routes,
   useLocation,
+  useParams,
 } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import {
@@ -23,6 +24,10 @@ import { NotFoundState } from './components/ui/StateViews';
 import { AppUpdateBanner } from './components/ui/AppUpdateBanner';
 import { RouteSeoManager } from './components/seo/RouteSeoManager';
 import { isChunkLoadError, lazyWithRetry } from './utils/lazyWithRetry';
+import {
+  normalizeReferralCodeInput,
+  savePendingReferralCodeToStorage,
+} from './utils/referralEngine';
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -106,6 +111,11 @@ const GuideDetailPage = lazyWithRetry(() =>
     default: m.GuideDetailPage,
   }))
 );
+const Icons3DShowcasePage = lazyWithRetry(() =>
+  import('./pages/public/Icons3DShowcasePage').then((m) => ({
+    default: m.Icons3DShowcasePage,
+  }))
+);
 
 const BusinessPublicProfileView = lazyWithRetry(() =>
   import('./pages/public/BusinessPublicPages').then((m) => ({
@@ -128,28 +138,63 @@ const BookingStepPage = lazyWithRetry(() =>
   }))
 );
 const CustomerAppointmentsPage = lazyWithRetry(() =>
-  import('./pages/customer/CustomerPages').then((m) => ({
-    default: m.CustomerAppointmentsPage,
+  import('./pages/customer/CustomerMinimalPortalPages').then((m) => ({
+    default: m.CustomerMinimalBookingsPage,
   }))
 );
 const CustomerFavoritesPage = lazyWithRetry(() =>
-  import('./pages/customer/CustomerPages').then((m) => ({
-    default: m.CustomerFavoritesPage,
+  import('./pages/customer/CustomerAccountSubPages').then((m) => ({
+    default: m.CustomerMinimalFavoritesPage,
   }))
 );
 const CustomerLoginPage = lazyWithRetry(() =>
-  import('./pages/customer/CustomerPages').then((m) => ({
-    default: m.CustomerLoginPage,
+  import('./pages/customer/CustomerAuthFlowPage').then((m) => ({
+    default: m.CustomerAuthFlowPage,
   }))
 );
 const CustomerOverviewPage = lazyWithRetry(() =>
-  import('./pages/customer/CustomerPages').then((m) => ({
-    default: m.CustomerOverviewPage,
+  import('./pages/customer/CustomerMinimalPortalPages').then((m) => ({
+    default: m.CustomerMinimalDashboardPage,
   }))
 );
 const CustomerProfilePage = lazyWithRetry(() =>
-  import('./pages/customer/CustomerPages').then((m) => ({
-    default: m.CustomerProfilePage,
+  import('./pages/customer/CustomerAccountSubPages').then((m) => ({
+    default: m.CustomerMinimalAccountHubPage,
+  }))
+);
+const CustomerProfileEditPage = lazyWithRetry(() =>
+  import('./pages/customer/CustomerAccountSubPages').then((m) => ({
+    default: m.CustomerMinimalProfileEditPage,
+  }))
+);
+const CustomerWalletPage = lazyWithRetry(() =>
+  import('./pages/customer/CustomerAccountSubPages').then((m) => ({
+    default: m.CustomerMinimalWalletPage,
+  }))
+);
+const CustomerTransactionsPage = lazyWithRetry(() =>
+  import('./pages/customer/CustomerAccountSubPages').then((m) => ({
+    default: m.CustomerMinimalTransactionsPage,
+  }))
+);
+const CustomerReferralPage = lazyWithRetry(() =>
+  import('./pages/customer/CustomerAccountSubPages').then((m) => ({
+    default: m.CustomerMinimalReferralPage,
+  }))
+);
+const CustomerRewardsPage = lazyWithRetry(() =>
+  import('./pages/customer/CustomerAccountSubPages').then((m) => ({
+    default: m.CustomerMinimalRewardsPage,
+  }))
+);
+const CustomerHelpPage = lazyWithRetry(() =>
+  import('./pages/customer/CustomerAccountSubPages').then((m) => ({
+    default: m.CustomerMinimalHelpPage,
+  }))
+);
+const CustomerMinimalBookingPage = lazyWithRetry(() =>
+  import('./pages/customer/CustomerMinimalBookingFlowPage').then((m) => ({
+    default: m.CustomerMinimalBookingFlowPage,
   }))
 );
 
@@ -254,6 +299,16 @@ const BusinessWorkshopsPage = lazyWithRetry(() =>
     default: m.BusinessWorkshopsPage,
   }))
 );
+const BusinessTimeBlockerPage = lazyWithRetry(() =>
+  import('./components/business/BusinessTimeBlockerPage').then((m) => ({
+    default: m.BusinessTimeBlockerPage,
+  }))
+);
+const BusinessStoryMakerPage = lazyWithRetry(() =>
+  import('./components/business/BusinessStoryMakerPage').then((m) => ({
+    default: m.BusinessStoryMakerPage,
+  }))
+);
 
 const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/admin/AdminPages').then((m) => ({
@@ -304,6 +359,20 @@ const AdminSettingsPage = lazyWithRetry(() =>
 const NotFoundRouteWrapper: React.FC = () => {
   const location = useLocation();
   return <NotFoundState attemptedPath={location.pathname} />;
+};
+
+const ReferralCaptureRedirect: React.FC = () => {
+  const { code } = useParams<{ code: string }>();
+  const normalized = normalizeReferralCodeInput(code);
+  React.useEffect(() => {
+    if (normalized) {
+      savePendingReferralCodeToStorage(normalized);
+    }
+  }, [normalized]);
+  const target = normalized
+    ? `/business/register?ref=${encodeURIComponent(normalized)}`
+    : '/business/register';
+  return <Navigate to={target} replace />;
 };
 
 const RequirePlatformAdmin: React.FC<{ children: React.ReactNode }> = ({
@@ -398,6 +467,7 @@ export default function App() {
               <Route path="/help" element={<HelpPage />} />
               <Route path="/guides" element={<GuidesIndexPage />} />
               <Route path="/guides/:slug" element={<GuideDetailPage />} />
+              <Route path="/3d-icons" element={<Icons3DShowcasePage />} />
 
             {/* ۲. صفحه عمومی کسب‌وکار */}
             <Route
@@ -449,6 +519,14 @@ export default function App() {
             />
             <Route path="/app/settings" element={<BusinessSettingsPage />} />
             <Route path="/app/workshops" element={<BusinessWorkshopsPage />} />
+            <Route
+              path="/app/time-blocker"
+              element={<BusinessTimeBlockerPage />}
+            />
+            <Route
+              path="/app/story-maker"
+              element={<BusinessStoryMakerPage />}
+            />
             <Route path="/app/more" element={<BusinessSettingsHubPage />} />
 
             {/* ۵. محیط مشتری */}
@@ -461,11 +539,27 @@ export default function App() {
             />
             <Route path="/me" element={<CustomerOverviewPage />} />
             <Route
+              path="/me/book/:businessSlug"
+              element={<CustomerMinimalBookingPage />}
+            />
+            <Route
               path="/me/appointments"
               element={<CustomerAppointmentsPage />}
             />
             <Route path="/me/favorites" element={<CustomerFavoritesPage />} />
             <Route path="/me/profile" element={<CustomerProfilePage />} />
+            <Route
+              path="/me/profile/edit"
+              element={<CustomerProfileEditPage />}
+            />
+            <Route path="/me/wallet" element={<CustomerWalletPage />} />
+            <Route
+              path="/me/transactions"
+              element={<CustomerTransactionsPage />}
+            />
+            <Route path="/me/referral" element={<CustomerReferralPage />} />
+            <Route path="/me/rewards" element={<CustomerRewardsPage />} />
+            <Route path="/me/help" element={<CustomerHelpPage />} />
 
             {/* ۶. پنل مدیریت پلتفرم — محافظت‌شده با نشست سرور و نقش PLATFORM_ADMIN */}
             <Route
@@ -540,6 +634,9 @@ export default function App() {
                 </RequirePlatformAdmin>
               }
             />
+
+            {/* مسیر لینک دعوت و کد معرف برای ثبت‌نام با تخفیف ۵۰٪ اولین پلن */}
+            <Route path="/r/:code" element={<ReferralCaptureRedirect />} />
 
             {/* مسیرهای کوتاه اختصاصی پروفایل کسب‌وکار برای لینک بایو و اشتراک‌گذاری */}
             <Route

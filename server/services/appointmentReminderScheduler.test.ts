@@ -147,6 +147,21 @@ test('runDueAppointmentRemindersCycle sends pattern 579348 once per stage and re
         return { rows: [], rowCount: 0 };
       }
       if (sql.includes('FROM appointments a')) {
+        assert.equal(
+          sql.includes('b.sms_reminder_24h'),
+          false,
+          'Query must not select non-existent b.sms_reminder_24h from businesses'
+        );
+        assert.equal(
+          sql.includes('LEFT JOIN business_settings bs ON bs.business_id = b.id'),
+          true,
+          'Query must LEFT JOIN business_settings'
+        );
+        assert.equal(
+          sql.includes('COALESCE(bs.sms_reminder_24h, TRUE)'),
+          true,
+          'Query must read bs.sms_reminder_24h from business_settings'
+        );
         return {
           rows: [
             {

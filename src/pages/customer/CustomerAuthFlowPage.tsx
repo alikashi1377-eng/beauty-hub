@@ -1,0 +1,954 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Check, ChevronRight, RefreshCw } from 'lucide-react';
+import { usePrototypeData } from '../../context/PrototypeDataContext';
+import { TimetoLogo } from '../../components/ui/TimetoLogo';
+import {
+  getAvatarsForGender,
+  TIMETO_CUSTOMER_AVATARS,
+} from '../../data/timetoAvatars';
+import {
+  clearCustomerAuthDraftStorage,
+  CustomerAuthProgressStep,
+  CustomerGenderChoice,
+  JALALI_MONTH_NAMES,
+  normalizeIranianCustomerPhone,
+  normalizeOtpCodeDigits,
+  readCustomerAuthDraftFromStorage,
+  saveCustomerAuthDraftToStorage,
+  validateCustomerProfileStep,
+  validateIranianCustomerPhone,
+} from '../../utils/customerPortalLogic';
+import {
+  isAutoPreviewDemoUser,
+  shouldDelegateToUnifiedAuthCard,
+} from '../../utils/landingRedirectLogic';
+import { toPersianDigits } from '../../utils/formatters';
+import { useCustomerTheme } from '../../utils/customerTheme';
+import { CustomerLoginPage as LegacyBusinessLoginPage } from './CustomerPages';
+
+type CustomerAuthStep = CustomerAuthProgressStep;
+
+const OTP_LENGTH = 6;
+const OTP_RESEND_SECONDS = 60;
+const BIRTH_YEARS = Array.from({ length: 65 }, (_, i) => String(1390 - i));
+const BIRTH_DAYS = Array.from({ length: 31 }, (_, i) => String(i + 1));
+
+export const CUSTOMER_TOUR_PENDING_KEY = 'timeto_customer_tour_pending_v1';
+export const CUSTOMER_EXTRA_PROFILE_PREFIX = 'timeto_customer_extra_profile_v1_';
+
+export const CustomerAuthFlowPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const {
+    dataMode,
+    authUser,
+    requestOtpLogin,
+    completeUnifiedAuthSession,
+    showToast,
+  } = usePrototypeData();
+  const { theme } = useCustomerTheme();
+
+  // اگر لینک مربوط به مدیر کل، پنل کسب‌وکار، دعوت‌نامه یا ورود با رمز عبور باشد، کارت یکپارچه ورود نمایش داده می‌شود
+  const isBusinessAuthRoute = useMemo(
+    () => shouldDelegateToUnifiedAuthCard(searchParams.toString()),
+    [searchParams]
+  );
+
+  const rawRedirect = searchParams.get('redirect') || '';
+  const safeRedirectPath =
+    rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
+      ? rawRedirect
+      : '/me';
+
+  const initialSavedDraft = useMemo(() => {
+    if (isBusinessAuthRoute) return null;
+    if (searchParams.get('restart') === '1') {
+      clearCustomerAuthDraftStorage();
+      return null;
+    }
+    return readCustomerAuthDraftFromStorage();
+  }, [isBusinessAuthRoute, searchParams]);
+
+  const [step, setStep] = useState<CustomerAuthStep>(() => {
+    const savedStep = initialSavedDraft?.step;
+    const savedPhone = normalizeIranianCustomerPhone(
+      initialSavedDraft?.normalizedPhone || initialSavedDraft?.phoneInput || ''
+    );
+    if (
+      savedStep &&
+      savedStep !== 'PHONE' &&
+      /^09\d{9}$/.test(savedPhone)
+    ) {
+      return savedStep;
+    }
+    return 'PHONE';
+  });
+  const [phoneInput, setPhoneInput] = useState(
+    () => initialSavedDraft?.phoneInput || initialSavedDraft?.normalizedPhone || ''
+  );
+  const [normalizedPhone, setNormalizedPhone] = useState(() =>
+    normalizeIranianCustomerPhone(
+      initialSavedDraft?.normalizedPhone || initialSavedDraft?.phoneInput || ''
+    )
+  );
+  const [firstName, setFirstName] = useState(
+    () => initialSavedDraft?.firstName || ''
+  );
+  const [lastName, setLastName] = useState(
+    () => initialSavedDraft?.lastName || ''
+  );
+  const [gender, setGender] = useState<CustomerGenderChoice>(
+    () => initialSavedDraft?.gender || 'FEMALE'
+  );
+  const [birthDay, setBirthDay] = useState(
+    () => initialSavedDraft?.birthDay || ''
+  );
+  const [birthMonth, setBirthMonth] = useState(
+    () => initialSavedDraft?.birthMonth || ''
+  );
+  const [birthYear, setBirthYear] = useState(
+    () => initialSavedDraft?.birthYear || ''
+  );
+
+  const [otpDigits, setOtpDigits] = useState<string[]>(
+    Array(OTP_LENGTH).fill('')
+  );
+  const [resendTimer, setResendTimer] = useState(() =>
+    initialSavedDraft?.step === 'OTP' ? 0 : OTP_RESEND_SECONDS
+  );
+  const [selectedAvatarId, setSelectedAvatarId] = useState(
+    () => initialSavedDraft?.selectedAvatarId || TIMETO_CUSTOMER_AVATARS[0].id
+  );
+  const [errorText, setErrorText] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+
+  // اگر کاربر واقعی مشتری قبلاً وارد شده، مستقیماً به داشبورد مشتری هدایت شود
+  useEffect(() => {
+    if (isBusinessAuthRoute) return;
+    if (!authUser || isAutoPreviewDemoUser(authUser)) return;
+    if (!authUser.roles.includes('BUSINESS_OWNER')) {
+      navigate(safeRedirectPath, { replace: true });
+    }
+  }, [authUser, isBusinessAuthRoute, safeRedirectPath, navigate]);
+
+  // ذخیره خودکار مراحل و اطلاعات ثبت‌نام مشتری برای ادامه مسیر در مراجعات بعدی
+  useEffect(() => {
+    if (isBusinessAuthRoute) return;
+    if (authUser && !isAutoPreviewDemoUser(authUser)) return;
+    if (
+      step === 'PHONE' &&
+      !phoneInput &&
+      !normalizedPhone &&
+      !firstName &&
+      !lastName &&
+      !birthDay &&
+      !birthMonth &&
+      !birthYear
+    ) {
+      return;
+    }
+    saveCustomerAuthDraftToStorage({
+      step,
+      phoneInput,
+      normalizedPhone,
+      firstName,
+      lastName,
+      gender,
+      birthDay,
+      birthMonth,
+      birthYear,
+      selectedAvatarId,
+    });
+  }, [
+    isBusinessAuthRoute,
+    authUser,
+    step,
+    phoneInput,
+    normalizedPhone,
+    firstName,
+    lastName,
+    gender,
+    birthDay,
+    birthMonth,
+    birthYear,
+    selectedAvatarId,
+  ]);
+
+  // تایمر شمارش معکوس ارسال مجدد کد تایید
+  useEffect(() => {
+    if (step !== 'OTP' || resendTimer <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendTimer((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [step, resendTimer]);
+
+  // فیلتر قطعی آواتارها فقط برای جنسیت انتخاب‌شده و تنظیم اولین آواتار همان جنسیت
+  const genderAvatars = useMemo(() => getAvatarsForGender(gender), [gender]);
+
+  useEffect(() => {
+    if (
+      genderAvatars.length > 0 &&
+      !genderAvatars.some((a) => a.id === selectedAvatarId)
+    ) {
+      setSelectedAvatarId(genderAvatars[0].id);
+    }
+  }, [genderAvatars, selectedAvatarId]);
+
+  const selectedAvatar = useMemo(
+    () =>
+      genderAvatars.find((a) => a.id === selectedAvatarId) || genderAvatars[0],
+    [genderAvatars, selectedAvatarId]
+  );
+
+  if (isBusinessAuthRoute) {
+    return <LegacyBusinessLoginPage />;
+  }
+
+  const handleRestartRegistration = () => {
+    clearCustomerAuthDraftStorage();
+    setErrorText('');
+    setPhoneInput('');
+    setNormalizedPhone('');
+    setFirstName('');
+    setLastName('');
+    setGender('FEMALE');
+    setBirthDay('');
+    setBirthMonth('');
+    setBirthYear('');
+    setOtpDigits(Array(OTP_LENGTH).fill(''));
+    setStep('PHONE');
+  };
+
+  const handleBack = () => {
+    setErrorText('');
+    if (step === 'AVATAR') {
+      saveCustomerAuthDraftToStorage({ step: 'OTP' });
+      setStep('OTP');
+      return;
+    }
+    if (step === 'OTP') {
+      saveCustomerAuthDraftToStorage({ step: 'PROFILE' });
+      setStep('PROFILE');
+      return;
+    }
+    if (step === 'PROFILE') {
+      saveCustomerAuthDraftToStorage({ step: 'PHONE' });
+      setStep('PHONE');
+      return;
+    }
+    clearCustomerAuthDraftStorage();
+    navigate('/intro');
+  };
+
+  const handlePhoneSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const check = validateIranianCustomerPhone(phoneInput);
+    if (!check.valid) {
+      setErrorText(check.error || 'شماره موبایل معتبر نیست.');
+      return;
+    }
+    setErrorText('');
+    setNormalizedPhone(check.normalized);
+    saveCustomerAuthDraftToStorage({
+      step: 'PROFILE',
+      phoneInput: check.normalized,
+      normalizedPhone: check.normalized,
+    });
+    setStep('PROFILE');
+  };
+
+  const handleProfileSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const check = validateCustomerProfileStep({
+      firstName,
+      lastName,
+      gender,
+      birthDay,
+      birthMonth,
+      birthYear,
+    });
+    if (!check.valid) {
+      setErrorText(check.error || 'لطفاً مشخصات خود را کامل وارد کنید.');
+      return;
+    }
+    setErrorText('');
+    setIsSubmitting(true);
+    try {
+      await requestOtpLogin(normalizedPhone);
+      setOtpDigits(Array(OTP_LENGTH).fill(''));
+      setResendTimer(OTP_RESEND_SECONDS);
+      saveCustomerAuthDraftToStorage({
+        step: 'OTP',
+        phoneInput,
+        normalizedPhone,
+        firstName,
+        lastName,
+        gender,
+        birthDay,
+        birthMonth,
+        birthYear,
+      });
+      setStep('OTP');
+      window.setTimeout(() => {
+        otpRefs.current[0]?.focus();
+      }, 60);
+    } catch (err) {
+      setErrorText(
+        err instanceof Error
+          ? err.message
+          : 'ارسال کد تایید با خطا مواجه شد. لطفاً دوباره تلاش کنید.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (resendTimer > 0 || isSubmitting) return;
+    setErrorText('');
+    setIsSubmitting(true);
+    try {
+      await requestOtpLogin(normalizedPhone);
+      setResendTimer(OTP_RESEND_SECONDS);
+      showToast('کد تایید جدید ارسال شد.', 'success');
+    } catch (err) {
+      setErrorText(
+        err instanceof Error ? err.message : 'ارسال مجدد کد انجام نشد.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleOtpInput = (index: number, rawVal: string) => {
+    const clean = normalizeOtpCodeDigits(rawVal, OTP_LENGTH);
+    if (clean.length > 1) {
+      const next = Array(OTP_LENGTH).fill('');
+      for (let i = 0; i < Math.min(clean.length, OTP_LENGTH); i += 1) {
+        next[i] = clean[i];
+      }
+      setOtpDigits(next);
+      const focusIdx = Math.min(clean.length, OTP_LENGTH - 1);
+      otpRefs.current[focusIdx]?.focus();
+      return;
+    }
+    const next = [...otpDigits];
+    next[index] = clean;
+    setOtpDigits(next);
+    if (clean && index < OTP_LENGTH - 1) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (
+    index: number,
+    event: React.KeyboardEvent<HTMLInputElement>
+  ) => {
+    if (event.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    }
+  };
+
+  const handleOtpSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const code = otpDigits.join('');
+    if (code.length < OTP_LENGTH) {
+      setErrorText('لطفاً هر ۶ رقم کد تایید را وارد کنید.');
+      return;
+    }
+    setErrorText('');
+    saveCustomerAuthDraftToStorage({ step: 'AVATAR' });
+    setStep('AVATAR');
+  };
+
+  const handleConfirmAvatar = async () => {
+    setErrorText('');
+    setIsSubmitting(true);
+    try {
+      const fullName = `${firstName.trim()} ${lastName.trim()}`.trim();
+      await completeUnifiedAuthSession({
+        phone: normalizedPhone,
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        fullName,
+        gender,
+        role: 'CUSTOMER',
+        avatarUrl: selectedAvatar.src,
+      });
+
+      clearCustomerAuthDraftStorage();
+      try {
+        window.localStorage.setItem(
+          `${CUSTOMER_EXTRA_PROFILE_PREFIX}${normalizedPhone}`,
+          JSON.stringify({
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            gender,
+            birthDay,
+            birthMonth,
+            birthYear,
+            birthDateJalali: `${birthDay} ${birthMonth} ${birthYear}`,
+            avatarId: selectedAvatar.id,
+            avatarUrl: selectedAvatar.src,
+          })
+        );
+        window.localStorage.setItem(CUSTOMER_TOUR_PENDING_KEY, normalizedPhone);
+      } catch {
+        // ignore storage quota errors
+      }
+
+      navigate(safeRedirectPath, { replace: true });
+    } catch (err) {
+      setErrorText(
+        err instanceof Error
+          ? err.message
+          : 'تکمیل ثبت‌نام انجام نشد. لطفاً دوباره تلاش کنید.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const formattedCountdown = `${toPersianDigits(
+    Math.floor(resendTimer / 60)
+  )}:${toPersianDigits(String(resendTimer % 60).padStart(2, '0'))}`;
+
+  return (
+    <div
+      data-testid="customer-auth-flow-page"
+      className="min-h-screen w-full bg-[#F6F8FC] dark:bg-[#070D1F] flex flex-col justify-between px-4 py-6 sm:py-10 transition-colors"
+    >
+      {/* بخش مرکزی کارت ثبت‌نام / ورود */}
+      <div className="w-full max-w-[420px] mx-auto">
+        {/* نوار بالای مینیمال: دکمه بازگشت سمت راست + لوگوی تایم تو سمت چپ */}
+        <div className="flex items-center justify-between mb-6 px-1">
+          <button
+            type="button"
+            onClick={handleBack}
+            data-testid="customer-auth-back-btn"
+            aria-label="بازگشت به مرحله قبل"
+            className="w-10 h-10 rounded-full bg-white dark:bg-slate-900 border border-[#E6EDF7] dark:border-slate-800 text-[#061138] dark:text-white hover:border-[#0057FF] hover:text-[#0057FF] flex items-center justify-center shadow-[0_4px_14px_rgba(6,17,56,0.05)] transition-colors cursor-pointer"
+          >
+            <ChevronRight className="w-5 h-5" />
+          </button>
+
+          <Link to="/intro" aria-label="صفحه اصلی تایم تو">
+            <TimetoLogo
+              size="sm"
+              theme={theme === 'dark' ? 'dark' : 'light'}
+              showPersianSubtitle={false}
+            />
+          </Link>
+        </div>
+
+        {/* کارت اصلی مراحل */}
+        <div className="bg-white dark:bg-slate-900 rounded-[24px] border border-[#E8EEF6] dark:border-slate-800 shadow-[0_14px_40px_-18px_rgba(6,17,56,0.09)] px-6 py-7 sm:px-7 sm:py-8">
+          {/* گام ۱: شماره موبایل */}
+          {step === 'PHONE' ? (
+            <form
+              onSubmit={handlePhoneSubmit}
+              data-testid="customer-step-phone"
+              className="space-y-5"
+            >
+              <div className="text-center space-y-1.5">
+                <p className="text-xs font-medium text-[#94A3B8]">
+                  به تایم تو خوش آمدید
+                </p>
+                <h1 className="text-xl sm:text-[22px] font-black text-[#061138] dark:text-white leading-snug">
+                  شماره موبایل خود را وارد نمایید
+                </h1>
+                <p className="text-xs text-[#64748B] dark:text-slate-400">
+                  برای رزرو آنلاین نوبت و مشاهده نوبت‌های خود وارد شوید
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="customer-phone-input"
+                  className="block text-xs font-bold text-[#334155] dark:text-slate-300"
+                >
+                  شماره موبایل
+                </label>
+                <input
+                  id="customer-phone-input"
+                  type="tel"
+                  inputMode="numeric"
+                  dir="ltr"
+                  autoFocus
+                  value={phoneInput}
+                  onChange={(e) => {
+                    setPhoneInput(normalizeIranianCustomerPhone(e.target.value));
+                    if (errorText) setErrorText('');
+                  }}
+                  placeholder="09123456789"
+                  data-testid="customer-phone-input"
+                  className="w-full h-12 px-4 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-center text-sm font-bold text-[#061138] dark:text-white tabular-nums tracking-wider focus:outline-none transition-colors"
+                />
+              </div>
+
+              {errorText ? (
+                <p
+                  role="alert"
+                  className="text-xs font-bold text-[#DC2626] dark:text-red-400 text-center"
+                >
+                  {errorText}
+                </p>
+              ) : null}
+
+              <button
+                type="submit"
+                data-testid="customer-phone-submit"
+                className="w-full h-12 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
+              >
+                ادامه
+              </button>
+            </form>
+          ) : null}
+
+          {/* گام ۲: نام و نام خانوادگی، جنسیت و تاریخ تولد */}
+          {step === 'PROFILE' ? (
+            <form
+              onSubmit={handleProfileSubmit}
+              data-testid="customer-step-profile"
+              className="space-y-4"
+            >
+              <div className="text-center space-y-1">
+                <p className="text-xs font-medium text-[#94A3B8]">
+                  به تایم تو خوش آمدید
+                </p>
+                <h1 className="text-lg sm:text-xl font-black text-[#061138] dark:text-white leading-snug">
+                  لطفاً نام و نام خانوادگی خود را وارد نمایید
+                </h1>
+                <p
+                  className="text-xs font-semibold text-[#64748B] dark:text-slate-400 tabular-nums pt-0.5"
+                  dir="ltr"
+                >
+                  شماره شما: {toPersianDigits(normalizedPhone)}
+                </p>
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                <label
+                  htmlFor="customer-first-name"
+                  className="block text-xs font-bold text-[#334155] dark:text-slate-300"
+                >
+                  نام
+                </label>
+                <input
+                  id="customer-first-name"
+                  type="text"
+                  autoFocus
+                  value={firstName}
+                  onChange={(e) => {
+                    setFirstName(e.target.value);
+                    if (errorText) setErrorText('');
+                  }}
+                  placeholder="مثلاً سارا"
+                  data-testid="customer-first-name-input"
+                  className="w-full h-11 px-4 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-sm font-semibold text-[#061138] dark:text-white focus:outline-none transition-colors"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="customer-last-name"
+                  className="block text-xs font-bold text-[#334155] dark:text-slate-300"
+                >
+                  نام خانوادگی
+                </label>
+                <input
+                  id="customer-last-name"
+                  type="text"
+                  value={lastName}
+                  onChange={(e) => {
+                    setLastName(e.target.value);
+                    if (errorText) setErrorText('');
+                  }}
+                  placeholder="مثلاً محمدی"
+                  data-testid="customer-last-name-input"
+                  className="w-full h-11 px-4 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-sm font-semibold text-[#061138] dark:text-white focus:outline-none transition-colors"
+                />
+              </div>
+
+              {/* انتخاب جنسیت */}
+              <div className="space-y-1.5">
+                <span className="block text-xs font-bold text-[#334155] dark:text-slate-300">
+                  جنسیت
+                </span>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setGender('FEMALE')}
+                    data-testid="customer-gender-female"
+                    className={`h-11 rounded-full text-xs font-extrabold transition-colors cursor-pointer ${
+                      gender === 'FEMALE'
+                        ? 'bg-[#061138] dark:bg-[#0057FF] text-white shadow-[0_6px_16px_rgba(6,17,56,0.22)]'
+                        : 'bg-[#F1F5F9] dark:bg-slate-800 text-[#475569] dark:text-slate-300 hover:bg-[#E2E8F0] dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    خانم
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGender('MALE')}
+                    data-testid="customer-gender-male"
+                    className={`h-11 rounded-full text-xs font-extrabold transition-colors cursor-pointer ${
+                      gender === 'MALE'
+                        ? 'bg-[#061138] dark:bg-[#0057FF] text-white shadow-[0_6px_16px_rgba(6,17,56,0.22)]'
+                        : 'bg-[#F1F5F9] dark:bg-slate-800 text-[#475569] dark:text-slate-300 hover:bg-[#E2E8F0] dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    آقا
+                  </button>
+                </div>
+              </div>
+
+              {/* تاریخ تولد شمسی (خالی در شروع و اجباری) */}
+              <div className="space-y-1.5">
+                <span className="block text-xs font-bold text-[#334155] dark:text-slate-300">
+                  تاریخ تولد <span className="text-[#EF4444]">*</span>
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    aria-label="روز تولد"
+                    data-testid="customer-birth-day"
+                    value={birthDay}
+                    onChange={(e) => {
+                      setBirthDay(e.target.value);
+                      if (errorText) setErrorText('');
+                    }}
+                    className={`h-11 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-xs font-bold tabular-nums focus:outline-none cursor-pointer ${
+                      birthDay ? 'text-[#061138] dark:text-white' : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    <option value="">روز</option>
+                    {BIRTH_DAYS.map((day) => (
+                      <option key={day} value={day}>
+                        {toPersianDigits(day)}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="ماه تولد"
+                    data-testid="customer-birth-month"
+                    value={birthMonth}
+                    onChange={(e) => {
+                      setBirthMonth(e.target.value);
+                      if (errorText) setErrorText('');
+                    }}
+                    className={`h-11 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-xs font-bold focus:outline-none cursor-pointer ${
+                      birthMonth ? 'text-[#061138] dark:text-white' : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    <option value="">ماه</option>
+                    {JALALI_MONTH_NAMES.map((month) => (
+                      <option key={month} value={month}>
+                        {month}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="سال تولد"
+                    data-testid="customer-birth-year"
+                    value={birthYear}
+                    onChange={(e) => {
+                      setBirthYear(e.target.value);
+                      if (errorText) setErrorText('');
+                    }}
+                    className={`h-11 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-xs font-bold tabular-nums focus:outline-none cursor-pointer ${
+                      birthYear ? 'text-[#061138] dark:text-white' : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    <option value="">سال</option>
+                    {BIRTH_YEARS.map((year) => (
+                      <option key={year} value={year}>
+                        {toPersianDigits(year)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {errorText ? (
+                <p
+                  role="alert"
+                  className="text-xs font-bold text-[#DC2626] dark:text-red-400 text-center"
+                >
+                  {errorText}
+                </p>
+              ) : null}
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                data-testid="customer-profile-submit"
+                className="w-full h-12 mt-2 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] disabled:opacity-60 text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
+              >
+                {isSubmitting ? 'در حال ارسال کد...' : 'ارسال کد تایید'}
+              </button>
+            </form>
+          ) : null}
+
+          {/* گام ۳: ورود کد تایید ۶ رقمی */}
+          {step === 'OTP' ? (
+            <form
+              onSubmit={handleOtpSubmit}
+              data-testid="customer-step-otp"
+              className="space-y-5"
+            >
+              <div className="text-center space-y-1.5">
+                <p className="text-xs font-medium text-[#94A3B8]">
+                  به تایم تو خوش آمدید
+                </p>
+                <h1 className="text-xl font-black text-[#061138] dark:text-white">
+                  کد تایید را وارد نمایید
+                </h1>
+                <p className="text-xs text-[#64748B] dark:text-slate-400 tabular-nums">
+                  کد تایید به شماره{' '}
+                  <span className="font-bold text-[#061138] dark:text-white" dir="ltr">
+                    {toPersianDigits(normalizedPhone)}
+                  </span>{' '}
+                  ارسال شد.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-xs font-bold text-[#334155] dark:text-slate-300">
+                  کد تایید
+                </span>
+                <div dir="ltr" className="grid grid-cols-6 gap-2">
+                  {otpDigits.map((digit, index) => (
+                    <input
+                      key={index}
+                      ref={(el) => {
+                        otpRefs.current[index] = el;
+                      }}
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={OTP_LENGTH}
+                      value={digit}
+                      onChange={(e) => handleOtpInput(index, e.target.value)}
+                      onKeyDown={(e) => handleOtpKeyDown(index, e)}
+                      aria-label={`رقم ${index + 1} کد تایید`}
+                      data-testid={`customer-otp-box-${index}`}
+                      className="w-full h-12 rounded-[12px] bg-[#F1F5F9] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] focus:ring-2 focus:ring-[#0057FF]/15 text-center text-base font-black text-[#061138] dark:text-white tabular-nums focus:outline-none transition-all"
+                    />
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between pt-1 text-[11px]">
+                  <span className="text-[#94A3B8] tabular-nums">
+                    {resendTimer > 0
+                      ? `انتظار تا ${formattedCountdown}`
+                      : 'کد دریافت نشد؟'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResendOtp}
+                    disabled={resendTimer > 0 || isSubmitting}
+                    className={`inline-flex items-center gap-1 font-bold transition-colors ${
+                      resendTimer > 0
+                        ? 'text-[#94A3B8] cursor-not-allowed'
+                        : 'text-[#0057FF] dark:text-[#38BDF8] hover:text-[#061138] cursor-pointer'
+                    }`}
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>درخواست مجدد کد</span>
+                  </button>
+                </div>
+
+                {dataMode === 'mock' ? (
+                  <button
+                    type="button"
+                    onClick={() => setOtpDigits(['1', '2', '3', '4', '5', '6'])}
+                    data-testid="customer-otp-autofill-demo"
+                    className="w-full py-1.5 rounded-[10px] bg-[#EFF6FF] dark:bg-blue-950/50 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold hover:bg-[#DBEAFE] transition-colors cursor-pointer"
+                  >
+                    تکمیل سریع کد آزمایشی (۱۲۳۴۵۶)
+                  </button>
+                ) : null}
+              </div>
+
+              {errorText ? (
+                <p
+                  role="alert"
+                  className="text-xs font-bold text-[#DC2626] dark:text-red-400 text-center"
+                >
+                  {errorText}
+                </p>
+              ) : null}
+
+              <button
+                type="submit"
+                data-testid="customer-otp-submit"
+                className="w-full h-12 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
+              >
+                ثبت کد تایید
+              </button>
+            </form>
+          ) : null}
+
+          {/* گام ۴: انتخاب آواتار اختصاصی تایم تو */}
+          {step === 'AVATAR' ? (
+            <div
+              data-testid="customer-step-avatar"
+              className="space-y-6 text-center"
+            >
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-[#94A3B8]">
+                  برای تکمیل ثبت‌نام
+                </p>
+                <h1 className="text-lg sm:text-xl font-black text-[#061138] dark:text-white">
+                  {firstName.trim() || 'دوست'} عزیز، آواتار خود را انتخاب کن
+                </h1>
+              </div>
+
+              {/* پیش‌نمایش بزرگ آواتار انتخاب‌شده */}
+              <div className="flex justify-center">
+                <div
+                  style={{ backgroundColor: selectedAvatar.ringBg }}
+                  className="relative w-28 h-28 rounded-full p-1 ring-4 ring-[#0057FF]/20 shadow-[0_14px_30px_-10px_rgba(0,87,255,0.28)]"
+                >
+                  <img
+                    src={selectedAvatar.src}
+                    alt={selectedAvatar.label}
+                    className="w-full h-full rounded-full object-cover"
+                  />
+                  <span className="absolute bottom-0.5 right-0.5 w-7 h-7 rounded-full bg-[#0057FF] text-white border-2 border-white flex items-center justify-center shadow-sm">
+                    <Check className="w-3.5 h-3.5" strokeWidth={3} />
+                  </span>
+                </div>
+              </div>
+
+              {/* شبکه آواتارهای اختصاصی برند تایم تو (مختص جنسیت انتخاب‌شده) */}
+              <div
+                data-testid="customer-avatar-grid"
+                className="grid grid-cols-4 gap-3 pt-1"
+              >
+                {genderAvatars.map((avatar) => {
+                  const isActive = avatar.id === selectedAvatar.id;
+                  return (
+                    <button
+                      key={avatar.id}
+                      type="button"
+                      onClick={() => setSelectedAvatarId(avatar.id)}
+                      aria-label={avatar.label}
+                      data-testid={`customer-avatar-option-${avatar.id}`}
+                      style={{ backgroundColor: avatar.ringBg }}
+                      className={`relative aspect-square rounded-full p-0.5 transition-all cursor-pointer ${
+                        isActive
+                          ? 'ring-3 ring-[#0057FF] scale-105 shadow-[0_8px_18px_rgba(0,87,255,0.28)]'
+                          : 'ring-1 ring-[#E2E8F0] hover:scale-105 opacity-90 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={avatar.src}
+                        alt={avatar.label}
+                        className="w-full h-full rounded-full object-cover"
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+
+              {errorText ? (
+                <p role="alert" className="text-xs font-bold text-[#DC2626]">
+                  {errorText}
+                </p>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={handleConfirmAvatar}
+                disabled={isSubmitting}
+                data-testid="customer-avatar-confirm"
+                className="w-full h-12 rounded-full bg-[#061138] hover:bg-[#0057FF] disabled:opacity-60 text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
+              >
+                {isSubmitting ? 'در حال ورود به داشبورد...' : 'تایید آواتار'}
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {/* کارت پشتیبانی مینیمال زیر کارت اصلی */}
+        {step !== 'AVATAR' ? (
+          <div className="mt-4 bg-white dark:bg-slate-900 rounded-2xl border border-[#E8EEF6] dark:border-slate-800 px-5 py-4 text-center space-y-2 shadow-[0_6px_20px_-14px_rgba(6,17,56,0.08)]">
+            {step !== 'PHONE' ? (
+              <div className="pb-2 border-b border-[#F1F5F9] dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleRestartRegistration}
+                  data-testid="customer-auth-restart-btn"
+                  className="text-[11px] font-bold text-[#0057FF] hover:underline cursor-pointer"
+                >
+                  شروع مجدد با شماره موبایل دیگر
+                </button>
+              </div>
+            ) : null}
+            <div>
+              <p className="text-[11px] font-medium text-[#94A3B8]">
+                سوالی دارید؟
+              </p>
+              <p className="text-xs text-[#64748B] dark:text-slate-300 mt-0.5">
+                همین حالا با{' '}
+                <Link
+                  to="/help"
+                  className="font-extrabold text-[#0057FF] hover:underline"
+                >
+                  پشتیبانی
+                </Link>{' '}
+                در ارتباط باشید
+              </p>
+            </div>
+            <div className="pt-2 border-t border-[#F1F5F9] dark:border-slate-800 space-y-2">
+              <div>
+                <Link
+                  to="/login?mode=login"
+                  data-testid="customer-auth-unified-login-link"
+                  className="text-[11px] font-extrabold text-[#0057FF] hover:underline"
+                >
+                  قبلاً حساب دارید یا مدیر / همکار هستید؟ ورود با رمز عبور یا کد تایید
+                </Link>
+              </div>
+              <div>
+                <Link
+                  to="/business/register"
+                  className="text-[11px] font-bold text-[#64748B] dark:text-slate-400 hover:text-[#0057FF] transition-colors"
+                >
+                  صاحب سالن یا متخصص هستید؟ ثبت‌نام و ورود به پنل کسب‌وکار
+                </Link>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-4 text-center">
+            <button
+              type="button"
+              onClick={handleRestartRegistration}
+              data-testid="customer-auth-restart-btn"
+              className="text-[11px] font-bold text-[#64748B] hover:text-[#0057FF] cursor-pointer"
+            >
+              تغییر شماره موبایل یا شروع مجدد
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* امضای مینیمال پایین صفحه */}
+      <footer className="pt-8 text-center">
+        <p
+          dir="ltr"
+          className="text-[11px] font-semibold text-[#94A3B8] tracking-wide"
+        >
+          POWERED BY <span className="font-extrabold text-[#475569]">timeto.ir</span>
+        </p>
+      </footer>
+    </div>
+  );
+};

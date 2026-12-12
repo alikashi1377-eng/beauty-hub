@@ -20,6 +20,7 @@ import {
   SAMPLE_SERVICES,
   SAMPLE_SPECIALISTS,
   SAMPLE_SUBSCRIPTION_PLANS,
+  SAMPLE_WORKSHOPS,
 } from '../mocks/sampleData';
 import {
   ApiClientError,
@@ -52,6 +53,11 @@ import {
   writeRealBootstrapSnapshot,
 } from '../utils/bootstrapHydration';
 import {
+  buildSafeServiceCategorySlug,
+  reconcilePersistedServiceInList,
+  sharedServiceCreateQueue,
+} from '../utils/serviceIntegrity';
+import {
   AdPackageItem,
   AdminNotificationItem,
   AdminNotificationSettings,
@@ -77,6 +83,7 @@ import {
   PaymentGatewayConfig,
   PaymentOrderItem,
   PlatformBusinessNoticeItem,
+  ReferralRedemptionItem,
   ReviewItem,
   ServiceItem,
   SettlementRequestItem,
@@ -114,13 +121,26 @@ import { validateReviewContent } from '../utils/reviewModeration';
 import {
   calculateBookingFinancialBreakdown,
   computeBusinessFinancialDossier,
+  FREE_TRIAL_DAYS_QUOTA,
   isAppointmentEligibleForSettlement,
   normalizeDepositPercent,
   resolveAppointmentFinancialBreakdown,
   resolveBusinessCommissionMeta,
+  resolveBusinessSubscriptionQuotaStatus,
   TIMETO_MONTHLY_PACKAGES,
   validateServiceAntiFraud,
 } from '../utils/financialEngine';
+import {
+  clearPendingReferralCodeFromStorage,
+  generateBusinessReferralCode,
+  getPendingReferralCodeFromStorage,
+  isBusinessEligibleForReferralDiscount,
+  normalizeReferralCodeInput,
+  REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT,
+  REFERRER_REWARD_TOMAN,
+  ResolvedReferralOwner,
+  resolveReferralCodeOwner,
+} from '../utils/referralEngine';
 import {
   calculateCancellationRefundForAppointment,
   resolveAdminBusinessGrantDecision,
@@ -138,12 +158,18 @@ import {
   updateMemoryAccountPhoneOrProfile,
 } from '../components/auth/timetoAuthFlow';
 import { saveVisitorRole } from '../components/home/timetoHomeData';
+import { dispatchBusinessPushNotification } from '../utils/businessNotifications';
 import { resolveCurrentUserBusiness } from '../utils/businessResolution';
 import {
   computeAppointmentReminderSchedule,
   findDueAppointmentReminders,
   findSlotConflict,
 } from '../utils/manualBookingEngine';
+import { clearCustomerAuthDraftStorage } from '../utils/customerPortalLogic';
+import {
+  clearOnboardingProgressStorage,
+  readOnboardingProgressFromStorage,
+} from '../utils/businessOnboardingCatalog';
 
 let uniqueIdCounter = 0;
 function makeUniqueId(prefix: string): string {
@@ -225,6 +251,8 @@ interface PrototypeDataContextValue {
   ownedBusinessId: string | null;
   selectPreviewBusiness: (businessId: string) => void;
   isAuthModalOpen: boolean;
+  isBusinessServicesOverview: boolean;
+  setIsBusinessServicesOverview: (isOverview: boolean) => void;
   authModalOptions: AuthModalOpenOptions;
   openAuthModal: (options?: AuthModalOpenOptions) => void;
   closeAuthModal: () => void;
@@ -240,6 +268,7 @@ interface PrototypeDataContextValue {
     salonInfo?: {
       businessName: string;
       businessType: BusinessType;
+      slug?: string;
       categorySlug?: string;
       categorySlugs?: string[];
       medicalLicenseNumber?: string;
@@ -469,6 +498,7 @@ interface PrototypeDataContextValue {
     notes?: string;
   }) => WorkshopRegistrationItem | null;
   toggleWorkshopRegistrationAttended: (registrationId: string) => void;
+  issueWorkshopCertificate: (registrationId: string) => void;
   campaigns: MarketingCampaignItem[];
   addCampaign: (item: Omit<MarketingCampaignItem, 'id'>) => void;
   discountCodes: DiscountCodeItem[];
@@ -528,6 +558,12 @@ interface PrototypeDataContextValue {
   paymentConfig: PaymentGatewayConfig;
   updatePaymentConfig: (patch: Partial<PaymentGatewayConfig>) => void;
   paymentOrders: PaymentOrderItem[];
+  referralRedemptions: ReferralRedemptionItem[];
+  applyBusinessReferralCode: (
+    businessId: string,
+    rawCode: string
+  ) => { ok: boolean; error?: string; owner?: ResolvedReferralOwner };
+  clearBusinessReferralCode: (businessId: string) => void;
   submitPaymentOrder: (
     input: Omit<PaymentOrderItem, 'id' | 'createdAtJalali' | 'status'>,
     autoApprove?: boolean
@@ -628,6 +664,8 @@ const INITIAL_ONBOARDING_DRAFT: OnboardingDraft = {
   mapLat: 32.6288,
   mapLng: 51.6621,
   shortDescription: '',
+  teamEnvironment: 'SOLO',
+  includeOwnerAsSpecialist: true,
   services: [],
   staff: [],
   workingHours: [
@@ -642,6 +680,10 @@ const INITIAL_ONBOARDING_DRAFT: OnboardingDraft = {
   licenseCode: '',
   nationalIdNumber: '',
   selectedPlanId: 'plan-free-start',
+  lateCancellationPenaltyPercent: 30,
+  bankCardNumber: '',
+  bankShebaNumber: '',
+  bankAccountHolder: '',
 };
 
 const INITIAL_BOOKING_DRAFT: BookingDraft = {
@@ -733,6 +775,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
+  const [isBusinessServicesOverview, setIsBusinessServicesOverview] =
+    useState<boolean>(true);
   const [authModalOptions, setAuthModalOptions] =
     useState<AuthModalOpenOptions>({
       initialScreen: 'LOGIN',
@@ -1126,7 +1170,40 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               : b.contractAccepted,
           contractAcceptedAtJalali:
             safeOv.contractAcceptedAtJalali || b.contractAcceptedAtJalali,
-          trialDaysRemaining: undefined,
+          trialDaysRemaining:
+            typeof safeOv.trialDaysRemaining === 'number'
+              ? safeOv.trialDaysRemaining
+              : b.trialDaysRemaining,
+          freeTrialStartedAtMs:
+            typeof safeOv.freeTrialStartedAtMs === 'number'
+              ? safeOv.freeTrialStartedAtMs
+              : b.freeTrialStartedAtMs,
+          freeTrialDurationDays:
+            typeof safeOv.freeTrialDurationDays === 'number'
+              ? safeOv.freeTrialDurationDays
+              : b.freeTrialDurationDays ?? FREE_TRIAL_DAYS_QUOTA,
+          createdAtMs:
+            typeof safeOv.createdAtMs === 'number'
+              ? safeOv.createdAtMs
+              : b.createdAtMs,
+          planExpiresAtMs:
+            typeof safeOv.planExpiresAtMs === 'number'
+              ? safeOv.planExpiresAtMs
+              : b.planExpiresAtMs,
+          businessReferralCode:
+            safeOv.businessReferralCode ||
+            b.businessReferralCode ||
+            generateBusinessReferralCode(b.ownerPhone || b.phoneDisplay || b.id),
+          referralCode: safeOv.referralCode ?? b.referralCode,
+          referredByCode: safeOv.referredByCode ?? b.referredByCode,
+          referredByName: safeOv.referredByName ?? b.referredByName,
+          referredByType: safeOv.referredByType ?? b.referredByType,
+          referredByEntityId: safeOv.referredByEntityId ?? b.referredByEntityId,
+          referredByPhone: safeOv.referredByPhone ?? b.referredByPhone,
+          referralDiscountRedeemed:
+            typeof safeOv.referralDiscountRedeemed === 'boolean'
+              ? safeOv.referralDiscountRedeemed
+              : b.referralDiscountRedeemed,
           isSampleShowcase: false,
         };
         if (
@@ -1989,10 +2066,64 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return [];
     }
   );
+  const [referralRedemptions, setReferralRedemptions] = useState<
+    ReferralRedemptionItem[]
+  >(() => {
+    try {
+      const saved = window.localStorage.getItem('timeto_referral_redemptions_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const persistReferralRedemptions = (next: ReferralRedemptionItem[]) => {
+    try {
+      window.localStorage.setItem(
+        'timeto_referral_redemptions_v1',
+        JSON.stringify(next)
+      );
+    } catch {
+      // ignore
+    }
+  };
   const [activePlanId, setActivePlanId] = useState<string>('plan-free-start');
-  const [onboardingDraft, setOnboardingDraft] = useState<OnboardingDraft>(
-    INITIAL_ONBOARDING_DRAFT
-  );
+  const [onboardingDraft, setOnboardingDraft] = useState<OnboardingDraft>(() => {
+    const pendingRef = getPendingReferralCodeFromStorage();
+    try {
+      const saved = window.localStorage.getItem('timeto_onboarding_draft_v2');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<OnboardingDraft>;
+        if (parsed && typeof parsed === 'object') {
+          return {
+            ...INITIAL_ONBOARDING_DRAFT,
+            ...parsed,
+            referralCode: parsed.referralCode || pendingRef || undefined,
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      ...INITIAL_ONBOARDING_DRAFT,
+      ...(pendingRef ? { referralCode: pendingRef } : {}),
+    };
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'timeto_onboarding_draft_v2',
+        JSON.stringify(onboardingDraft)
+      );
+    } catch {
+      // ignore
+    }
+  }, [onboardingDraft]);
   const [bookingDraft, setBookingDraft] = useState<BookingDraft>(() => {
     try {
       const saved = window.localStorage.getItem('timeto_booking_draft_v2');
@@ -2791,6 +2922,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         setAffiliations((prev) =>
           prev.length > 0 ? prev : SAMPLE_AFFILIATIONS
         );
+        setWorkshops((prev) => mergeSampleWorkshopsList(prev, SAMPLE_WORKSHOPS));
         setDiscountCodes((prev) => {
           if (prev.length > 0) return prev;
           const defaultBizId = SAMPLE_BUSINESSES[0]?.id || 'biz-1';
@@ -3152,6 +3284,35 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                 itemId: String(payload.itemId || payload.targetPlanId || zibalOrder),
                 itemTitle: String(payload.packageTitle || 'سفارش سرویس تایم تو'),
                 amountToman: Number(meta?.amountToman || pendingLocal?.amountToman || 0),
+                originalAmountToman:
+                  typeof payload.originalAmountToman === 'number'
+                    ? payload.originalAmountToman
+                    : undefined,
+                referralCode:
+                  typeof payload.referralCode === 'string'
+                    ? payload.referralCode
+                    : undefined,
+                referralDiscountToman:
+                  typeof payload.referralDiscountToman === 'number'
+                    ? payload.referralDiscountToman
+                    : undefined,
+                referrerName:
+                  typeof payload.referrerName === 'string'
+                    ? payload.referrerName
+                    : undefined,
+                referrerType:
+                  payload.referrerType === 'CUSTOMER' ||
+                  payload.referrerType === 'BUSINESS'
+                    ? payload.referrerType
+                    : undefined,
+                referrerEntityId:
+                  typeof payload.referrerEntityId === 'string'
+                    ? payload.referrerEntityId
+                    : undefined,
+                referrerPhone:
+                  typeof payload.referrerPhone === 'string'
+                    ? payload.referrerPhone
+                    : undefined,
                 paymentMethod: 'ZIBAL',
                 trackingCode: verifyData.refNumber || effectiveTrackId,
                 requestedSmsCount:
@@ -3297,6 +3458,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }
         : res.user;
       setAuthUser(mergedUser);
+      clearCustomerAuthDraftStorage();
+      const progress = readOnboardingProgressFromStorage();
+      if (progress) {
+        const normalizedLoginPhone = normalizeIranMobile(mergedUser.phone || phone);
+        const normalizedProgressPhone = normalizeIranMobile(progress.phone || '');
+        const existingBiz = mem?.businessId
+          ? businesses.find((b) => b.id === mem.businessId)
+          : undefined;
+        const bizCompleted = Boolean(
+          existingBiz &&
+            !existingBiz.isSampleShowcase &&
+            existingBiz.workingHoursConfigured &&
+            existingBiz.address
+        );
+        if (
+          (normalizedProgressPhone &&
+            normalizedLoginPhone &&
+            normalizedProgressPhone !== normalizedLoginPhone) ||
+          progress.phase === 'REGISTER' ||
+          bizCompleted
+        ) {
+          clearOnboardingProgressStorage();
+        }
+      }
       if (mem?.businessId) {
         setOwnedBusinessId(mem.businessId);
         window.localStorage.setItem(
@@ -3322,6 +3507,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const sessionUser = buildSessionUserFromMemory(phone);
     const accounts = getSavedMemoryAccounts();
     const mem = accounts[phone];
+    clearCustomerAuthDraftStorage();
+    const progress = readOnboardingProgressFromStorage();
+    if (progress) {
+      const normalizedLoginPhone = normalizeIranMobile(sessionUser.phone || phone);
+      const normalizedProgressPhone = normalizeIranMobile(progress.phone || '');
+      const existingBiz = mem?.businessId
+        ? businesses.find((b) => b.id === mem.businessId)
+        : undefined;
+      const bizCompleted = Boolean(
+        existingBiz &&
+          !existingBiz.isSampleShowcase &&
+          existingBiz.workingHoursConfigured &&
+          existingBiz.address
+      );
+      if (
+        (normalizedProgressPhone &&
+          normalizedLoginPhone &&
+          normalizedProgressPhone !== normalizedLoginPhone) ||
+        progress.phase === 'REGISTER' ||
+        bizCompleted
+      ) {
+        clearOnboardingProgressStorage();
+      }
+    }
     if (mem?.businessId) {
       setOwnedBusinessId(mem.businessId);
       try {
@@ -3410,6 +3619,32 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
       setAuthUser(mergedUser);
+      clearCustomerAuthDraftStorage();
+      const progress = readOnboardingProgressFromStorage();
+      if (progress) {
+        const normalizedLoginPhone = normalizeIranMobile(
+          mergedUser.phone || resolvedPhone
+        );
+        const normalizedProgressPhone = normalizeIranMobile(progress.phone || '');
+        const existingBiz = memAccount?.businessId
+          ? businesses.find((b) => b.id === memAccount.businessId)
+          : undefined;
+        const bizCompleted = Boolean(
+          existingBiz &&
+            !existingBiz.isSampleShowcase &&
+            existingBiz.workingHoursConfigured &&
+            existingBiz.address
+        );
+        if (
+          (normalizedProgressPhone &&
+            normalizedLoginPhone &&
+            normalizedProgressPhone !== normalizedLoginPhone) ||
+          progress.phase === 'REGISTER' ||
+          bizCompleted
+        ) {
+          clearOnboardingProgressStorage();
+        }
+      }
       saveVisitorRole(
         mergedUser.roles.includes('BUSINESS_OWNER')
           ? 'BUSINESS_OWNER'
@@ -3444,6 +3679,32 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     const sessionUser = buildSessionUserFromMemory(resolvedPhone);
+    clearCustomerAuthDraftStorage();
+    const progress = readOnboardingProgressFromStorage();
+    if (progress) {
+      const normalizedLoginPhone = normalizeIranMobile(
+        sessionUser.phone || resolvedPhone
+      );
+      const normalizedProgressPhone = normalizeIranMobile(progress.phone || '');
+      const existingBiz = memAccount?.businessId
+        ? businesses.find((b) => b.id === memAccount.businessId)
+        : undefined;
+      const bizCompleted = Boolean(
+        existingBiz &&
+          !existingBiz.isSampleShowcase &&
+          existingBiz.workingHoursConfigured &&
+          existingBiz.address
+      );
+      if (
+        (normalizedProgressPhone &&
+          normalizedLoginPhone &&
+          normalizedProgressPhone !== normalizedLoginPhone) ||
+        progress.phase === 'REGISTER' ||
+        bizCompleted
+      ) {
+        clearOnboardingProgressStorage();
+      }
+    }
     if (memAccount?.businessId) {
       setOwnedBusinessId(memAccount.businessId);
       try {
@@ -3482,6 +3743,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     salonInfo?: {
       businessName: string;
       businessType: BusinessType;
+      slug?: string;
       categorySlug?: string;
       categorySlugs?: string[];
       medicalLicenseNumber?: string;
@@ -3553,7 +3815,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           String(payload.salonInfo?.typeLabel || '').includes('لیزر');
 
         const slugSuffix = Math.random().toString(36).slice(2, 6);
-        const generatedSlug = `salon-${cleanPayloadPhone.slice(-4) || Math.floor(1000 + Math.random() * 8999)}-${slugSuffix}`;
+        const requestedCustomSlug = payload.salonInfo?.slug
+          ?.trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-]/g, '');
+        const generatedSlug =
+          requestedCustomSlug && requestedCustomSlug.length >= 3
+            ? requestedCustomSlug
+            : `salon-${cleanPayloadPhone.slice(-4) || Math.floor(1000 + Math.random() * 8999)}-${slugSuffix}`;
         createdBusinessSlug = generatedSlug;
 
         const normalizedCategoryResult = normalizeBusinessCategorySlugs(
@@ -3572,6 +3841,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           isLaserCenter ||
           normalizedCategorySlugs.includes('laser-hair-removal');
 
+        const pendingRefCandidate =
+          onboardingDraft.referralCode || getPendingReferralCodeFromStorage();
+        const refMatch = pendingRefCandidate
+          ? resolveReferralCodeOwner({
+              code: pendingRefCandidate,
+              businesses,
+              customers,
+              adminUsers,
+              currentUserPhone: payload.phone,
+              currentUserName: payload.fullName,
+            })
+          : null;
+
+        const registrationNowMs = Date.now();
         const newBiz: BusinessItem = {
           id: newBizId,
           slug: generatedSlug,
@@ -3595,6 +3878,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ownerName: payload.fullName,
           ownerPhone: payload.phone,
           createdAtJalali: getUpcomingJalaliDays(1)[0]?.dateJalali || 'امروز',
+          createdAtMs: registrationNowMs,
           rating: 5.0,
           reviewCount: 0,
           startingPriceToman: 0,
@@ -3604,7 +3888,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           approvalStatus: 'PENDING_REVIEW',
           subscriptionPlan: 'شروع رایگان (پایه)',
           subscriptionStatus: SubscriptionStatus.Trial,
-          trialDaysRemaining: 30,
+          trialDaysRemaining: FREE_TRIAL_DAYS_QUOTA,
+          freeTrialStartedAtMs: registrationNowMs,
+          freeTrialDurationDays: FREE_TRIAL_DAYS_QUOTA,
           extraSmsBalance: 0,
           smsSentCount: 0,
           workingHours: INITIAL_ONBOARDING_DRAFT.workingHours.map((h) => ({
@@ -3616,7 +3902,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           featured: false,
           isSampleShowcase: false,
           avatarUrl: payload.avatarUrl,
+          businessReferralCode: generateBusinessReferralCode(payload.phone || newBizId),
+          referralCode: refMatch?.valid
+            ? refMatch.owner?.code
+            : normalizeReferralCodeInput(pendingRefCandidate) || undefined,
+          referredByCode: refMatch?.valid ? refMatch.owner?.code : undefined,
+          referredByName: refMatch?.valid ? refMatch.owner?.referrerName : undefined,
+          referredByType: refMatch?.valid ? refMatch.owner?.referrerType : undefined,
+          referredByEntityId: refMatch?.valid ? refMatch.owner?.referrerEntityId : undefined,
+          referredByPhone: refMatch?.valid ? refMatch.owner?.referrerPhone : undefined,
+          referralDiscountRedeemed: false,
         };
+        clearPendingReferralCodeFromStorage();
 
         sendPlatformBusinessNotice({
           targetBusinessId: newBizId,
@@ -3864,6 +4161,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     setAccountsRevision((r) => r + 1);
 
     saveVisitorRole(payload.role);
+    if (payload.role === 'CUSTOMER') {
+      clearCustomerAuthDraftStorage();
+    }
     let sessionUser = buildSessionUserFromMemory(
       payload.phone,
       payload.fullName,
@@ -4000,7 +4300,6 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           };
           setAuthUser(sessionUser);
         }
-        setOnboardingDraft(INITIAL_ONBOARDING_DRAFT);
       } catch {
         // در ادامه تلاش مستقیم برای ذخیره رمز با نشست فعال OTP انجام می‌شود
       }
@@ -4117,23 +4416,29 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const logoutUser = async (): Promise<void> => {
+    // پاک‌سازی هم‌زمان (Synchronous) وضعیت نشست و پیش‌نویس‌های ثبت‌نام قبل از ناوبری
+    // تا کاربر بلافاصله پس از زدن دکمه خروج، دوباره به پنل یا مرحله نیمه‌کاره برنگردد
+    saveSessionTokenToStorage(null);
+    setAuthUser(null);
+    setOwnedBusinessId(null);
+    setOnboardingDraft(INITIAL_ONBOARDING_DRAFT);
+    clearCustomerAuthDraftStorage();
+    clearOnboardingProgressStorage();
+    try {
+      window.localStorage.removeItem(PERSISTED_SESSION_USER_KEY);
+      window.localStorage.removeItem('timeto_owned_business_id_v1');
+      window.localStorage.removeItem(LAST_SAVED_CREDENTIAL_KEY);
+      window.localStorage.removeItem('timeto_onboarding_draft_v2');
+      window.localStorage.removeItem('timeto_onboarding_progress_v1');
+    } catch {
+      // ignore
+    }
     if (dataMode === 'real') {
       try {
         await realApiClient.logout();
       } catch {
         // نادیده گرفتن خطا در صورت انقضای قبلی نشست
       }
-    }
-    saveSessionTokenToStorage(null);
-    setAuthUser(null);
-    setOwnedBusinessId(null);
-    setOnboardingDraft(INITIAL_ONBOARDING_DRAFT);
-    try {
-      window.localStorage.removeItem(PERSISTED_SESSION_USER_KEY);
-      window.localStorage.removeItem('timeto_owned_business_id_v1');
-      window.localStorage.removeItem(LAST_SAVED_CREDENTIAL_KEY);
-    } catch {
-      // ignore
     }
     showToast('از حساب کاربری خارج شدید.', 'info');
   };
@@ -4541,6 +4846,75 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('تنظیمات درگاه پرداخت و نرخ کارمزد در پایگاه داده ذخیره شد.');
   };
 
+  const applyBusinessReferralCode = (
+    businessId: string,
+    rawCode: string
+  ): { ok: boolean; error?: string; owner?: ResolvedReferralOwner } => {
+    const targetBiz =
+      businesses.find((b) => b.id === businessId) || currentBusiness;
+    if (!targetBiz) {
+      return { ok: false, error: 'کسب‌وکار فعال یافت نشد.' };
+    }
+    if (!isBusinessEligibleForReferralDiscount(targetBiz)) {
+      return {
+        ok: false,
+        error:
+          'تخفیف ۵۰٪ کد معرف صرفاً برای خرید اولین پکیج اشتراک ماهانه قابل استفاده است.',
+      };
+    }
+    const resolution = resolveReferralCodeOwner({
+      code: rawCode,
+      businesses,
+      customers,
+      adminUsers,
+      currentBusiness: targetBiz,
+      currentUserPhone: authUser?.phone,
+      currentUserName: authUser?.fullName,
+    });
+    if (!resolution.valid || !resolution.owner) {
+      return {
+        ok: false,
+        error: resolution.error || 'کد معرف معتبر نیست.',
+      };
+    }
+    void updateBusinessProfile(
+      targetBiz.id,
+      {
+        referralCode: resolution.owner.code,
+        referredByCode: resolution.owner.code,
+        referredByName: resolution.owner.referrerName,
+        referredByType: resolution.owner.referrerType,
+        referredByEntityId: resolution.owner.referrerEntityId,
+        referredByPhone: resolution.owner.referrerPhone,
+      },
+      { silentToast: true }
+    );
+    clearPendingReferralCodeFromStorage();
+    showToast(
+      `کد معرف «${resolution.owner.referrerName}» ثبت شد و ۵۰٪ تخفیف نیم‌بها روی اولین پکیج اعمال گردید ✓`
+    );
+    return { ok: true, owner: resolution.owner };
+  };
+
+  const clearBusinessReferralCode = (businessId: string) => {
+    const targetBiz =
+      businesses.find((b) => b.id === businessId) || currentBusiness;
+    if (!targetBiz || targetBiz.referralDiscountRedeemed) return;
+    void updateBusinessProfile(
+      targetBiz.id,
+      {
+        referralCode: undefined,
+        referredByCode: undefined,
+        referredByName: undefined,
+        referredByType: undefined,
+        referredByEntityId: undefined,
+        referredByPhone: undefined,
+      },
+      { silentToast: true }
+    );
+    clearPendingReferralCodeFromStorage();
+  };
+
   const applyApprovedOrderEffect = (order: PaymentOrderItem) => {
     const targetBiz = businesses.find((b) => b.id === order.businessId);
     const todayJalali = getUpcomingJalaliDays(1)[0]?.dateJalali || 'امروز';
@@ -4554,15 +4928,186 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         TIMETO_MONTHLY_PACKAGES.find((p) => p.id === order.itemId) ||
         TIMETO_MONTHLY_PACKAGES.find((p) => order.itemTitle.includes(p.name));
       const bonusSms = pkgSpec?.freeMarketingSmsMonthly ?? 0;
+
+      const candidateCode = normalizeReferralCodeInput(
+        order.referralCode || targetBiz?.referredByCode || targetBiz?.referralCode
+      );
+      const canRedeemReferral =
+        Boolean(candidateCode) &&
+        !targetBiz?.referralDiscountRedeemed &&
+        !referralRedemptions.some(
+          (r) =>
+            r.paymentOrderId === order.id ||
+            r.referredBusinessId === order.businessId
+        );
+
+      const resolvedOwner: ResolvedReferralOwner | null = canRedeemReferral
+        ? order.referrerName
+          ? {
+              code: candidateCode,
+              referrerType: order.referrerType || targetBiz?.referredByType || 'CUSTOMER',
+              referrerEntityId:
+                order.referrerEntityId || targetBiz?.referredByEntityId || '',
+              referrerName: order.referrerName,
+              referrerPhone: order.referrerPhone || targetBiz?.referredByPhone,
+            }
+          : targetBiz?.referredByName
+            ? {
+                code: candidateCode,
+                referrerType: targetBiz.referredByType || 'CUSTOMER',
+                referrerEntityId: targetBiz.referredByEntityId || '',
+                referrerName: targetBiz.referredByName,
+                referrerPhone: targetBiz.referredByPhone,
+              }
+            : resolveReferralCodeOwner({
+                code: candidateCode,
+                businesses,
+                customers,
+                adminUsers,
+                currentBusiness: targetBiz || null,
+              }).owner || null
+        : null;
+
+      const nowMs = Date.now();
+      const planExpiresAtMs = nowMs + 30 * 24 * 60 * 60 * 1000;
+
       updateBusinessProfile(order.businessId, {
         subscriptionPlan: foundPlan?.name || pkgSpec?.name || order.itemTitle,
         subscriptionStatus: SubscriptionStatus.Active,
+        trialDaysRemaining: 30,
+        planExpiresAtMs,
         ...(bonusSms > 0
           ? { extraSmsBalance: (targetBiz?.extraSmsBalance ?? 0) + bonusSms }
           : {}),
+        ...(resolvedOwner
+          ? {
+              referralCode: resolvedOwner.code,
+              referredByCode: resolvedOwner.code,
+              referredByName: resolvedOwner.referrerName,
+              referredByType: resolvedOwner.referrerType,
+              referredByEntityId: resolvedOwner.referrerEntityId,
+              referredByPhone: resolvedOwner.referrerPhone,
+              referralDiscountRedeemed: true,
+            }
+          : {}),
       });
+
+      if (resolvedOwner) {
+        const basePrice =
+          order.originalAmountToman ||
+          pkgSpec?.monthlyPriceToman ||
+          foundPlan?.monthlyPriceToman ||
+          order.amountToman * 2;
+        const discountAmt =
+          order.referralDiscountToman ||
+          Math.round((basePrice * REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT) / 100);
+        const redemption: ReferralRedemptionItem = {
+          id: makeUniqueId('ref'),
+          referralCode: resolvedOwner.code,
+          referrerType: resolvedOwner.referrerType,
+          referrerEntityId: resolvedOwner.referrerEntityId,
+          referrerName: resolvedOwner.referrerName,
+          referrerPhone: resolvedOwner.referrerPhone,
+          referredBusinessId: order.businessId,
+          referredBusinessName: order.businessName,
+          paymentOrderId: order.id,
+          planId: order.itemId,
+          planTitle: pkgSpec?.name || foundPlan?.name || order.itemTitle,
+          originalAmountToman: basePrice,
+          discountAmountToman: discountAmt,
+          finalAmountToman: order.amountToman,
+          rewardAmountToman: REFERRER_REWARD_TOMAN,
+          redeemedAtJalali: todayJalali,
+          redeemedAtMs: nowMs,
+        };
+
+        setReferralRedemptions((prev) => {
+          if (
+            prev.some(
+              (r) =>
+                r.paymentOrderId === order.id ||
+                r.referredBusinessId === order.businessId
+            )
+          ) {
+            return prev;
+          }
+          const next = [redemption, ...prev];
+          persistReferralRedemptions(next);
+          return next;
+        });
+
+        const rewardTrackingCode = `REF-${order.id}`;
+        const rewardPhone = normalizeCustomerPhoneKey(resolvedOwner.referrerPhone);
+        if (rewardPhone && /^09\d{9}$/.test(rewardPhone)) {
+          const rewardTx: CustomerWalletTransactionItem = {
+            id: makeUniqueId('cwtx-ref'),
+            customerPhone: rewardPhone,
+            customerName: resolvedOwner.referrerName,
+            type: 'TOPUP',
+            amountToman: REFERRER_REWARD_TOMAN,
+            title: 'پاداش معرفی کسب‌وکار جدید به تایم‌تو',
+            description: `اعتبار هدیه ${REFERRER_REWARD_TOMAN.toLocaleString('fa-IR')} تومانی بابت خرید اولین پلن توسط «${order.businessName}» (کد معرف: ${resolvedOwner.code})`,
+            trackingCode: rewardTrackingCode,
+            createdAtJalali: todayJalali,
+            createdAtMs: nowMs,
+          };
+          setAllCustomerWalletTxs((prev) => {
+            if (prev.some((t) => t.trackingCode === rewardTrackingCode)) {
+              return prev;
+            }
+            const next = [rewardTx, ...prev];
+            persistCustomerWalletTxs(next);
+            return next;
+          });
+        }
+
+        if (
+          resolvedOwner.referrerType === 'BUSINESS' &&
+          resolvedOwner.referrerEntityId
+        ) {
+          const referrerBiz = businesses.find(
+            (b) => b.id === resolvedOwner.referrerEntityId
+          );
+          if (referrerBiz) {
+            setBusinesses((prev) =>
+              prev.map((b) =>
+                b.id === referrerBiz.id
+                  ? {
+                      ...b,
+                      walletBalanceToman:
+                        (b.walletBalanceToman ?? 0) + REFERRER_REWARD_TOMAN,
+                    }
+                  : b
+              )
+            );
+            const rewardNotice: PlatformBusinessNoticeItem = {
+              id: `ntc-ref-${order.id}`,
+              targetBusinessId: referrerBiz.id,
+              targetBusinessName: referrerBiz.name,
+              title: 'پاداش ۱۰۰,۰۰۰ تومانی معرفی همکار واریز شد',
+              message: `کسب‌وکار «${order.businessName}» با کد معرف شما (${resolvedOwner.code}) اولین پکیج اشتراک خود را خریداری کرد و مبلغ ${REFERRER_REWARD_TOMAN.toLocaleString('fa-IR')} تومان اعتبار به حساب شما افزوده شد.`,
+              createdAtJalali: todayJalali,
+              readByBusinessIds: [],
+            };
+            setPlatformBusinessNotices((prev) => {
+              if (prev.some((n) => n.id === rewardNotice.id)) return prev;
+              const next = [rewardNotice, ...prev];
+              try {
+                window.localStorage.setItem(
+                  'timeto_platform_business_notices_v1',
+                  JSON.stringify(next)
+                );
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+          }
+        }
+      }
+
       noticeTitle = `اشتراک «${pkgSpec?.name || foundPlan?.name || order.itemTitle}» فعال شد`;
-      noticeMessage = `پکیج اشتراک شما با موفقیت فعال شد${bonusSms > 0 ? ` و ${bonusSms.toLocaleString('fa-IR')} پیامک هدیه ماهانه به حساب شما اضافه گردید` : ''}.`;
+      noticeMessage = `پکیج اشتراک شما با موفقیت فعال شد${bonusSms > 0 ? ` و ${bonusSms.toLocaleString('fa-IR')} پیامک هدیه ماهانه به حساب شما اضافه گردید` : ''}${resolvedOwner ? ` (با تخفیف ۵۰٪ معرفی از طرف ${resolvedOwner.referrerName})` : ''}.`;
     } else if (order.itemType === 'AD_PACKAGE') {
       const duration = order.requestedDurationDays || 14;
       const placement = order.requestedPlacement || 'SEARCH_TOP';
@@ -4869,9 +5414,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         persistHoursOverride(res.workingHours);
         applyHoursToBusinessesState(res.workingHours);
-        showToast(
-          'ساعات کاری هفتگی در پایگاه داده ذخیره و در پیشرفت پروفایل لحاظ شد.'
-        );
+        showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
         return true;
       } catch {
         // تلاش پشتیبان از طریق پروفایل تا workingHoursConfigured در سرور هم قطعی ثبت شود
@@ -4883,12 +5426,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         } catch {
           // وضعیت محلی قبلاً اعمال شده است
         }
-        showToast('ساعات کاری هفتگی ذخیره و در پیشرفت پروفایل شما ثبت شد.');
+        showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
         return true;
       }
     }
 
-    showToast('ساعات کاری هفتگی ذخیره و در پیشرفت پروفایل ثبت شد.');
+    showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
     return true;
   };
 
@@ -5574,12 +6117,26 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const addService = (item: Omit<ServiceItem, 'id'>): boolean => {
+    const normalizedItem: Omit<ServiceItem, 'id'> = {
+      ...item,
+      title: String(item.title || '').trim(),
+      category: String(item.category || '').trim() || 'عمومی',
+      categorySlug: buildSafeServiceCategorySlug(
+        item.category,
+        item.categorySlug
+      ),
+    };
+
     const targetBiz =
-      businesses.find((b) => b.id === item.businessId) ?? currentBusiness;
+      businesses.find(
+        (b) => b.id === normalizedItem.businessId || b.slug === normalizedItem.businessId
+      ) ?? currentBusiness;
     const antiFraudCheck = validateServiceAntiFraud({
-      title: item.title,
-      description: item.description,
-      priceToman: item.priceToman,
+      title: normalizedItem.title,
+      description: normalizedItem.description,
+      priceToman: normalizedItem.priceToman,
+      requiresConsultation: normalizedItem.requiresConsultation,
+      isActive: normalizedItem.isActive,
       business: targetBiz,
     });
     if (!antiFraudCheck.valid) {
@@ -5593,13 +6150,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const saveServiceOverrideLocally = (
       srvId: string,
       patchData: Partial<ServiceItem>,
-      fullCreatedItem?: ServiceItem
+      fullCreatedItem?: ServiceItem,
+      replaceId?: string
     ) => {
       try {
         const rawMeta = window.localStorage.getItem('timeto_service_ext_meta_v1');
         const extMetaMap: Record<string, Partial<ServiceItem>> = rawMeta
           ? JSON.parse(rawMeta)
           : {};
+        if (replaceId && replaceId !== srvId) {
+          delete extMetaMap[replaceId];
+        }
         extMetaMap[srvId] = {
           ...(extMetaMap[srvId] || {}),
           ...patchData,
@@ -5614,7 +6175,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           const createdList: ServiceItem[] = JSON.parse(rawCreated);
           const nextCreated = [
             fullCreatedItem,
-            ...createdList.filter((x) => x.id !== fullCreatedItem.id),
+            ...createdList.filter(
+              (x) =>
+                x.id !== fullCreatedItem.id &&
+                (!replaceId || x.id !== replaceId)
+            ),
           ];
           window.localStorage.setItem(
             'timeto_created_services_v1',
@@ -5647,74 +6212,120 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       });
     };
 
+    const applyPersistedServiceReplacement = (
+      optimisticId: string,
+      persistedItem: ServiceItem
+    ) => {
+      saveServiceOverrideLocally(
+        persistedItem.id,
+        persistedItem,
+        persistedItem,
+        optimisticId
+      );
+      setServices((prev) => {
+        const next = reconcilePersistedServiceInList(
+          prev,
+          optimisticId,
+          persistedItem
+        );
+        persistLocalServices(next);
+        setBusinesses((bizPrev) =>
+          syncStartingPricesWithServices(bizPrev, next)
+        );
+        return next;
+      });
+    };
+
     if (dataMode === 'real') {
       const optimisticId = makeUniqueId('srv');
       const optimisticItem: ServiceItem = {
-        ...item,
+        ...normalizedItem,
         id: optimisticId,
       };
       // ثبت فوری در استیت محلی تا در انتقال گام ۲ به گام ۳ هرگز تعداد خدمات ۰ گزارش نشود
       applyAddLocal(optimisticItem);
-      void realApiClient
-        .createService(item)
-        .then((res) => {
+      void sharedServiceCreateQueue.enqueue(async () => {
+        const attemptCreate = async () =>
+          realApiClient.createService(normalizedItem);
+        try {
+          let res;
+          try {
+            res = await attemptCreate();
+          } catch {
+            await new Promise((r) => setTimeout(r, 250));
+            res = await attemptCreate();
+          }
           const mergedItem: ServiceItem = {
             ...res.item,
-            pricingType: item.pricingType ?? res.item.pricingType ?? 'FIXED',
-            maxPriceToman: item.maxPriceToman ?? res.item.maxPriceToman,
-            packageIncludes: item.packageIncludes ?? res.item.packageIncludes,
-            addons: item.addons ?? res.item.addons,
+            pricingType:
+              normalizedItem.pricingType ?? res.item.pricingType ?? 'FIXED',
+            maxPriceToman:
+              normalizedItem.maxPriceToman ?? res.item.maxPriceToman,
+            requiresConsultation:
+              normalizedItem.requiresConsultation ??
+              res.item.requiresConsultation,
+            prepBufferMinutes:
+              normalizedItem.prepBufferMinutes ?? res.item.prepBufferMinutes,
+            onlineBookingEnabled:
+              normalizedItem.onlineBookingEnabled ??
+              res.item.onlineBookingEnabled,
+            assignedSpecialistIds:
+              normalizedItem.assignedSpecialistIds ??
+              res.item.assignedSpecialistIds,
+            packageIncludes:
+              normalizedItem.packageIncludes ?? res.item.packageIncludes,
+            addons: normalizedItem.addons ?? res.item.addons,
           };
-          saveServiceOverrideLocally(mergedItem.id, mergedItem, mergedItem);
-          setServices((prev) => {
-            const withoutOptimistic = prev.filter((s) => s.id !== optimisticId && s.id !== mergedItem.id);
-            const next = [mergedItem, ...withoutOptimistic];
-            persistLocalServices(next);
-            setBusinesses((bizPrev) =>
-              syncStartingPricesWithServices(bizPrev, next)
-            );
-            return next;
-          });
-          const syncToken = getSavedSessionToken();
-          void fetch('/api/v1/services/sync-item', {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(syncToken ? { Authorization: `Bearer ${syncToken}` } : {}),
-            },
-            body: JSON.stringify({
-              action: 'create',
-              ...mergedItem,
-            }),
-          }).catch(() => {});
+          applyPersistedServiceReplacement(optimisticId, mergedItem);
           showToast(`خدمت «${mergedItem.title}» ثبت شد.`);
-        })
-        .catch(() => {
-          const syncToken = getSavedSessionToken();
-          void fetch('/api/v1/services/sync-item', {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(syncToken ? { Authorization: `Bearer ${syncToken}` } : {}),
-            },
-            body: JSON.stringify({
-              action: 'create',
-              ...optimisticItem,
-            }),
-          }).catch(() => {});
-          showToast(`خدمت «${item.title}» به فهرست خدمات اضافه شد.`);
-        });
+          return;
+        } catch {
+          // مسیر پشتیبان برای همگام‌سازی خدمت در سرور
+          try {
+            const syncToken = getSavedSessionToken();
+            const syncRes = await fetch('/api/v1/services/sync-item', {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(syncToken ? { Authorization: `Bearer ${syncToken}` } : {}),
+              },
+              body: JSON.stringify({
+                action: 'create',
+                ...optimisticItem,
+              }),
+            });
+            const syncJson = await syncRes.json().catch(() => null);
+            if (syncRes.ok && syncJson?.ok) {
+              const syncedItem: ServiceItem = {
+                ...optimisticItem,
+                id:
+                  typeof syncJson.id === 'string' && syncJson.id.trim()
+                    ? syncJson.id.trim()
+                    : optimisticId,
+              };
+              applyPersistedServiceReplacement(optimisticId, syncedItem);
+              showToast(`خدمت «${syncedItem.title}» ثبت شد.`);
+              return;
+            }
+          } catch {
+            // handled below with explicit warning toast
+          }
+          showToast(
+            `ذخیره خدمت «${normalizedItem.title}» در سرور با خطا مواجه شد؛ لطفاً اتصال را بررسی کنید و دوباره تلاش کنید.`,
+            'warning'
+          );
+        }
+      });
       return true;
     }
 
     const newItem: ServiceItem = {
-      ...item,
+      ...normalizedItem,
       id: makeUniqueId('srv'),
     };
     applyAddLocal(newItem);
-    showToast(`خدمت «${item.title}» به فهرست اضافه شد.`);
+    showToast(`خدمت «${normalizedItem.title}» به فهرست اضافه شد.`);
     return true;
   };
 
@@ -5806,6 +6417,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               : {}),
             ...(patch.maxPriceToman !== undefined
               ? { maxPriceToman: patch.maxPriceToman }
+              : {}),
+            ...(patch.requiresConsultation !== undefined
+              ? { requiresConsultation: patch.requiresConsultation }
+              : {}),
+            ...(patch.prepBufferMinutes !== undefined
+              ? { prepBufferMinutes: patch.prepBufferMinutes }
+              : {}),
+            ...(patch.onlineBookingEnabled !== undefined
+              ? { onlineBookingEnabled: patch.onlineBookingEnabled }
+              : {}),
+            ...(patch.assignedSpecialistIds !== undefined
+              ? { assignedSpecialistIds: patch.assignedSpecialistIds }
               : {}),
             ...(patch.packageIncludes !== undefined
               ? { packageIncludes: patch.packageIncludes }
@@ -6409,6 +7032,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return next;
     });
 
+    if (
+      targetApt &&
+      status === AppointmentStatus.Cancelled &&
+      cancelledByRole !== 'BUSINESS_OWNER'
+    ) {
+      dispatchBusinessPushNotification({
+        businessId: targetApt.businessId,
+        event: 'CANCELLED',
+        title: `لغو نوبت توسط ${targetApt.customerName}`,
+        body: `${targetApt.serviceTitle} · ${targetApt.dateJalali} ساعت ${targetApt.timeSlot}`,
+        tag: `timeto-cancel-${targetApt.id}`,
+      });
+    }
+
     // همگام‌سازی وضعیت نوبت در دیتابیس و ارسال پیامک به مشتری پس از تایید یا رد/لغو توسط صاحب کسب‌وکار
     if (
       targetApt &&
@@ -6672,17 +7309,51 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('استوری از پروفایل سالن حذف شد.', 'info');
   };
 
+  const mergeSampleWorkshopsList = (
+    currentList: BusinessWorkshopItem[],
+    defaults: BusinessWorkshopItem[]
+  ): BusinessWorkshopItem[] => {
+    let deletedIds = new Set<string>();
+    try {
+      const delRaw = window.localStorage.getItem(
+        'timeto_deleted_sample_workshop_ids_v1'
+      );
+      if (delRaw) {
+        const parsed = JSON.parse(delRaw);
+        if (Array.isArray(parsed)) {
+          deletedIds = new Set<string>(parsed);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const byId = new Map<string, BusinessWorkshopItem>();
+    for (const def of defaults) {
+      if (def?.id && !deletedIds.has(def.id)) {
+        byId.set(def.id, def);
+      }
+    }
+    for (const w of currentList) {
+      if (w?.id) {
+        byId.set(w.id, w);
+      }
+    }
+    return Array.from(byId.values());
+  };
+
   const [workshops, setWorkshops] = useState<BusinessWorkshopItem[]>(() => {
     try {
       const raw = window.localStorage.getItem('timeto_business_workshops_v1');
       if (raw) {
         const parsed = JSON.parse(raw) as BusinessWorkshopItem[];
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return mergeSampleWorkshopsList(parsed, SAMPLE_WORKSHOPS);
+        }
       }
     } catch {
       // ignore
     }
-    return [];
+    return mergeSampleWorkshopsList([], SAMPLE_WORKSHOPS);
   });
 
   const [workshopRegistrations, setWorkshopRegistrations] = useState<
@@ -6763,6 +7434,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const deleteBusinessWorkshop = (id: string) => {
+    if (SAMPLE_WORKSHOPS.some((w) => w.id === id)) {
+      try {
+        const delRaw = window.localStorage.getItem(
+          'timeto_deleted_sample_workshop_ids_v1'
+        );
+        const existing: string[] = delRaw ? JSON.parse(delRaw) : [];
+        if (!existing.includes(id)) {
+          window.localStorage.setItem(
+            'timeto_deleted_sample_workshop_ids_v1',
+            JSON.stringify([...existing, id])
+          );
+        }
+      } catch {
+        // ignore
+      }
+    }
     setWorkshops((prev) => {
       const next = prev.filter((w) => w.id !== id);
       try {
@@ -6843,6 +7530,39 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return next;
     });
+  };
+
+  const issueWorkshopCertificate = (registrationId: string) => {
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) => {
+        if (r.id !== registrationId) return r;
+        const alreadyIssued = Boolean(r.certificateIssued);
+        const code =
+          r.certificateCode ||
+          `TT-CERT-${String(r.id).replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase() || '2026'}`;
+        return {
+          ...r,
+          attended: alreadyIssued ? r.attended : true,
+          certificateIssued: !alreadyIssued,
+          certificateCode: !alreadyIssued ? code : r.certificateCode,
+        };
+      });
+      try {
+        window.localStorage.setItem(
+          'timeto_workshop_registrations_v1',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    const target = workshopRegistrations.find((r) => r.id === registrationId);
+    if (target?.certificateIssued) {
+      showToast('وضعیت گواهی پایان دوره هنرجو لغو شد.', 'info');
+    } else {
+      showToast('گواهی پایان دوره با کد اختصاصی برای هنرجو صادر شد ✓');
+    }
   };
 
   const settleAppointmentInPerson = (
@@ -7130,6 +7850,21 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!biz) {
         const error = 'اطلاعات کسب‌وکار فعال یافت نشد.';
         showToast(error, 'danger');
+        return { ok: false, error };
+      }
+
+      const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
+        business: biz,
+        appointments,
+        activePlanId,
+      });
+      if (quotaStatus.isQuotaExhausted) {
+        const error = quotaStatus.isFreeTrial
+          ? quotaStatus.isTrialTimeExpired
+            ? 'مهلت ۷ روزه استفاده از ۱۰ نوبت رایگان به پایان رسیده است. برای ثبت نوبت جدید، یکی از پکیج‌های ماهانه را فعال کنید.'
+            : 'سقف ۱۰ نوبت هدیه شروع تکمیل شده است. برای ادامه ثبت نوبت، یکی از پکیج‌های ماهانه را فعال کنید.'
+          : 'سقف نوبت یا اعتبار پکیج ماهانه شما تکمیل شده است. لطفاً اشتراک خود را تمدید یا ارتقا دهید.';
+        showToast(error, 'warning');
         return { ok: false, error };
       }
 
@@ -9070,6 +9805,24 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             // ادامه
           }
         }
+        const invitedStaffDrafts = (onboardingDraft.staff || []).filter(
+          (stf) => stf.staffKind === 'AFFILIATED_INVITE'
+        );
+        for (const inv of invitedStaffDrafts) {
+          try {
+            await inviteSpecialistByHost({
+              hostBusinessId: res.businessId,
+              specialistName: inv.fullName,
+              specialistPhone: inv.phone || '',
+              specialistRoleTitle: inv.roleTitle,
+              settlementMode: inv.settlementMode || 'INDEPENDENT_PAYOUT',
+              commissionPercent: inv.commissionPercent ?? 20,
+              allowedCategorySlugs: inv.specialtySlugs || [],
+            });
+          } catch {
+            // ادامه بدون متوقف‌کردن ثبت کسب‌وکار
+          }
+        }
         showToast(
           `کسب‌وکار «${onboardingDraft.businessName}» با موفقیت در دیتابیس ثبت شد و برای تایید مدیر کل ارسال گردید.`
         );
@@ -9079,57 +9832,168 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     }
 
-    const newBizId = `biz-onb-${Date.now()}`;
+    const targetExistingBiz =
+      (ownedBusinessId
+        ? businesses.find((b) => b.id === ownedBusinessId && !b.isSampleShowcase)
+        : null) ||
+      (currentBusiness && !currentBusiness.isSampleShowcase
+        ? currentBusiness
+        : null);
+
+    const newBizId = targetExistingBiz?.id || `biz-onb-${Date.now()}`;
     const minServicePrice =
       onboardingDraft.services.length > 0
         ? Math.min(...onboardingDraft.services.map((s) => s.priceToman))
         : 450000;
 
+    const cleanSlug =
+      onboardingDraft.slug?.trim().toLowerCase().replace(/[^a-z0-9-]/g, '') ||
+      targetExistingBiz?.slug ||
+      `salon-${Math.floor(100 + Math.random() * 899)}`;
+
+    const effectiveDepositPercent =
+      typeof onboardingDraft.depositPercent === 'number'
+        ? onboardingDraft.depositPercent
+        : targetExistingBiz?.depositPercent ?? 20;
+
+    const cleanDraftShebaDigits = toEnglishDigitsClient(
+      onboardingDraft.bankShebaNumber || ''
+    ).replace(/\D/g, '');
+    const cleanDraftCardDigits = toEnglishDigitsClient(
+      onboardingDraft.bankCardNumber || ''
+    ).replace(/\D/g, '');
+    const normalizedDraftSheba =
+      cleanDraftShebaDigits.length === 24
+        ? `IR${cleanDraftShebaDigits}`
+        : targetExistingBiz?.bankShebaNumber;
+    const normalizedDraftCard =
+      cleanDraftCardDigits.length === 16
+        ? cleanDraftCardDigits
+        : targetExistingBiz?.bankCardNumber;
+    const normalizedDraftHolder =
+      (onboardingDraft.bankAccountHolder || '').trim() ||
+      targetExistingBiz?.bankAccountHolder;
+
     const newBiz: BusinessItem = {
+      ...(targetExistingBiz || {}),
       id: newBizId,
-      slug: `${onboardingDraft.slug || 'salon'}-${Math.floor(100 + Math.random() * 899)}`,
-      name: onboardingDraft.businessName || 'سالن زیبایی جدید',
-      type: onboardingDraft.businessType,
+      slug: cleanSlug,
+      name:
+        onboardingDraft.businessName?.trim() ||
+        targetExistingBiz?.name ||
+        'سالن زیبایی جدید',
+      type: onboardingDraft.businessType || targetExistingBiz?.type || BusinessType.WomenSalon,
       typeLabel:
         onboardingDraft.businessType === BusinessType.MenBarbershop
           ? 'آرایشگاه مردانه'
           : onboardingDraft.businessType === BusinessType.IndependentSpecialist
             ? 'متخصص مستقل زیبایی'
-            : 'سالن زیبایی زنانه',
-      categorySlug: onboardingDraft.categorySlug || 'hair-color',
-      city: onboardingDraft.city || 'اصفهان',
-      neighborhood: onboardingDraft.neighborhood || 'چهارباغ بالا',
-      address: onboardingDraft.address || 'اصفهان',
-      phoneDisplay: onboardingDraft.phone || '09131234567',
-      ownerName: onboardingDraft.ownerName || 'مدیر سالن',
-      ownerPhone: onboardingDraft.phone || '09131234567',
-      createdAtJalali: getUpcomingJalaliDays(1)[0]?.dateJalali || 'امروز',
-      rating: 5.0,
-      reviewCount: 0,
+            : onboardingDraft.businessType === BusinessType.BeautyClinic
+              ? 'کلینیک زیبایی و لیزر'
+              : 'سالن زیبایی زنانه',
+      categorySlug:
+        onboardingDraft.categorySlug ||
+        targetExistingBiz?.categorySlug ||
+        'hair-color',
+      categorySlugs: Array.from(
+        new Set([
+          onboardingDraft.categorySlug ||
+            targetExistingBiz?.categorySlug ||
+            'hair-color',
+          ...(onboardingDraft.categorySlugs || []),
+          ...(targetExistingBiz?.categorySlugs || []),
+          ...onboardingDraft.services
+            .map((s) => s.categorySlug)
+            .filter((slug): slug is string => Boolean(slug && slug.trim())),
+        ])
+      ),
+      city: onboardingDraft.city || targetExistingBiz?.city || 'اصفهان',
+      neighborhood:
+        onboardingDraft.neighborhood || targetExistingBiz?.neighborhood || 'چهارباغ بالا',
+      address: onboardingDraft.address || targetExistingBiz?.address || 'اصفهان',
+      phoneDisplay:
+        onboardingDraft.phone || targetExistingBiz?.phoneDisplay || '09131234567',
+      ownerName:
+        onboardingDraft.ownerName || targetExistingBiz?.ownerName || 'مدیر سالن',
+      ownerPhone:
+        onboardingDraft.phone || targetExistingBiz?.ownerPhone || '09131234567',
+      createdAtJalali:
+        targetExistingBiz?.createdAtJalali ||
+        getUpcomingJalaliDays(1)[0]?.dateJalali ||
+        'امروز',
+      rating: targetExistingBiz?.rating ?? 5.0,
+      reviewCount: targetExistingBiz?.reviewCount ?? 0,
       startingPriceToman: minServicePrice,
       shortDescription:
         onboardingDraft.shortDescription ||
+        targetExistingBiz?.shortDescription ||
         'مرکز تخصصی زیبایی و مراقبت با نوبت‌دهی آنلاین در تایم تو.',
       aboutText:
         onboardingDraft.shortDescription ||
+        targetExistingBiz?.aboutText ||
         'پذیرش منظم آنلاین با کادر مجرب و رعایت کامل استانداردهای بهداشتی.',
-      verifiedBadge: false,
-      approvalStatus: 'PENDING_REVIEW',
+      verifiedBadge: targetExistingBiz?.verifiedBadge ?? false,
+      approvalStatus: targetExistingBiz?.approvalStatus ?? 'PENDING_REVIEW',
       subscriptionPlan: chosenPlan?.name ?? 'شروع رایگان (پایه)',
       subscriptionStatus: isFreePlan
         ? SubscriptionStatus.Trial
         : SubscriptionStatus.Active,
-      trialDaysRemaining: isFreePlan ? 30 : undefined,
-      extraSmsBalance: 0,
-      smsSentCount: 0,
+      trialDaysRemaining: isFreePlan ? FREE_TRIAL_DAYS_QUOTA : 30,
+      freeTrialDurationDays: FREE_TRIAL_DAYS_QUOTA,
+      freeTrialStartedAtMs: isFreePlan
+        ? targetExistingBiz?.freeTrialStartedAtMs || Date.now()
+        : targetExistingBiz?.freeTrialStartedAtMs,
+      businessReferralCode:
+        targetExistingBiz?.businessReferralCode ||
+        generateBusinessReferralCode(
+          onboardingDraft.phone || targetExistingBiz?.ownerPhone || newBizId
+        ),
+      referralCode:
+        onboardingDraft.referralCode || targetExistingBiz?.referralCode,
+      referredByCode: targetExistingBiz?.referredByCode,
+      referredByName: targetExistingBiz?.referredByName,
+      referredByType: targetExistingBiz?.referredByType,
+      referredByEntityId: targetExistingBiz?.referredByEntityId,
+      referredByPhone: targetExistingBiz?.referredByPhone,
+      referralDiscountRedeemed:
+        targetExistingBiz?.referralDiscountRedeemed ?? false,
+      extraSmsBalance: targetExistingBiz?.extraSmsBalance ?? 0,
+      smsSentCount: targetExistingBiz?.smsSentCount ?? 0,
       workingHours: onboardingDraft.workingHours,
-      visualTheme: 'violet',
-      featured: false,
+      workingHoursConfigured: true,
+      depositEnabled: effectiveDepositPercent > 0,
+      depositPercent: effectiveDepositPercent,
+      cancellationDeadlineHours:
+        onboardingDraft.cancellationDeadlineHours ??
+        targetExistingBiz?.cancellationDeadlineHours ??
+        24,
+      lateCancellationPenaltyPercent:
+        onboardingDraft.lateCancellationPenaltyPercent ??
+        targetExistingBiz?.lateCancellationPenaltyPercent ??
+        30,
+      minAdvanceNoticeMinutes:
+        onboardingDraft.minAdvanceNoticeMinutes ??
+        targetExistingBiz?.minAdvanceNoticeMinutes ??
+        60,
+      maxFutureBookingDays:
+        onboardingDraft.maxFutureBookingDays ??
+        targetExistingBiz?.maxFutureBookingDays ??
+        30,
+      workshopsAddonUnlocked:
+        Boolean(onboardingDraft.enableWorkshopBooking) ||
+        Boolean(targetExistingBiz?.workshopsAddonUnlocked),
+      visualTheme: targetExistingBiz?.visualTheme ?? 'violet',
+      featured: targetExistingBiz?.featured ?? false,
       isSampleShowcase: false,
-      instagramHandle: onboardingDraft.instagramHandle,
-      mapLat: onboardingDraft.mapLat,
-      mapLng: onboardingDraft.mapLng,
-      avatarUrl: onboardingDraft.avatarUrl,
+      instagramHandle:
+        onboardingDraft.instagramHandle || targetExistingBiz?.instagramHandle,
+      mapLat: onboardingDraft.mapLat ?? targetExistingBiz?.mapLat,
+      mapLng: onboardingDraft.mapLng ?? targetExistingBiz?.mapLng,
+      avatarUrl: onboardingDraft.avatarUrl || targetExistingBiz?.avatarUrl,
+      coverUrl: onboardingDraft.coverUrl || targetExistingBiz?.coverUrl,
+      bankShebaNumber: normalizedDraftSheba,
+      bankCardNumber: normalizedDraftCard,
+      bankAccountHolder: normalizedDraftHolder,
     };
 
     try {
@@ -9137,7 +10001,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         window.localStorage.getItem('timeto_local_onboarded_businesses_v1') ||
         '[]';
       const localOnbList: BusinessItem[] = JSON.parse(localOnbRaw);
-      const nextLocalList = [newBiz, ...localOnbList];
+      const nextLocalList = [
+        newBiz,
+        ...localOnbList.filter((x) => x.id !== newBiz.id),
+      ];
       window.localStorage.setItem(
         'timeto_local_onboarded_businesses_v1',
         JSON.stringify(nextLocalList)
@@ -9147,37 +10014,183 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       // ignore
     }
 
-    const newNotif: AdminNotificationItem = {
-      id: `notif-${Date.now()}`,
-      type: 'NEW_BUSINESS',
-      title: `ثبت‌نام کسب‌وکار جدید: ${newBiz.name}`,
-      message: `${newBiz.ownerName} (${newBiz.ownerPhone}) سالن «${newBiz.name}» را در ${newBiz.city} ثبت کرد و منتظر تایید شماست.`,
-      businessId: newBiz.id,
-      businessName: newBiz.name,
-      ownerName: newBiz.ownerName,
-      ownerPhone: newBiz.ownerPhone,
-      city: newBiz.city,
-      createdAtJalali: 'امروز',
-      isRead: false,
-    };
-    setAdminNotifications((prev) => {
-      const next = [newNotif, ...prev];
-      try {
-        window.localStorage.setItem(
-          'timeto_admin_notifications_v1',
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore
+    if (onboardingDraft.services.length > 0) {
+      for (const draftSrv of onboardingDraft.services) {
+        addService({
+          businessId: newBizId,
+          categorySlug:
+            draftSrv.categorySlug ||
+            buildSafeServiceCategorySlug(
+              draftSrv.category,
+              newBiz.categorySlug
+            ),
+          title: draftSrv.title,
+          category: draftSrv.category,
+          durationMinutes: draftSrv.durationMinutes || 45,
+          priceToman: draftSrv.priceToman || 350000,
+          pricingType: draftSrv.pricingType || 'FIXED',
+          maxPriceToman: draftSrv.maxPriceToman,
+          packageIncludes: draftSrv.packageIncludes,
+          addons: draftSrv.addons,
+          description:
+            draftSrv.description?.trim() || `${draftSrv.title} در ${newBiz.name}`,
+          isPopular: true,
+          isActive: true,
+        });
       }
-      return next;
-    });
+    }
 
-    setBusinesses((prev) => [newBiz, ...prev]);
+    const rawInternalDrafts = (onboardingDraft.staff || []).filter(
+      (stf) =>
+        stf &&
+        stf.staffKind !== 'AFFILIATED_INVITE' &&
+        stf.fullName.trim().length > 0
+    );
+    const shouldIncludeOwnerInTeam =
+      onboardingDraft.teamEnvironment !== 'TEAM' ||
+      onboardingDraft.includeOwnerAsSpecialist !== false ||
+      rawInternalDrafts.length === 0;
+    const ownerStaffName =
+      onboardingDraft.businessType === BusinessType.IndependentSpecialist
+        ? newBiz.name
+        : newBiz.ownerName || newBiz.name;
+    const ownerRoleTitle = newBiz.typeLabel || 'متخصص و مدیر مرکز';
+
+    const internalStaffToPersist: Array<{
+      fullName: string;
+      roleTitle: string;
+      specialtySlugs?: string[];
+      isOwner?: boolean;
+    }> =
+      onboardingDraft.teamEnvironment === 'TEAM'
+        ? [
+            ...(shouldIncludeOwnerInTeam
+              ? [
+                  {
+                    fullName: ownerStaffName,
+                    roleTitle: ownerRoleTitle,
+                    specialtySlugs: newBiz.categorySlugs,
+                    isOwner: true,
+                  },
+                ]
+              : []),
+            ...rawInternalDrafts.map((s) => ({
+              fullName: s.fullName.trim(),
+              roleTitle: s.roleTitle.trim() || 'متخصص سالن',
+              specialtySlugs: s.specialtySlugs,
+            })),
+          ]
+        : rawInternalDrafts.length > 0
+          ? rawInternalDrafts.map((s) => ({
+              fullName: s.fullName.trim(),
+              roleTitle: s.roleTitle.trim() || ownerRoleTitle,
+              specialtySlugs: s.specialtySlugs,
+            }))
+          : [
+              {
+                fullName: ownerStaffName,
+                roleTitle: ownerRoleTitle,
+                specialtySlugs: newBiz.categorySlugs,
+                isOwner: true,
+              },
+            ];
+
+    if (internalStaffToPersist.length > 0) {
+      setSpecialists((prev) => {
+        const createdSpecialists: SpecialistItem[] = [];
+        for (let idx = 0; idx < internalStaffToPersist.length; idx++) {
+          const item = internalStaffToPersist[idx];
+          const alreadyExists = prev.some(
+            (sp) =>
+              sp.businessId === newBizId &&
+              sp.fullName.trim() === item.fullName.trim()
+          );
+          if (alreadyExists) continue;
+          createdSpecialists.push({
+            id: makeUniqueId(`spc-onb-${idx}`),
+            businessId: newBizId,
+            slug: `${cleanSlug}-spc-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`,
+            fullName: item.fullName,
+            roleTitle: item.roleTitle,
+            experienceYears: 4,
+            rating: 5.0,
+            reviewCount: 0,
+            specialties:
+              item.specialtySlugs && item.specialtySlugs.length > 0
+                ? item.specialtySlugs
+                : [item.roleTitle],
+            bio: `${item.roleTitle} در ${newBiz.name}`,
+            isIndependent:
+              newBiz.type === BusinessType.IndependentSpecialist &&
+              Boolean(item.isOwner),
+            isActive: true,
+            city: newBiz.city,
+            startingPriceToman: minServicePrice,
+            avatarUrl: item.isOwner ? newBiz.avatarUrl : undefined,
+          });
+        }
+        if (createdSpecialists.length === 0) return prev;
+        const next = [...createdSpecialists, ...prev];
+        persistLocalSpecialists(next);
+        return next;
+      });
+    }
+
+    const invitedStaffDrafts = (onboardingDraft.staff || []).filter(
+      (stf) => stf && stf.staffKind === 'AFFILIATED_INVITE'
+    );
+    for (const inv of invitedStaffDrafts) {
+      try {
+        await inviteSpecialistByHost({
+          hostBusinessId: newBizId,
+          specialistName: inv.fullName,
+          specialistPhone: inv.phone || '',
+          specialistRoleTitle: inv.roleTitle,
+          settlementMode: inv.settlementMode || 'INDEPENDENT_PAYOUT',
+          commissionPercent: inv.commissionPercent ?? 20,
+          allowedCategorySlugs: inv.specialtySlugs || [],
+        });
+      } catch {
+        // ادامه بدون توقف ثبت نهایی
+      }
+    }
+
+    if (!targetExistingBiz) {
+      const newNotif: AdminNotificationItem = {
+        id: `notif-${Date.now()}`,
+        type: 'NEW_BUSINESS',
+        title: `ثبت‌نام کسب‌وکار جدید: ${newBiz.name}`,
+        message: `${newBiz.ownerName} (${newBiz.ownerPhone}) سالن «${newBiz.name}» را در ${newBiz.city} ثبت کرد و منتظر تایید شماست.`,
+        businessId: newBiz.id,
+        businessName: newBiz.name,
+        ownerName: newBiz.ownerName,
+        ownerPhone: newBiz.ownerPhone,
+        city: newBiz.city,
+        createdAtJalali: 'امروز',
+        isRead: false,
+      };
+      setAdminNotifications((prev) => {
+        const next = [newNotif, ...prev];
+        try {
+          window.localStorage.setItem(
+            'timeto_admin_notifications_v1',
+            JSON.stringify(next)
+          );
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    }
+
+    setBusinesses((prev) => [
+      newBiz,
+      ...prev.filter((b) => b.id !== newBiz.id),
+    ]);
     setOwnedBusinessId(newBizId);
 
     showToast(
-      `راه‌اندازی «${onboardingDraft.businessName}» با موفقیت ثبت شد و در صف تایید قرار گرفت.`
+      `کسب‌وکار «${newBiz.name}» با موفقیت راه‌اندازی و آنلاین شد!`
     );
     return true;
   };
@@ -9322,6 +10335,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       effectiveOwnerBiz?.slug || resolvedBizSlug;
     const finalAppointmentBizName =
       linkedSpecialistBiz?.name || resolvedBizName;
+
+    const ownerQuotaStatus = resolveBusinessSubscriptionQuotaStatus({
+      business: effectiveOwnerBiz || biz,
+      appointments,
+      activePlanId:
+        effectiveOwnerBiz?.id === currentBusiness?.id ? activePlanId : undefined,
+    });
+    if (ownerQuotaStatus.isQuotaExhausted) {
+      const msg =
+        'پذیرش نوبت جدید برای این کسب‌وکار به دلیل اتمام مهلت ۷ روزه یا تکمیل ۱۰ نوبت رایگان متوقف شده است و نیاز به تمدید اشتراک از سوی سالن دارد.';
+      showToast(msg, 'warning');
+      throw new Error(msg);
+    }
 
     const bizServices = services.filter(
       (s) =>
@@ -9612,6 +10638,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       undefined;
 
     const triggerBookingNotification = (resolvedRefCode?: string) => {
+      dispatchBusinessPushNotification({
+        businessId: finalAppointmentBizId,
+        event: 'NEW_BOOKING',
+        title: `رزرو جدید برای ${finalAppointmentBizName}`,
+        body: `${effectiveDraft.customerName || authUser?.fullName || 'مشتری جدید'} · ${summary.combinedTitle || 'خدمات زیبایی'} (${effectiveDraft.dateJalali} ساعت ${effectiveDraft.timeSlot})`,
+        tag: `timeto-book-${resolvedRefCode || refCode}`,
+      });
       void fetch('/api/v1/appointments/notify-booking', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -9843,6 +10876,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (biz?.isSampleShowcase || /^biz-[1-8]$/.test(biz?.id || '')) {
       const msg =
         'این سالن یک نمونه نمایشی جهت آشنایی با پلتفرم تایم تو است و امکان ثبت رزرو واقعی روی آن وجود ندارد.';
+      showToast(msg, 'warning');
+      throw new Error(msg);
+    }
+    const submitQuotaStatus = resolveBusinessSubscriptionQuotaStatus({
+      business: biz,
+      appointments,
+    });
+    if (submitQuotaStatus.isQuotaExhausted) {
+      const msg =
+        'پذیرش نوبت جدید برای این کسب‌وکار به دلیل پایان دوره آزمایشی ۷ روزه یا تکمیل سهمیه ۱۰ نوبت متوقف شده است.';
       showToast(msg, 'warning');
       throw new Error(msg);
     }
@@ -11219,6 +12262,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ownedBusinessId,
           selectPreviewBusiness,
           isAuthModalOpen,
+          isBusinessServicesOverview,
+          setIsBusinessServicesOverview,
           authModalOptions,
           openAuthModal,
           closeAuthModal,
@@ -11298,6 +12343,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           deleteBusinessWorkshop,
           registerForWorkshop,
           toggleWorkshopRegistrationAttended,
+          issueWorkshopCertificate,
           campaigns,
           addCampaign,
           discountCodes,
@@ -11323,6 +12369,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           paymentConfig,
           updatePaymentConfig,
           paymentOrders,
+          referralRedemptions,
+          applyBusinessReferralCode,
+          clearBusinessReferralCode,
           submitPaymentOrder,
           reviewPaymentOrder,
           settlementRequests,

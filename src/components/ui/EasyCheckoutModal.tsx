@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   CreditCard,
   ExternalLink,
+  Gift,
   ShieldCheck,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
@@ -17,6 +18,14 @@ import {
   resolveBusinessSubscriptionQuotaStatus,
   TIMETO_MONTHLY_PACKAGES,
 } from '../../utils/financialEngine';
+import {
+  computeReferralFirstPlanPricing,
+  isBusinessEligibleForReferralDiscount,
+  normalizeReferralCodeInput,
+  REFERRER_REWARD_TOMAN,
+  resolveReferralCodeOwner,
+  type ResolvedReferralOwner,
+} from '../../utils/referralEngine';
 import { Button } from './Button';
 import { FormField } from './FormField';
 import { Input } from './Input';
@@ -57,9 +66,13 @@ export const EasyCheckoutModal: React.FC<{
     submitPaymentOrder,
     currentBusiness,
     businesses,
+    customers,
+    adminUsers,
     appointments,
     activePlanId,
     updateBusinessProfile,
+    applyBusinessReferralCode,
+    clearBusinessReferralCode,
   } = usePrototypeData();
   const targetBiz =
     businesses.find((b) => b.id === businessId) || currentBusiness;
@@ -81,6 +94,8 @@ export const EasyCheckoutModal: React.FC<{
   const [planContractAccepted, setPlanContractAccepted] =
     useState<boolean>(false);
   const [contractError, setContractError] = useState<string>('');
+  const [modalReferralInput, setModalReferralInput] = useState<string>('');
+  const [modalReferralError, setModalReferralError] = useState<string>('');
   const [isConnectingZibal, setIsConnectingZibal] = useState<boolean>(false);
   const [zibalPaymentUrl, setZibalPaymentUrl] = useState<string | null>(null);
   const [completedOrderId, setCompletedOrderId] = useState<string | null>(null);
@@ -94,6 +109,8 @@ export const EasyCheckoutModal: React.FC<{
       setCustomBadgeLabel(item.defaultLabel || 'پیشنهاد ویژه · رزرو آنی');
       setPlanContractAccepted(false);
       setContractError('');
+      setModalReferralInput('');
+      setModalReferralError('');
       setZibalPaymentUrl(null);
       setCompletedOrderId(null);
     }
@@ -122,13 +139,66 @@ export const EasyCheckoutModal: React.FC<{
         })
       : null;
 
+  const activeReferralOwner: ResolvedReferralOwner | null = React.useMemo(() => {
+    if (!targetBiz || item.itemType !== 'PLAN') return null;
+    if (targetBiz.referredByCode && targetBiz.referredByName) {
+      return {
+        code: normalizeReferralCodeInput(targetBiz.referredByCode),
+        referrerType: targetBiz.referredByType || 'CUSTOMER',
+        referrerEntityId: targetBiz.referredByEntityId || '',
+        referrerName: targetBiz.referredByName,
+        referrerPhone: targetBiz.referredByPhone,
+      };
+    }
+    const candidate = normalizeReferralCodeInput(
+      targetBiz.referredByCode || targetBiz.referralCode
+    );
+    if (!candidate) return null;
+    return (
+      resolveReferralCodeOwner({
+        code: candidate,
+        businesses,
+        customers,
+        adminUsers,
+        currentBusiness: targetBiz,
+      }).owner || null
+    );
+  }, [targetBiz, item.itemType, businesses, customers, adminUsers]);
+
+  const referralPricing =
+    item.itemType === 'PLAN'
+      ? computeReferralFirstPlanPricing({
+          planPriceToman: item.baseAmountToman,
+          business: targetBiz,
+          activeReferralOwner,
+        })
+      : null;
+
+  const canApplyModalReferral =
+    item.itemType === 'PLAN' &&
+    Boolean(targetBiz) &&
+    isBusinessEligibleForReferralDiscount(targetBiz);
+
   const computedAmount = dynamicAdCalc
     ? dynamicAdCalc.amountToman
-    : item.baseAmountToman;
+    : referralPricing
+      ? referralPricing.finalPayableToman
+      : item.baseAmountToman;
 
   const resolvedItemTitle = dynamicAdCalc
     ? dynamicAdCalc.title
     : item.itemTitle;
+
+  const handleApplyModalReferral = () => {
+    if (!targetBiz) return;
+    setModalReferralError('');
+    const result = applyBusinessReferralCode(targetBiz.id, modalReferralInput);
+    if (!result.ok) {
+      setModalReferralError(result.error || 'کد معرف واردشده معتبر نیست.');
+    } else {
+      setModalReferralInput('');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,6 +232,12 @@ export const EasyCheckoutModal: React.FC<{
             ? 'pro'
             : 'basic'
         : undefined;
+    const hasActiveReferralDiscount = Boolean(
+      referralPricing &&
+        referralPricing.hasDiscount &&
+        referralPricing.discountAmountToman > 0
+    );
+
     const orderPayload = {
       itemType: item.itemType,
       itemId: item.itemId,
@@ -178,6 +254,27 @@ export const EasyCheckoutModal: React.FC<{
         item.itemType === 'AD_PACKAGE' ? customBadgeLabel.trim() : undefined,
       requestedCategorySlug: item.defaultCategorySlug,
       requestedNeighborhood: item.defaultNeighborhood,
+      originalAmountToman: hasActiveReferralDiscount
+        ? referralPricing!.originalPriceToman
+        : undefined,
+      referralCode: hasActiveReferralDiscount
+        ? referralPricing!.owner?.code
+        : undefined,
+      referralDiscountToman: hasActiveReferralDiscount
+        ? referralPricing!.discountAmountToman
+        : undefined,
+      referrerName: hasActiveReferralDiscount
+        ? referralPricing!.owner?.referrerName
+        : undefined,
+      referrerType: hasActiveReferralDiscount
+        ? referralPricing!.owner?.referrerType
+        : undefined,
+      referrerEntityId: hasActiveReferralDiscount
+        ? referralPricing!.owner?.referrerEntityId
+        : undefined,
+      referrerPhone: hasActiveReferralDiscount
+        ? referralPricing!.owner?.referrerPhone
+        : undefined,
     };
 
     try {
@@ -273,6 +370,13 @@ export const EasyCheckoutModal: React.FC<{
             ? `${resolvedItemTitle} (${toPersianDigits(durationDays)} روزه)`
             : resolvedItemTitle,
         amountToman: computedAmount,
+        originalAmountToman: orderPayload.originalAmountToman,
+        referralCode: orderPayload.referralCode,
+        referralDiscountToman: orderPayload.referralDiscountToman,
+        referrerName: orderPayload.referrerName,
+        referrerType: orderPayload.referrerType,
+        referrerEntityId: orderPayload.referrerEntityId,
+        referrerPhone: orderPayload.referrerPhone,
         paymentMethod: 'ZIBAL',
         trackingCode: zibalTrackId,
         requestedPlacement:
@@ -379,6 +483,18 @@ export const EasyCheckoutModal: React.FC<{
                     {toPersianDigits(dynamicAdCalc.discountPercent)}٪ تخفیف اشتراک
                   </span>
                 </div>
+              ) : referralPricing?.hasDiscount ? (
+                <div className="mt-0.5">
+                  <span className="text-[11px] text-[#94A3B8] line-through block tabular-nums">
+                    {formatPriceToman(referralPricing.originalPriceToman)}
+                  </span>
+                  <span className="text-sm sm:text-base font-extrabold text-[#059669] tabular-nums block">
+                    {formatPriceToman(computedAmount)}
+                  </span>
+                  <span className="text-[10px] font-bold text-[#059669] block">
+                    ۵۰٪ تخفیف کد معرف (نیم‌بها)
+                  </span>
+                </div>
               ) : (
                 <span className="text-sm sm:text-base font-extrabold text-[#0057FF] tabular-nums block mt-0.5">
                   {formatPriceToman(computedAmount)}
@@ -386,6 +502,76 @@ export const EasyCheckoutModal: React.FC<{
               )}
             </div>
           </div>
+
+          {/* بخش شفاف‌سازی کد معرف و تخفیف نیم‌بها برای اولین خرید پلن */}
+          {item.itemType === 'PLAN' && targetBiz ? (
+            referralPricing?.hasDiscount && activeReferralOwner ? (
+              <div
+                data-testid="checkout-referral-applied"
+                className="rounded-2xl bg-[#ECFDF5] border border-[#BBF7D0] px-3.5 py-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#065F46]">
+                    <Gift className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                    <span>
+                      معرف: {activeReferralOwner.referrerName} · کد{' '}
+                      <span dir="ltr" className="font-mono">
+                        {activeReferralOwner.code}
+                      </span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => clearBusinessReferralCode(targetBiz.id)}
+                    className="text-[10px] font-extrabold text-[#64748B] hover:text-[#DC2626] underline cursor-pointer shrink-0"
+                  >
+                    حذف کد
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#047857] leading-relaxed tabular-nums">
+                  این پکیج به‌صورت نیم‌بها (۵۰٪ تخفیف اولین پلن) محاسبه شد و پس از تایید پرداخت،{' '}
+                  {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار برای معرف ثبت می‌شود.
+                </p>
+              </div>
+            ) : canApplyModalReferral ? (
+              <div className="rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#1E1B2E]">
+                    <Gift className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                    <span>کد معرف دارید؟ (۵۰٪ تخفیف اولین پلن)</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={modalReferralInput}
+                    onChange={(e) => {
+                      setModalReferralInput(
+                        normalizeReferralCodeInput(e.target.value)
+                      );
+                      if (modalReferralError) setModalReferralError('');
+                    }}
+                    placeholder="TM-482190 یا کد ۶ رقمی"
+                    className="flex-1 min-w-0 rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono font-bold text-[#061138] outline-none focus:border-[#0057FF]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyModalReferral}
+                    disabled={!modalReferralInput.trim()}
+                    className="px-3.5 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer shrink-0 transition-colors"
+                  >
+                    اعمال
+                  </button>
+                </div>
+                {modalReferralError ? (
+                  <p className="text-[11px] font-bold text-[#B91C1C]">
+                    {modalReferralError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null
+          ) : null}
 
           {/* تنظیمات جایگاه تبلیغاتی */}
           {item.itemType === 'AD_PACKAGE' ? (

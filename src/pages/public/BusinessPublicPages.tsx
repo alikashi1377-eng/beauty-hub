@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   MapPin,
   Star,
@@ -41,6 +41,7 @@ import {
   getWorkshopPricingSummary,
 } from '../../utils/workshopLogic';
 import {
+  deduplicateCanonicalServiceLineSlugs,
   getBusinessAllCategorySlugs,
   getServiceLineLabel,
   isHostCenterBusiness,
@@ -56,6 +57,7 @@ import {
   normalizeIranMobileInput,
   toPersianDigits,
 } from '../../utils/formatters';
+import { doesServiceBelongToBusiness } from '../../utils/serviceIntegrity';
 import {
   canDownloadBusinessPoster,
   makeServiceAddonKey,
@@ -65,6 +67,7 @@ import {
 } from '../../utils/servicePresentation';
 import { resolveDisplayBusinessDescription } from '../../utils/appointmentSync';
 import { buildSalonBookingTargetUrl } from '../../utils/panelBusinessLogic';
+import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
 import { validateReviewContent } from '../../utils/reviewModeration';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -95,6 +98,7 @@ import {
 export const BusinessPublicProfileView: React.FC<{
   mode: 'salon' | 'pro';
 }> = ({ mode }) => {
+  const navigate = useNavigate();
   const { slug } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
@@ -102,7 +106,6 @@ export const BusinessPublicProfileView: React.FC<{
     isLoadingInitialData,
     authUser,
     ownedBusinessId,
-    openAuthModal,
     businesses,
     affiliations,
     services,
@@ -283,8 +286,13 @@ export const BusinessPublicProfileView: React.FC<{
     );
   }
 
-  const bizServices = services.filter(
-    (s) => s.businessId === business.id && s.isActive !== false
+  const bookingQuotaStatus = resolveBusinessSubscriptionQuotaStatus({
+    business,
+    appointments,
+  });
+
+  const bizServices = services.filter((s) =>
+    doesServiceBelongToBusiness(s, business)
   );
   const popularServices = bizServices.filter((s) => s.isPopular).length > 0
     ? bizServices.filter((s) => s.isPopular)
@@ -377,25 +385,43 @@ export const BusinessPublicProfileView: React.FC<{
           b.approvalStatus !== 'REJECTED'
       )
     : undefined;
-  const activeBusinessLineSlugs = Array.from(
-    new Set([
-      ...getBusinessAllCategorySlugs(business, bizServices),
-      ...bizSpecialists.flatMap((sp) =>
-        'allowedCategorySlugs' in sp && Array.isArray(sp.allowedCategorySlugs)
-          ? sp.allowedCategorySlugs
-          : []
-      ),
+  const activeBusinessLineSlugs = deduplicateCanonicalServiceLineSlugs([
+    ...getBusinessAllCategorySlugs(business, bizServices),
+    ...bizSpecialists.flatMap((sp) =>
+      'allowedCategorySlugs' in sp && Array.isArray(sp.allowedCategorySlugs)
+        ? sp.allowedCategorySlugs
+        : []
+    ),
+  ]);
+  const lineSpecialistCountMap = new Map<string, number>(
+    activeBusinessLineSlugs.map((lineSlug) => [
+      lineSlug,
+      isHostCenterBusiness(business)
+        ? resolveHostVisibleSpecialists({
+            hostBusinessId: business.id,
+            internalSpecialists: specialists,
+            affiliations,
+            allBusinesses: businesses,
+            allServices: services,
+            filterCategorySlug: lineSlug,
+          }).length
+        : 0,
     ])
   );
+  const effectivePublicLineFilter =
+    selectedPublicLineFilter === 'ALL' ||
+    activeBusinessLineSlugs.includes(selectedPublicLineFilter)
+      ? selectedPublicLineFilter
+      : 'ALL';
   const filteredLineSpecialists =
-    isHostCenterBusiness(business) && selectedPublicLineFilter !== 'ALL'
+    isHostCenterBusiness(business) && effectivePublicLineFilter !== 'ALL'
       ? resolveHostVisibleSpecialists({
           hostBusinessId: business.id,
           internalSpecialists: specialists,
           affiliations,
           allBusinesses: businesses,
           allServices: services,
-          filterCategorySlug: selectedPublicLineFilter,
+          filterCategorySlug: effectivePublicLineFilter,
         })
       : bizSpecialists;
   const profileBookingHref = buildSalonBookingTargetUrl({
@@ -479,11 +505,7 @@ export const BusinessPublicProfileView: React.FC<{
       : favoriteBusinessIds.includes(business.id);
   const handleToggleProfileFavorite = () => {
     if (!authUser) {
-      openAuthModal({
-        initialScreen: 'LOGIN',
-        defaultRole: 'CUSTOMER',
-        promptReason: `برای ذخیره «${business.name}» در علاقه‌مندی‌ها، وارد شوید یا ثبت‌نام کنید`,
-      });
+      navigate('/login');
       return;
     }
     if (mode === 'pro' && matchedSpecialist) {
@@ -496,12 +518,7 @@ export const BusinessPublicProfileView: React.FC<{
   const handleRequireAuthForBooking = (e: React.MouseEvent, targetHref: string) => {
     if (!authUser) {
       e.preventDefault();
-      openAuthModal({
-        initialScreen: 'LOGIN',
-        defaultRole: 'CUSTOMER',
-        redirectTo: targetHref,
-        promptReason: `برای رزرو آنلاین نوبت در «${business.name}»، وارد شوید یا ثبت‌نام کنید`,
-      });
+      navigate(`/login?redirect=${encodeURIComponent(targetHref)}`);
     }
   };
 
@@ -1118,7 +1135,7 @@ export const BusinessPublicProfileView: React.FC<{
                     type="button"
                     onClick={() => setSelectedPublicLineFilter('ALL')}
                     className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                      selectedPublicLineFilter === 'ALL'
+                      effectivePublicLineFilter === 'ALL'
                         ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
                         : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
@@ -1126,15 +1143,8 @@ export const BusinessPublicProfileView: React.FC<{
                     همه لاین‌ها ({toPersianDigits(bizSpecialists.length)})
                   </button>
                   {activeBusinessLineSlugs.map((lineSlug) => {
-                    const lineCount = resolveHostVisibleSpecialists({
-                      hostBusinessId: business.id,
-                      internalSpecialists: specialists,
-                      affiliations,
-                      allBusinesses: businesses,
-                      allServices: services,
-                      filterCategorySlug: lineSlug,
-                    }).length;
-                    const active = selectedPublicLineFilter === lineSlug;
+                    const lineCount = lineSpecialistCountMap.get(lineSlug) ?? 0;
+                    const active = effectivePublicLineFilter === lineSlug;
                     return (
                       <button
                         key={lineSlug}
@@ -1551,7 +1561,7 @@ export const BusinessPublicProfileView: React.FC<{
               ) : (
                 <div className="space-y-2.5">
                   <div className="space-y-2">
-                    {(showAllPublicServices
+                    {(showAllPublicServices || Boolean(normalizedPubSrvQ)
                       ? filteredServices
                       : filteredServices.slice(0, 8)
                     ).map((srv) => {
@@ -1584,7 +1594,7 @@ export const BusinessPublicProfileView: React.FC<{
                     })}
                   </div>
 
-                  {filteredServices.length > 8 ? (
+                  {!normalizedPubSrvQ && filteredServices.length > 8 ? (
                     <div className="pt-1 text-center">
                       <button
                         type="button"
@@ -1660,27 +1670,30 @@ export const BusinessPublicProfileView: React.FC<{
                       type="button"
                       onClick={() => setSelectedPublicLineFilter('ALL')}
                       className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                        selectedPublicLineFilter === 'ALL'
+                        effectivePublicLineFilter === 'ALL'
                           ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
                           : 'border-slate-200 bg-white text-slate-600'
                       }`}
                     >
-                      همه لاین‌ها
+                      همه لاین‌ها ({toPersianDigits(bizSpecialists.length)})
                     </button>
-                    {activeBusinessLineSlugs.map((lineSlug) => (
-                      <button
-                        key={lineSlug}
-                        type="button"
-                        onClick={() => setSelectedPublicLineFilter(lineSlug)}
-                        className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                          selectedPublicLineFilter === lineSlug
-                            ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                            : 'border-slate-200 bg-white text-slate-600'
-                        }`}
-                      >
-                        {getServiceLineLabel(lineSlug)}
-                      </button>
-                    ))}
+                    {activeBusinessLineSlugs.map((lineSlug) => {
+                      const lineCount = lineSpecialistCountMap.get(lineSlug) ?? 0;
+                      return (
+                        <button
+                          key={lineSlug}
+                          type="button"
+                          onClick={() => setSelectedPublicLineFilter(lineSlug)}
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                            effectivePublicLineFilter === lineSlug
+                              ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                              : 'border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          {getServiceLineLabel(lineSlug)} ({toPersianDigits(lineCount)})
+                        </button>
+                      );
+                    })}
                   </div>
                 ) : null}
 
@@ -1939,13 +1952,7 @@ export const BusinessPublicProfileView: React.FC<{
                     <Button
                       variant="primary"
                       size="sm"
-                      onClick={() =>
-                        openAuthModal({
-                          initialScreen: 'LOGIN',
-                          defaultRole: 'CUSTOMER',
-                          promptReason: `برای ثبت دیدگاه و امتیاز درباره «${business.name}»، وارد شوید`,
-                        })
-                      }
+                      onClick={() => navigate(`/login?redirect=${encodeURIComponent(window.location.pathname)}`)}
                     >
                       ورود به حساب و بررسی عضویت مشتری
                     </Button>
@@ -2428,6 +2435,10 @@ export const BusinessPublicProfileView: React.FC<{
               <div className="p-3 rounded-2xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold text-center">
                 پروفایل نمونه نمایشی (رزرو غیرفعال)
               </div>
+            ) : bookingQuotaStatus.isBookingPaused ? (
+              <div className="p-3 rounded-2xl bg-red-500/20 border border-red-400/40 text-red-100 text-xs font-bold text-center">
+                پذیرش نوبت موقتاً غیرفعال است (نیاز به تمدید اشتراک سالن)
+              </div>
             ) : (
               <Link
                 to={profileBookingHref}
@@ -2900,6 +2911,10 @@ export const BusinessPublicProfileView: React.FC<{
         {business.isSampleShowcase ? (
           <span className="px-4 py-2 rounded-full bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B] text-xs font-extrabold shrink-0">
             نمونه نمایشی
+          </span>
+        ) : bookingQuotaStatus.isBookingPaused ? (
+          <span className="px-4 py-2 rounded-full bg-[#FEE2E2] text-[#991B1B] border border-[#FCA5A5] text-xs font-extrabold shrink-0">
+            پذیرش متوقف
           </span>
         ) : (
           <Link

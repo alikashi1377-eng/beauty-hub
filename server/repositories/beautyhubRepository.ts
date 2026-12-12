@@ -60,6 +60,11 @@ import {
   validateAndCalculateDiscount,
 } from '../../src/utils/discountCodeLogic';
 import { validateReviewContent } from '../../src/utils/reviewModeration';
+import {
+  MAX_SERVICE_CATEGORY_LABEL_LEN,
+  MAX_SERVICE_TITLE_LEN,
+  normalizeServerServiceSlug,
+} from '../../src/utils/serviceIntegrity';
 
 export type VisualTheme = 'rose' | 'slate' | 'emerald' | 'violet';
 
@@ -166,6 +171,10 @@ export async function getReviewModerationMetaMap(
 export interface ServiceExtendedMetaEntry {
   pricingType?: 'FIXED' | 'RANGE' | 'STARTING_FROM';
   maxPriceToman?: number;
+  requiresConsultation?: boolean;
+  prepBufferMinutes?: number;
+  onlineBookingEnabled?: boolean;
+  assignedSpecialistIds?: string[];
   packageIncludes?: string[];
   addons?: Array<{
     id: string;
@@ -203,20 +212,27 @@ export async function saveServiceExtendedMetaEntry(
   if (!serviceExternalId) return;
   try {
     await ensureExtendedMetaTables(client);
-    const currentMap = await getServiceExtendedMetaMap(client);
-    currentMap[serviceExternalId] = {
-      ...(currentMap[serviceExternalId] ?? {}),
-      ...entry,
-    };
+    const cleanedEntry = Object.fromEntries(
+      Object.entries(entry).filter(([, value]) => value !== undefined)
+    );
     await client.query(
       `
       INSERT INTO platform_kv_store (key, value_json, updated_at)
-      VALUES ('service_extended_meta_v1', $1::jsonb, NOW())
+      VALUES (
+        'service_extended_meta_v1',
+        jsonb_build_object($1::text, $2::jsonb),
+        NOW()
+      )
       ON CONFLICT (key) DO UPDATE
-      SET value_json = EXCLUDED.value_json,
+      SET value_json = jsonb_set(
+            COALESCE(platform_kv_store.value_json, '{}'::jsonb),
+            ARRAY[$1::text],
+            COALESCE(platform_kv_store.value_json -> $1::text, '{}'::jsonb) || $2::jsonb,
+            true
+          ),
           updated_at = NOW()
       `,
-      [JSON.stringify(currentMap)]
+      [serviceExternalId, JSON.stringify(cleanedEntry)]
     );
   } catch {
     // ignore in mock tests
@@ -1214,6 +1230,12 @@ async function ensureRegisteredOwnerBusinessesInDb(
               : undefined,
         extraSmsBalance: 0,
         smsSentCount: 0,
+        trialDaysRemaining: 7,
+        freeTrialStartedAtMs:
+          typeof (item as Record<string, unknown>).freeTrialStartedAtMs === 'number'
+            ? (item as Record<string, unknown>).freeTrialStartedAtMs
+            : Date.now(),
+        freeTrialDurationDays: 7,
         isSampleShowcase: false,
       };
       await client.query(
@@ -2877,7 +2899,52 @@ function mergeBusinessRowWithExtra(
       typeof extra.sponsoredExpiresJalali === 'string'
         ? extra.sponsoredExpiresJalali
         : base.sponsoredExpiresJalali,
-    trialDaysRemaining: undefined,
+    trialDaysRemaining:
+      typeof extra.trialDaysRemaining === 'number'
+        ? extra.trialDaysRemaining
+        : base.trialDaysRemaining,
+    freeTrialStartedAtMs:
+      typeof extra.freeTrialStartedAtMs === 'number'
+        ? extra.freeTrialStartedAtMs
+        : undefined,
+    freeTrialDurationDays:
+      typeof extra.freeTrialDurationDays === 'number'
+        ? extra.freeTrialDurationDays
+        : 7,
+    createdAtMs:
+      typeof extra.createdAtMs === 'number'
+        ? extra.createdAtMs
+        : base.createdAtMs,
+    businessReferralCode:
+      typeof extra.businessReferralCode === 'string'
+        ? extra.businessReferralCode
+        : undefined,
+    referralCode:
+      typeof extra.referralCode === 'string' ? extra.referralCode : undefined,
+    referredByCode:
+      typeof extra.referredByCode === 'string'
+        ? extra.referredByCode
+        : undefined,
+    referredByName:
+      typeof extra.referredByName === 'string'
+        ? extra.referredByName
+        : undefined,
+    referredByType:
+      extra.referredByType === 'CUSTOMER' || extra.referredByType === 'BUSINESS'
+        ? extra.referredByType
+        : undefined,
+    referredByEntityId:
+      typeof extra.referredByEntityId === 'string'
+        ? extra.referredByEntityId
+        : undefined,
+    referredByPhone:
+      typeof extra.referredByPhone === 'string'
+        ? extra.referredByPhone
+        : undefined,
+    referralDiscountRedeemed:
+      extra.referralDiscountRedeemed !== undefined
+        ? Boolean(extra.referralDiscountRedeemed)
+        : undefined,
     createdAtJalali: (() => {
       const extraCreated =
         typeof extra.createdAtJalali === 'string' && extra.createdAtJalali.trim()
@@ -3761,6 +3828,10 @@ export async function getBootstrapPayload(
           priceToman: Number(r.price_toman),
           pricingType: extMeta.pricingType || 'FIXED',
           maxPriceToman: extMeta.maxPriceToman,
+          requiresConsultation: extMeta.requiresConsultation,
+          prepBufferMinutes: extMeta.prepBufferMinutes,
+          onlineBookingEnabled: extMeta.onlineBookingEnabled,
+          assignedSpecialistIds: extMeta.assignedSpecialistIds,
           packageIncludes: extMeta.packageIncludes,
           addons: extMeta.addons,
           description: String(r.description),
@@ -3822,6 +3893,11 @@ export async function getBootstrapPayload(
             createdAtJalali: formatDateToJalaliServer(
               r.created_at || r.owner_created_at
             ),
+            createdAtMs: (() => {
+              const rawTs = r.created_at || r.owner_created_at;
+              const parsed = rawTs ? new Date(String(rawTs)).getTime() : NaN;
+              return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+            })(),
             instagramHandle: r.instagram_handle
               ? String(r.instagram_handle)
               : undefined,
@@ -4209,8 +4285,15 @@ async function resolveCategoryBySlug(
   if (fallback.rowCount && fallback.rows[0]) {
     return {
       id: String(fallback.rows[0].id),
-      slug: effectiveSlug || String(fallback.rows[0].slug),
-      title: effectiveLabel || String(fallback.rows[0].title),
+      slug: normalizeServerServiceSlug(
+        effectiveSlug,
+        effectiveLabel,
+        String(fallback.rows[0].slug)
+      ),
+      title: (effectiveLabel || String(fallback.rows[0].title)).slice(
+        0,
+        MAX_SERVICE_CATEGORY_LABEL_LEN
+      ),
     };
   }
 
@@ -4236,7 +4319,7 @@ export async function createServiceInDb(
   actorUser: AuthenticatedUser,
   input: Omit<ServiceItem, 'id'>
 ): Promise<ServiceItem> {
-  const title = (input.title ?? '').trim();
+  const title = (input.title ?? '').trim().slice(0, MAX_SERVICE_TITLE_LEN);
   if (!title) {
     throw new Error('INVALID_INPUT_PAYLOAD');
   }
@@ -4254,6 +4337,15 @@ export async function createServiceInDb(
       input.categorySlug,
       input.category
     );
+
+    const safeCategorySlug = normalizeServerServiceSlug(
+      input.categorySlug || cat.slug,
+      input.category || cat.title,
+      cat.slug
+    );
+    const safeCategoryLabel = String(input.category || cat.title || 'عمومی')
+      .trim()
+      .slice(0, MAX_SERVICE_CATEGORY_LABEL_LEN);
 
     const res = await client.query(
       `
@@ -4284,8 +4376,8 @@ export async function createServiceInDb(
       [
         biz.id,
         cat.id,
-        cat.slug,
-        input.category || cat.title,
+        safeCategorySlug,
+        safeCategoryLabel,
         title,
         (input.description || '').trim(),
         Math.max(5, Math.min(600, Number(input.durationMinutes) || 45)),
@@ -4315,6 +4407,21 @@ export async function createServiceInDb(
     await saveServiceExtendedMetaEntry(client, extId, {
       pricingType,
       maxPriceToman,
+      requiresConsultation:
+        input.requiresConsultation !== undefined
+          ? Boolean(input.requiresConsultation)
+          : undefined,
+      prepBufferMinutes:
+        input.prepBufferMinutes !== undefined
+          ? Math.max(0, Number(input.prepBufferMinutes) || 0)
+          : undefined,
+      onlineBookingEnabled:
+        input.onlineBookingEnabled !== undefined
+          ? Boolean(input.onlineBookingEnabled)
+          : undefined,
+      assignedSpecialistIds: Array.isArray(input.assignedSpecialistIds)
+        ? input.assignedSpecialistIds
+        : undefined,
       packageIncludes,
       addons,
     });
@@ -4329,6 +4436,21 @@ export async function createServiceInDb(
       priceToman: Number(row.price_toman),
       pricingType,
       maxPriceToman,
+      requiresConsultation:
+        input.requiresConsultation !== undefined
+          ? Boolean(input.requiresConsultation)
+          : undefined,
+      prepBufferMinutes:
+        input.prepBufferMinutes !== undefined
+          ? Math.max(0, Number(input.prepBufferMinutes) || 0)
+          : undefined,
+      onlineBookingEnabled:
+        input.onlineBookingEnabled !== undefined
+          ? Boolean(input.onlineBookingEnabled)
+          : undefined,
+      assignedSpecialistIds: Array.isArray(input.assignedSpecialistIds)
+        ? input.assignedSpecialistIds
+        : undefined,
       packageIncludes,
       addons,
       description: String(row.description),
@@ -4380,6 +4502,20 @@ export async function updateServiceInDb(
       input.category ?? String(current.category_label)
     );
 
+    const safeCategorySlug = normalizeServerServiceSlug(
+      input.categorySlug ?? String(current.category_slug),
+      input.category ?? String(current.category_label),
+      cat.slug
+    );
+    const safeCategoryLabel = String(
+      input.category ?? String(current.category_label)
+    )
+      .trim()
+      .slice(0, MAX_SERVICE_CATEGORY_LABEL_LEN);
+    const safeTitle = (input.title ?? String(current.title))
+      .trim()
+      .slice(0, MAX_SERVICE_TITLE_LEN);
+
     const updatedRes = await client.query(
       `
       UPDATE services
@@ -4407,9 +4543,9 @@ export async function updateServiceInDb(
       [
         current.id,
         cat.id,
-        input.categorySlug ?? String(current.category_slug),
-        input.category ?? String(current.category_label),
-        (input.title ?? String(current.title)).trim(),
+        safeCategorySlug,
+        safeCategoryLabel,
+        safeTitle,
         (input.description ?? String(current.description)).trim(),
         Math.max(
           5,
@@ -4451,9 +4587,30 @@ export async function updateServiceInDb(
     const nextAddons =
       input.addons !== undefined ? input.addons : prevMeta.addons;
 
+    const nextRequiresConsultation =
+      input.requiresConsultation !== undefined
+        ? Boolean(input.requiresConsultation)
+        : prevMeta.requiresConsultation;
+    const nextPrepBufferMinutes =
+      input.prepBufferMinutes !== undefined
+        ? Math.max(0, Number(input.prepBufferMinutes) || 0)
+        : prevMeta.prepBufferMinutes;
+    const nextOnlineBookingEnabled =
+      input.onlineBookingEnabled !== undefined
+        ? Boolean(input.onlineBookingEnabled)
+        : prevMeta.onlineBookingEnabled;
+    const nextAssignedSpecialistIds =
+      input.assignedSpecialistIds !== undefined
+        ? input.assignedSpecialistIds
+        : prevMeta.assignedSpecialistIds;
+
     await saveServiceExtendedMetaEntry(client, extId, {
       pricingType: nextPricingType,
       maxPriceToman: nextMaxPriceToman,
+      requiresConsultation: nextRequiresConsultation,
+      prepBufferMinutes: nextPrepBufferMinutes,
+      onlineBookingEnabled: nextOnlineBookingEnabled,
+      assignedSpecialistIds: nextAssignedSpecialistIds,
       packageIncludes: nextPackageIncludes,
       addons: nextAddons,
     });
@@ -4468,6 +4625,10 @@ export async function updateServiceInDb(
       priceToman: Number(row.price_toman),
       pricingType: nextPricingType,
       maxPriceToman: nextMaxPriceToman,
+      requiresConsultation: nextRequiresConsultation,
+      prepBufferMinutes: nextPrepBufferMinutes,
+      onlineBookingEnabled: nextOnlineBookingEnabled,
+      assignedSpecialistIds: nextAssignedSpecialistIds,
       packageIncludes: nextPackageIncludes,
       addons: nextAddons,
       description: String(row.description),
@@ -5116,6 +5277,17 @@ export async function updateBusinessProfileInDb(
       'sponsoredDaysRemaining',
       'sponsoredExpiresJalali',
       'trialDaysRemaining',
+      'freeTrialStartedAtMs',
+      'freeTrialDurationDays',
+      'planExpiresAtMs',
+      'businessReferralCode',
+      'referralCode',
+      'referredByCode',
+      'referredByName',
+      'referredByType',
+      'referredByEntityId',
+      'referredByPhone',
+      'referralDiscountRedeemed',
       'extraSmsBalance',
       'smsSentCount',
       'avatarUrl',
@@ -7518,11 +7690,45 @@ export async function onboardBusinessInDb(
     // ذخیره متادیتای تکمیلی کسب‌وکار (تصویر پروفایل، شماره مالک، روزهای آزمایشی، سهمیه پیامک، ساعات کاری ثبت‌شده)
     const hasCustomWorkingHours =
       Array.isArray(draft.workingHours) && draft.workingHours.length > 0;
+    const cleanShebaDigits = String(draft.bankShebaNumber || '')
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/\D/g, '');
+    const cleanCardDigits = String(draft.bankCardNumber || '')
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/\D/g, '');
+
     const extraMeta = {
       ownerName: ownerNameClean,
       ownerPhone: toPersianDigitsServer(normalizedPhone),
       avatarUrl: draft.avatarUrl || undefined,
-      trialDaysRemaining: isFreePlan ? 30 : undefined,
+      coverUrl: draft.coverUrl || undefined,
+      bankShebaNumber:
+        cleanShebaDigits.length === 24 ? `IR${cleanShebaDigits}` : undefined,
+      bankCardNumber:
+        cleanCardDigits.length === 16 ? cleanCardDigits : undefined,
+      bankAccountHolder: draft.bankAccountHolder?.trim() || undefined,
+      depositEnabled:
+        typeof draft.depositPercent === 'number'
+          ? draft.depositPercent > 0
+          : true,
+      depositPercent:
+        typeof draft.depositPercent === 'number' ? draft.depositPercent : 20,
+      cancellationDeadlineHours:
+        typeof draft.cancellationDeadlineHours === 'number'
+          ? draft.cancellationDeadlineHours
+          : 24,
+      lateCancellationPenaltyPercent:
+        typeof draft.lateCancellationPenaltyPercent === 'number'
+          ? draft.lateCancellationPenaltyPercent
+          : 30,
+      teamEnvironment: draft.teamEnvironment || 'SOLO',
+      includeOwnerAsSpecialist: draft.includeOwnerAsSpecialist !== false,
+      trialDaysRemaining: isFreePlan ? 7 : undefined,
+      freeTrialStartedAtMs: isFreePlan ? Date.now() : undefined,
+      freeTrialDurationDays: 7,
+      referralCode: draft.referralCode?.trim() || undefined,
       extraSmsBalance: 0,
       smsSentCount: 0,
       isSampleShowcase: false,
@@ -7607,6 +7813,18 @@ export async function onboardBusinessInDb(
 
     const services = Array.isArray(draft.services) ? draft.services : [];
     for (const srv of services) {
+      const safeTitle = String(srv.title || '')
+        .trim()
+        .slice(0, MAX_SERVICE_TITLE_LEN);
+      if (!safeTitle) continue;
+      const safeCatLabel = String(srv.category || cat.title || 'عمومی')
+        .trim()
+        .slice(0, MAX_SERVICE_CATEGORY_LABEL_LEN);
+      const safeCatSlug = normalizeServerServiceSlug(
+        cat.slug,
+        safeCatLabel,
+        cat.slug
+      );
       await client.query(
         `
         INSERT INTO services (
@@ -7618,30 +7836,45 @@ export async function onboardBusinessInDb(
         [
           newBizId,
           cat.id,
-          cat.slug,
-          srv.category || cat.title,
-          srv.title.trim(),
-          srv.title.trim(),
+          safeCatSlug,
+          safeCatLabel,
+          safeTitle,
+          safeTitle,
           Math.max(5, Math.min(600, Number(srv.durationMinutes) || 60)),
           Math.max(0, Number(srv.priceToman) || 350000),
         ]
       );
     }
 
+    const rawInternalStaff = Array.isArray(draft.staff)
+      ? draft.staff.filter(
+          (stf) =>
+            stf &&
+            stf.staffKind !== 'AFFILIATED_INVITE' &&
+            String(stf.fullName || '').trim().length > 0
+        )
+      : [];
+    const shouldIncludeOwner =
+      draft.teamEnvironment !== 'TEAM' ||
+      draft.includeOwnerAsSpecialist !== false ||
+      rawInternalStaff.length === 0;
+    const ownerDefaultEntry = {
+      id: 'stf-owner-default',
+      fullName:
+        draft.businessType === BusinessType.IndependentSpecialist
+          ? businessName
+          : ownerNameClean,
+      roleTitle: typeLabelMap[draft.businessType] || 'متخصص و مدیر مرکز',
+    };
     const staff =
-      Array.isArray(draft.staff) && draft.staff.length > 0
-        ? draft.staff
-        : [
-            {
-              id: 'stf-owner-default',
-              fullName:
-                draft.businessType === BusinessType.IndependentSpecialist
-                  ? businessName
-                  : ownerNameClean,
-              roleTitle:
-                typeLabelMap[draft.businessType] || 'متخصص و مدیر مرکز',
-            },
-          ];
+      draft.teamEnvironment === 'TEAM'
+        ? [
+            ...(shouldIncludeOwner ? [ownerDefaultEntry] : []),
+            ...rawInternalStaff,
+          ]
+        : rawInternalStaff.length > 0
+          ? rawInternalStaff
+          : [ownerDefaultEntry];
     for (const stf of staff) {
       const spcSlug = `${normalizeValidSlug(stf.fullName, 'spc')}-${crypto.randomBytes(2).toString('hex')}`;
       await client.query(
@@ -8162,6 +8395,10 @@ export async function getBusinessWorkspacePayloadInDb(
         priceToman: Number(row.price_toman),
         pricingType: extMeta.pricingType || 'FIXED',
         maxPriceToman: extMeta.maxPriceToman,
+        requiresConsultation: extMeta.requiresConsultation,
+        prepBufferMinutes: extMeta.prepBufferMinutes,
+        onlineBookingEnabled: extMeta.onlineBookingEnabled,
+        assignedSpecialistIds: extMeta.assignedSpecialistIds,
         packageIncludes: extMeta.packageIncludes,
         addons: extMeta.addons,
         description: String(row.description),
@@ -10886,7 +11123,7 @@ export async function listUserManagedBusinessExternalIds(
     const cleanPhone = toEnglishDigits(actorUser.phone || '').replace(/\D/g, '');
     const res = await poolOrClient.query(
       `
-      SELECT DISTINCT b.id::text AS biz_uuid, b.external_id
+      SELECT DISTINCT b.id::text AS biz_uuid, COALESCE(b.legacy_demo_id, b.id::text) AS external_id
       FROM businesses b
       LEFT JOIN business_members bm
         ON bm.business_id = b.id AND bm.is_active = TRUE

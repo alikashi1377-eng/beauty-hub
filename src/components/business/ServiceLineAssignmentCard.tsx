@@ -17,10 +17,12 @@ import {
   SpecialistItem,
 } from '../../types';
 import {
+  areServiceLineSlugsEquivalent,
   buildBusinessServiceLineOptions,
   createCustomServiceLineSlug,
   getServiceLineLabel,
   isCustomServiceLineSlug,
+  resolveInternalSpecialistMatchedLineSlugs,
 } from '../../utils/clinicAffiliationLogic';
 import { toPersianDigits } from '../../utils/formatters';
 import { Card } from '../ui/Card';
@@ -136,13 +138,21 @@ export const ServiceLineAssignmentCard: React.FC<
     lineLabel: string
   ): boolean => {
     if (spec.kind === 'AFFILIATED') {
-      return spec.assignedSlugs.includes(lineSlug);
+      return spec.assignedSlugs.some((slug) =>
+        areServiceLineSlugsEquivalent(slug, lineSlug)
+      );
     }
+    const matchedSlugs = spec.internalRef
+      ? resolveInternalSpecialistMatchedLineSlugs(spec.internalRef)
+      : [];
     return (
-      spec.assignedSlugs.includes(lineSlug) ||
-      spec.assignedSlugs.includes(lineLabel) ||
+      matchedSlugs.some((slug) =>
+        areServiceLineSlugsEquivalent(slug, lineSlug)
+      ) ||
       spec.assignedSlugs.some(
-        (item) => getServiceLineLabel(item).trim() === lineLabel.trim()
+        (item) =>
+          areServiceLineSlugsEquivalent(item, lineSlug) ||
+          item.trim() === lineLabel.trim()
       )
     );
   };

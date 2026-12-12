@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* ۱. بارگذاری محلی فونت رسمی Estedad (نسخه Variable یکپارچه بدون دانلود فایل‌های تکراری) */
 @font-face {
@@ -234,6 +235,307 @@ textarea {
   animation: timeto-ring-spin 18s linear infinite;
 }
 
+@keyframes timeto-orbit-cw {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes timeto-orbit-ccw {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes timeto-aura-ripple {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(1.42);
+    opacity: 0.12;
+  }
+  100% {
+    transform: scale(1.58);
+    opacity: 0;
+  }
+}
+
+@keyframes timeto-satellite-float-a {
+  0%,
+  100% {
+    transform: translate3d(0, 0px, 0) rotate(0deg) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -9px, 0) rotate(4deg) scale(1.05);
+  }
+}
+
+@keyframes timeto-satellite-float-b {
+  0%,
+  100% {
+    transform: translate3d(0, 0px, 0) rotate(0deg) scale(1);
+  }
+  50% {
+    transform: translate3d(0, 8px, 0) rotate(-4deg) scale(1.05);
+  }
+}
+
+@keyframes timeto-core-breathe {
+  0%,
+  100% {
+    transform: translate3d(0, 0px, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0) scale(1.04);
+  }
+}
+
+@keyframes timeto-core-shimmer {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  45%,
+  100% {
+    transform: translateX(220%) skewX(-20deg);
+  }
+}
+
+.animate-timeto-orbit-cw {
+  animation: timeto-orbit-cw 28s linear infinite;
+}
+
+.animate-timeto-orbit-ccw {
+  animation: timeto-orbit-ccw 22s linear infinite;
+}
+
+.animate-timeto-aura-ripple {
+  animation: timeto-aura-ripple 3.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-timeto-aura-ripple-delayed {
+  animation: timeto-aura-ripple 3.6s cubic-bezier(0.16, 1, 0.3, 1) 1.8s infinite;
+}
+
+.animate-timeto-satellite-a {
+  animation: timeto-satellite-float-a 4.2s ease-in-out infinite;
+}
+
+.animate-timeto-satellite-b {
+  animation: timeto-satellite-float-b 4.8s ease-in-out infinite;
+}
+
+.animate-timeto-core-breathe {
+  animation: timeto-core-breathe 4s ease-in-out infinite;
+}
+
+.animate-timeto-core-shimmer {
+  animation: timeto-core-shimmer 4.5s ease-in-out infinite;
+}
+
+@keyframes timeto-phone-float-3d {
+  0%,
+  100% {
+    transform: perspective(1100px) rotateX(2.5deg) rotateY(-4deg) translate3d(0, 0px, 0);
+  }
+  50% {
+    transform: perspective(1100px) rotateX(-2deg) rotateY(4deg) translate3d(0, -10px, 0);
+  }
+}
+
+@keyframes timeto-aura-breathe {
+  0%,
+  100% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes timeto-particle-rise {
+  0% {
+    transform: translate3d(0, 14px, 0) scale(0.5);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.9;
+  }
+  75% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(0, -28px, 0) scale(1.08);
+    opacity: 0;
+  }
+}
+
+@keyframes timeto-phone-gloss {
+  0% {
+    transform: translateX(-160%) skewX(-18deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.55;
+  }
+  45%,
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes timeto-tap-ripple {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+.animate-timeto-phone-3d {
+  animation: timeto-phone-float-3d 5.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-timeto-aura-breathe {
+  animation: timeto-aura-breathe 4.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-timeto-particle-rise {
+  animation: timeto-particle-rise 3.8s ease-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-timeto-phone-gloss {
+  animation: timeto-phone-gloss 6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-timeto-tap-ripple {
+  animation: timeto-tap-ripple 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes timeto-otp-pop {
+  0% {
+    transform: scale(0.92);
+  }
+  50% {
+    transform: scale(1.08) translateY(-3px);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-timeto-otp-pop {
+  animation: timeto-otp-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes timeto-bar-shimmer {
+  0% {
+    transform: translateX(180%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(-260%) skewX(-20deg);
+  }
+}
+
+@keyframes timeto-scissors-hop {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  35% {
+    transform: translateY(-6px) scale(1.14);
+  }
+  65% {
+    transform: translateY(1px) scale(0.96);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes timeto-blade-top {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  30% {
+    transform: rotate(15deg);
+  }
+  60% {
+    transform: rotate(-4deg);
+  }
+}
+
+@keyframes timeto-blade-bottom {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  30% {
+    transform: rotate(-15deg);
+  }
+  60% {
+    transform: rotate(4deg);
+  }
+}
+
+@keyframes timeto-spark-burst {
+  0% {
+    transform: scale(0.4) rotate(0deg);
+    opacity: 0;
+  }
+  30% {
+    transform: scale(1.15) rotate(12deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.45) rotate(28deg);
+    opacity: 0;
+  }
+}
+
+.animate-timeto-bar-shimmer {
+  animation: timeto-bar-shimmer 2.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-timeto-scissors-hop {
+  animation: timeto-scissors-hop 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.animate-timeto-blade-top {
+  animation: timeto-blade-top 0.52s ease-in-out both;
+  transform-origin: 12px 12px;
+}
+
+.animate-timeto-blade-bottom {
+  animation: timeto-blade-bottom 0.52s ease-in-out both;
+  transform-origin: 12px 12px;
+}
+
+.animate-timeto-spark-burst {
+  animation: timeto-spark-burst 0.58s cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -244,4 +546,5 @@ textarea {
     scroll-behavior: auto !important;
   }
 }
+
 

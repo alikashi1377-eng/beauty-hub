@@ -24,6 +24,11 @@ import {
   sanitizeDatabaseError,
 } from '../db/pool';
 import {
+  MAX_SERVICE_CATEGORY_LABEL_LEN,
+  MAX_SERVICE_TITLE_LEN,
+  normalizeServerServiceSlug,
+} from '../../src/utils/serviceIntegrity';
+import {
   createAffiliationInDb,
   createAppointmentInDb,
   createCampaignInDb,
@@ -1147,10 +1152,11 @@ export function createApiV1Router(
               res.status(403).json({ ok: false, errorCode: 'BUSINESS_ACCESS_DENIED', message: 'دسترسی غیرمجاز به خدمات این کسب‌وکار.' });
               return;
             }
-            const nextTitle =
+            const nextTitle = (
               req.body?.title !== undefined
                 ? String(req.body.title).trim() || String(cur.title)
-                : String(cur.title);
+                : String(cur.title)
+            ).slice(0, MAX_SERVICE_TITLE_LEN);
             const nextDesc =
               req.body?.description !== undefined
                 ? String(req.body.description).trim()
@@ -1163,14 +1169,19 @@ export function createApiV1Router(
               req.body?.priceToman !== undefined
                 ? Math.max(0, Math.min(100000000000, Number(req.body.priceToman) || 0))
                 : Number(cur.price_toman) || 0;
-            const nextCatSlug =
-              req.body?.categorySlug !== undefined
-                ? String(req.body.categorySlug)
-                : String(cur.category_slug);
-            const nextCatLabel =
+            const nextCatLabel = (
               req.body?.category !== undefined
                 ? String(req.body.category)
-                : String(cur.category_label);
+                : String(cur.category_label)
+            )
+              .trim()
+              .slice(0, MAX_SERVICE_CATEGORY_LABEL_LEN);
+            const nextCatSlug = normalizeServerServiceSlug(
+              req.body?.categorySlug !== undefined
+                ? String(req.body.categorySlug)
+                : String(cur.category_slug),
+              nextCatLabel
+            );
             const nextPopular =
               req.body?.isPopular !== undefined
                 ? Boolean(req.body.isPopular)
@@ -1210,6 +1221,10 @@ export function createApiV1Router(
             const metaPatch: {
               pricingType?: 'FIXED' | 'RANGE' | 'STARTING_FROM';
               maxPriceToman?: number;
+              requiresConsultation?: boolean;
+              prepBufferMinutes?: number;
+              onlineBookingEnabled?: boolean;
+              assignedSpecialistIds?: string[];
               packageIncludes?: string[];
               addons?: Array<{
                 id: string;
@@ -1223,6 +1238,20 @@ export function createApiV1Router(
             }
             if (req.body?.maxPriceToman !== undefined) {
               metaPatch.maxPriceToman = Number(req.body.maxPriceToman) || undefined;
+            }
+            if (req.body?.requiresConsultation !== undefined) {
+              metaPatch.requiresConsultation = Boolean(req.body.requiresConsultation);
+            }
+            if (req.body?.prepBufferMinutes !== undefined) {
+              metaPatch.prepBufferMinutes = Math.max(0, Number(req.body.prepBufferMinutes) || 0);
+            }
+            if (req.body?.onlineBookingEnabled !== undefined) {
+              metaPatch.onlineBookingEnabled = Boolean(req.body.onlineBookingEnabled);
+            }
+            if (req.body?.assignedSpecialistIds !== undefined) {
+              metaPatch.assignedSpecialistIds = Array.isArray(req.body.assignedSpecialistIds)
+                ? req.body.assignedSpecialistIds
+                : undefined;
             }
             if (req.body?.packageIncludes !== undefined) {
               metaPatch.packageIncludes = Array.isArray(req.body.packageIncludes)
@@ -1267,9 +1296,16 @@ export function createApiV1Router(
               res.status(403).json({ ok: false, errorCode: 'BUSINESS_ACCESS_DENIED', message: 'دسترسی غیرمجاز به ثبت خدمت برای این کسب‌وکار.' });
               return;
             }
+            const safeInsertLabel = String(req.body?.category || '')
+              .trim()
+              .slice(0, MAX_SERVICE_CATEGORY_LABEL_LEN);
+            const safeInsertSlug = normalizeServerServiceSlug(
+              req.body?.categorySlug ? String(req.body.categorySlug) : '',
+              safeInsertLabel
+            );
             const catRes = await pool.query(
               `SELECT id, slug, title FROM categories WHERE slug = $1 OR title = $2 ORDER BY sort_order ASC LIMIT 1`,
-              [String(req.body?.categorySlug || 'hair-color'), String(req.body?.category || '')]
+              [safeInsertSlug, safeInsertLabel]
             );
             const fallbackCatRes =
               catRes.rowCount && catRes.rows[0]
@@ -1277,6 +1313,17 @@ export function createApiV1Router(
                 : await pool.query(`SELECT id, slug, title FROM categories ORDER BY sort_order ASC LIMIT 1`);
             if (fallbackCatRes.rowCount && fallbackCatRes.rows[0]) {
               const cat = fallbackCatRes.rows[0];
+              const finalCatLabel = (safeInsertLabel || String(cat.title || 'عمومی'))
+                .trim()
+                .slice(0, MAX_SERVICE_CATEGORY_LABEL_LEN);
+              const finalCatSlug = normalizeServerServiceSlug(
+                req.body?.categorySlug ? String(req.body.categorySlug) : String(cat.slug),
+                finalCatLabel,
+                String(cat.slug)
+              );
+              const finalTitle = String(req.body.title)
+                .trim()
+                .slice(0, MAX_SERVICE_TITLE_LEN);
               const insRes = await pool.query(
                 `
                 INSERT INTO services (
@@ -1289,9 +1336,9 @@ export function createApiV1Router(
                 [
                   bUuid,
                   cat.id,
-                  String(req.body?.categorySlug || cat.slug),
-                  String(req.body?.category || cat.title),
-                  String(req.body.title).trim(),
+                  finalCatSlug,
+                  finalCatLabel,
+                  finalTitle,
                   String(req.body?.description || '').trim(),
                   Math.max(5, Math.min(600, Number(req.body?.durationMinutes) || 45)),
                   Math.max(0, Math.min(100000000000, Number(req.body?.priceToman) || 0)),
@@ -1306,6 +1353,21 @@ export function createApiV1Router(
                     req.body?.pricingType === 'RANGE' && req.body?.maxPriceToman
                       ? Number(req.body.maxPriceToman)
                       : undefined,
+                  requiresConsultation:
+                    req.body?.requiresConsultation !== undefined
+                      ? Boolean(req.body.requiresConsultation)
+                      : undefined,
+                  prepBufferMinutes:
+                    req.body?.prepBufferMinutes !== undefined
+                      ? Math.max(0, Number(req.body.prepBufferMinutes) || 0)
+                      : undefined,
+                  onlineBookingEnabled:
+                    req.body?.onlineBookingEnabled !== undefined
+                      ? Boolean(req.body.onlineBookingEnabled)
+                      : undefined,
+                  assignedSpecialistIds: Array.isArray(req.body?.assignedSpecialistIds)
+                    ? req.body.assignedSpecialistIds
+                    : undefined,
                   packageIncludes: Array.isArray(req.body?.packageIncludes)
                     ? req.body.packageIncludes
                     : undefined,
@@ -1333,8 +1395,9 @@ export function createApiV1Router(
         }
 
         res.status(200).json({ ok: true });
-      } catch {
-        res.status(200).json({ ok: false });
+      } catch (err) {
+        console.error('[services/sync-item] database error:', err);
+        res.status(500).json({ ok: false, errorCode: 'SERVICE_SYNC_FAILED' });
       }
     }
   );
@@ -3372,6 +3435,11 @@ export function createApiV1Router(
               typeof extra.createdAtJalali === 'string' && extra.createdAtJalali
                 ? extra.createdAtJalali
                 : undefined,
+            createdAtMs: (() => {
+              const rawTs = r.created_at || r.owner_created_at;
+              const parsed = rawTs ? new Date(String(rawTs)).getTime() : NaN;
+              return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+            })(),
             instagramHandle: r.instagram_handle ? String(r.instagram_handle) : undefined,
             workingHours: [],
             visualTheme: String(r.visual_theme || 'violet'),

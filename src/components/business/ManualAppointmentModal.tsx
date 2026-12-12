@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
+  AlertCircle,
   BellRing,
   CalendarPlus,
   Check,
@@ -20,7 +22,6 @@ import {
   formatDurationMinutes,
   formatNumericInputWithCommas,
   formatPriceToman,
-  formatWorkingHourBreakLabel,
   getUpcomingJalaliDays,
   isValidIranMobile,
   normalizeIranMobileInput,
@@ -32,6 +33,7 @@ import {
   computeAppointmentReminderSchedule,
   normalizeJalaliDateKey,
 } from '../../utils/manualBookingEngine';
+import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { FormField } from '../ui/FormField';
@@ -131,6 +133,10 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [serviceDropdownOpen, setServiceDropdownOpen] = useState(false);
+
+  const serviceDropdownRef = useRef<HTMLDivElement | null>(null);
+  const dayChipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const activeServices = useMemo(
     () => services.filter((s) => s.isActive !== false),
@@ -177,6 +183,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     const currentSpecialists = specialistsRef.current;
 
     setFormError('');
+    setServiceDropdownOpen(false);
     setShowOptionalExtra(false);
     setInPersonDepositInput('');
     setNotes('');
@@ -281,10 +288,41 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     return findWorkingHourForDay(business.workingHours, selectedDayMeta.dayName);
   }, [business, selectedDayMeta]);
 
-  const dayBreakLabel = useMemo(
-    () => formatWorkingHourBreakLabel(dayWorkingHour),
-    [dayWorkingHour]
-  );
+  useEffect(() => {
+    if (!serviceDropdownOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (
+        serviceDropdownRef.current &&
+        !serviceDropdownRef.current.contains(e.target as Node)
+      ) {
+        setServiceDropdownOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setServiceDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [serviceDropdownOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !selectedDateJalali) return;
+    const norm = normalizeJalaliDateKey(selectedDateJalali);
+    const chip = dayChipRefs.current[norm];
+    if (chip) {
+      chip.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+  }, [isOpen, selectedDateJalali]);
 
   const selectedSpecialist = useMemo(
     () =>
@@ -488,10 +526,23 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     return map;
   }, [appointments]);
 
+  const quotaStatus = useMemo(
+    () =>
+      resolveBusinessSubscriptionQuotaStatus({
+        business,
+        appointments,
+      }),
+    [business, appointments]
+  );
+
   const footerContent = (
     <div className="w-full flex flex-wrap items-center justify-between gap-2.5">
       <div className="text-[11px] font-bold text-[#475569] tabular-nums min-w-0 truncate">
-        {selectedSlotDetail?.available ? (
+        {quotaStatus.isQuotaExhausted ? (
+          <span className="text-[#DC2626] font-extrabold">
+            پذیرش نوبت متوقف است — نیازمند خرید پلن
+          </span>
+        ) : selectedSlotDetail?.available ? (
           <span>
             {selectedDayMeta?.dayName} {selectedDayMeta?.dayNumberPersian}{' '}
             {selectedDayMeta?.monthNamePersian} · ساعت {selectedSlotDetail.time}{' '}
@@ -516,7 +567,9 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
           form="manual-appointment-form"
           variant="primary"
           size="sm"
-          disabled={submitting || !selectedTimeSlot}
+          disabled={
+            submitting || !selectedTimeSlot || quotaStatus.isQuotaExhausted
+          }
           data-testid="manual-apt-submit-btn"
         >
           <Check className="w-4 h-4" />
@@ -540,6 +593,36 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
         onSubmit={(e) => void handleSubmit(e)}
         className="space-y-4"
       >
+        {quotaStatus.isQuotaExhausted ? (
+          <div
+            role="alert"
+            data-testid="manual-apt-trial-paused-banner"
+            className="rounded-2xl border border-[#FCA5A5] bg-[#FEF2F2] p-3.5 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+              <div className="space-y-0.5 text-xs">
+                <p className="font-black text-[#991B1B]">
+                  {quotaStatus.trialEndReason === 'TIME_EXPIRED'
+                    ? 'مهلت ۷ روزه استفاده از ۱۰ نوبت هدیه به پایان رسید.'
+                    : quotaStatus.trialEndReason === 'QUOTA_REACHED'
+                      ? 'سهمیه ۱۰ نوبت رایگان شما تکمیل شده است.'
+                      : 'اشتراک دوره فعلی شما منقضی شده است.'}
+                </p>
+                <p className="text-[11px] font-semibold text-[#B91C1C]">
+                  دسترسی شما به مدیریت پنل همچنان فعال است، اما برای ثبت نوبت جدید لطفاً یک پکیج ماهانه فعال کنید.
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/app/subscription?tab=plans"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-extrabold transition-colors shrink-0"
+            >
+              خرید پکیج ماهانه ←
+            </Link>
+          </div>
+        ) : null}
         {/* ۱. مشخصات مشتری با پیشنهاد هوشمند مشتریان قبلی (بدون فیلد جست‌وجوی اضافی) */}
         <section className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -628,35 +711,95 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
 
         {/* ۲. خدمت، متخصص، مدت و مبلغ در چیدمان متوازن */}
         <section className="space-y-2.5 pt-3 border-t border-[#E2E8F0]">
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
             <div
               className={
-                specialists.length > 1 ? 'sm:col-span-7' : 'sm:col-span-6'
+                specialists.length > 1
+                  ? 'col-span-2 sm:col-span-7 min-w-0'
+                  : 'col-span-2 sm:col-span-6 min-w-0'
               }
             >
               <FormField id="manual-apt-service" label="خدمت" required>
-                <div className="relative">
-                  <select
+                <div ref={serviceDropdownRef} className="relative w-full min-w-0">
+                  <button
                     id="manual-apt-service"
-                    value={selectedServiceId}
-                    onChange={(e) => handleSelectService(e.target.value)}
-                    className="w-full h-10 pr-3 pl-8 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#1E1B2E] appearance-none truncate focus:outline-none focus:border-[#0057FF]"
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded={serviceDropdownOpen}
+                    onClick={() => setServiceDropdownOpen((v) => !v)}
+                    className="w-full h-10 pr-3 pl-8 rounded-xl border border-[#CBD5E1] bg-white text-[11px] sm:text-xs font-bold text-[#1E1B2E] text-right flex items-center justify-between gap-2 focus:outline-none focus:border-[#0057FF] cursor-pointer min-w-0"
                   >
-                    {activeServices.map((srv) => (
-                      <option key={srv.id} value={srv.id}>
-                        {srv.title} ({formatDurationMinutes(srv.durationMinutes)}{' '}
-                        · {formatPriceToman(srv.priceToman)})
-                      </option>
-                    ))}
-                    <option value="CUSTOM">+ خدمت دلخواه / ترمیم ویژه</option>
-                  </select>
-                  <ChevronDown className="w-4 h-4 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <span className="truncate">
+                      {selectedServiceId === 'CUSTOM'
+                        ? '+ خدمت دلخواه / ترمیم ویژه'
+                        : activeServices.find((s) => s.id === selectedServiceId)
+                            ?.title || 'انتخاب خدمت'}
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none transition-transform ${
+                        serviceDropdownOpen ? 'rotate-180 text-[#0057FF]' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {serviceDropdownOpen ? (
+                    <div
+                      role="listbox"
+                      aria-label="فهرست خدمات"
+                      className="absolute inset-x-0 top-full mt-1 z-30 w-full max-w-full rounded-xl border border-[#CBD5E1] bg-white shadow-lg max-h-52 overflow-y-auto divide-y divide-[#F1F5F9]"
+                    >
+                      {activeServices.map((srv) => {
+                        const isActive = srv.id === selectedServiceId;
+                        return (
+                          <button
+                            key={srv.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isActive}
+                            onClick={() => {
+                              handleSelectService(srv.id);
+                              setServiceDropdownOpen(false);
+                            }}
+                            className={`w-full px-2.5 py-2 text-right flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-[#EFF6FF] text-[#0057FF]'
+                                : 'text-[#1E1B2E] hover:bg-[#F8FAFC]'
+                            }`}
+                          >
+                            <span className="text-[11px] font-bold leading-snug truncate min-w-0">
+                              {srv.title}
+                            </span>
+                            <span className="text-[10px] font-semibold text-[#64748B] tabular-nums whitespace-nowrap shrink-0">
+                              {formatDurationMinutes(srv.durationMinutes)} ·{' '}
+                              {formatPriceToman(srv.priceToman)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={selectedServiceId === 'CUSTOM'}
+                        onClick={() => {
+                          handleSelectService('CUSTOM');
+                          setServiceDropdownOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-2 text-right text-[11px] font-extrabold transition-colors cursor-pointer ${
+                          selectedServiceId === 'CUSTOM'
+                            ? 'bg-[#EFF6FF] text-[#0057FF]'
+                            : 'text-[#0057FF] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        + خدمت دلخواه / ترمیم ویژه
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </FormField>
             </div>
 
             {specialists.length > 1 ? (
-              <div className="sm:col-span-5">
+              <div className="col-span-2 sm:col-span-5 min-w-0">
                 <FormField id="manual-apt-specialist" label="متخصص">
                   <div className="relative">
                     <select
@@ -677,7 +820,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
               </div>
             ) : (
               <>
-                <div className="sm:col-span-3">
+                <div className="col-span-1 sm:col-span-3 min-w-0">
                   <FormField id="manual-apt-duration" label="مدت زمان">
                     <div className="relative">
                       <select
@@ -698,7 +841,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                     </div>
                   </FormField>
                 </div>
-                <div className="sm:col-span-3">
+                <div className="col-span-1 sm:col-span-3 min-w-0">
                   <FormField id="manual-apt-price" label="مبلغ (تومان)">
                     <Input
                       id="manual-apt-price"
@@ -851,6 +994,9 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
               return (
                 <button
                   key={day.dateJalali}
+                  ref={(el) => {
+                    dayChipRefs.current[normKey] = el;
+                  }}
                   type="button"
                   onClick={() => setSelectedDateJalali(day.dateJalali)}
                   className={`min-w-[62px] px-2 py-1.5 rounded-xl border text-center transition-all cursor-pointer shrink-0 ${
@@ -896,15 +1042,12 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
               <span className="text-[11px] font-bold text-[#475569] inline-flex items-center gap-1 tabular-nums">
                 <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
                 <span>
-                  ساعت‌های آزاد {selectedDayMeta?.dayName} ({toPersianDigits(availableSlotsCount)}{' '}
-                  بازه)
+                  ساعت‌های آزاد {selectedDayMeta?.dayName}{' '}
+                  {selectedDayMeta?.dayNumberPersian}{' '}
+                  {selectedDayMeta?.monthNamePersian} (
+                  {toPersianDigits(availableSlotsCount)} بازه)
                 </span>
               </span>
-              {dayBreakLabel && dayWorkingHour?.isOpen !== false ? (
-                <span className="text-[10px] font-bold text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 rounded-lg tabular-nums">
-                  استراحت: {dayBreakLabel}
-                </span>
-              ) : null}
             </div>
 
             {dayWorkingHour && !dayWorkingHour.isOpen && !allowOutsideHours ? (

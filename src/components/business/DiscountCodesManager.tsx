@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   CalendarClock,
   Check,
@@ -1470,6 +1471,14 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                         )}
                       </button>
                     )}
+
+                    <Link
+                      to={`/app/story-maker?template=DISCOUNT_CAMPAIGN&title=${encodeURIComponent(item.title || `تخفیف ${item.code}`)}&discount=${encodeURIComponent(String(item.discountValue))}`}
+                      className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-1 text-[11px] font-extrabold text-[#0057FF] hover:bg-[#DBEAFE] flex items-center gap-1"
+                    >
+                      <Instagram className="w-3 h-3" />
+                      <span>ساخت استوری</span>
+                    </Link>
 
                     <button
                       type="button"

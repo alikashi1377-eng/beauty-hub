@@ -13,6 +13,7 @@ import {
   Home,
   LayoutDashboard,
   LogOut,
+  Scissors,
   Settings,
   Sparkles,
   Store,
@@ -20,7 +21,6 @@ import {
   X,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
-import { computeBusinessProfileCompletion } from '../business/BusinessProfileCompletionWidget';
 import { toPersianDigits } from '../../utils/formatters';
 import {
   FREE_TRIAL_BOOKING_QUOTA,
@@ -37,7 +37,7 @@ export interface BusinessSubTabItem {
 }
 
 export interface BusinessPrimaryNavGroup {
-  id: 'dashboard' | 'bookings' | 'customers' | 'more';
+  id: 'dashboard' | 'bookings' | 'services' | 'customers' | 'more';
   label: string;
   defaultPath: string;
   matchPaths: string[];
@@ -69,6 +69,10 @@ export const SETTINGS_HUB_SUBPAGE_META: Record<
     category: 'ویترین و خدمات',
     title: 'روزها و ساعات کاری',
   },
+  '/app/time-blocker': {
+    category: 'ویترین و خدمات',
+    title: 'بستن ساعت و مرخصی سریع',
+  },
   '/app/gallery': {
     category: 'ویترین و خدمات',
     title: 'گالری نمونه‌کار',
@@ -80,6 +84,10 @@ export const SETTINGS_HUB_SUBPAGE_META: Record<
   '/app/marketing': {
     category: 'بازاریابی و مشتریان',
     title: 'تخفیف‌ها و پیامک مشتریان',
+  },
+  '/app/story-maker': {
+    category: 'بازاریابی و مشتریان',
+    title: 'استوری‌ساز اینستاگرام',
   },
   '/app/workshops': {
     category: 'افزونه‌های تخصصی',
@@ -102,7 +110,7 @@ export const BUSINESS_PRIMARY_NAV_GROUPS: BusinessPrimaryNavGroup[] = [
   },
   {
     id: 'bookings',
-    label: 'نوبت‌ها',
+    label: 'رزروها',
     defaultPath: '/app/appointments',
     matchPaths: ['/app/appointments', '/app/calendar'],
     icon: <CalendarDays className="w-5 h-5" />,
@@ -120,6 +128,14 @@ export const BUSINESS_PRIMARY_NAV_GROUPS: BusinessPrimaryNavGroup[] = [
     ],
   },
   {
+    id: 'services',
+    label: 'خدمات',
+    defaultPath: '/app/services',
+    matchPaths: ['/app/services'],
+    icon: <Scissors className="w-5 h-5" />,
+    subTabs: [],
+  },
+  {
     id: 'customers',
     label: 'مشتریان',
     defaultPath: '/app/customers',
@@ -135,12 +151,13 @@ export const BUSINESS_PRIMARY_NAV_GROUPS: BusinessPrimaryNavGroup[] = [
       '/app/more',
       '/app/analytics',
       '/app/subscription',
-      '/app/services',
       '/app/staff',
       '/app/working-hours',
+      '/app/time-blocker',
       '/app/gallery',
       '/app/profile',
       '/app/marketing',
+      '/app/story-maker',
       '/app/workshops',
       '/app/settings',
     ],
@@ -165,6 +182,28 @@ export function resolveActiveBusinessGroup(
       )
   );
   return found ?? BUSINESS_PRIMARY_NAV_GROUPS[0];
+}
+
+/**
+ * نمایش سربرگ و منوی نواری پایین فقط در تب‌های پیشخوان، رزروها، صفحه اول خدمات و تب تنظیمات
+ */
+export function shouldShowBusinessShellChrome(
+  pathname: string,
+  isBusinessServicesOverview: boolean
+): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/app';
+  if (
+    normalized === '/app' ||
+    normalized === '/app/appointments' ||
+    normalized === '/app/calendar' ||
+    normalized === '/app/more'
+  ) {
+    return true;
+  }
+  if (normalized === '/app/services') {
+    return isBusinessServicesOverview;
+  }
+  return false;
 }
 
 /**
@@ -377,7 +416,7 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
                       <Sparkles className="w-2.5 h-2.5" />
                       <span>
                         {quotaStatus.isFreeTrial
-                          ? `هدیه شروع (${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت)`
+                          ? `هدیه شروع (${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت · ${toPersianDigits(quotaStatus.freeTrialDaysLimit)} روز)`
                           : quotaStatus.planTitle}
                       </span>
                     </span>
@@ -385,7 +424,7 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px] font-bold text-[#061138] tabular-nums">
-                      <span>نوبت‌های باقی‌مانده</span>
+                      <span>نوبت و مهلت باقی‌مانده</span>
                       <span
                         className={
                           quotaStatus.isQuotaExhausted
@@ -395,6 +434,11 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
                       >
                         {toPersianDigits(quotaStatus.remainingBookingsCount)} از{' '}
                         {toPersianDigits(quotaStatus.quotaLimit)}
+                        {quotaStatus.isFreeTrial
+                          ? quotaStatus.isTrialStarted
+                            ? ` · ${toPersianDigits(quotaStatus.trialDaysRemaining)} از ${toPersianDigits(quotaStatus.freeTrialDaysLimit)} روز`
+                            : ' · شروع پس از تکمیل'
+                          : ''}
                       </span>
                     </div>
                     <div className="w-full h-1.5 rounded-full bg-white/80 border border-slate-200/70 overflow-hidden">
@@ -410,6 +454,14 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
                       />
                     </div>
                   </div>
+
+                  {quotaStatus.isQuotaExhausted ? (
+                    <p className="text-[10px] font-extrabold text-[#B91C1C]">
+                      {quotaStatus.trialEndReason === 'TIME_EXPIRED'
+                        ? 'مهلت ۷ روزه به پایان رسید؛ ثبت نوبت جدید متوقف است.'
+                        : 'سهمیه هدیه تکمیل شد؛ ثبت نوبت جدید متوقف است.'}
+                    </p>
+                  ) : null}
 
                   {quotaStatus.adDiscountPercent > 0 ? (
                     <p className="text-[10px] font-bold text-amber-700">
@@ -496,7 +548,7 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
 
                 <div className="pt-1.5 border-t border-[#E2E8F0] space-y-1">
                   <Link
-                    to="/"
+                    to="/intro"
                     onClick={closeMenu}
                     className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-extrabold text-[#0057FF] bg-[#F3F6FC] hover:bg-[#E0ECFF] transition-colors"
                   >
@@ -539,7 +591,7 @@ export const BusinessCategorySubTabs: React.FC = () => {
       <div
         data-testid="mobile-settings-subpage-backbar"
         aria-label="بازگشت به تنظیمات و مدیریت"
-        className="bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-3.5 sm:px-6 py-2 relative md:sticky md:top-[61px] z-10 lg:hidden"
+        className="bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-3.5 sm:px-6 py-2 relative md:sticky md:top-0 z-10 lg:hidden"
       >
         <div className="max-w-[1140px] mx-auto flex items-center justify-between gap-2">
           <Link
@@ -593,97 +645,107 @@ export const BusinessCategorySubTabs: React.FC = () => {
 
 /**
  * ۳. منوی نواری چسبان پایین صفحه (Sticky Bottom Navigation Bar)
- * ۴ تب پرکاربرد روزانه در موبایل: پیشخوان، نوبت‌ها، مشتریان و تنظیمات (هاب دسته‌بندی‌شده)
+ * ۴ تب اصلی در موبایل: پیشخوان، رزروها، خدمات و تنظیمات — هم‌رنگ برند تایم‌تو با انیمیشن اسلاید نرم
  */
 export const BusinessStickyBottomNav: React.FC = () => {
   const location = useLocation();
-  const {
-    appointments,
-    currentBusiness,
-    services,
-    specialists,
-    affiliations,
-    gallery,
-    plans,
-  } = usePrototypeData();
+  const { appointments, isBusinessServicesOverview } = usePrototypeData();
 
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/app';
+  if (
+    !shouldShowBusinessShellChrome(normalizedPath, isBusinessServicesOverview)
+  ) {
+    return null;
+  }
+
   const activeGroup = resolveActiveBusinessGroup(normalizedPath);
 
   const pendingCount = appointments.filter(
     (a) => a.status === AppointmentStatus.Pending
   ).length;
 
-  const completionSummary = computeBusinessProfileCompletion({
-    business: currentBusiness,
-    services,
-    specialists,
-    affiliations,
-    gallery,
-    plans,
-  });
+  const dockGroups = [
+    BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'dashboard')!,
+    BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'bookings')!,
+    BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'services')!,
+    BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'more')!,
+  ];
 
-  const incompleteSalonStepsCount = completionSummary.steps.filter(
-    (s) => !s.completed
-  ).length;
+  const activeIndex = Math.max(
+    0,
+    dockGroups.findIndex((g) => g.id === activeGroup.id)
+  );
+
+  const renderGroupItem = (group: BusinessPrimaryNavGroup) => {
+    const isCurrentGroup = activeGroup.id === group.id;
+    const targetHref =
+      group.id === 'more' && normalizedPath !== '/app/more'
+        ? '/app/more'
+        : isCurrentGroup
+          ? normalizedPath
+          : group.defaultPath;
+
+    return (
+      <Link
+        key={group.id}
+        to={targetHref}
+        data-testid={`mobile-nav-tab-${group.id}`}
+        aria-current={isCurrentGroup ? 'page' : undefined}
+        className={`relative z-10 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 min-h-[44px] rounded-xl transition-colors duration-200 ${
+          isCurrentGroup
+            ? 'text-white'
+            : 'text-[#475569] hover:text-[#061138]'
+        }`}
+      >
+        <div
+          className={`relative transition-transform duration-300 ease-out ${
+            isCurrentGroup ? 'scale-105 -translate-y-0.5' : 'scale-100'
+          }`}
+        >
+          {group.icon}
+          {group.id === 'bookings' && pendingCount > 0 ? (
+            <span
+              className={`absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-black flex items-center justify-center tabular-nums transition-colors ${
+                isCurrentGroup
+                  ? 'bg-[#00E5FF] text-[#061138]'
+                  : 'bg-[#EF4444] text-white'
+              }`}
+            >
+              {toPersianDigits(pendingCount)}
+            </span>
+          ) : null}
+        </div>
+        <span className="text-[10px] sm:text-[11px] font-extrabold truncate max-w-full">
+          {group.label}
+        </span>
+      </Link>
+    );
+  };
 
   return (
     <nav
       data-testid="business-sticky-bottom-nav"
       aria-label="منوی چسبان پایین پنل کسب‌وکار"
-      className="fixed bottom-0 inset-x-0 z-30 lg:hidden bg-[#061138]/96 backdrop-blur-xl border-t-2 border-[#0057FF]/60 shadow-[0_-10px_32px_rgba(6,17,56,0.28)] px-2.5 sm:px-6 py-1.5"
+      className="fixed bottom-2.5 inset-x-3 z-30 lg:hidden bg-white/85 backdrop-blur-2xl rounded-2xl border border-[#BFDBFE]/90 shadow-[0_14px_34px_-10px_rgba(6,17,56,0.22),inset_0_1px_0_rgba(255,255,255,0.95)] px-2 py-1.5"
     >
-      <div className="max-w-[680px] mx-auto grid grid-cols-4 gap-1.5">
-        {BUSINESS_PRIMARY_NAV_GROUPS.map((group) => {
-          const isCurrentGroup = activeGroup.id === group.id;
-          const targetHref =
-            group.id === 'more' && normalizedPath !== '/app/more'
-              ? '/app/more'
-              : isCurrentGroup
-                ? normalizedPath
-                : group.defaultPath;
+      <div
+        dir="rtl"
+        className="relative max-w-[680px] mx-auto grid grid-cols-4 items-center"
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-1/4 px-0.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          style={{
+            transform: `translate3d(${-activeIndex * 100}%, 0, 0)`,
+          }}
+        >
+          <div className="w-full h-full rounded-xl bg-gradient-to-tr from-[#061138] via-[#0B1E5B] to-[#0057FF] shadow-[0_6px_16px_-4px_rgba(0,87,255,0.48)]" />
+        </div>
 
-          return (
-            <Link
-              key={group.id}
-              to={targetHref}
-              data-testid={`mobile-nav-tab-${group.id}`}
-              aria-current={isCurrentGroup ? 'page' : undefined}
-              className={`relative flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-2xl transition-all ${
-                isCurrentGroup
-                  ? 'bg-[#0057FF] text-white shadow-[0_6px_18px_-4px_rgba(0,229,255,0.45)] ring-1 ring-[#00E5FF]/50'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <div className="relative">
-                {group.icon}
-                {group.id === 'bookings' && pendingCount > 0 ? (
-                  <span
-                    className={`absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-black flex items-center justify-center tabular-nums ${
-                      isCurrentGroup
-                        ? 'bg-[#00E5FF] text-[#061138]'
-                        : 'bg-[#EF4444] text-white'
-                    }`}
-                  >
-                    {toPersianDigits(pendingCount)}
-                  </span>
-                ) : null}
-                {group.id === 'more' && incompleteSalonStepsCount > 0 ? (
-                  <span
-                    className={`absolute -top-1 -right-2 w-2.5 h-2.5 rounded-full border-2 ${
-                      isCurrentGroup
-                        ? 'bg-[#F59E0B] border-[#0057FF]'
-                        : 'bg-[#F59E0B] border-[#061138]'
-                    }`}
-                  />
-                ) : null}
-              </div>
-              <span className="text-[11px] sm:text-xs font-extrabold truncate max-w-full">
-                {group.label}
-              </span>
-            </Link>
-          );
-        })}
+        {renderGroupItem(dockGroups[0])}
+        {renderGroupItem(dockGroups[1])}
+        {renderGroupItem(dockGroups[2])}
+        {renderGroupItem(dockGroups[3])}
       </div>
     </nav>
   );

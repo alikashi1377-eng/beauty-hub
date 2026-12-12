@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, HelpCircle } from 'lucide-react';
+import { Bell } from 'lucide-react';
 import { PublicHeader } from '../components/navigation/PublicHeader';
+import { LandingHeader } from '../components/navigation/LandingHeader';
 import { PublicFooter } from '../components/navigation/PublicFooter';
 import { PublicMobileBottomNav } from '../components/navigation/PublicMobileBottomNav';
 import {
   BUSINESS_PRIMARY_NAV_GROUPS,
-  BusinessAvatarProfileMenu,
   BusinessCategorySubTabs,
   BusinessStickyBottomNav,
+  shouldShowBusinessShellChrome,
 } from '../components/navigation/BusinessMobileNavigation';
 import { ARCHITECTURE_ROUTES } from '../config/designTokens';
 import { Modal } from '../components/ui/Modal';
@@ -23,15 +24,21 @@ import {
 } from '../utils/formatters';
 import { shouldShowAiStudioPreviewBar } from '../utils/appointmentSync';
 import { AppointmentStatus } from '../types';
-import {
-  BusinessProfileCompletionBanner,
-  computeBusinessProfileCompletion,
-} from '../components/business/BusinessProfileCompletionWidget';
+import { computeBusinessProfileCompletion } from '../components/business/BusinessProfileCompletionWidget';
 
 import { BusinessSidebar } from '../components/navigation/BusinessSidebar';
 import { AdminSidebar } from '../components/navigation/AdminSidebar';
-import { BusinessSelfServeHelpDrawer } from '../components/business/BusinessSelfServeHelpDrawer';
+import {
+  BusinessNotificationPrefsPanel,
+  BusinessPushNotificationModal,
+} from '../components/business/BusinessPushNotificationModal';
+import { shouldAutoShowBusinessNotifPrompt } from '../utils/businessNotifications';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import {
+  applyCustomerThemeClass,
+  clearCustomerThemeClass,
+  readStoredCustomerTheme,
+} from '../utils/customerTheme';
 
 const TimetoAuthModal = lazyWithRetry(() =>
   import('../components/auth/TimetoAuthModal').then((m) => ({
@@ -48,7 +55,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const navigate = useNavigate();
   const pathname = location.pathname;
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [helpDrawerOpen, setHelpDrawerOpen] = useState(false);
+  const [pushPromptOpen, setPushPromptOpen] = useState(false);
   const [touchStartCoords, setTouchStartCoords] = useState<{
     x: number;
     y: number;
@@ -75,10 +82,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     markPlatformBusinessNoticeRead,
     toast,
     dismissToast,
+    showToast,
     databaseError,
     refreshRealData,
     openAuthModal,
     isAuthModalOpen,
+    isBusinessServicesOverview,
   } = usePrototypeData();
 
   const [pendingNotifAction, setPendingNotifAction] = useState<{
@@ -117,6 +126,53 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
   const isBusinessPanel = pathname === '/app' || pathname.startsWith('/app/');
   const isAdminPanel = pathname === '/admin' || pathname.startsWith('/admin/');
+  const isLandingPage = pathname === '/' || pathname === '/intro';
+  const isCustomerMinimalShell =
+    pathname === '/login' ||
+    pathname === '/me' ||
+    pathname.startsWith('/me/');
+  const isBusinessOnboardingShell = pathname.startsWith('/business/');
+
+  React.useEffect(() => {
+    if (isCustomerMinimalShell) {
+      applyCustomerThemeClass(readStoredCustomerTheme());
+    } else {
+      clearCustomerThemeClass();
+    }
+  }, [isCustomerMinimalShell]);
+
+  const normalizedPathname = pathname.replace(/\/+$/, '') || '/';
+  const showBusinessShellNav = shouldShowBusinessShellChrome(
+    normalizedPathname,
+    isBusinessServicesOverview
+  );
+
+  const headerAvatarUrl =
+    currentBusiness?.avatarUrl || authUser?.avatarUrl || '';
+  const headerDisplayName =
+    authUser?.fullName || currentBusiness?.name || 'پروفایل کاربر';
+  const headerAvatarInitial = headerDisplayName.trim().slice(0, 1) || 'ت';
+
+  React.useEffect(() => {
+    if (
+      !isBusinessPanel ||
+      normalizedPathname !== '/app' ||
+      isLoadingInitialData ||
+      !currentBusiness?.id
+    ) {
+      return;
+    }
+    if (!shouldAutoShowBusinessNotifPrompt(currentBusiness.id)) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (shouldAutoShowBusinessNotifPrompt(currentBusiness.id)) {
+        setPushPromptOpen(true);
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [isBusinessPanel, normalizedPathname, isLoadingInitialData, currentBusiness?.id]);
+
   const isAuthorizedPlatformAdmin =
     dataMode === 'mock' ||
     (!isLoadingInitialData &&
@@ -204,13 +260,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         !authUser &&
         (nextRoute === '/me' || nextRoute.startsWith('/me/'))
       ) {
-        openAuthModal({
-          initialScreen: 'LOGIN',
-          defaultRole: 'CUSTOMER',
-          redirectTo: nextRoute,
-          promptReason:
-            'برای ورود به بخش حساب کاربری یا نوبت‌های خود، ابتدا وارد شوید',
-        });
+        navigate(`/login?redirect=${encodeURIComponent(nextRoute)}`);
         return;
       }
       navigate(nextRoute);
@@ -341,7 +391,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             {!previewBarCollapsed ? (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
                 {[
-                  { to: '/', label: '🏠 ویترین اصلی' },
+                  { to: '/3d-icons', label: '🧊 گالری آیکون‌های ۳بعدی' },
+                  { to: '/intro', label: '🏠 صفحه اصلی سایت' },
+                  { to: '/business/register', label: '🚀 ثبت‌نام کسب‌وکار (جدید)' },
+                  { to: '/business/onboarding', label: '✨ ویزارد ۶ مرحله‌ای پنل' },
+                  { to: '/login', label: '✨ ورود/ثبت‌نام مشتری' },
+                  { to: '/me', label: '📱 داشبورد مشتری' },
                   {
                     to: '/salon/roza-beauty-clinic',
                     label: '🏥 ویترین کلینیک رزا (رزرو ۲ مسیره)',
@@ -403,47 +458,72 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
       {isBusinessPanel ? (
         <div className="flex-1 flex flex-col w-full min-h-screen">
-          {/* هدر یکپارچه و خلوت پیشخوان کسب‌وکار: پروفایل سمت راست و اعلان‌ها سمت چپ */}
-          <header className="bg-white/95 backdrop-blur-md border-b border-[#CBD5E1] px-4 sm:px-6 lg:px-10 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] relative md:sticky md:top-0 z-20">
-            <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-3">
-              {/* منوی پروفایل و خروج در سمت راست برای دسترسی راحت‌تر کاربران راست‌دست */}
-              <BusinessAvatarProfileMenu />
+          {/* سربرگ مینیمال پنل کسب‌وکار فقط در تب‌های پیشخوان، رزروها، صفحه اول خدمات و تنظیمات */}
+          {showBusinessShellNav ? (
+            <header className="bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-4 sm:px-6 lg:px-10 pb-2.5 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] relative md:sticky md:top-0 z-20">
+              <div className="max-w-[1360px] mx-auto grid grid-cols-3 items-center gap-2">
+                {/* تصویر پروفایل کاربر / سالن در سمت راست برای دسترسی مستقیم به پروفایل */}
+                <div className="justify-self-start">
+                  <Link
+                    to="/app/profile"
+                    data-testid="business-header-user-avatar-link"
+                    aria-label="پروفایل و اطلاعات کسب‌وکار"
+                    title={headerDisplayName}
+                    className="w-10 h-10 rounded-full overflow-hidden border-2 border-[#BFDBFE] hover:border-[#0057FF] bg-gradient-to-br from-[#061138] to-[#0057FF] text-white inline-flex items-center justify-center shadow-2xs transition-colors shrink-0"
+                  >
+                    {headerAvatarUrl ? (
+                      <img
+                        src={headerAvatarUrl}
+                        alt={headerDisplayName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-sm font-black leading-none">
+                        {headerAvatarInitial}
+                      </span>
+                    )}
+                  </Link>
+                </div>
 
-              {/* دکمه راهنمای خودآموز + دکمه اعلان‌ها در سمت چپ */}
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setHelpDrawerOpen(true)}
-                  data-testid="business-help-guide-btn"
-                  aria-label="راهنمای سریع این صفحه"
-                  className="px-3 py-2 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] text-[#0057FF] hover:bg-[#0057FF] hover:text-white cursor-pointer inline-flex items-center gap-1.5 text-xs font-extrabold transition-colors shrink-0"
-                >
-                  <HelpCircle className="w-4 h-4" />
-                  <span className="hidden sm:inline">راهنمای این بخش</span>
-                  <span className="sm:hidden">راهنما</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNotificationsOpen(true)}
-                  aria-label="اعلان‌های پنل کسب‌وکار"
-                  className="px-3 py-2 rounded-full border border-[#CBD5E1] text-[#334155] hover:bg-[#E0ECFF] hover:text-[#0057FF] cursor-pointer relative inline-flex items-center gap-1.5 transition-colors shrink-0"
-                >
-                  <Bell className="w-4 h-4" />
-                  {pendingCount > 0 ? (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-black tabular-nums animate-pulse">
-                      {toPersianDigits(pendingCount)} اعلان جدید
+                {/* نام برند timeto در مرکز سربرگ */}
+                <div className="justify-self-center">
+                  <Link
+                    to="/app"
+                    aria-label="صفحه پیشخوان timeto"
+                    className="inline-flex items-center justify-center px-3 py-1 rounded-full hover:bg-[#F8FAFC] transition-colors"
+                  >
+                    <span
+                      dir="ltr"
+                      style={{
+                        fontFamily: "'Plus Jakarta Sans', 'Estedad', sans-serif",
+                      }}
+                      className="text-[19px] sm:text-[21px] font-black tracking-tight text-[#061138] lowercase leading-none"
+                    >
+                      timeto
                     </span>
-                  ) : null}
-                </button>
-              </div>
-            </div>
-          </header>
+                  </Link>
+                </div>
 
-          <BusinessSelfServeHelpDrawer
-            isOpen={helpDrawerOpen}
-            onClose={() => setHelpDrawerOpen(false)}
-            completionSummary={businessProfileCompletion}
-          />
+                {/* دکمه اعلان‌ها در سمت چپ */}
+                <div className="justify-self-end">
+                  <button
+                    type="button"
+                    onClick={() => setNotificationsOpen(true)}
+                    aria-label="اعلان‌های پنل کسب‌وکار"
+                    className="relative w-10 h-10 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#334155] cursor-pointer inline-flex items-center justify-center transition-colors"
+                  >
+                    <Bell className="w-4 h-4" />
+                    {pendingCount > 0 ? (
+                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#EF4444] text-white text-[10px] font-black flex items-center justify-center tabular-nums border-2 border-white">
+                        {toPersianDigits(pendingCount)}
+                      </span>
+                    ) : null}
+                  </button>
+                </div>
+              </div>
+            </header>
+          ) : null}
 
           {/* نوار هشدار فوری نوبت جدید برای صاحب کسب‌وکار — تا هیچ نوبتی فراموش نشود */}
           {pendingBusinessAppointments.length > 0 ? (
@@ -502,23 +582,18 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                   activeBusinessSwipeId
                 )
               }
-              className="flex-1 w-full px-3.5 pt-2.5 pb-32 sm:px-6 sm:pt-5 sm:pb-36 lg:px-8 lg:pt-7 lg:pb-12 min-w-0"
+              className={`flex-1 w-full px-3.5 pt-2.5 sm:px-6 sm:pt-5 lg:px-8 lg:pt-7 lg:pb-12 min-w-0 ${
+                showBusinessShellNav ? 'pb-32 sm:pb-36' : 'pb-10 sm:pb-12'
+              }`}
             >
-              {pathname !== '/app' &&
-              businessProfileCompletion.totalPercent < 100 &&
-              !isLoadingInitialData ? (
-                <div className="mb-3.5">
-                  <BusinessProfileCompletionBanner
-                    summary={businessProfileCompletion}
-                  />
-                </div>
-              ) : null}
               {children}
-              <div className="h-20 shrink-0 lg:hidden" aria-hidden="true" />
+              {showBusinessShellNav ? (
+                <div className="h-20 shrink-0 lg:hidden" aria-hidden="true" />
+              ) : null}
             </main>
           </div>
 
-          {/* نوار چسبان پایین صفحه فقط در موبایل و تبلت */}
+          {/* نوار چسبان پایین صفحه فقط در موبایل و تبلت و در تب‌های مجاز */}
           <BusinessStickyBottomNav />
         </div>
       ) : isAdminPanel && isAuthorizedPlatformAdmin ? (
@@ -529,6 +604,21 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
               {children}
             </main>
           </div>
+        </div>
+      ) : isLandingPage ? (
+        <div className="flex-1 flex flex-col w-full min-h-screen bg-white">
+          <LandingHeader />
+          <main className="flex-1 w-full bg-white min-w-0">{children}</main>
+        </div>
+      ) : isCustomerMinimalShell ? (
+        <div className="flex-1 flex flex-col w-full min-h-screen bg-[#F6F8FC] dark:bg-[#070D1F] transition-colors">
+          <main className="flex-1 w-full bg-[#F6F8FC] dark:bg-[#070D1F] min-w-0 transition-colors">
+            {children}
+          </main>
+        </div>
+      ) : isBusinessOnboardingShell ? (
+        <div className="flex-1 flex flex-col w-full min-h-screen bg-white">
+          <main className="flex-1 w-full bg-white min-w-0">{children}</main>
         </div>
       ) : (
         <>
@@ -599,6 +689,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
       {!isBusinessPanel &&
       !isAdminPanel &&
+      !isLandingPage &&
+      !isCustomerMinimalShell &&
+      !isBusinessOnboardingShell &&
       !pathname.startsWith('/booking') ? (
         <PWAMobileInstallBanner />
       ) : null}
@@ -615,6 +708,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           onDismiss={dismissToast}
         />
       ) : null}
+
+      <BusinessPushNotificationModal
+        isOpen={pushPromptOpen}
+        businessId={currentBusiness?.id}
+        businessName={currentBusiness?.name}
+        onClose={() => setPushPromptOpen(false)}
+        onStatusChange={(_prefs, msg) => {
+          if (msg) showToast(msg);
+        }}
+      />
 
       <Modal
         isOpen={notificationsOpen}
@@ -637,6 +740,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         }
       >
         <div className="space-y-4 text-xs">
+          <BusinessNotificationPrefsPanel
+            businessId={currentBusiness?.id}
+            onShowToast={showToast}
+            compact
+          />
           {/* بخش ۱: پیام‌های خوانده‌نشده مدیریت و سیستم (بلافاصله پس از کلیک روی «خواندم» حذف می‌شوند) */}
           {unreadAdminNotices.length > 0 ? (
             <div className="space-y-2.5 pb-3 border-b border-[#E2E8F0]">

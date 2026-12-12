@@ -138,9 +138,18 @@ export function formatStartingTariff(priceToman?: number | null): string {
 }
 
 export function formatServicePriceDisplay(
-  service: Pick<ServiceItem, 'priceToman' | 'pricingType' | 'maxPriceToman'>
+  service: Pick<
+    ServiceItem,
+    'priceToman' | 'pricingType' | 'maxPriceToman' | 'requiresConsultation'
+  >
 ): string {
+  if (service.requiresConsultation) {
+    return 'تعیین پس از مشاوره';
+  }
   const base = Number(service.priceToman) || 0;
+  if (base <= 0) {
+    return 'قیمت ندارد';
+  }
   const rawMax = Number(service.maxPriceToman) || 0;
   if (service.pricingType === 'RANGE') {
     const max = rawMax > base ? rawMax : Math.round(base * 1.4);
@@ -160,9 +169,18 @@ export function formatServicePriceDisplay(
 }
 
 export function formatServicePriceShort(
-  service: Pick<ServiceItem, 'priceToman' | 'pricingType' | 'maxPriceToman'>
+  service: Pick<
+    ServiceItem,
+    'priceToman' | 'pricingType' | 'maxPriceToman' | 'requiresConsultation'
+  >
 ): string {
+  if (service.requiresConsultation) {
+    return 'پس از مشاوره';
+  }
   const base = Number(service.priceToman) || 0;
+  if (base <= 0) {
+    return 'قیمت ندارد';
+  }
   const rawMax = Number(service.maxPriceToman) || 0;
   if (service.pricingType === 'RANGE') {
     const max = rawMax > base ? rawMax : Math.round(base * 1.4);
@@ -377,6 +395,11 @@ export function buildCustomerBookingTimeSlots(params: {
     durationMinutes?: number;
     status?: string;
   }>;
+  blockedIntervals?: Array<{
+    start: number;
+    end: number;
+    title?: string;
+  }>;
 }): {
   allSlots: TimeSlotAvailabilityItem[];
   morningSlots: TimeSlotAvailabilityItem[];
@@ -422,6 +445,7 @@ export function buildCustomerBookingTimeSlots(params: {
   const s1End = effective ? parseTimeToMinutes(effective.closeTime) : 19 * 60 + 30;
   const validS1Start = s1Start >= 0 ? s1Start : 9 * 60 + 30;
   const validS1End = s1End > validS1Start ? s1End : 19 * 60 + 30;
+  const blockedList = params.blockedIntervals ?? [];
 
   const makeSlotItem = (
     mins: number,
@@ -436,6 +460,19 @@ export function buildCustomerBookingTimeSlots(params: {
         time: label,
         available: false,
         reason: 'خارج از ساعت کاری',
+      };
+    }
+
+    const blockedMatch = blockedList.find(
+      (iv) => mins < iv.end && mins + duration > iv.start
+    );
+    if (blockedMatch) {
+      return {
+        time: label,
+        available: false,
+        reason: blockedMatch.title
+          ? `بسته‌شده (${blockedMatch.title})`
+          : 'بسته‌شده توسط سالن',
       };
     }
 
@@ -1011,6 +1048,154 @@ export function getUpcomingJalaliDays(count = 14): UpcomingJalaliDayItem[] {
   }
 
   return result;
+}
+
+export interface JalaliMonthCalendarDay {
+  englishDateKey: string;
+  dateJalali: string;
+  dayNumber: number;
+  dayNumberPersian: string;
+  dayName: string;
+  monthNamePersian: string;
+  yearPersian: string;
+  fullDatePersian: string;
+  jalaliWeekdayIndex: number;
+  isToday: boolean;
+  isPast: boolean;
+}
+
+export interface JalaliMonthCalendarGrid {
+  year: number;
+  yearPersian: string;
+  month: number;
+  monthNamePersian: string;
+  firstDayWeekdayOffset: number;
+  days: JalaliMonthCalendarDay[];
+  todayEnglishDateKey: string;
+  todayDateJalali: string;
+}
+
+export function getJalaliMonthCalendarGrid(
+  monthOffset = 0
+): JalaliMonthCalendarGrid {
+  const numericFormatter = new Intl.DateTimeFormat('en-US-u-ca-persian', {
+    timeZone: 'Asia/Tehran',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const weekdayFormatter = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+    timeZone: 'Asia/Tehran',
+    weekday: 'long',
+  });
+  const monthOnlyFormatter = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+    timeZone: 'Asia/Tehran',
+    month: 'long',
+  });
+
+  const extractJalaliParts = (dateObj: Date) => {
+    const parts = numericFormatter.formatToParts(dateObj);
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const year = Number(map.year || 1405);
+    const month = Number(map.month || 1);
+    const day = Number(map.day || 1);
+    const yearStr = String(year);
+    const monthStr = String(month).padStart(2, '0');
+    const dayStr = String(day).padStart(2, '0');
+    return {
+      year,
+      month,
+      day,
+      englishDateKey: `${yearStr}/${monthStr}/${dayStr}`,
+    };
+  };
+
+  const now = new Date();
+  const baseNoonUtc = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 12, 0, 0)
+  );
+  const todayParts = extractJalaliParts(now);
+  const todayComparable =
+    todayParts.year * 10000 + todayParts.month * 100 + todayParts.day;
+
+  const totalMonths = todayParts.year * 12 + (todayParts.month - 1) + monthOffset;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12 + 1;
+
+  // تخمین تقریبی تاریخ میلادی اول ماه هدف و همگام‌سازی دقیق به روز اول
+  const approxDaysOffset = Math.round(monthOffset * 30.4368 - (todayParts.day - 1));
+  let cursor = new Date(baseNoonUtc.getTime() + approxDaysOffset * 86_400_000);
+  for (let guard = 0; guard < 90; guard += 1) {
+    const p = extractJalaliParts(cursor);
+    if (p.year === targetYear && p.month === targetMonth && p.day === 1) {
+      break;
+    }
+    const currentTotal = p.year * 12 + (p.month - 1);
+    const targetTotal = targetYear * 12 + (targetMonth - 1);
+    if (currentTotal < targetTotal || (currentTotal === targetTotal && p.day < 1)) {
+      cursor = new Date(cursor.getTime() + 86_400_000);
+    } else if (currentTotal > targetTotal) {
+      cursor = new Date(cursor.getTime() - Math.max(1, p.day) * 86_400_000);
+    } else {
+      cursor = new Date(cursor.getTime() - (p.day - 1) * 86_400_000);
+    }
+  }
+
+  // اطمینان از قرار گرفتن دقیق روی روز اول ماه هدف
+  for (let guard = 0; guard < 40; guard += 1) {
+    const p = extractJalaliParts(cursor);
+    if (p.year === targetYear && p.month === targetMonth && p.day === 1) {
+      break;
+    }
+    const diff =
+      targetYear * 400 +
+      targetMonth * 31 +
+      1 -
+      (p.year * 400 + p.month * 31 + p.day);
+    cursor = new Date(cursor.getTime() + (diff > 0 ? 1 : -1) * 86_400_000);
+  }
+
+  const monthNamePersian = monthOnlyFormatter.format(cursor).trim();
+  const yearPersian = toPersianDigits(targetYear);
+  const days: JalaliMonthCalendarDay[] = [];
+
+  for (let idx = 0; idx < 32; idx += 1) {
+    const dObj = new Date(cursor.getTime() + idx * 86_400_000);
+    const p = extractJalaliParts(dObj);
+    if (p.year !== targetYear || p.month !== targetMonth) {
+      break;
+    }
+    const dayName = weekdayFormatter.format(dObj).trim();
+    const jalaliWeekdayIndex =
+      JALALI_WEEKDAY_ORDER[dayName] ?? (dObj.getUTCDay() + 1) % 7;
+    const comparable = p.year * 10000 + p.month * 100 + p.day;
+    const dayNumberPersian = toPersianDigits(p.day);
+
+    days.push({
+      englishDateKey: p.englishDateKey,
+      dateJalali: toPersianDigits(p.englishDateKey),
+      dayNumber: p.day,
+      dayNumberPersian,
+      dayName,
+      monthNamePersian,
+      yearPersian,
+      fullDatePersian: `${dayNumberPersian} ${monthNamePersian} ${yearPersian}`,
+      jalaliWeekdayIndex,
+      isToday: comparable === todayComparable,
+      isPast: comparable < todayComparable,
+    });
+  }
+
+  return {
+    year: targetYear,
+    yearPersian,
+    month: targetMonth,
+    monthNamePersian,
+    firstDayWeekdayOffset: days[0]?.jalaliWeekdayIndex ?? 0,
+    days,
+    todayEnglishDateKey: todayParts.englishDateKey,
+    todayDateJalali: toPersianDigits(todayParts.englishDateKey),
+  };
 }
 
 /**
