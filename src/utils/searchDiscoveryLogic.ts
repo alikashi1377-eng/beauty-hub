@@ -531,10 +531,7 @@ export function buildSearchQuickSuggestions(params: {
         sublabel: `${biz.neighborhood} · ${biz.typeLabel}`,
         kind: 'business',
         queryValue: biz.name,
-        profilePath:
-          biz.type === BusinessType.IndependentSpecialist
-            ? `/pro/${biz.slug}`
-            : `/salon/${biz.slug}`,
+        profilePath: `/me/book/${biz.slug}`,
       });
     }
   });

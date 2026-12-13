@@ -227,7 +227,7 @@ export const SpecialistAffiliationPanel: React.FC<
                   <div className="flex items-center gap-2 shrink-0">
                     {hostBiz ? (
                       <Link
-                        to={`/salon/${hostBiz.slug}`}
+                        to={`/me/book/${hostBiz.slug}`}
                         className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:text-[#0057FF] text-xs font-bold text-[#061138] whitespace-nowrap"
                       >
                         مشاهده مجموعه

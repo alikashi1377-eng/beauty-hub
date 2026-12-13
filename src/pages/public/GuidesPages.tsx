@@ -18,6 +18,17 @@ import { Button } from '../../components/ui/Button';
 import { BusinessCard } from '../../components/ui/MarketplaceComponents';
 import { isBusinessReadyForPublicDisplay } from '../../components/business/BusinessProfileCompletionWidget';
 import { toPersianDigits } from '../../utils/formatters';
+import { buildMinimalDiscoveryUrl } from '../../utils/customerPortalLogic';
+
+const resolveGuideMinimalHref = (href: string, fallbackCategorySlug: string): string => {
+  if (!href.startsWith('/search')) return href;
+  const queryPart = href.includes('?') ? href.slice(href.indexOf('?') + 1) : '';
+  const params = new URLSearchParams(queryPart);
+  return buildMinimalDiscoveryUrl({
+    category: params.get('category') || fallbackCategorySlug,
+    query: params.get('q'),
+  });
+};
 
 export const GuidesIndexPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
@@ -123,7 +134,7 @@ export const GuidesIndexPage: React.FC = () => {
                 <ArrowLeft className="w-3.5 h-3.5" />
               </Link>
               <Link
-                to={guide.bookingHref}
+                to={resolveGuideMinimalHref(guide.bookingHref, guide.categorySlug)}
                 className="text-xs font-bold text-[#334155] hover:text-[#0057FF] transition-colors whitespace-nowrap shrink-0"
               >
                 رزرو مستقیم ←
@@ -235,7 +246,7 @@ export const GuideDetailPage: React.FC = () => {
         </p>
 
         <div className="pt-1 flex flex-wrap items-center gap-3">
-          <Link to={guide.bookingHref}>
+          <Link to={resolveGuideMinimalHref(guide.bookingHref, guide.categorySlug)}>
             <Button variant="primary" size="md">
               <span>{guide.bookingCtaLabel}</span>
               <ArrowLeft className="w-4 h-4" />
@@ -261,7 +272,7 @@ export const GuideDetailPage: React.FC = () => {
             حدود هزینه {guide.categoryLabel} در {guide.city} (۱۴۰۵)
           </h2>
           <Link
-            to={guide.bookingHref}
+            to={resolveGuideMinimalHref(guide.bookingHref, guide.categorySlug)}
             className="text-xs font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
           >
             مشاهده تعرفه دقیق سالن‌ها ←
@@ -322,7 +333,10 @@ export const GuideDetailPage: React.FC = () => {
                   </p>
                   <p className="text-xs text-[#475569]">{sec.inlineCta.caption}</p>
                 </div>
-                <Link to={sec.inlineCta.href} className="shrink-0">
+                <Link
+                  to={resolveGuideMinimalHref(sec.inlineCta.href, guide.categorySlug)}
+                  className="shrink-0"
+                >
                   <Button variant="primary" size="sm">
                     <span>مشاهده و رزرو</span>
                     <ArrowLeft className="w-3.5 h-3.5" />
@@ -379,7 +393,7 @@ export const GuideDetailPage: React.FC = () => {
               مراکز پیشنهادی {guide.categoryLabel} در {guide.city}
             </h2>
             <Link
-              to={guide.bookingHref}
+              to={resolveGuideMinimalHref(guide.bookingHref, guide.categorySlug)}
               className="text-xs font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
             >
               همه مراکز ←

@@ -179,6 +179,24 @@ export const realApiClient = {
     );
   },
 
+  async checkPhoneStatus(phone: string): Promise<{
+    exists: boolean;
+    hasCompletedProfile: boolean;
+    hasBusiness: boolean;
+    hasCompletedOnboarding: boolean;
+  }> {
+    return requestJson<{
+      ok: boolean;
+      exists: boolean;
+      hasCompletedProfile: boolean;
+      hasBusiness: boolean;
+      hasCompletedOnboarding: boolean;
+    }>('/api/v1/auth/phone-status', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    });
+  },
+
   async requestOtp(phone: string): Promise<{
     challengeId?: string;
     message: string;

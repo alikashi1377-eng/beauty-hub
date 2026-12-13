@@ -477,7 +477,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
               </div>
             </div>
             <Link
-              to="/app/plans"
+              to="/app/subscription"
               className="px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-extrabold hover:bg-amber-100/70 transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
             >
               یا ارتقا فوری به VIP
@@ -624,7 +624,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
                   در پکیج سالن و کلینیک VIP (۱,۶۹۰,۰۰۰ تومان)، این بخش به‌طور خودکار و رایگان برایتان باز است.
                 </p>
                 <Link
-                  to="/app/plans"
+                  to="/app/subscription"
                   className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#6D28D9] hover:text-[#4C1D95]"
                 >
                   <span>مشاهده و ارتقا به پلن VIP</span>

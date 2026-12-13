@@ -981,7 +981,7 @@ export const BusinessFullInspectModal: React.FC<{
         {/* دکمه‌های اقدام مستقیم مدیر کل */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#E2E8F0]">
           <Link
-            to={`/salon/${business.slug || business.id}`}
+            to={`/me/book/${business.slug || business.id}`}
             className="text-xs font-extrabold text-[#0057FF] hover:underline"
           >
             مشاهده صفحه عمومی سالن در سایت ↗
@@ -3197,7 +3197,7 @@ export const AdminBusinessesPage: React.FC = () => {
                                       </button>
                                     ) : (
                                       <Link
-                                        to={`/salon/${b.slug || b.id}`}
+                                        to={`/me/book/${b.slug || b.id}`}
                                         className="inline-flex items-center gap-0.5 hover:text-[#0057FF] font-semibold"
                                       >
                                         <span>پروفایل</span>

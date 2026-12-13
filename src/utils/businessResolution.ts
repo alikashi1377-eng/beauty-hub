@@ -7,18 +7,50 @@ import {
 import { AuthenticatedSessionUser } from '../services/apiClient';
 import { toEnglishDigitsClient } from './formatters';
 
+import { isAutoPreviewDemoUser } from './landingRedirectLogic';
+
 function cleanDigits(raw?: string | null): string {
   return toEnglishDigitsClient(String(raw || '')).replace(/\D/g, '');
 }
 
-function isSampleBusiness(b: BusinessItem): boolean {
+export function isSampleBusiness(
+  b: Pick<BusinessItem, 'id' | 'isSampleShowcase'>
+): boolean {
   return Boolean(b.isSampleShowcase || /^biz-[1-8]$/.test(b.id));
 }
 
-function doesBusinessBelongToUser(
+export function isBusinessOnboardingComplete(
+  business:
+    | Pick<
+        BusinessItem,
+        | 'id'
+        | 'isSampleShowcase'
+        | 'name'
+        | 'address'
+        | 'workingHoursConfigured'
+        | 'approvalStatus'
+      >
+    | null
+    | undefined
+): boolean {
+  if (!business) return false;
+  if (isSampleBusiness(business)) return false;
+  if (String(business.approvalStatus || '') === 'PENDING_INCOMPLETE') {
+    return false;
+  }
+  const hasName = Boolean(business.name && business.name.trim().length > 0);
+  const hasAddress = Boolean(
+    business.address && business.address.trim().length > 0
+  );
+  const hasHours = Boolean(business.workingHoursConfigured);
+  return hasName && hasAddress && hasHours;
+}
+
+export function doesBusinessBelongToUser(
   business: BusinessItem,
   authUser: AuthenticatedSessionUser
 ): boolean {
+  if (isSampleBusiness(business)) return false;
   const memberships = authUser.businessMemberships || [];
   if (
     memberships.some(
@@ -45,6 +77,80 @@ function doesBusinessBelongToUser(
   }
 
   return false;
+}
+
+export type CustomerProfileBusinessAction =
+  | 'LOGIN_TO_UPGRADE'
+  | 'UPGRADE'
+  | 'RESUME_ONBOARDING'
+  | 'ENTER_PANEL'
+  | 'ENTER_ADMIN';
+
+/**
+ * تعیین دکمه مجاز بخش کسب‌وکار در صفحه پروفایل مشتری (/me/profile)
+ * جلوگیری کامل از نمایش لینک ورود به پیشخوان کسب‌وکار دیگران برای مهمان یا مشتری عادی
+ */
+export function resolveCustomerProfileBusinessAction(params: {
+  authUser: AuthenticatedSessionUser | null;
+  ownedBusinessId?: string | null;
+  businesses: BusinessItem[];
+  onboardingProgress?: {
+    phase?: string;
+    phone?: string;
+  } | null;
+}): CustomerProfileBusinessAction {
+  const { authUser, ownedBusinessId, businesses, onboardingProgress } = params;
+
+  if (!authUser) {
+    return 'LOGIN_TO_UPGRADE';
+  }
+
+  if (isAutoPreviewDemoUser(authUser)) {
+    return 'UPGRADE';
+  }
+
+  const realBusinesses = businesses.filter((b) => !isSampleBusiness(b));
+  const ownBusiness =
+    realBusinesses.find((b) => doesBusinessBelongToUser(b, authUser)) ??
+    (ownedBusinessId
+      ? realBusinesses.find(
+          (b) => b.id === ownedBusinessId && doesBusinessBelongToUser(b, authUser)
+        )
+      : undefined) ??
+    null;
+
+  if (ownBusiness) {
+    const userPhone = cleanDigits(authUser.phone);
+    const progPhone = cleanDigits(onboardingProgress?.phone);
+    const hasMatchingPendingWizard =
+      onboardingProgress?.phase === 'ONBOARDING' &&
+      (!progPhone || !userPhone || progPhone === userPhone);
+
+    if (!isBusinessOnboardingComplete(ownBusiness) || hasMatchingPendingWizard) {
+      return 'RESUME_ONBOARDING';
+    }
+    return 'ENTER_PANEL';
+  }
+
+  if (
+    authUser.isPlatformAdmin &&
+    Array.isArray(authUser.roles) &&
+    authUser.roles.includes('PLATFORM_ADMIN')
+  ) {
+    return 'ENTER_ADMIN';
+  }
+
+  const hasBusinessRole =
+    Array.isArray(authUser.roles) && authUser.roles.includes('BUSINESS_OWNER');
+  const hasMemberships =
+    Array.isArray(authUser.businessMemberships) &&
+    authUser.businessMemberships.length > 0;
+
+  if (hasBusinessRole || hasMemberships) {
+    return 'RESUME_ONBOARDING';
+  }
+
+  return 'UPGRADE';
 }
 
 /**

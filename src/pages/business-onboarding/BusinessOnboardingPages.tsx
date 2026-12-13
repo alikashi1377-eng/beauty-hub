@@ -98,6 +98,10 @@ import {
   WizardStageId,
 } from '../../utils/businessOnboardingCatalog';
 import { isBusinessAccountUser } from '../../utils/landingRedirectLogic';
+import {
+  isBusinessOnboardingComplete,
+  isSampleBusiness,
+} from '../../utils/businessResolution';
 
 /**
  * ۱. ثبت‌نام ۳ مرحله‌ای کسب‌وکار و متخصص با کد پیامکی (/business/register)
@@ -107,6 +111,7 @@ export const BusinessRegisterPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
+    dataMode,
     authUser,
     businesses,
     customers,
@@ -115,6 +120,7 @@ export const BusinessRegisterPage: React.FC = () => {
     onboardingDraft,
     updateOnboardingDraft,
     requestOtpLogin,
+    verifyOtpLogin,
     completeUnifiedAuthSession,
     openAuthModal,
     showToast,
@@ -160,7 +166,13 @@ export const BusinessRegisterPage: React.FC = () => {
     return readOnboardingProgressFromStorage();
   }, [searchParams]);
 
+  const ownedBusinessIsCompleted = useMemo(
+    () => isBusinessOnboardingComplete(currentBusiness),
+    [currentBusiness]
+  );
+
   // اگر کاربر در میانه مسیر ویزارد ۶ مرحله‌ای بوده است، مستقیماً به همان مرحله هدایت می‌شود
+  // و هرگز تا تکمیل کامل مراحل اجازه ورود به /app داده نمی‌شود
   useEffect(() => {
     if (savedProgress?.phase === 'ONBOARDING') {
       navigate('/business/onboarding', { replace: true });
@@ -172,11 +184,14 @@ export const BusinessRegisterPage: React.FC = () => {
       !inviteHostSlug &&
       searchParams.get('restart') !== '1'
     ) {
-      navigate('/app', { replace: true });
+      navigate(ownedBusinessIsCompleted ? '/app' : '/business/onboarding', {
+        replace: true,
+      });
     }
   }, [
     authUser,
     currentBusiness?.id,
+    ownedBusinessIsCompleted,
     inviteHostSlug,
     navigate,
     savedProgress,
@@ -197,6 +212,10 @@ export const BusinessRegisterPage: React.FC = () => {
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [otpError, setOtpError] = useState<string>('');
   const [otpVerified, setOtpVerified] = useState<boolean>(false);
+  const [returningBizStatus, setReturningBizStatus] = useState<{
+    hasBusiness: boolean;
+    hasCompletedOnboarding: boolean;
+  } | null>(null);
   const [otpCountdown, setOtpCountdown] = useState<number>(() =>
     savedProgress?.phase === 'REGISTER' && savedProgress.registerStep === 'OTP'
       ? 0
@@ -341,6 +360,42 @@ export const BusinessRegisterPage: React.FC = () => {
     setPhoneError('');
     setPhoneInput(normalized);
     updateOnboardingDraft({ phone: normalized });
+
+    // بررسی اینکه آیا این شماره قبلاً کسب‌وکار ثبت‌نام‌شده دارد تا پس از OTP مستقیم وارد شود
+    let nextReturningBiz: {
+      hasBusiness: boolean;
+      hasCompletedOnboarding: boolean;
+    } | null = null;
+    if (dataMode === 'real') {
+      try {
+        const status = await realApiClient.checkPhoneStatus(normalized);
+        if (status.hasBusiness) {
+          nextReturningBiz = {
+            hasBusiness: true,
+            hasCompletedOnboarding: status.hasCompletedOnboarding,
+          };
+        }
+      } catch {
+        // fallback به بررسی محلی
+      }
+    }
+    if (!nextReturningBiz) {
+      const localBiz = businesses.find((b) => {
+        if (isSampleBusiness(b)) return false;
+        const bPhone = normalizeIranMobileInput(
+          b.ownerPhone || b.phoneDisplay || ''
+        );
+        return bPhone === normalized;
+      });
+      if (localBiz) {
+        nextReturningBiz = {
+          hasBusiness: true,
+          hasCompletedOnboarding: isBusinessOnboardingComplete(localBiz),
+        };
+      }
+    }
+    setReturningBizStatus(nextReturningBiz);
+
     saveOnboardingProgressToStorage({
       phase: 'REGISTER',
       registerStep: 'OTP',
@@ -366,8 +421,39 @@ export const BusinessRegisterPage: React.FC = () => {
     }, 60);
   };
 
-  const triggerOtpSuccessTransition = () => {
+  const triggerOtpSuccessTransition = (overrideCode?: string) => {
     if (otpVerified) return;
+    const codeToVerify = overrideCode || otpDigits.join('');
+    const effectivePhone =
+      normalizeIranMobileInput(phoneInput) || onboardingDraft.phone || '';
+
+    // اگر این شماره قبلاً کسب‌وکار ثبت کرده باشد، مستقیماً OTP تایید شده و به پیشخوان یا ادامه مراحل هدایت می‌شود
+    if (returningBizStatus?.hasBusiness && effectivePhone) {
+      setOtpError('');
+      setOtpVerified(true);
+      otpRefs.current.forEach((el) => el?.blur());
+      void (async () => {
+        try {
+          await verifyOtpLogin(effectivePhone, codeToVerify);
+          clearOnboardingProgressStorage();
+          navigate(
+            returningBizStatus.hasCompletedOnboarding
+              ? '/app'
+              : '/business/onboarding',
+            { replace: true }
+          );
+        } catch (err) {
+          setOtpVerified(false);
+          setOtpError(
+            err instanceof Error
+              ? err.message
+              : 'کد تایید واردشده صحیح نیست. لطفاً دوباره بررسی کنید.'
+          );
+        }
+      })();
+      return;
+    }
+
     setOtpError('');
     setOtpVerified(true);
     otpRefs.current.forEach((el) => el?.blur());
@@ -378,7 +464,7 @@ export const BusinessRegisterPage: React.FC = () => {
       saveOnboardingProgressToStorage({
         phase: 'REGISTER',
         registerStep: 'INTRO',
-        phone: normalizeIranMobileInput(phoneInput) || onboardingDraft.phone,
+        phone: effectivePhone,
         selectedPillId,
       });
       setOtpVerified(false);
@@ -404,7 +490,7 @@ export const BusinessRegisterPage: React.FC = () => {
       setOtpDigits(next);
       setOtpError('');
       if (next.every((d) => /^\d$/.test(d))) {
-        triggerOtpSuccessTransition();
+        triggerOtpSuccessTransition(next.join(''));
       } else {
         const focusIdx = Math.min(5, chars.length - 1);
         otpRefs.current[focusIdx]?.focus();
@@ -417,7 +503,7 @@ export const BusinessRegisterPage: React.FC = () => {
     setOtpDigits(next);
     setOtpError('');
     if (next.every((d) => /^\d$/.test(d))) {
-      triggerOtpSuccessTransition();
+      triggerOtpSuccessTransition(next.join(''));
       return;
     }
     if (index < 5) {
@@ -443,7 +529,7 @@ export const BusinessRegisterPage: React.FC = () => {
       setOtpError('لطفاً کد ۶ رقمی پیامک‌شده را کامل وارد کنید.');
       return;
     }
-    triggerOtpSuccessTransition();
+    triggerOtpSuccessTransition(code);
   };
 
   const handleCreatePanel = async (e: React.FormEvent) => {
@@ -1921,7 +2007,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
         setStage('STEP_5_RULES');
         break;
       default:
-        navigate('/business/register');
+        navigate('/intro');
     }
   };
 
@@ -2152,10 +2238,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   // صفحه پایانی جشن آنلاین شدن (CELEBRATION — Screenshot 216)
   // ==========================================
   if (stage === 'CELEBRATION') {
-    const publicPath =
-      onboardingDraft.businessType === BusinessType.IndependentSpecialist
-        ? `/pro/${effectiveSlug}`
-        : `/salon/${effectiveSlug}`;
+    const publicPath = `/me/book/${effectiveSlug}`;
     const shareUrl = `https://timeto.ir/${effectiveSlug}`;
 
     const handleCopyLink = () => {

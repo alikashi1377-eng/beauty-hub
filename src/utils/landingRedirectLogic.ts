@@ -229,6 +229,9 @@ export function resolveHomeLandingRedirect(
     );
 
     if (isBusinessAccountUser(authUser, ownedBusinessId)) {
+      if (ownedBusinessIsCompleted === false) {
+        return '/business/onboarding';
+      }
       if (onboardingProgress?.phase === 'ONBOARDING' && !phoneConflict) {
         const shouldBypassStaleWizard =
           ownedBusinessIsCompleted === true &&

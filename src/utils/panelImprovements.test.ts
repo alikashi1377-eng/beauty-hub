@@ -508,7 +508,7 @@ describe('Salon Profile to Booking Step-Skip Handoff', () => {
         selectedServiceIds: [],
         specialistsCount: 2,
       }),
-      '/booking/ayra-laser'
+      '/me/book/ayra-laser'
     );
   });
 
@@ -520,7 +520,7 @@ describe('Salon Profile to Booking Step-Skip Handoff', () => {
       specialistsCount: 3,
     });
     const parsed = new URL(url, 'http://localhost');
-    assert.equal(parsed.pathname, '/booking/ayra-laser');
+    assert.equal(parsed.pathname, '/me/book/ayra-laser');
     assert.equal(parsed.searchParams.get('service'), 'srv-1');
     assert.equal(parsed.searchParams.get('services'), 'srv-1,srv-2');
     assert.equal(parsed.searchParams.get('addons'), 'srv-1::addon-1');

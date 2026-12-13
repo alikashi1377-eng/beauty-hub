@@ -1120,6 +1120,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   Number.isFinite(b.lateCancellationPenaltyPercent)
                 ? b.lateCancellationPenaltyPercent
                 : undefined,
+          minAdvanceNoticeMinutes:
+            typeof safeOv.minAdvanceNoticeMinutes === 'number' &&
+            Number.isFinite(safeOv.minAdvanceNoticeMinutes)
+              ? safeOv.minAdvanceNoticeMinutes
+              : typeof b.minAdvanceNoticeMinutes === 'number' &&
+                  Number.isFinite(b.minAdvanceNoticeMinutes)
+                ? b.minAdvanceNoticeMinutes
+                : undefined,
+          maxFutureBookingDays:
+            typeof safeOv.maxFutureBookingDays === 'number' &&
+            Number.isFinite(safeOv.maxFutureBookingDays)
+              ? safeOv.maxFutureBookingDays
+              : typeof b.maxFutureBookingDays === 'number' &&
+                  Number.isFinite(b.maxFutureBookingDays)
+                ? b.maxFutureBookingDays
+                : undefined,
           name: safeOv.name || b.name || 'سالن زیبایی',
           city: safeOv.city || b.city || 'اصفهان',
           neighborhood: safeOv.neighborhood || b.neighborhood || 'چهارباغ بالا',
@@ -2235,6 +2251,48 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       fallbackWorkingHours: INITIAL_ONBOARDING_DRAFT.workingHours,
     });
   }, [ownedBusinessId, authUser, businesses]);
+
+  // پاک‌سازی خودکار ownedBusinessId در صورت تغییر کاربر به حساب غیرمالک آن کسب‌وکار
+  useEffect(() => {
+    if (!ownedBusinessId) return;
+    if (!authUser) {
+      setOwnedBusinessId(null);
+      try {
+        window.localStorage.removeItem('timeto_owned_business_id_v1');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    const isAdmin =
+      Boolean(authUser.isPlatformAdmin) &&
+      authUser.roles.includes('PLATFORM_ADMIN');
+    if (isAdmin) return;
+
+    const ownsMatched =
+      (authUser.businessMemberships || []).some(
+        (m) =>
+          m.businessId === ownedBusinessId ||
+          m.businessUuid === ownedBusinessId
+      ) ||
+      businesses.some((b) => {
+        if (b.id !== ownedBusinessId || b.isSampleShowcase) return false;
+        const uPhone = toEnglishDigitsClient(String(authUser.phone || '')).replace(/\D/g, '');
+        const bPhone = toEnglishDigitsClient(
+          String(b.ownerPhone || b.phoneDisplay || '')
+        ).replace(/\D/g, '');
+        return Boolean(uPhone && bPhone && uPhone === bPhone);
+      });
+
+    if (!ownsMatched && businesses.length > 0) {
+      setOwnedBusinessId(null);
+      try {
+        window.localStorage.removeItem('timeto_owned_business_id_v1');
+      } catch {
+        // ignore
+      }
+    }
+  }, [authUser, ownedBusinessId, businesses]);
 
   const loadAuthenticatedRoleData = async (
     currentUser: AuthenticatedSessionUser,
@@ -3495,12 +3553,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           clearOnboardingProgressStorage();
         }
       }
-      if (mem?.businessId) {
-        setOwnedBusinessId(mem.businessId);
-        window.localStorage.setItem(
-          'timeto_owned_business_id_v1',
-          mem.businessId
-        );
+      const resolvedOwnBizId =
+        mergedUser.businessMemberships?.[0]?.businessId ||
+        mem?.businessId ||
+        null;
+      setOwnedBusinessId(resolvedOwnBizId);
+      try {
+        if (resolvedOwnBizId) {
+          window.localStorage.setItem(
+            'timeto_owned_business_id_v1',
+            resolvedOwnBizId
+          );
+        } else {
+          window.localStorage.removeItem('timeto_owned_business_id_v1');
+        }
+      } catch {
+        // ignore
       }
       saveVisitorRole(
         mergedUser.roles.includes('BUSINESS_OWNER')
@@ -3544,16 +3612,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         clearOnboardingProgressStorage();
       }
     }
-    if (mem?.businessId) {
-      setOwnedBusinessId(mem.businessId);
-      try {
+    const resolvedMockBizId =
+      sessionUser.businessMemberships?.[0]?.businessId ||
+      mem?.businessId ||
+      null;
+    setOwnedBusinessId(resolvedMockBizId);
+    try {
+      if (resolvedMockBizId) {
         window.localStorage.setItem(
           'timeto_owned_business_id_v1',
-          mem.businessId
+          resolvedMockBizId
         );
-      } catch {
-        // ignore
+      } else {
+        window.localStorage.removeItem('timeto_owned_business_id_v1');
       }
+    } catch {
+      // ignore
     }
     saveVisitorRole(
       sessionUser.roles.includes('BUSINESS_OWNER')
@@ -3620,16 +3694,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                 : res.user.roles,
           }
         : res.user;
-      if (memAccount?.businessId) {
-        setOwnedBusinessId(memAccount.businessId);
-        try {
+      const resolvedPassBizId =
+        mergedUser.businessMemberships?.[0]?.businessId ||
+        memAccount?.businessId ||
+        null;
+      setOwnedBusinessId(resolvedPassBizId);
+      try {
+        if (resolvedPassBizId) {
           window.localStorage.setItem(
             'timeto_owned_business_id_v1',
-            memAccount.businessId
+            resolvedPassBizId
           );
-        } catch {
-          // ignore
+        } else {
+          window.localStorage.removeItem('timeto_owned_business_id_v1');
         }
+      } catch {
+        // ignore
       }
       setAuthUser(mergedUser);
       clearCustomerAuthDraftStorage();
@@ -3718,16 +3798,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         clearOnboardingProgressStorage();
       }
     }
-    if (memAccount?.businessId) {
-      setOwnedBusinessId(memAccount.businessId);
-      try {
+    const resolvedMockPassBizId =
+      sessionUser.businessMemberships?.[0]?.businessId ||
+      memAccount?.businessId ||
+      null;
+    setOwnedBusinessId(resolvedMockPassBizId);
+    try {
+      if (resolvedMockPassBizId) {
         window.localStorage.setItem(
           'timeto_owned_business_id_v1',
-          memAccount.businessId
+          resolvedMockPassBizId
         );
-      } catch {
-        // ignore
+      } else {
+        window.localStorage.removeItem('timeto_owned_business_id_v1');
       }
+    } catch {
+      // ignore
     }
     saveVisitorRole(
       sessionUser.roles.includes('BUSINESS_OWNER')

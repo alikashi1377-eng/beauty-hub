@@ -30,6 +30,7 @@ import {
   classifyCustomerAppointmentTab,
   classifyWorkshopRegistrationStatus,
   countBusinessActiveServices,
+  CUSTOMER_ALL_BUSINESSES_CATEGORY_META,
   CUSTOMER_DASHBOARD_CATEGORIES,
   CustomerBookingsSectionMode,
   CustomerBookingsTab,
@@ -39,6 +40,7 @@ import {
   filterCustomerWorkshopRegistrations,
   getWorkshopPaymentStatusLabel,
   groupActiveBusinessStories,
+  mapLegacyCategorySlugToMinimalCat,
   normalizeIranianCustomerPhone,
 } from '../../utils/customerPortalLogic';
 import {
@@ -106,17 +108,30 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
     showToast,
   } = usePrototypeData();
 
-  const activeCategoryParam = searchParams.get(
-    'cat'
-  ) as CustomerDashboardCategoryId | null;
-  const activeCategoryMeta = useMemo(
-    () =>
-      CUSTOMER_DASHBOARD_CATEGORIES.find((c) => c.id === activeCategoryParam) ||
-      null,
-    [activeCategoryParam]
-  );
+  const rawCatParam = searchParams.get('cat') || searchParams.get('category');
+  const rawQueryParam = (searchParams.get('q') || '').trim();
+  const activeCategoryParam = useMemo<CustomerDashboardCategoryId | null>(() => {
+    const mapped = mapLegacyCategorySlugToMinimalCat(rawCatParam);
+    if (mapped) return mapped;
+    if (rawQueryParam) return 'all';
+    return null;
+  }, [rawCatParam, rawQueryParam]);
 
-  const [categorySearch, setCategorySearch] = useState('');
+  const activeCategoryMeta = useMemo(() => {
+    if (!activeCategoryParam) return null;
+    if (activeCategoryParam === 'all') {
+      return CUSTOMER_ALL_BUSINESSES_CATEGORY_META;
+    }
+    return (
+      CUSTOMER_DASHBOARD_CATEGORIES.find((c) => c.id === activeCategoryParam) ||
+      null
+    );
+  }, [activeCategoryParam]);
+
+  const [categorySearch, setCategorySearch] = useState(rawQueryParam);
+  useEffect(() => {
+    setCategorySearch(rawQueryParam);
+  }, [rawQueryParam]);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourIndex, setTourIndex] = useState(0);
   const [notifCardHidden, setNotifCardHidden] = useState(() => {

@@ -2936,6 +2936,32 @@ function mergeBusinessRowWithExtra(
     return base.lateCancellationPenaltyPercent;
   })();
 
+  const resolvedMinAdvanceNoticeMinutes = (() => {
+    if (
+      extra.minAdvanceNoticeMinutes !== undefined &&
+      extra.minAdvanceNoticeMinutes !== null
+    ) {
+      const parsed = Math.round(Number(extra.minAdvanceNoticeMinutes));
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 10080) {
+        return parsed;
+      }
+    }
+    return base.minAdvanceNoticeMinutes;
+  })();
+
+  const resolvedMaxFutureBookingDays = (() => {
+    if (
+      extra.maxFutureBookingDays !== undefined &&
+      extra.maxFutureBookingDays !== null
+    ) {
+      const parsed = Math.round(Number(extra.maxFutureBookingDays));
+      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 365) {
+        return parsed;
+      }
+    }
+    return base.maxFutureBookingDays;
+  })();
+
   const effectiveCategoryResult = normalizeBusinessCategorySlugs(
     effectiveCategorySlug,
     Array.isArray(extra.categorySlugs)
@@ -2964,6 +2990,8 @@ function mergeBusinessRowWithExtra(
           : base.workingHoursConfigured,
     cancellationDeadlineHours: resolvedCancellationDeadlineHours,
     lateCancellationPenaltyPercent: resolvedLateCancellationPenaltyPercent,
+    minAdvanceNoticeMinutes: resolvedMinAdvanceNoticeMinutes,
+    maxFutureBookingDays: resolvedMaxFutureBookingDays,
     typeLabel: effectiveTypeLabel,
     categorySlug: effectiveCategoryResult.primaryCategorySlug,
     categorySlugs: effectiveCategoryResult.categorySlugs,
@@ -5421,6 +5449,8 @@ export async function updateBusinessProfileInDb(
       'workingHoursConfigured',
       'cancellationDeadlineHours',
       'lateCancellationPenaltyPercent',
+      'minAdvanceNoticeMinutes',
+      'maxFutureBookingDays',
       'workshopsAddonUnlocked',
       'workshopsAddonExpiresAtMs',
     ];
@@ -6449,8 +6479,51 @@ export async function createAppointmentInDb(
     const manualWalkinGraceMs = isVerifiedManualBooking
       ? 12 * 60 * 60 * 1000
       : 0;
-    if (startsAtDate.getTime() <= Date.now() - manualWalkinGraceMs) {
+    const bookingNowMs = Date.now();
+    if (startsAtDate.getTime() <= bookingNowMs - manualWalkinGraceMs) {
       throw new Error('APPOINTMENT_TIME_IN_PAST');
+    }
+
+    // اعمال سمت سرور قوانین حداقل فاصله زمانی رزرو (minAdvanceNoticeMinutes) و حداکثر بازه آینده (maxFutureBookingDays) برای رزرو آنلاین
+    if (!isVerifiedManualBooking) {
+      try {
+        const policyMetaRes = await client.query(
+          `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
+          [biz.id]
+        );
+        const policyExtra =
+          policyMetaRes.rowCount &&
+          policyMetaRes.rows[0]?.extra_json &&
+          typeof policyMetaRes.rows[0].extra_json === 'object'
+            ? (policyMetaRes.rows[0].extra_json as Record<string, unknown>)
+            : {};
+        const parsedNoticeMins = Number(policyExtra.minAdvanceNoticeMinutes);
+        if (Number.isFinite(parsedNoticeMins) && parsedNoticeMins > 0) {
+          const safeNoticeMins = Math.min(10080, Math.round(parsedNoticeMins));
+          if (startsAtDate.getTime() < bookingNowMs + safeNoticeMins * 60_000) {
+            throw new Error('BOOKING_ADVANCE_NOTICE_VIOLATION');
+          }
+        }
+        const parsedMaxDays = Number(policyExtra.maxFutureBookingDays);
+        if (Number.isFinite(parsedMaxDays) && parsedMaxDays >= 1) {
+          const safeMaxDays = Math.min(365, Math.round(parsedMaxDays));
+          if (
+            startsAtDate.getTime() >
+            bookingNowMs + (safeMaxDays + 1) * 24 * 60 * 60 * 1000
+          ) {
+            throw new Error('BOOKING_BEYOND_MAX_FUTURE_DAYS');
+          }
+        }
+      } catch (policyErr) {
+        if (
+          policyErr instanceof Error &&
+          (policyErr.message === 'BOOKING_ADVANCE_NOTICE_VIOLATION' ||
+            policyErr.message === 'BOOKING_BEYOND_MAX_FUTURE_DAYS')
+        ) {
+          throw policyErr;
+        }
+        // ignore missing meta table in minimal mock pools
+      }
     }
 
     const durationMinutes =
@@ -7829,6 +7902,14 @@ export async function onboardBusinessInDb(
         typeof draft.lateCancellationPenaltyPercent === 'number'
           ? draft.lateCancellationPenaltyPercent
           : 30,
+      minAdvanceNoticeMinutes:
+        typeof draft.minAdvanceNoticeMinutes === 'number'
+          ? draft.minAdvanceNoticeMinutes
+          : 60,
+      maxFutureBookingDays:
+        typeof draft.maxFutureBookingDays === 'number'
+          ? draft.maxFutureBookingDays
+          : 30,
       teamEnvironment: draft.teamEnvironment || 'SOLO',
       includeOwnerAsSpecialist: draft.includeOwnerAsSpecialist !== false,
       trialDaysRemaining: isFreePlan ? 7 : undefined,
@@ -9153,6 +9234,9 @@ export async function getBusinessAvailabilityInDb(
         .replace(/ي/g, 'ی')
         .replace(/ك/g, 'ک');
 
+    let minAdvanceNoticeMinutes = 0;
+    let maxFutureBookingDays: number | null = null;
+
     try {
       const metaRes = await client.query(
         `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
@@ -9164,6 +9248,14 @@ export async function getBusinessAvailabilityInDb(
         typeof metaRes.rows[0].extra_json === 'object'
           ? (metaRes.rows[0].extra_json as Record<string, unknown>)
           : {};
+      const parsedMinNotice = Number(extraObj.minAdvanceNoticeMinutes);
+      if (Number.isFinite(parsedMinNotice) && parsedMinNotice > 0) {
+        minAdvanceNoticeMinutes = Math.min(10080, Math.round(parsedMinNotice));
+      }
+      const parsedMaxFuture = Number(extraObj.maxFutureBookingDays);
+      if (Number.isFinite(parsedMaxFuture) && parsedMaxFuture >= 1) {
+        maxFutureBookingDays = Math.min(365, Math.round(parsedMaxFuture));
+      }
       let effectiveWorkingHoursArr: Array<Record<string, unknown>> | null =
         Array.isArray(extraObj.workingHours)
           ? (extraObj.workingHours as Array<Record<string, unknown>>)
@@ -9366,6 +9458,32 @@ export async function getBusinessAvailabilityInDb(
             time: label,
             available: false,
             reason: 'گذشته',
+          };
+        }
+
+        if (
+          minAdvanceNoticeMinutes > 0 &&
+          slotStartMs < nowMs + minAdvanceNoticeMinutes * 60_000
+        ) {
+          const noticeLabel =
+            minAdvanceNoticeMinutes >= 60 && minAdvanceNoticeMinutes % 60 === 0
+              ? `${toPersianDigitsServer(minAdvanceNoticeMinutes / 60)} ساعت`
+              : `${toPersianDigitsServer(minAdvanceNoticeMinutes)} دقیقه`;
+          return {
+            time: label,
+            available: false,
+            reason: `کمتر از حداقل فاصله زمانی رزرو سالن (${noticeLabel})`,
+          };
+        }
+
+        if (
+          maxFutureBookingDays !== null &&
+          slotStartMs > nowMs + (maxFutureBookingDays + 1) * 24 * 60 * 60 * 1000
+        ) {
+          return {
+            time: label,
+            available: false,
+            reason: 'خارج از بازه مجاز رزرو سالن',
           };
         }
 

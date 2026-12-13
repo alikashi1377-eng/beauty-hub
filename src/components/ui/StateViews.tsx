@@ -184,7 +184,7 @@ export const NotFoundState: React.FC<{ attemptedPath?: string }> = () => {
             بازگشت به صفحه اصلی
           </Button>
         </Link>
-        <Link to="/search">
+        <Link to="/me?cat=all">
           <Button variant="outline" size="md">
             جست‌وجوی سالن‌ها
           </Button>

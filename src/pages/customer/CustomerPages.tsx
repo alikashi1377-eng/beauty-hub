@@ -2587,7 +2587,7 @@ export const BookingConfirmPage: React.FC = () => {
           description="لطفاً ابتدا از صفحه سالن، خدمت و متخصص مورد نظر خود را انتخاب کنید."
         />
         <div className="text-center">
-          <Link to="/search">
+          <Link to="/me?cat=all">
             <Button variant="primary">مشاهده لیست سالن‌ها</Button>
           </Link>
         </div>
@@ -4146,7 +4146,7 @@ export const CustomerOverviewPage: React.FC = () => {
                 {displayPhoneCity}
               </p>
               <div className="pt-1.5 flex flex-wrap items-center justify-center sm:justify-start gap-2">
-                <Link to="/search">
+                <Link to="/me?cat=all">
                   <Button variant="primary" size="sm">
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>رزرو نوبت</span>
@@ -4985,7 +4985,7 @@ export const CustomerFavoritesPage: React.FC = () => {
           description="در صفحه اصلی، جست‌وجو یا پروفایل سالن‌ها و متخصصان روی آیکون قلب کلیک کنید تا در پروفایل شما ذخیره شوند."
           actionLabel="مشاهده سالن‌ها و متخصصان اصفهان"
           onAction={() => {
-            window.location.href = '/search';
+            window.location.href = '/me?cat=all';
           }}
         />
       ) : (

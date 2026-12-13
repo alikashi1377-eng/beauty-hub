@@ -61,25 +61,25 @@ const SERVICE_CATEGORIES: CategoryTile[] = [
     id: 'salon',
     title: 'آرایشگر و سالن زیبایی',
     image: '/assets/beauty/salon-women-1.jpg',
-    href: '/search?category=hair',
+    href: '/me?cat=hair-beauty',
   },
   {
     id: 'barber',
     title: 'آرایشگاه مردانه',
     image: '/assets/beauty/barber-men-1.jpg',
-    href: '/search?category=barber',
+    href: '/me?cat=barber',
   },
   {
     id: 'nail',
     title: 'ناخن‌کارها',
     image: '/assets/beauty/nail-art-1.jpg',
-    href: '/search?category=nail',
+    href: '/me?cat=nails',
   },
   {
     id: 'skin',
     title: 'پوست، فیشیال و لیزر',
     image: '/assets/beauty/skin-facial-1.jpg',
-    href: '/search?category=skin',
+    href: '/me?cat=laser-skin',
   },
 ];
 
@@ -1363,7 +1363,7 @@ export const HomePage: React.FC = () => {
               <ul className="space-y-2 text-xs text-[#94A3B8]">
                 <li>
                   <Link
-                    to="/search?category=hair"
+                    to="/me?cat=hair-beauty"
                     className="hover:text-white transition-colors"
                   >
                     سالن‌های زیبایی
@@ -1371,7 +1371,7 @@ export const HomePage: React.FC = () => {
                 </li>
                 <li>
                   <Link
-                    to="/search?category=barber"
+                    to="/me?cat=barber"
                     className="hover:text-white transition-colors"
                   >
                     آرایشگاه مردانه
@@ -1379,7 +1379,7 @@ export const HomePage: React.FC = () => {
                 </li>
                 <li>
                   <Link
-                    to="/search?category=nail"
+                    to="/me?cat=nails"
                     className="hover:text-white transition-colors"
                   >
                     ناخن‌کارها و مراکز ناخن
@@ -1387,7 +1387,7 @@ export const HomePage: React.FC = () => {
                 </li>
                 <li>
                   <Link
-                    to="/search?category=skin"
+                    to="/me?cat=laser-skin"
                     className="hover:text-white transition-colors"
                   >
                     پوست، فیشیال و لیزر

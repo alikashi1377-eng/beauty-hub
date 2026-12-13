@@ -398,19 +398,19 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                   { to: '/login', label: '✨ ورود/ثبت‌نام مشتری' },
                   { to: '/me', label: '📱 داشبورد مشتری' },
                   {
-                    to: '/salon/roza-beauty-clinic',
+                    to: '/me/book/roza-beauty-clinic',
                     label: '🏥 ویترین کلینیک رزا (رزرو ۲ مسیره)',
                   },
                   {
-                    to: '/pro/dr-sara-rad',
+                    to: '/me/book/dr-sara-rad',
                     label: '👩‍⚕️ پروفایل مستقل دکتر سارا',
                   },
                   {
-                    to: '/salon/ayra-laser-isfahan',
+                    to: '/me/book/ayra-laser-isfahan',
                     label: '✨ پروفایل و خدمات آیرا',
                   },
                   {
-                    to: '/salon/amirhossein-jazini-barber',
+                    to: '/me/book/amirhossein-jazini-barber',
                     label: '💈 پروفایل امیرحسین جزینی',
                   },
                   { to: '/app', label: '📊 پیشخوان کسب‌وکار' },

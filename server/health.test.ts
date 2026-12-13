@@ -3966,6 +3966,7 @@ test('Zibal gateway integration: /request persists order in DB KV store, /verify
       SESSION_SECRET: TEST_SESSION_SECRET,
       OTP_HMAC_SECRET: TEST_OTP_SECRET,
       SMS_PROVIDER: 'disabled',
+      ZIBAL_MERCHANT_ID: 'live-zibal-merchant-test-key',
     },
     poolWithKv as never
   );
@@ -3993,7 +3994,35 @@ test('Zibal gateway integration: /request persists order in DB KV store, /verify
     return originalFetch(input, init);
   }) as typeof fetch;
 
+  const prevZibalMerchant = process.env.ZIBAL_MERCHANT_ID;
+  const prevPaymentMerchant = process.env.PAYMENT_MERCHANT_ID;
+  delete process.env.ZIBAL_MERCHANT_ID;
+  delete process.env.PAYMENT_MERCHANT_ID;
+
   try {
+    // Without a real merchant key configured, /request must fail closed with 400 (never fallback to sandbox 'zibal')
+    const missingKeyRes = await fetch(
+      `${srv.baseUrl}/api/v1/payments/zibal/request`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          purpose: 'booking',
+          businessId: 'biz-ayra',
+          amountToman: 50000,
+        }),
+      }
+    );
+    assert.equal(missingKeyRes.status, 400);
+    const missingKeyJson = (await missingKeyRes.json()) as {
+      ok: boolean;
+      errorCode?: string;
+    };
+    assert.equal(missingKeyJson.ok, false);
+    assert.equal(missingKeyJson.errorCode, 'ZIBAL_MERCHANT_NOT_CONFIGURED');
+
+    process.env.ZIBAL_MERCHANT_ID = 'live-zibal-merchant-test-key';
+
     const reqRes = await fetch(`${srv.baseUrl}/api/v1/payments/zibal/request`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4071,6 +4100,16 @@ test('Zibal gateway integration: /request persists order in DB KV store, /verify
     assert.ok(updatedKvOrders[0].verifiedAt);
     assert.equal(updatedKvOrders[0].refNumber, 'REF-4918368429');
   } finally {
+    if (prevZibalMerchant === undefined) {
+      delete process.env.ZIBAL_MERCHANT_ID;
+    } else {
+      process.env.ZIBAL_MERCHANT_ID = prevZibalMerchant;
+    }
+    if (prevPaymentMerchant === undefined) {
+      delete process.env.PAYMENT_MERCHANT_ID;
+    } else {
+      process.env.PAYMENT_MERCHANT_ID = prevPaymentMerchant;
+    }
     globalThis.fetch = originalFetch;
     await srv.close();
   }

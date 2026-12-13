@@ -192,7 +192,7 @@ export const BusinessSidebar: React.FC = () => {
               </p>
               {businessSlug ? (
                 <Link
-                  to={`/salon/${businessSlug}`}
+                  to={`/me/book/${businessSlug}`}
                   className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-bold text-[#00E5FF] hover:text-white transition-colors"
                 >
                   <span>مشاهده ویترین آنلاین</span>

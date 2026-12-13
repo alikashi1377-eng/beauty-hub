@@ -85,8 +85,8 @@ export const PublicHeader: React.FC = () => {
   }, [profileMenuOpen]);
 
   const navItems = [
-    { to: '/search', label: 'سالن‌ها', requiresAuth: false },
-    { to: '/categories', label: 'دسته‌بندی‌ها', requiresAuth: false },
+    { to: '/me?cat=all', label: 'سالن‌ها', requiresAuth: false },
+    { to: '/me', label: 'دسته‌بندی‌ها', requiresAuth: false },
     { to: '/me/appointments', label: 'نوبت‌های من', requiresAuth: true },
     ...(!isLoggedInCustomerOnly
       ? [{ to: '/pricing', label: 'ویژه سالن‌داران', requiresAuth: false }]

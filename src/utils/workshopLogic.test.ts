@@ -233,7 +233,7 @@ test('buildWorkshopDirectSharePath formats salon and pro links cleanly', () => {
       businessType: 'WOMEN_SALON',
       workshopId: 'ws-1',
     }),
-    '/salon/royal-golzar?workshop=ws-1'
+    '/me/book/royal-golzar?tab=workshops&workshop=ws-1'
   );
   assert.equal(
     buildWorkshopDirectSharePath({
@@ -241,6 +241,6 @@ test('buildWorkshopDirectSharePath formats salon and pro links cleanly', () => {
       businessType: 'INDEPENDENT_SPECIALIST',
       workshopId: 'ws-7',
     }),
-    '/pro/sara-master?workshop=ws-7'
+    '/me/book/sara-master?tab=workshops&workshop=ws-7'
   );
 });

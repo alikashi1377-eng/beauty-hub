@@ -384,6 +384,47 @@ export function isTimeSlotWithinWorkingHours(
 }
 
 /**
+ * استخراج دقیقه فعلی شبانه‌روز به وقت رسمی ایران (Asia/Tehran)
+ */
+export function getCurrentTehranMinutesInDay(referenceDate = new Date()): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Tehran',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(referenceDate);
+    const hourRaw = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+    const minuteRaw = Number(
+      parts.find((p) => p.type === 'minute')?.value ?? '0'
+    );
+    const safeHour = Number.isFinite(hourRaw) ? hourRaw % 24 : 0;
+    const safeMinute = Number.isFinite(minuteRaw) ? minuteRaw : 0;
+    return safeHour * 60 + safeMinute;
+  } catch {
+    return referenceDate.getHours() * 60 + referenceDate.getMinutes();
+  }
+}
+
+/**
+ * نمایش فارسی و خوانا برای حداقل فاصله زمانی مجاز قبل از نوبت
+ */
+export function formatMinAdvanceNoticePersian(minutes?: number): string {
+  const safe = Math.max(0, Math.round(Number(minutes) || 0));
+  if (safe <= 0) return 'رزرو آنی (بدون محدودیت)';
+  if (safe < 60) return `${toPersianDigits(safe)} دقیقه`;
+  if (safe === 1440) return '۲۴ ساعت (۱ روز)';
+  if (safe === 2880) return '۴۸ ساعت (۲ روز)';
+  if (safe % 1440 === 0) {
+    return `${toPersianDigits(safe / 1440)} روز (${toPersianDigits(safe / 60)} ساعت)`;
+  }
+  if (safe % 60 === 0) return `${toPersianDigits(safe / 60)} ساعت`;
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  return `${toPersianDigits(hrs)} ساعت و ${toPersianDigits(mins)} دقیقه`;
+}
+
+/**
  * تولید یکپارچه اسلات‌های رزرو مشتری (فقط ساعات حضور واقعی بدون نمایش یا امکان رزرو در ساعات استراحت و روزهای تعطیل)
  */
 export function buildCustomerBookingTimeSlots(params: {
@@ -400,6 +441,9 @@ export function buildCustomerBookingTimeSlots(params: {
     end: number;
     title?: string;
   }>;
+  minAdvanceNoticeMinutes?: number;
+  dayOffsetFromToday?: number;
+  nowMinutesInDay?: number;
 }): {
   allSlots: TimeSlotAvailabilityItem[];
   morningSlots: TimeSlotAvailabilityItem[];
@@ -446,6 +490,20 @@ export function buildCustomerBookingTimeSlots(params: {
   const validS1Start = s1Start >= 0 ? s1Start : 9 * 60 + 30;
   const validS1End = s1End > validS1Start ? s1End : 19 * 60 + 30;
   const blockedList = params.blockedIntervals ?? [];
+  const safeMinNoticeMinutes = Math.max(
+    0,
+    Math.round(Number(params.minAdvanceNoticeMinutes) || 0)
+  );
+  const hasDayOffset =
+    typeof params.dayOffsetFromToday === 'number' &&
+    Number.isFinite(params.dayOffsetFromToday) &&
+    params.dayOffsetFromToday >= 0;
+  const currentNowMins = hasDayOffset
+    ? typeof params.nowMinutesInDay === 'number' &&
+      Number.isFinite(params.nowMinutesInDay)
+      ? params.nowMinutesInDay
+      : getCurrentTehranMinutesInDay()
+    : 0;
 
   const makeSlotItem = (
     mins: number,
@@ -461,6 +519,28 @@ export function buildCustomerBookingTimeSlots(params: {
         available: false,
         reason: 'خارج از ساعت کاری',
       };
+    }
+
+    if (hasDayOffset) {
+      const slotOffsetMinutesFromNow =
+        (params.dayOffsetFromToday as number) * 1440 + mins - currentNowMins;
+      if (slotOffsetMinutesFromNow <= 0) {
+        return {
+          time: label,
+          available: false,
+          reason: 'زمان این نوبت گذشته است',
+        };
+      }
+      if (
+        safeMinNoticeMinutes > 0 &&
+        slotOffsetMinutesFromNow < safeMinNoticeMinutes
+      ) {
+        return {
+          time: label,
+          available: false,
+          reason: `کمتر از حداقل فاصله زمانی رزرو سالن (${formatMinAdvanceNoticePersian(safeMinNoticeMinutes)})`,
+        };
+      }
     }
 
     const blockedMatch = blockedList.find(

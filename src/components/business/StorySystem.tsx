@@ -246,7 +246,7 @@ export const InstagramStoryViewerModal: React.FC<
             selectedServiceIds: [activeStory.linkedServiceId],
             specialistsCount,
           })
-        : `/booking/${businessSlug}`
+        : `/me/book/${businessSlug}`
       : null;
 
   return (

@@ -7877,7 +7877,7 @@ export const BusinessGalleryPage: React.FC = () => {
               تصاویر گالری شما به صورت اسلایدر عریض (۱۶:۹) در بالای بخش تعرفه‌های پروفایل عمومی نمایش داده می‌شوند. پس از انتخاب عکس می‌توانید آن را دقیقاً مثل اینستاگرام برش بزنید، بچرخانید، زوم کنید و با حجم سبک WebP منتشر نمایید.
             </ClickPopover>
             {currentBiz ? (
-              <Link to={`/salon/${currentBiz.slug}`}>
+              <Link to={`/me/book/${currentBiz.slug}`}>
                 <Button variant="outline" size="sm">
                   <span>مشاهده در پروفایل</span>
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -8520,7 +8520,7 @@ export const BusinessProfileEditPage: React.FC = () => {
       <PageHeader
         title="مشخصات و نشانی سالن"
         actions={
-          <Link to={`/salon/${currentBiz.slug}`}>
+          <Link to={`/me/book/${currentBiz.slug}`}>
             <Button variant="outline" size="sm">
               <span>مشاهده ویترین</span>
               <ExternalLink className="w-3.5 h-3.5" />
@@ -9708,9 +9708,9 @@ export const BusinessMarketingPage: React.FC = () => {
               </p>
             </div>
             <div className="flex items-center gap-2">
-              <Link to="/search">
+              <Link to="/me?cat=all">
                 <Button variant="outline" size="sm">
-                  <span>مشاهده در صفحه جست‌وجو ←</span>
+                  <span>مشاهده در ویترین جست‌وجو ←</span>
                 </Button>
               </Link>
             </div>
@@ -10427,7 +10427,7 @@ export const BusinessMarketingPage: React.FC = () => {
             </ClickPopover>
           </div>
           <Link
-            to="/search"
+            to="/me?cat=all"
             className="text-xs font-extrabold text-[#0057FF] hover:text-[#0044CC] whitespace-nowrap shrink-0 transition-colors"
           >
             ویترین جست‌وجو ←
@@ -12807,6 +12807,12 @@ export const BusinessSubscriptionPage: React.FC = () => {
     useState<number>(currentBiz?.cancellationDeadlineHours ?? 24);
   const [lateCancellationPenaltyPercent, setLateCancellationPenaltyPercent] =
     useState<number>(currentBiz?.lateCancellationPenaltyPercent ?? 30);
+  const [minAdvanceNoticeMinutes, setMinAdvanceNoticeMinutes] = useState<number>(
+    currentBiz?.minAdvanceNoticeMinutes ?? 60
+  );
+  const [maxFutureBookingDays, setMaxFutureBookingDays] = useState<number>(
+    currentBiz?.maxFutureBookingDays ?? 30
+  );
   const [validationError, setValidationError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [referralInput, setReferralInput] = useState('');
@@ -12831,6 +12837,8 @@ export const BusinessSubscriptionPage: React.FC = () => {
     setLateCancellationPenaltyPercent(
       currentBiz.lateCancellationPenaltyPercent ?? 30
     );
+    setMinAdvanceNoticeMinutes(currentBiz.minAdvanceNoticeMinutes ?? 60);
+    setMaxFutureBookingDays(currentBiz.maxFutureBookingDays ?? 30);
   }, [currentBiz?.id]);
 
   if (!currentBiz) {
@@ -12913,6 +12921,8 @@ export const BusinessSubscriptionPage: React.FC = () => {
         currentBiz.contractAcceptedAtJalali || '۱۴۰۵/۰۸/۲۴',
       cancellationDeadlineHours,
       lateCancellationPenaltyPercent,
+      minAdvanceNoticeMinutes,
+      maxFutureBookingDays,
     };
 
     const isReadyNow = computeBusinessProfileCompletion({
@@ -12945,6 +12955,8 @@ export const BusinessSubscriptionPage: React.FC = () => {
         contractAcceptedAtJalali: updatedBizSnapshot.contractAcceptedAtJalali,
         cancellationDeadlineHours,
         lateCancellationPenaltyPercent,
+        minAdvanceNoticeMinutes,
+        maxFutureBookingDays,
         ...trialStartFields,
       },
       { silentToast: true }
@@ -13941,6 +13953,58 @@ export const BusinessSubscriptionPage: React.FC = () => {
                     ]}
                   />
                 </FormField>
+
+                <FormField
+                  id="sub-min-advance-notice"
+                  label="حداقل فاصله زمانی مجاز قبل از نوبت"
+                >
+                  <Select
+                    id="sub-min-advance-notice"
+                    value={String(minAdvanceNoticeMinutes)}
+                    onChange={(e) => {
+                      const mins = Number(e.target.value);
+                      setMinAdvanceNoticeMinutes(mins);
+                      updateBusinessProfile(currentBiz.id, {
+                        minAdvanceNoticeMinutes: mins,
+                      });
+                    }}
+                    options={[
+                      { value: '0', label: 'رزرو آنی (بدون محدودیت)' },
+                      { value: '30', label: 'حداقل ۳۰ دقیقه قبل از نوبت' },
+                      { value: '60', label: 'حداقل ۱ ساعت قبل از نوبت (پیشنهادی)' },
+                      { value: '120', label: 'حداقل ۲ ساعت قبل از نوبت' },
+                      { value: '240', label: 'حداقل ۴ ساعت قبل از نوبت' },
+                      { value: '360', label: 'حداقل ۶ ساعت قبل از نوبت' },
+                      { value: '720', label: 'حداقل ۱۲ ساعت قبل از نوبت' },
+                      { value: '1440', label: 'حداقل ۲۴ ساعت قبل از نوبت' },
+                      { value: '2880', label: 'حداقل ۴۸ ساعت قبل از نوبت' },
+                    ]}
+                  />
+                </FormField>
+
+                <FormField
+                  id="sub-max-future-days"
+                  label="حداکثر بازه رزرو در آینده"
+                >
+                  <Select
+                    id="sub-max-future-days"
+                    value={String(maxFutureBookingDays)}
+                    onChange={(e) => {
+                      const days = Number(e.target.value);
+                      setMaxFutureBookingDays(days);
+                      updateBusinessProfile(currentBiz.id, {
+                        maxFutureBookingDays: days,
+                      });
+                    }}
+                    options={[
+                      { value: '7', label: 'تا ۷ روز آینده' },
+                      { value: '14', label: 'تا ۱۴ روز آینده' },
+                      { value: '30', label: 'تا ۳۰ روز آینده (پیشنهادی)' },
+                      { value: '60', label: 'تا ۶۰ روز آینده' },
+                      { value: '90', label: 'تا ۹۰ روز آینده' },
+                    ]}
+                  />
+                </FormField>
               </div>
             </div>
 
@@ -14019,11 +14083,17 @@ export const BusinessSettingsPage: React.FC = () => {
   const [smsOwnerNewBookingAlert, setSmsOwnerNewBookingAlert] = useState(true);
   const [smsThankYouAfterService, setSmsThankYouAfterService] = useState(false);
 
-  // قوانین لغو نوبت، مهلت کنسلی و بیعانه (قابل تنظیم توسط کارفرما)
+  // قوانین لغو نوبت، مهلت کنسلی، حداقل فاصله رزرو و بیعانه (قابل تنظیم توسط کارفرما)
   const [cancellationDeadlineHours, setCancellationDeadlineHours] =
     useState<number>(currentBiz?.cancellationDeadlineHours ?? 24);
   const [lateCancellationPenaltyPercent, setLateCancellationPenaltyPercent] =
     useState<number>(currentBiz?.lateCancellationPenaltyPercent ?? 30);
+  const [minAdvanceNoticeMinutes, setMinAdvanceNoticeMinutes] = useState<number>(
+    currentBiz?.minAdvanceNoticeMinutes ?? 60
+  );
+  const [maxFutureBookingDays, setMaxFutureBookingDays] = useState<number>(
+    currentBiz?.maxFutureBookingDays ?? 30
+  );
   const [depositPercentRule, setDepositPercentRule] = useState<number>(
     normalizeDepositPercent(currentBiz?.depositPercent)
   );
@@ -14034,12 +14104,16 @@ export const BusinessSettingsPage: React.FC = () => {
     setLateCancellationPenaltyPercent(
       currentBiz.lateCancellationPenaltyPercent ?? 30
     );
+    setMinAdvanceNoticeMinutes(currentBiz.minAdvanceNoticeMinutes ?? 60);
+    setMaxFutureBookingDays(currentBiz.maxFutureBookingDays ?? 30);
     setDepositPercentRule(normalizeDepositPercent(currentBiz.depositPercent));
   }, [
     currentBiz?.id,
     currentBiz?.depositPercent,
     currentBiz?.cancellationDeadlineHours,
     currentBiz?.lateCancellationPenaltyPercent,
+    currentBiz?.minAdvanceNoticeMinutes,
+    currentBiz?.maxFutureBookingDays,
   ]);
 
   const [fixedPassword, setFixedPassword] = useState('');
@@ -14407,6 +14481,50 @@ export const BusinessSettingsPage: React.FC = () => {
             </FormField>
 
             <FormField
+              id="set-min-advance-notice"
+              label="حداقل فاصله زمانی مجاز قبل از نوبت (قانون رزرو)"
+              hint="مشتری فقط می‌تواند ساعاتی را رزرو کند که حداقل به اندازه این زمان با لحظه فعلی فاصله دارند"
+            >
+              <Select
+                id="set-min-advance-notice"
+                value={String(minAdvanceNoticeMinutes)}
+                onChange={(e) =>
+                  setMinAdvanceNoticeMinutes(Number(e.target.value))
+                }
+                options={[
+                  { value: '0', label: 'رزرو آنی (بدون محدودیت)' },
+                  { value: '30', label: 'حداقل ۳۰ دقیقه قبل از نوبت' },
+                  { value: '60', label: 'حداقل ۱ ساعت قبل از نوبت (پیشنهادی)' },
+                  { value: '120', label: 'حداقل ۲ ساعت قبل از نوبت' },
+                  { value: '240', label: 'حداقل ۴ ساعت قبل از نوبت' },
+                  { value: '360', label: 'حداقل ۶ ساعت قبل از نوبت' },
+                  { value: '720', label: 'حداقل ۱۲ ساعت قبل از نوبت' },
+                  { value: '1440', label: 'حداقل ۲۴ ساعت قبل از نوبت' },
+                  { value: '2880', label: 'حداقل ۴۸ ساعت قبل از نوبت' },
+                ]}
+              />
+            </FormField>
+
+            <FormField
+              id="set-max-future-days"
+              label="حداکثر بازه مجاز رزرو در آینده"
+              hint="مشتریان تا چند روز آینده می‌توانند در تقویم آنلاین نوبت ثبت کنند"
+            >
+              <Select
+                id="set-max-future-days"
+                value={String(maxFutureBookingDays)}
+                onChange={(e) => setMaxFutureBookingDays(Number(e.target.value))}
+                options={[
+                  { value: '7', label: 'تا ۷ روز آینده' },
+                  { value: '14', label: 'تا ۱۴ روز آینده' },
+                  { value: '30', label: 'تا ۳۰ روز آینده (پیشنهادی)' },
+                  { value: '60', label: 'تا ۶۰ روز آینده' },
+                  { value: '90', label: 'تا ۹۰ روز آینده' },
+                ]}
+              />
+            </FormField>
+
+            <FormField
               id="set-buffer"
               label="فاصله استراحت بین دو نوبت متوالی"
               hint="این زمان برای آماده‌سازی میز کار بین دو مراجع در نظر گرفته می‌شود"
@@ -14434,6 +14552,8 @@ export const BusinessSettingsPage: React.FC = () => {
                       depositPercent: safePercent,
                       cancellationDeadlineHours,
                       lateCancellationPenaltyPercent,
+                      minAdvanceNoticeMinutes,
+                      maxFutureBookingDays,
                     });
                   }
 

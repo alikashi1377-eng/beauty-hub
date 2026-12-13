@@ -182,6 +182,8 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
     errMsg === 'OUTSIDE_BUSINESS_WORKING_HOURS' ||
     errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE' ||
     errMsg === 'APPOINTMENT_TIME_IN_PAST' ||
+    errMsg === 'BOOKING_ADVANCE_NOTICE_VIOLATION' ||
+    errMsg === 'BOOKING_BEYOND_MAX_FUTURE_DAYS' ||
     errMsg === 'PROHIBITED_PROFANITY' ||
     errMsg === 'GIBBERISH' ||
     errMsg === 'TOO_SHORT'
@@ -205,13 +207,17 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
                     ? 'متخصص انتخاب‌شده ارائه این خدمت را بر عهده ندارد.'
                     : errMsg === 'APPOINTMENT_TIME_IN_PAST'
                       ? 'امکان ثبت نوبت برای تاریخ یا ساعت گذشته وجود ندارد.'
-                      : errMsg === 'PROHIBITED_PROFANITY'
-                        ? 'دیدگاه شما حاوی الفاظ توهین‌آمیز یا نامناسب است. ثبت انتقاد منصفانه و امتیاز منفی کاملاً آزاد است، اما لطفاً نظر خود را محترمانه بنویسید.'
-                        : errMsg === 'GIBBERISH'
-                          ? 'متن واردشده نامفهوم یا شامل حروف تکراری و بی‌معنی است. لطفاً تجربه واقعی خود را به صورت خوانا بنویسید.'
-                          : errMsg === 'TOO_SHORT'
-                            ? 'متن دیدگاه بسیار کوتاه است. لطفاً حداقل چند کلمه درباره تجربه خود بنویسید.'
-                            : 'اطلاعات ارسالی نامعتبر یا ناقص است.',
+                      : errMsg === 'BOOKING_ADVANCE_NOTICE_VIOLATION'
+                        ? 'این ساعت کمتر از حداقل فاصله زمانی مجاز قبل از نوبت (طبق قانون سالن) است؛ لطفاً ساعت یا روز دیرتری انتخاب کنید.'
+                        : errMsg === 'BOOKING_BEYOND_MAX_FUTURE_DAYS'
+                          ? 'تاریخ انتخاب‌شده خارج از حداکثر بازه مجاز رزرو این مجموعه در آینده است.'
+                          : errMsg === 'PROHIBITED_PROFANITY'
+                            ? 'دیدگاه شما حاوی الفاظ توهین‌آمیز یا نامناسب است. ثبت انتقاد منصفانه و امتیاز منفی کاملاً آزاد است، اما لطفاً نظر خود را محترمانه بنویسید.'
+                            : errMsg === 'GIBBERISH'
+                              ? 'متن واردشده نامفهوم یا شامل حروف تکراری و بی‌معنی است. لطفاً تجربه واقعی خود را به صورت خوانا بنویسید.'
+                              : errMsg === 'TOO_SHORT'
+                                ? 'متن دیدگاه بسیار کوتاه است. لطفاً حداقل چند کلمه درباره تجربه خود بنویسید.'
+                                : 'اطلاعات ارسالی نامعتبر یا ناقص است.',
     });
     return;
   }
@@ -2570,6 +2576,123 @@ export function createApiV1Router(
   /**
    * ۱۴. احراز هویت اتمیک پیامکی (OTP) و مدیریت نشست‌های امن (user_sessions)
    */
+  const phoneStatusRateMap = new Map<string, number[]>();
+  router.post('/auth/phone-status', async (req: Request, res: Response) => {
+    const ip = String(req.ip || req.socket.remoteAddress || '127.0.0.1');
+    const now = Date.now();
+    const recent = (phoneStatusRateMap.get(ip) || []).filter(
+      (ts) => now - ts < 60_000
+    );
+    if (recent.length >= 30) {
+      res.status(429).json({
+        ok: false,
+        errorCode: 'RATE_LIMITED',
+        message: 'تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی بعد تلاش کنید.',
+      });
+      return;
+    }
+    recent.push(now);
+    phoneStatusRateMap.set(ip, recent);
+
+    const rawPhone = String(req.body?.phone || '');
+    const normalizedPhone = rawPhone
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/\D/g, '');
+    const cleanPhone =
+      normalizedPhone.startsWith('98') && normalizedPhone.length === 12
+        ? `0${normalizedPhone.slice(2)}`
+        : normalizedPhone.startsWith('9') && normalizedPhone.length === 10
+          ? `0${normalizedPhone}`
+          : normalizedPhone;
+
+    if (!/^09\d{9}$/.test(cleanPhone)) {
+      res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_PHONE',
+        message: 'شماره موبایل معتبر نیست.',
+      });
+      return;
+    }
+
+    const { mode, pool } = await resolvePoolOrFail(res);
+    if (mode === 'mock' || !pool) {
+      res.status(200).json({
+        ok: true,
+        mode: 'mock',
+        exists: false,
+        hasCompletedProfile: false,
+        hasBusiness: false,
+        hasCompletedOnboarding: false,
+      });
+      return;
+    }
+
+    try {
+      const userRes = await pool.query(
+        `SELECT id, full_name FROM users WHERE phone = $1 LIMIT 1`,
+        [cleanPhone]
+      );
+      const userRow = userRes.rows[0];
+      if (!userRow) {
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          exists: false,
+          hasCompletedProfile: false,
+          hasBusiness: false,
+          hasCompletedOnboarding: false,
+        });
+        return;
+      }
+
+      const fullName = String(userRow.full_name || '').trim();
+      const hasCompletedProfile =
+        fullName.length >= 2 &&
+        fullName !== 'کاربر جدید' &&
+        fullName !== cleanPhone;
+
+      const bizRes = await pool.query(
+        `
+        SELECT b.id, b.name, b.address, b.status,
+               EXISTS (
+                 SELECT 1 FROM business_working_hours wh WHERE wh.business_id = b.id
+               ) AS has_hours
+        FROM business_members bm
+        JOIN businesses b ON b.id = bm.business_id
+        WHERE bm.user_id = $1 AND bm.is_active = TRUE
+        ORDER BY bm.created_at DESC
+        LIMIT 1
+        `,
+        [userRow.id]
+      );
+      const bizRow = bizRes.rows[0];
+      const hasBusiness = Boolean(bizRow);
+      let hasCompletedOnboarding = false;
+      if (bizRow) {
+        const hasName = String(bizRow.name || '').trim().length > 0;
+        const hasAddr = String(bizRow.address || '').trim().length > 0;
+        const hasHours = Boolean(bizRow.has_hours);
+        hasCompletedOnboarding =
+          hasName &&
+          hasAddr &&
+          hasHours &&
+          String(bizRow.status || '') !== 'PENDING_INCOMPLETE';
+      }
+
+      res.status(200).json({
+        ok: true,
+        mode: 'real',
+        exists: true,
+        hasCompletedProfile,
+        hasBusiness,
+        hasCompletedOnboarding,
+      });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
   router.post('/auth/otp/request', async (req: Request, res: Response) => {
     const { pool } = await resolvePoolOrFail(res);
     if (!pool) return;
@@ -3822,7 +3945,11 @@ export function createApiV1Router(
   /**
    * ۱۷. ویرایش یا حذف کاربر در پنل مدیریت کل پلتفرم (/admin/users) با ماندگاری در PostgreSQL
    */
-  router.patch('/admin/users/:phone', async (req: Request, res: Response) => {
+  router.patch(
+    '/admin/users/:phone',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
     const { mode, pool } = await resolvePoolOrFail(res);
     if (mode === 'mock') {
       res.status(200).json({ ok: true, mode: 'mock', users: [] });
@@ -3842,7 +3969,11 @@ export function createApiV1Router(
     }
   });
 
-  router.delete('/admin/users/:phone', async (req: Request, res: Response) => {
+  router.delete(
+    '/admin/users/:phone',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
     const { mode, pool } = await resolvePoolOrFail(res);
     if (mode === 'mock') {
       res.status(200).json({ ok: true, mode: 'mock', users: [] });
@@ -3894,16 +4025,27 @@ export function createApiV1Router(
     process.env.PAYMENT_MERCHANT_ID?.trim() ||
     '';
 
+  const resolveLiveZibalMerchant = (): string => {
+    const candidate =
+      runtimeZibalMerchantId ||
+      process.env.ZIBAL_MERCHANT_ID?.trim() ||
+      process.env.PAYMENT_MERCHANT_ID?.trim() ||
+      '';
+    if (!candidate || candidate.toLowerCase() === 'zibal') {
+      return '';
+    }
+    return candidate;
+  };
+
   router.get('/payments/zibal/config', (_req: Request, res: Response) => {
-    const isCustom = Boolean(
-      runtimeZibalMerchantId && runtimeZibalMerchantId !== 'zibal'
-    );
+    const liveMerchant = resolveLiveZibalMerchant();
+    const isCustom = Boolean(liveMerchant);
     res.status(200).json({
       ok: true,
       provider: 'zibal',
       merchantId: isCustom
-        ? `${runtimeZibalMerchantId.slice(0, 4)}****${runtimeZibalMerchantId.slice(-4)}`
-        : 'zibal',
+        ? `${liveMerchant.slice(0, 4)}****${liveMerchant.slice(-4)}`
+        : '',
       isCustomMerchant: isCustom,
     });
   });
@@ -3979,7 +4121,8 @@ export function createApiV1Router(
       | 'sms_pack'
       | 'subscription_plan'
       | 'ad_package'
-      | 'workshops_addon';
+      | 'workshops_addon'
+      | 'workshop_registration';
     businessId: string;
     businessSlug: string;
     businessName: string;
@@ -4175,12 +4318,21 @@ export function createApiV1Router(
 
   router.post('/payments/zibal/request', async (req: Request, res: Response) => {
     try {
-      // مرچنت پرداخت همیشه فقط از پیکربندی امن سرور خوانده می‌شود و هرگز از درخواست کلاینت پذیرفته نمی‌شود
-      const preferredMerchant =
-        runtimeZibalMerchantId ||
-        process.env.ZIBAL_MERCHANT_ID?.trim() ||
-        process.env.PAYMENT_MERCHANT_ID?.trim() ||
-        'zibal';
+      // فقط اتصال واقعی به درگاه زیبال با کلید مرچنت ثبت‌شده در سرور؛ در صورت نبود کلید، خطای شفاف برگردانده می‌شود
+      const preferredMerchant = resolveLiveZibalMerchant();
+      if (!preferredMerchant) {
+        res.status(400).json({
+          ok: false,
+          provider: 'zibal',
+          errorCode: 'ZIBAL_MERCHANT_NOT_CONFIGURED',
+          trackId: null,
+          paymentUrl: null,
+          message:
+            'کلید مرچنت واقعی درگاه زیبال در تنظیمات سامانه ثبت نشده است. لطفاً ابتدا کلید مرچنت زیبال را در پنل مدیریت کل یا متغیر محیطی ZIBAL_MERCHANT_ID تنظیم کنید.',
+        });
+        return;
+      }
+
       const amountToman = Math.max(1000, Number(req.body?.amountToman) || 0);
       const amountRial = amountToman * 10; // زیبال مبلغ را به ریال دریافت می‌کند
       const description =
@@ -4188,9 +4340,13 @@ export function createApiV1Router(
       const orderId = String(
         req.body?.orderId || `ZBL-${Date.now()}`
       ).trim();
+      const requestedBusinessSlug = String(req.body?.businessSlug || '').trim();
+      const fallbackPath = requestedBusinessSlug
+        ? `/me/book/${encodeURIComponent(requestedBusinessSlug)}?zibal_booking=1&orderId=${encodeURIComponent(orderId)}`
+        : `/booking/confirm?zibal_booking=1&orderId=${encodeURIComponent(orderId)}`;
       const callbackUrl =
         String(req.body?.callbackUrl || '').trim() ||
-        `${req.protocol}://${req.get('host')}/booking/confirm?zibal_booking=1&orderId=${encodeURIComponent(orderId)}`;
+        `${req.protocol}://${req.get('host')}${fallbackPath}`;
       const mobile = String(req.body?.mobile || '').trim() || undefined;
 
       const requestZibal = async (
@@ -4226,14 +4382,10 @@ export function createApiV1Router(
         }
       };
 
-      let usedMerchant = preferredMerchant;
       let data = await requestZibal(preferredMerchant, callbackUrl);
 
-      // اگر مرچنت واقعی روی آدرس پیش‌نمایش به خاطر دامنه callbackUrl خطای 105/113 داد، با دامنه اصلی timeto24.ir و همان مرچنت واقعی تلاش شود تا درگاه اصلی شاپرک باز شود
-      if (
-        (!data || data.result !== 100 || !data.trackId) &&
-        preferredMerchant !== 'zibal'
-      ) {
+      // اگر مرچنت واقعی روی آدرس پیش‌نمایش به خاطر دامنه callbackUrl خطای 105/113 داد، با دامنه اصلی timeto24.ir و همان مرچنت واقعی تلاش شود
+      if (!data || data.result !== 100 || !data.trackId) {
         try {
           const parsedCb = new URL(callbackUrl);
           if (parsedCb.hostname !== 'timeto24.ir') {
@@ -4251,17 +4403,6 @@ export function createApiV1Router(
         }
       }
 
-      // تنها در صورتی که هیچ مرچنت واقعی تنظیم نشده باشد یا مرچنت واقعی غیرفعال باشد، با مرچنت زیبال باز شود
-      let fallbackNotice: string | null = null;
-      if (
-        (!data || data.result !== 100 || !data.trackId) &&
-        preferredMerchant !== 'zibal'
-      ) {
-        fallbackNotice = `مرچنت اختصاصی (${preferredMerchant}) توسط زیبال پذیرفته نشد (کد ${data?.result ?? -1}: ${data?.message || 'عدم تطابق دامنه یا مرچنت'}).`;
-        usedMerchant = 'zibal';
-        data = await requestZibal('zibal', callbackUrl);
-      }
-
       if (data?.result === 100 && data?.trackId) {
         const trackIdStr = String(data.trackId);
         const requestedPurpose = String(req.body?.purpose || '').trim();
@@ -4270,7 +4411,8 @@ export function createApiV1Router(
           requestedPurpose === 'sms_pack' ||
           requestedPurpose === 'subscription_plan' ||
           requestedPurpose === 'ad_package' ||
-          requestedPurpose === 'workshops_addon'
+          requestedPurpose === 'workshops_addon' ||
+          requestedPurpose === 'workshop_registration'
             ? requestedPurpose
             : 'booking';
         const orderMeta: ZibalStoredOrder = {
@@ -4278,7 +4420,7 @@ export function createApiV1Router(
           trackId: trackIdStr,
           purpose: resolvedPurpose,
           businessId: String(req.body?.businessId || '').trim(),
-          businessSlug: String(req.body?.businessSlug || '').trim(),
+          businessSlug: requestedBusinessSlug,
           businessName: String(req.body?.businessName || '').trim(),
           amountToman,
           customerPhone: String(req.body?.customerPhone || mobile || '').trim(),
@@ -4311,8 +4453,8 @@ export function createApiV1Router(
           paymentUrl: `https://gateway.zibal.ir/start/${trackIdStr}`,
           orderId,
           orderMeta,
-          isSandbox: usedMerchant === 'zibal',
-          fallbackNotice,
+          isSandbox: false,
+          fallbackNotice: null,
         });
         return;
       }
@@ -4326,7 +4468,7 @@ export function createApiV1Router(
         zibalResult: data?.result ?? -1,
         message:
           data?.message ||
-          'خطا در دریافت توکن پرداخت از درگاه زیبال. لطفاً کد مرچنت زیبال را بررسی کنید.',
+          'خطا در دریافت توکن پرداخت از درگاه زیبال. لطفاً کد مرچنت زیبال و تایید دامنه در پنل زیبال را بررسی کنید.',
       });
     } catch (err) {
       res.status(502).json({
@@ -4344,11 +4486,18 @@ export function createApiV1Router(
 
   router.post('/payments/zibal/verify', async (req: Request, res: Response) => {
     try {
-      const preferredMerchant =
-        runtimeZibalMerchantId ||
-        process.env.ZIBAL_MERCHANT_ID?.trim() ||
-        process.env.PAYMENT_MERCHANT_ID?.trim() ||
-        'zibal';
+      const preferredMerchant = resolveLiveZibalMerchant();
+      if (!preferredMerchant) {
+        res.status(400).json({
+          ok: false,
+          verified: false,
+          errorCode: 'ZIBAL_MERCHANT_NOT_CONFIGURED',
+          message:
+            'کلید مرچنت واقعی درگاه زیبال تنظیم نشده است و امکان تایید تراکنش وجود ندارد.',
+        });
+        return;
+      }
+
       const trackId = String(req.body?.trackId || '').trim();
       const orderId = String(req.body?.orderId || '').trim();
       if (!trackId) {
@@ -4432,14 +4581,7 @@ export function createApiV1Router(
         }
       };
 
-      let data = await verifyWithMerchant(preferredMerchant);
-      if (
-        data?.result !== 100 &&
-        data?.result !== 201 &&
-        preferredMerchant !== 'zibal'
-      ) {
-        data = await verifyWithMerchant('zibal');
-      }
+      const data = await verifyWithMerchant(preferredMerchant);
 
       // در درگاه زیبال: result=100 یعنی تایید موفق، result=201 یعنی قبلاً تایید شده
       const verified = data?.result === 100 || data?.result === 201;
@@ -4518,11 +4660,16 @@ export function createApiV1Router(
     async (req: Request, res: Response) => {
       try {
         const dbPool = resolveActivePoolForZibal();
-        const preferredMerchant =
-          runtimeZibalMerchantId ||
-          process.env.ZIBAL_MERCHANT_ID?.trim() ||
-          process.env.PAYMENT_MERCHANT_ID?.trim() ||
-          'zibal';
+        const preferredMerchant = resolveLiveZibalMerchant();
+        if (!preferredMerchant) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'ZIBAL_MERCHANT_NOT_CONFIGURED',
+            message:
+              'مرچنت‌کد واقعی درگاه زیبال در تنظیمات سرور پیکربندی نشده است.',
+          });
+          return;
+        }
 
         const dbOrders = dbPool ? await getZibalOrdersFromDb(dbPool) : [];
         const allOrdersMap = new Map<string, ZibalStoredOrder>();

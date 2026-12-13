@@ -26,6 +26,11 @@ import {
 import { toPersianDigits } from '../../utils/formatters';
 import { useCustomerTheme } from '../../utils/customerTheme';
 import { CustomerLoginPage as LegacyBusinessLoginPage } from './CustomerPages';
+import { realApiClient } from '../../services/apiClient';
+import {
+  isBusinessOnboardingComplete,
+  isSampleBusiness,
+} from '../../utils/businessResolution';
 
 type CustomerAuthStep = CustomerAuthProgressStep;
 
@@ -43,7 +48,11 @@ export const CustomerAuthFlowPage: React.FC = () => {
   const {
     dataMode,
     authUser,
+    currentBusiness,
+    businesses,
+    customers,
     requestOtpLogin,
+    verifyOtpLogin,
     completeUnifiedAuthSession,
     showToast,
   } = usePrototypeData();
@@ -122,17 +131,40 @@ export const CustomerAuthFlowPage: React.FC = () => {
   );
   const [errorText, setErrorText] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isReturningUser, setIsReturningUser] = useState(false);
+  const [returningUserMeta, setReturningUserMeta] = useState<{
+    hasBusiness: boolean;
+    hasCompletedOnboarding: boolean;
+  }>({ hasBusiness: false, hasCompletedOnboarding: false });
 
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
-  // اگر کاربر واقعی مشتری قبلاً وارد شده، مستقیماً به داشبورد مشتری هدایت شود
+  // اگر کاربر واقعی قبلاً وارد شده، بدون نمایش فرم ثبت‌نام مستقیماً به پیشخوان خودش هدایت شود
   useEffect(() => {
     if (isBusinessAuthRoute) return;
     if (!authUser || isAutoPreviewDemoUser(authUser)) return;
-    if (!authUser.roles.includes('BUSINESS_OWNER')) {
-      navigate(safeRedirectPath, { replace: true });
+    if (
+      authUser.isPlatformAdmin &&
+      authUser.roles.includes('PLATFORM_ADMIN') &&
+      safeRedirectPath === '/me'
+    ) {
+      navigate('/admin', { replace: true });
+      return;
     }
-  }, [authUser, isBusinessAuthRoute, safeRedirectPath, navigate]);
+    if (
+      authUser.roles.includes('BUSINESS_OWNER') ||
+      (authUser.businessMemberships || []).length > 0
+    ) {
+      const target = isBusinessOnboardingComplete(currentBusiness)
+        ? safeRedirectPath !== '/me'
+          ? safeRedirectPath
+          : '/app'
+        : '/business/onboarding';
+      navigate(target, { replace: true });
+      return;
+    }
+    navigate(safeRedirectPath, { replace: true });
+  }, [authUser, currentBusiness, isBusinessAuthRoute, safeRedirectPath, navigate]);
 
   // ذخیره خودکار مراحل و اطلاعات ثبت‌نام مشتری برای ادامه مسیر در مراجعات بعدی
   useEffect(() => {
@@ -231,6 +263,12 @@ export const CustomerAuthFlowPage: React.FC = () => {
       return;
     }
     if (step === 'OTP') {
+      if (isReturningUser) {
+        setIsReturningUser(false);
+        saveCustomerAuthDraftToStorage({ step: 'PHONE' });
+        setStep('PHONE');
+        return;
+      }
       saveCustomerAuthDraftToStorage({ step: 'PROFILE' });
       setStep('PROFILE');
       return;
@@ -244,7 +282,51 @@ export const CustomerAuthFlowPage: React.FC = () => {
     navigate('/intro');
   };
 
-  const handlePhoneSubmit = (event: React.FormEvent) => {
+  const checkLocalRegisteredPhoneStatus = (phone: string) => {
+    let memExists = false;
+    let memBizId: string | undefined;
+    try {
+      const raw = window.localStorage.getItem('timeto_memory_accounts_v1');
+      if (raw) {
+        const accounts = JSON.parse(raw) as Record<
+          string,
+          { fullName?: string; role?: string; businessId?: string }
+        >;
+        if (accounts && accounts[phone]) {
+          memExists = true;
+          memBizId = accounts[phone].businessId;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const matchedBiz = businesses.find((b) => {
+      if (isSampleBusiness(b)) return false;
+      const bPhone = normalizeIranianCustomerPhone(
+        b.ownerPhone || b.phoneDisplay || ''
+      );
+      return (memBizId && b.id === memBizId) || bPhone === phone;
+    });
+    const matchedCust = customers.find(
+      (c) => normalizeIranianCustomerPhone(c.phone || '') === phone
+    );
+    const exists = Boolean(memExists || matchedBiz || matchedCust);
+    const hasCompletedProfile = Boolean(
+      memExists ||
+        matchedBiz ||
+        (matchedCust && matchedCust.fullName && matchedCust.fullName.trim().length >= 2)
+    );
+    return {
+      exists,
+      hasCompletedProfile,
+      hasBusiness: Boolean(matchedBiz),
+      hasCompletedOnboarding: Boolean(
+        matchedBiz && isBusinessOnboardingComplete(matchedBiz)
+      ),
+    };
+  };
+
+  const handlePhoneSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const check = validateIranianCustomerPhone(phoneInput);
     if (!check.valid) {
@@ -253,12 +335,59 @@ export const CustomerAuthFlowPage: React.FC = () => {
     }
     setErrorText('');
     setNormalizedPhone(check.normalized);
-    saveCustomerAuthDraftToStorage({
-      step: 'PROFILE',
-      phoneInput: check.normalized,
-      normalizedPhone: check.normalized,
-    });
-    setStep('PROFILE');
+    setIsSubmitting(true);
+
+    try {
+      let status = checkLocalRegisteredPhoneStatus(check.normalized);
+      if (dataMode === 'real') {
+        try {
+          const remoteStatus = await realApiClient.checkPhoneStatus(
+            check.normalized
+          );
+          status = remoteStatus;
+        } catch {
+          // اگر بررسی وضعیت با خطای شبکه مواجه شد، وضعیت محلی استفاده می‌شود
+        }
+      }
+
+      if (status.exists && status.hasCompletedProfile) {
+        setIsReturningUser(true);
+        setReturningUserMeta({
+          hasBusiness: status.hasBusiness,
+          hasCompletedOnboarding: status.hasCompletedOnboarding,
+        });
+        await requestOtpLogin(check.normalized);
+        setOtpDigits(Array(OTP_LENGTH).fill(''));
+        setResendTimer(OTP_RESEND_SECONDS);
+        saveCustomerAuthDraftToStorage({
+          step: 'OTP',
+          phoneInput: check.normalized,
+          normalizedPhone: check.normalized,
+        });
+        setStep('OTP');
+        window.setTimeout(() => {
+          otpRefs.current[0]?.focus();
+        }, 60);
+        return;
+      }
+
+      setIsReturningUser(false);
+      setReturningUserMeta({ hasBusiness: false, hasCompletedOnboarding: false });
+      saveCustomerAuthDraftToStorage({
+        step: 'PROFILE',
+        phoneInput: check.normalized,
+        normalizedPhone: check.normalized,
+      });
+      setStep('PROFILE');
+    } catch (err) {
+      setErrorText(
+        err instanceof Error
+          ? err.message
+          : 'ارسال کد تایید با خطا مواجه شد. لطفاً دوباره تلاش کنید.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleProfileSubmit = async (event: React.FormEvent) => {
@@ -353,7 +482,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
     }
   };
 
-  const handleOtpSubmit = (event: React.FormEvent) => {
+  const handleOtpSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const code = otpDigits.join('');
     if (code.length < OTP_LENGTH) {
@@ -361,6 +490,47 @@ export const CustomerAuthFlowPage: React.FC = () => {
       return;
     }
     setErrorText('');
+
+    // کاربرانی که قبلاً ثبت‌نام کرده‌اند پس از تایید کد، بدون تکرار فرم ثبت‌نام مستقیم وارد حساب می‌شوند
+    if (isReturningUser) {
+      setIsSubmitting(true);
+      try {
+        const loggedInUser = await verifyOtpLogin(normalizedPhone, code);
+        clearCustomerAuthDraftStorage();
+        if (
+          loggedInUser.isPlatformAdmin &&
+          loggedInUser.roles.includes('PLATFORM_ADMIN') &&
+          safeRedirectPath === '/me'
+        ) {
+          navigate('/admin', { replace: true });
+          return;
+        }
+        const isBizAccount =
+          returningUserMeta.hasBusiness ||
+          loggedInUser.roles.includes('BUSINESS_OWNER') ||
+          (loggedInUser.businessMemberships || []).length > 0;
+        if (isBizAccount && safeRedirectPath === '/me') {
+          navigate(
+            returningUserMeta.hasCompletedOnboarding
+              ? '/app'
+              : '/business/onboarding',
+            { replace: true }
+          );
+          return;
+        }
+        navigate(safeRedirectPath, { replace: true });
+      } catch (err) {
+        setErrorText(
+          err instanceof Error
+            ? err.message
+            : 'کد تایید واردشده صحیح نیست. لطفاً دوباره تلاش کنید.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     saveCustomerAuthDraftToStorage({ step: 'AVATAR' });
     setStep('AVATAR');
   };

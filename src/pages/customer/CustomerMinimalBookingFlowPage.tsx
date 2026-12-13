@@ -80,6 +80,7 @@ import {
   findWorkingHourForDay,
   formatCompactPriceToman,
   formatDurationMinutes,
+  formatMinAdvanceNoticePersian,
   formatPriceToman,
   formatServicePriceDisplay,
   getUpcomingJalaliDays,
@@ -133,6 +134,7 @@ interface CompletedMinimalReceipt {
 
 const PENDING_MINIMAL_BOOKING_KEY = 'timeto_pending_minimal_zibal_booking_v1';
 const PENDING_MINIMAL_WALLET_KEY = 'timeto_pending_minimal_zibal_wallet_v1';
+const PENDING_MINIMAL_WORKSHOP_KEY = 'timeto_pending_minimal_zibal_workshop_v1';
 
 /**
  * جریان یکپارچه رزرو نوبت تا مرحله پرداخت و رسید در محیط مینیمال مشتری (/me/book/:businessSlug)
@@ -194,6 +196,13 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   );
   const [workshopAttendeeNote, setWorkshopAttendeeNote] = useState('');
   const [workshopFormError, setWorkshopFormError] = useState('');
+  const [isConnectingWorkshopZibal, setIsConnectingWorkshopZibal] =
+    useState(false);
+  const [workshopZibalCard, setWorkshopZibalCard] = useState<{
+    paymentUrl: string;
+    trackId: string;
+    amountToman: number;
+  } | null>(null);
   const [workshopSuccessReg, setWorkshopSuccessReg] = useState<{
     workshop: BusinessWorkshopItem;
     trackingCode: string;
@@ -468,7 +477,14 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKey);
   }, [lightboxPhotoIndex, bizGallery.length]);
 
-  const upcomingDays = useMemo(() => getUpcomingJalaliDays(14), []);
+  const configuredMaxFutureDays = Math.min(
+    90,
+    Math.max(1, Math.round(Number(business?.maxFutureBookingDays) || 30))
+  );
+  const upcomingDays = useMemo(
+    () => getUpcomingJalaliDays(configuredMaxFutureDays),
+    [configuredMaxFutureDays]
+  );
 
   useEffect(() => {
     if (!business) return;
@@ -509,15 +525,212 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     authUser?.phone,
   ]);
 
+  // تایید بازگشت پرداخت زیبال برای ثبت‌نام در دوره‌ها و ورکشاپ‌ها
+  useEffect(() => {
+    if (!business) return;
+    if (searchParams.get('zibal_workshop') !== '1') return;
+
+    const trackId = searchParams.get('trackId') || '';
+    const orderId = searchParams.get('orderId') || '';
+    const successParam = searchParams.get('success');
+    const workshopParam = searchParams.get('workshop') || '';
+
+    const cleanParams = () => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('zibal_workshop');
+      next.delete('trackId');
+      next.delete('success');
+      next.delete('status');
+      next.delete('orderId');
+      setSearchParams(next, { replace: true });
+    };
+
+    let pendingWorkshop: {
+      orderId?: string;
+      trackId?: string;
+      workshopId?: string;
+      attendeeName?: string;
+      attendeePhone?: string;
+      paymentStatus?: 'DEPOSIT_PAID' | 'PAID' | 'UNPAID';
+      amountPaidToman?: number;
+      notes?: string;
+    } | null = null;
+    try {
+      const raw = window.localStorage.getItem(PENDING_MINIMAL_WORKSHOP_KEY);
+      if (raw) pendingWorkshop = JSON.parse(raw);
+    } catch {
+      pendingWorkshop = null;
+    }
+
+    const targetWorkshopId = pendingWorkshop?.workshopId || workshopParam;
+    const matchedWorkshop =
+      publicWorkshops.find((w) => w.id === targetWorkshopId) ||
+      workshops.find((w) => w.id === targetWorkshopId) ||
+      null;
+
+    if (matchedWorkshop) {
+      setActiveSection('workshops');
+      setSelectedWorkshopForModal(matchedWorkshop);
+    }
+
+    if (successParam === '0') {
+      cleanParams();
+      try {
+        window.localStorage.removeItem(PENDING_MINIMAL_WORKSHOP_KEY);
+      } catch {
+        // ignore
+      }
+      setWorkshopFormError(
+        'پرداخت در درگاه زیبال لغو شد و ثبت‌نام ورکشاپ انجام نگردید.'
+      );
+      showToast('پرداخت ورکشاپ در درگاه زیبال لغو شد.', 'warning');
+      return;
+    }
+
+    const effectiveTrackId = trackId || pendingWorkshop?.trackId || '';
+    if (!effectiveTrackId) {
+      cleanParams();
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      setIsConnectingWorkshopZibal(true);
+      try {
+        const res = await fetch('/api/v1/payments/zibal/verify', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trackId: effectiveTrackId,
+            orderId: orderId || pendingWorkshop?.orderId || '',
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          verified?: boolean;
+          refNumber?: string;
+          orderMeta?: {
+            amountToman?: number;
+            customerName?: string;
+            customerPhone?: string;
+            orderPayload?: Record<string, unknown>;
+          } | null;
+          message?: string;
+        } | null;
+        if (cancelled) return;
+
+        cleanParams();
+        try {
+          window.localStorage.removeItem(PENDING_MINIMAL_WORKSHOP_KEY);
+        } catch {
+          // ignore
+        }
+
+        if (!data?.verified) {
+          setWorkshopFormError(
+            data?.message ||
+              'پرداخت توسط درگاه زیبال تایید نشد و ثبت‌نام انجام نگردید.'
+          );
+          return;
+        }
+
+        const payload = data.orderMeta?.orderPayload || {};
+        const finalWorkshopId = String(
+          payload.workshopId || targetWorkshopId || ''
+        );
+        const finalWorkshop =
+          publicWorkshops.find((w) => w.id === finalWorkshopId) ||
+          workshops.find((w) => w.id === finalWorkshopId) ||
+          matchedWorkshop;
+        const trackingCode = String(data.refNumber || effectiveTrackId);
+        const amountPaidToman = Number(
+          payload.amountPaidToman ??
+            pendingWorkshop?.amountPaidToman ??
+            data.orderMeta?.amountToman ??
+            0
+        );
+        const attendeeName = String(
+          payload.attendeeName ||
+            pendingWorkshop?.attendeeName ||
+            data.orderMeta?.customerName ||
+            authUser?.fullName ||
+            'هنرجوی تایم‌تو'
+        );
+        const attendeePhone = String(
+          payload.attendeePhone ||
+            pendingWorkshop?.attendeePhone ||
+            data.orderMeta?.customerPhone ||
+            authUser?.phone ||
+            ''
+        );
+        const rawPaymentStatus = String(
+          payload.paymentStatus || pendingWorkshop?.paymentStatus || 'PAID'
+        );
+        const paymentStatus: 'FREE' | 'DEPOSIT_PAID' | 'PAID' =
+          rawPaymentStatus === 'DEPOSIT_PAID'
+            ? 'DEPOSIT_PAID'
+            : rawPaymentStatus === 'FREE'
+              ? 'FREE'
+              : 'PAID';
+
+        if (finalWorkshop) {
+          const created = registerForWorkshop({
+            workshopId: finalWorkshop.id,
+            attendeeName,
+            attendeePhone,
+            paymentStatus,
+            amountPaidToman,
+            trackingCode,
+            notes:
+              typeof payload.notes === 'string'
+                ? payload.notes
+                : pendingWorkshop?.notes,
+          });
+          setSelectedWorkshopForModal(finalWorkshop);
+          setWorkshopSuccessReg({
+            workshop: finalWorkshop,
+            trackingCode: created?.trackingCode || trackingCode,
+            amountPaidToman,
+          });
+          setWorkshopFormError('');
+          setWorkshopZibalCard(null);
+          showToast(
+            `پرداخت تایید شد و ثبت‌نام شما در «${finalWorkshop.title}» قطعی گردید ✓`
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          setWorkshopFormError(
+            'خطا در استعلام وضعیت پرداخت از درگاه زیبال. لطفاً صفحه را مجدداً بررسی کنید.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsConnectingWorkshopZibal(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [business?.id, searchParams]);
+
   // مقداردهی اولیه پیش‌نویس رزرو برای این کسب‌وکار
   useEffect(() => {
     if (!business) return;
     setSelectedLineFilter('ALL');
     setServiceCatFilter('ALL');
     const preSrv = searchParams.get('service');
+    const preSrvsParam = searchParams.get('services');
+    const preAddonsParam = searchParams.get('addons');
     const preSpc = searchParams.get('specialist');
+    const preStepParam = Number(searchParams.get('step') || '0');
     const isZibalReturn =
-      searchParams.has('zibal_booking') || searchParams.has('zibal_wallet');
+      searchParams.has('zibal_booking') ||
+      searchParams.has('zibal_wallet') ||
+      searchParams.has('zibal_workshop');
     const isFreshEntry = initializedBookingSlugRef.current !== business.slug;
     if (isFreshEntry) {
       initializedBookingSlugRef.current = business.slug;
@@ -529,14 +742,29 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             bizServices.some((s) => s.id === id)
           )
         : [];
+    const preRequestedList = preSrvsParam
+      ? preSrvsParam
+          .split(',')
+          .map((id) => id.trim())
+          .filter((id) => id && bizServices.some((s) => s.id === id))
+      : [];
     const preRequestedValidSrv =
       preSrv && bizServices.some((s) => s.id === preSrv) ? preSrv : '';
-    const nextServiceIds = preRequestedValidSrv
-      ? [preRequestedValidSrv]
-      : isFreshEntry && !isZibalReturn
-        ? []
-        : existingValidIds;
+    const nextServiceIds =
+      preRequestedList.length > 0
+        ? preRequestedList
+        : preRequestedValidSrv
+          ? [preRequestedValidSrv]
+          : isFreshEntry && !isZibalReturn
+            ? []
+            : existingValidIds;
     const defaultSrv = nextServiceIds[0] || '';
+    const preAddonKeys = preAddonsParam
+      ? preAddonsParam
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean)
+      : bookingDraft.selectedAddonKeys ?? [];
 
     const primaryDefaultSrvObj = bizServices.find((s) => s.id === defaultSrv);
     const defaultSpec =
@@ -559,10 +787,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       businessSlug: business.slug,
       serviceId: defaultSrv,
       serviceIds: nextServiceIds,
-      selectedAddonKeys: pruneOrphanAddonKeys(
-        nextServiceIds,
-        bookingDraft.selectedAddonKeys ?? []
-      ),
+      selectedAddonKeys: pruneOrphanAddonKeys(nextServiceIds, preAddonKeys),
       specialistId: defaultSpec?.id || '',
       linkedSpecialistBusinessId: defaultSpec?.linkedSpecialistBusinessId,
       hostBusinessId: defaultSpec?.linkedSpecialistBusinessId
@@ -572,6 +797,15 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       customerName: bookingDraft.customerName || authUser?.fullName || '',
       customerPhone: bookingDraft.customerPhone || authUser?.phone || '',
     });
+
+    if (
+      isFreshEntry &&
+      !isZibalReturn &&
+      nextServiceIds.length > 0 &&
+      (preStepParam === 2 || preStepParam === 3)
+    ) {
+      setStep(preStepParam === 3 ? 2 : 2);
+    }
   }, [
     business?.slug,
     bizServices.length,
@@ -1139,6 +1373,21 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     }
   );
 
+  const effectiveMinAdvanceNoticeMinutes = Math.max(
+    0,
+    Math.round(
+      Number(
+        (activeScheduleBusiness || business)?.minAdvanceNoticeMinutes ??
+          business?.minAdvanceNoticeMinutes ??
+          0
+      ) || 0
+    )
+  );
+  const selectedDayOffsetFromToday = Math.max(
+    0,
+    upcomingDays.findIndex((d) => d.date === selectedDayObj?.date)
+  );
+
   const slotSchedule = buildCustomerBookingTimeSlots({
     dayWorkingHour,
     serverSlots:
@@ -1148,12 +1397,14 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     durationMinutes: totalSelectedDurationMinutes,
     bookedAppointments: buildBookedForDate(normSelectedDate),
     blockedIntervals: selectedDayBlocked,
+    minAdvanceNoticeMinutes: effectiveMinAdvanceNoticeMinutes,
+    dayOffsetFromToday: selectedDayOffsetFromToday,
   });
 
   const timeSlotOptions = slotSchedule.allSlots;
   const effectiveDayWorkingHour = slotSchedule.effectiveWorkingHour;
 
-  const upcomingDaysAvailability = upcomingDays.map((dayItem) => {
+  const upcomingDaysAvailability = upcomingDays.map((dayItem, dayIdx) => {
     const wh = findWorkingHourForDay(effectiveWorkingHours, dayItem.dayName);
     const blocked = getBlockedIntervalsForDay(
       (activeScheduleBusiness || business)?.blockedTimeSlots,
@@ -1169,6 +1420,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       durationMinutes: totalSelectedDurationMinutes,
       bookedAppointments: buildBookedForDate(dayItem.date),
       blockedIntervals: blocked,
+      minAdvanceNoticeMinutes: effectiveMinAdvanceNoticeMinutes,
+      dayOffsetFromToday: dayIdx,
     });
     const freeCount = daySchedule.allSlots.filter((s) => s.available).length;
     return {
@@ -1706,6 +1959,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     setSelectedWorkshopForModal(workshop);
     setWorkshopSuccessReg(null);
     setWorkshopFormError('');
+    setWorkshopZibalCard(null);
     if (authUser?.fullName && !workshopAttendeeName) {
       setWorkshopAttendeeName(authUser.fullName);
     }
@@ -1718,6 +1972,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     setSelectedWorkshopForModal(null);
     setWorkshopSuccessReg(null);
     setWorkshopFormError('');
+    setWorkshopZibalCard(null);
     if (searchParams.has('workshop')) {
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete('workshop');
@@ -1725,10 +1980,11 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     }
   };
 
-  const handleMinimalWorkshopSubmit = (e: React.FormEvent) => {
+  const handleMinimalWorkshopSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedWorkshopForModal) return;
+    if (!selectedWorkshopForModal || !business) return;
     setWorkshopFormError('');
+    setWorkshopZibalCard(null);
     if (workshopAttendeeName.trim().length < 2) {
       setWorkshopFormError('لطفاً نام و نام خانوادگی هنرجو را وارد کنید.');
       return;
@@ -1739,23 +1995,119 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       return;
     }
     const pricing = getWorkshopPricingSummary(selectedWorkshopForModal);
-    const trackingCode = `WKS-${Math.floor(100000 + Math.random() * 900000)}`;
-    const created = registerForWorkshop({
-      workshopId: selectedWorkshopForModal.id,
-      attendeeName: workshopAttendeeName.trim(),
-      attendeePhone: cleanPhone,
-      paymentStatus: pricing.paymentStatusOnSuccess,
-      amountPaidToman: pricing.payableNowToman,
-      trackingCode,
-      notes: workshopAttendeeNote.trim() || undefined,
-    });
-    if (created) {
-      setWorkshopSuccessReg({
-        workshop: selectedWorkshopForModal,
-        trackingCode: created.trackingCode || trackingCode,
-        amountPaidToman: pricing.payableNowToman,
+
+    // ورکشاپ‌های رایگان (۰ تومان) بدون نیاز به درگاه مستقیماً ثبت می‌شوند
+    if (pricing.payableNowToman <= 0) {
+      const trackingCode = `WKS-${Math.floor(100000 + Math.random() * 900000)}`;
+      const created = registerForWorkshop({
+        workshopId: selectedWorkshopForModal.id,
+        attendeeName: workshopAttendeeName.trim(),
+        attendeePhone: cleanPhone,
+        paymentStatus: pricing.paymentStatusOnSuccess,
+        amountPaidToman: 0,
+        trackingCode,
+        notes: workshopAttendeeNote.trim() || undefined,
       });
-      setWorkshopAttendeeNote('');
+      if (created) {
+        setWorkshopSuccessReg({
+          workshop: selectedWorkshopForModal,
+          trackingCode: created.trackingCode || trackingCode,
+          amountPaidToman: 0,
+        });
+        setWorkshopAttendeeNote('');
+      }
+      return;
+    }
+
+    // برای دوره‌ها و ورکشاپ‌های دارای هزینه یا بیعانه: فقط اتصال واقعی به درگاه زیبال
+    setIsConnectingWorkshopZibal(true);
+    try {
+      const orderId = `ZBL-WKS-${Date.now()}`;
+      const callbackUrl = `${window.location.origin}/me/book/${encodeURIComponent(
+        business.slug
+      )}?tab=workshops&workshop=${encodeURIComponent(
+        selectedWorkshopForModal.id
+      )}&zibal_workshop=1&orderId=${encodeURIComponent(orderId)}`;
+      const orderPayload = {
+        workshopId: selectedWorkshopForModal.id,
+        workshopTitle: selectedWorkshopForModal.title,
+        attendeeName: workshopAttendeeName.trim(),
+        attendeePhone: cleanPhone,
+        paymentStatus: pricing.paymentStatusOnSuccess,
+        amountPaidToman: pricing.payableNowToman,
+        notes: workshopAttendeeNote.trim() || undefined,
+      };
+      const res = await fetch('/api/v1/payments/zibal/request', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          purpose: 'workshop_registration',
+          businessId: business.id,
+          businessSlug: business.slug,
+          businessName: business.name,
+          amountToman: pricing.payableNowToman,
+          description: `ثبت‌نام دوره «${selectedWorkshopForModal.title}» — ${business.name}`,
+          orderId,
+          mobile: cleanPhone,
+          customerPhone: cleanPhone,
+          customerName: workshopAttendeeName.trim(),
+          callbackUrl,
+          orderPayload,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        paymentUrl?: string | null;
+        trackId?: string | null;
+        message?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok || !data?.paymentUrl) {
+        setWorkshopFormError(
+          data?.message ||
+            'اتصال به درگاه پرداخت واقعی زیبال انجام نشد. لطفاً کلید مرچنت زیبال را بررسی کنید.'
+        );
+        return;
+      }
+
+      const trackIdStr = String(data.trackId || orderId);
+      try {
+        window.localStorage.setItem(
+          PENDING_MINIMAL_WORKSHOP_KEY,
+          JSON.stringify({
+            orderId,
+            trackId: trackIdStr,
+            ...orderPayload,
+          })
+        );
+      } catch {
+        // ignore storage error
+      }
+
+      const isEmbeddedInIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      if (isEmbeddedInIframe) {
+        setWorkshopZibalCard({
+          paymentUrl: data.paymentUrl,
+          trackId: trackIdStr,
+          amountToman: pricing.payableNowToman,
+        });
+      } else {
+        window.location.href = data.paymentUrl;
+      }
+    } catch {
+      setWorkshopFormError(
+        'خطا در اتصال به درگاه پرداخت زیبال. لطفاً کمی بعد دوباره تلاش کنید.'
+      );
+    } finally {
+      setIsConnectingWorkshopZibal(false);
     }
   };
 
@@ -2816,6 +3168,19 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 </span>
               </div>
 
+              {effectiveMinAdvanceNoticeMinutes > 0 ? (
+                <div
+                  data-testid="minimal-advance-notice-policy"
+                  className="rounded-xl bg-[#F4F7FE] dark:bg-slate-800/70 border border-[#DBEAFE] dark:border-slate-700 px-3 py-2 text-[11px] leading-5 text-[#334155] dark:text-slate-300 font-semibold"
+                >
+                  طبق قانون این مجموعه، رزرو آنلاین حداقل تا{' '}
+                  <strong className="font-black text-[#0057FF] dark:text-[#60A5FA]">
+                    {formatMinAdvanceNoticePersian(effectiveMinAdvanceNoticeMinutes)}
+                  </strong>{' '}
+                  قبل از شروع نوبت امکان‌پذیر است؛ ساعت‌های غیرمجاز به‌صورت غیرفعال نمایش داده شده‌اند.
+                </div>
+              ) : null}
+
               {isLoadingSlots ? (
                 <div className="py-6 text-center text-xs text-[#64748B]">
                   در حال بارگذاری ساعت‌های آزاد...
@@ -2824,36 +3189,58 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 <div className="py-6 text-center text-xs font-bold text-[#94A3B8]">
                   این روز تعطیل است؛ لطفاً روز دیگری را انتخاب کنید.
                 </div>
-              ) : timeSlotOptions.filter((s) => s.available).length === 0 ? (
+              ) : timeSlotOptions.length === 0 ? (
                 <div className="py-6 text-center text-xs font-bold text-[#94A3B8]">
-                  تمام ساعت‌های این روز پر شده‌اند؛ روز دیگری را انتخاب کنید.
+                  برای این روز نوبتی تعریف نشده است؛ روز دیگری را انتخاب کنید.
                 </div>
               ) : (
-                <div
-                  data-testid="minimal-time-slots-grid"
-                  className="grid grid-cols-3 gap-2"
-                >
-                  {timeSlotOptions.map((slot) => {
-                    const isSelected = bookingDraft.timeSlot === slot.time;
-                    return (
-                      <button
-                        key={slot.time}
-                        type="button"
-                        disabled={!slot.available}
-                        onClick={() => updateBookingDraft({ timeSlot: slot.time })}
-                        data-testid={`minimal-slot-${slot.time}`}
-                        className={`h-11 rounded-xl text-xs font-extrabold tabular-nums transition-all ${
-                          !slot.available
-                            ? 'bg-[#F1F5F9] dark:bg-slate-800/50 text-[#94A3B8] line-through cursor-not-allowed'
-                            : isSelected
-                              ? 'bg-[#0057FF] text-white shadow-[0_6px_14px_rgba(0,87,255,0.28)] cursor-pointer'
-                              : 'bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-100 hover:border hover:border-[#0057FF] cursor-pointer'
-                        }`}
-                      >
-                        {toPersianDigits(slot.time)}
-                      </button>
-                    );
-                  })}
+                <div className="space-y-2.5">
+                  {timeSlotOptions.filter((s) => s.available).length === 0 ? (
+                    <div className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#FDE68A] dark:border-amber-800/50 px-3 py-2 text-[11px] font-bold text-[#92400E] dark:text-amber-300 text-center">
+                      {effectiveMinAdvanceNoticeMinutes > 0 &&
+                      timeSlotOptions.some((s) =>
+                        (s.reason || '').includes('حداقل فاصله زمانی')
+                      )
+                        ? `به‌دلیل قانون حداقل فاصله زمانی رزرو (${formatMinAdvanceNoticePersian(effectiveMinAdvanceNoticeMinutes)})، ساعت آزادی برای این روز باقی نمانده است؛ لطفاً روز بعد را انتخاب کنید.`
+                        : 'ساعت قابل رزروی برای این روز باقی نمانده است؛ لطفاً روز دیگری را انتخاب کنید.'}
+                    </div>
+                  ) : null}
+                  <div
+                    data-testid="minimal-time-slots-grid"
+                    className="grid grid-cols-3 gap-2"
+                  >
+                    {timeSlotOptions.map((slot) => {
+                      const isSelected = bookingDraft.timeSlot === slot.time;
+                      return (
+                        <button
+                          key={slot.time}
+                          type="button"
+                          disabled={!slot.available}
+                          title={
+                            slot.available
+                              ? `رزرو ساعت ${toPersianDigits(slot.time)}`
+                              : slot.reason || 'غیرقابل رزرو'
+                          }
+                          aria-label={
+                            slot.available
+                              ? `ساعت ${toPersianDigits(slot.time)}`
+                              : `ساعت ${toPersianDigits(slot.time)} غیرفعال: ${slot.reason || 'غیرقابل رزرو'}`
+                          }
+                          onClick={() => updateBookingDraft({ timeSlot: slot.time })}
+                          data-testid={`minimal-slot-${slot.time}`}
+                          className={`h-11 rounded-xl text-xs font-extrabold tabular-nums transition-all ${
+                            !slot.available
+                              ? 'bg-[#F1F5F9] dark:bg-slate-800/50 text-[#94A3B8] line-through cursor-not-allowed opacity-70'
+                              : isSelected
+                                ? 'bg-[#0057FF] text-white shadow-[0_6px_14px_rgba(0,87,255,0.28)] cursor-pointer'
+                                : 'bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-100 hover:border hover:border-[#0057FF] cursor-pointer'
+                          }`}
+                        >
+                          {toPersianDigits(slot.time)}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -4133,18 +4520,37 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                     </p>
                   ) : null}
 
-                  <button
-                    type="submit"
-                    disabled={stats.isFull}
-                    data-testid="minimal-workshop-register-confirm-btn"
-                    className="w-full h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer transition-colors"
-                  >
-                    {pricing.payableNowToman > 0
-                      ? `تایید و پرداخت ${formatCompactPriceToman(
-                          pricing.payableNowToman
-                        )}`
-                      : 'تکمیل ثبت‌نام رایگان'}
-                  </button>
+                  {workshopZibalCard ? (
+                    <div className="rounded-2xl bg-[#F0F7FF] dark:bg-blue-950/30 border border-[#BFDBFE] dark:border-blue-800 p-3.5 text-center space-y-2.5">
+                      <p className="text-xs font-extrabold text-[#061138] dark:text-white">
+                        درگاه پرداخت زیبال آماده است ({formatCompactPriceToman(workshopZibalCard.amountToman)})
+                      </p>
+                      <a
+                        href={workshopZibalCard.paymentUrl}
+                        target="_top"
+                        rel="noopener noreferrer"
+                        className="w-full h-11 rounded-full bg-[#0057FF] hover:bg-[#061138] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <span>ورود به صفحه پرداخت امن زیبال</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={stats.isFull || isConnectingWorkshopZibal}
+                      data-testid="minimal-workshop-register-confirm-btn"
+                      className="w-full h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer transition-colors"
+                    >
+                      {isConnectingWorkshopZibal
+                        ? 'در حال اتصال به درگاه زیبال...'
+                        : pricing.payableNowToman > 0
+                          ? `تایید و پرداخت آنلاین ${formatCompactPriceToman(
+                              pricing.payableNowToman
+                            )}`
+                          : 'تکمیل ثبت‌نام رایگان'}
+                    </button>
+                  )}
                 </form>
               )}
             </div>

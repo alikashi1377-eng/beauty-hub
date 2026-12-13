@@ -66,6 +66,8 @@ import {
 } from '../../utils/referralEngine';
 import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import { canCustomerUpgradeToBusiness } from '../../utils/panelBusinessLogic';
+import { resolveCustomerProfileBusinessAction } from '../../utils/businessResolution';
+import { readOnboardingProgressFromStorage } from '../../utils/businessOnboardingCatalog';
 import { isAutoPreviewDemoUser } from '../../utils/landingRedirectLogic';
 import { useCustomerTheme } from '../../utils/customerTheme';
 import {
@@ -207,11 +209,21 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
   const avatarSrc =
     authUser?.avatarUrl || extra.avatarUrl || TIMETO_CUSTOMER_AVATARS[0].src;
 
-  const canUpgrade = canCustomerUpgradeToBusiness({
+  const onboardingProgress = readOnboardingProgressFromStorage();
+  const profileBusinessAction = resolveCustomerProfileBusinessAction({
     authUser,
     ownedBusinessId,
     businesses,
+    onboardingProgress,
   });
+  const canUpgrade =
+    profileBusinessAction === 'UPGRADE' ||
+    profileBusinessAction === 'LOGIN_TO_UPGRADE' ||
+    canCustomerUpgradeToBusiness({
+      authUser,
+      ownedBusinessId,
+      businesses,
+    });
 
   const favoritesCount =
     favoriteBusinessIds.length + favoriteSpecialistIds.length;
@@ -474,7 +486,40 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
               </span>
             </a>
 
-            {canUpgrade ? (
+            {profileBusinessAction === 'ENTER_PANEL' ? (
+              <Link
+                to="/app"
+                className="w-full px-4 py-3.5 min-h-[54px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black transition-colors"
+              >
+                <span className="inline-flex items-center gap-3">
+                  <Store className="w-4 h-4 text-white" />
+                  <span>ورود به پیشخوان کسب‌وکار من</span>
+                </span>
+                <ChevronLeft className="w-4 h-4 text-white/80" />
+              </Link>
+            ) : profileBusinessAction === 'RESUME_ONBOARDING' ? (
+              <Link
+                to="/business/onboarding"
+                className="w-full px-4 py-3.5 min-h-[54px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black transition-colors"
+              >
+                <span className="inline-flex items-center gap-3">
+                  <Store className="w-4 h-4 text-white" />
+                  <span>ادامه تکمیل ثبت‌نام کسب‌وکار من</span>
+                </span>
+                <ChevronLeft className="w-4 h-4 text-white/80" />
+              </Link>
+            ) : profileBusinessAction === 'ENTER_ADMIN' ? (
+              <Link
+                to="/admin"
+                className="w-full px-4 py-3.5 min-h-[54px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black transition-colors"
+              >
+                <span className="inline-flex items-center gap-3">
+                  <Store className="w-4 h-4 text-white" />
+                  <span>ورود به پنل مدیریت کل سامانه</span>
+                </span>
+                <ChevronLeft className="w-4 h-4 text-white/80" />
+              </Link>
+            ) : canUpgrade ? (
               <button
                 type="button"
                 onClick={() => setProviderSheetOpen(true)}
@@ -487,35 +532,37 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
                 </span>
                 <ChevronLeft className="w-4 h-4 text-white/80" />
               </button>
-            ) : (
-              <Link
-                to="/app"
-                className="w-full px-4 py-3.5 min-h-[54px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black transition-colors"
-              >
-                <span className="inline-flex items-center gap-3">
-                  <Store className="w-4 h-4 text-white" />
-                  <span>ورود به پیشخوان کسب‌وکار من</span>
-                </span>
-                <ChevronLeft className="w-4 h-4 text-white/80" />
-              </Link>
-            )}
+            ) : null}
           </div>
         </section>
 
-        {/* دکمه خروج */}
+        {/* دکمه خروج یا ورود برای کاربر مهمان */}
         <div className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 overflow-hidden shadow-[0_6px_20px_-14px_rgba(6,17,56,0.05)]">
-          <button
-            type="button"
-            onClick={handleLogout}
-            data-testid="customer-logout-btn"
-            className="w-full px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-extrabold text-[#DC2626] dark:text-red-400 hover:bg-[#FEF2F2] dark:hover:bg-red-950/30 transition-colors cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-3">
-              <LogOut className="w-4 h-4" />
-              <span>خروج از حساب کاربری</span>
-            </span>
-            <ChevronLeft className="w-4 h-4" />
-          </button>
+          {authUser && !isAutoPreviewDemoUser(authUser) ? (
+            <button
+              type="button"
+              onClick={handleLogout}
+              data-testid="customer-logout-btn"
+              className="w-full px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-extrabold text-[#DC2626] dark:text-red-400 hover:bg-[#FEF2F2] dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-3">
+                <LogOut className="w-4 h-4" />
+                <span>خروج از حساب کاربری</span>
+              </span>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          ) : (
+            <Link
+              to="/login?redirect=%2Fme%2Fprofile"
+              className="w-full px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-extrabold text-[#0057FF] hover:bg-[#F3F7FF] dark:hover:bg-slate-800/60 transition-colors"
+            >
+              <span className="inline-flex items-center gap-3">
+                <User className="w-4 h-4" />
+                <span>ورود یا ثبت‌نام با شماره موبایل</span>
+              </span>
+              <ChevronLeft className="w-4 h-4" />
+            </Link>
+          )}
         </div>
       </div>
 

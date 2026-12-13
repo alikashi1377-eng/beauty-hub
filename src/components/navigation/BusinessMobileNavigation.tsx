@@ -300,7 +300,7 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
 
   const handleCopyBookingLink = async () => {
     if (!businessSlug || typeof window === 'undefined') return;
-    const url = `${window.location.origin}/salon/${businessSlug}`;
+    const url = `${window.location.origin}/me/book/${businessSlug}`;
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(url);
@@ -510,7 +510,7 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
                   ) : null}
 
                   <Link
-                    to={`/salon/${businessSlug}`}
+                    to={`/me/book/${businessSlug}`}
                     onClick={closeMenu}
                     className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
                   >

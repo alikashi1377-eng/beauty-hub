@@ -169,6 +169,137 @@ export const CUSTOMER_DASHBOARD_CATEGORIES: CustomerDashboardCategoryMeta[] = [
   },
 ];
 
+export const CUSTOMER_ALL_BUSINESSES_CATEGORY_META: CustomerDashboardCategoryMeta = {
+  id: 'all',
+  title: 'همه سالن‌ها و متخصصان',
+  subtitle: 'مشاهده و جستجو در میان تمامی سالن‌ها، کلینیک‌ها و متخصصان فعال',
+  iconKey: 'hairBeauty',
+  matchSlugs: [],
+  matchKeywords: [],
+};
+
+const LEGACY_CATEGORY_ALIASES: Record<string, CustomerDashboardCategoryId> = {
+  all: 'all',
+  hair: 'hair-beauty',
+  'hair-beauty': 'hair-beauty',
+  'hair-color': 'hair-beauty',
+  'haircut-blowdry': 'hair-beauty',
+  'hair-keratin': 'hair-beauty',
+  skin: 'laser-skin',
+  'laser-skin': 'laser-skin',
+  'laser-hair-removal': 'laser-skin',
+  'skin-facial': 'laser-skin',
+  'skincare-facial': 'laser-skin',
+  'aesthetic-clinic': 'laser-skin',
+  nail: 'nails',
+  nails: 'nails',
+  'nail-services': 'nails',
+  'nail-design': 'nails',
+  'nail-art': 'nails',
+  'nail-care': 'nails',
+  barber: 'barber',
+  'men-barbershop': 'barber',
+  'men-barber': 'barber',
+  'men-grooming': 'barber',
+  grooming: 'barber',
+  'brows-lashes': 'brows-lashes',
+  'lash-brow': 'brows-lashes',
+  'eyelash-brow': 'brows-lashes',
+  'eyelash-eyebrow': 'brows-lashes',
+  'eyebrow-lash': 'brows-lashes',
+  makeup: 'makeup',
+  'makeup-beauty': 'makeup',
+  'makeup-chignon': 'makeup',
+  'massage-spa': 'massage-spa',
+  'body-care': 'massage-spa',
+  spa: 'massage-spa',
+  bridal: 'bridal',
+  'bridal-vip': 'bridal',
+  'bridal-makeup': 'bridal',
+  'makeup-bridal': 'bridal',
+  groom: 'bridal',
+  'groom-services': 'bridal',
+  injectables: 'injectables',
+  'injectables-filler': 'injectables',
+  'rejuvenation-hifu': 'injectables',
+  'hair-transplant': 'injectables',
+  packages: 'packages',
+  workshops: 'workshops',
+  academy: 'workshops',
+  courses: 'workshops',
+  training: 'workshops',
+  masterclass: 'workshops',
+};
+
+export function mapLegacyCategorySlugToMinimalCat(
+  raw?: string | null
+): CustomerDashboardCategoryId | null {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return null;
+  if (LEGACY_CATEGORY_ALIASES[clean]) {
+    return LEGACY_CATEGORY_ALIASES[clean];
+  }
+  const matched = CUSTOMER_DASHBOARD_CATEGORIES.find(
+    (c) =>
+      c.id === clean ||
+      c.matchSlugs.some((slug) => slug.toLowerCase() === clean)
+  );
+  return matched ? matched.id : null;
+}
+
+export function buildMinimalDiscoveryUrl(params?: {
+  category?: string | null;
+  query?: string | null;
+}): string {
+  const mappedCat = mapLegacyCategorySlugToMinimalCat(params?.category);
+  const cleanQuery = String(params?.query || '').trim();
+  const query = new URLSearchParams();
+  if (mappedCat) {
+    query.set('cat', mappedCat);
+  } else if (cleanQuery) {
+    query.set('cat', 'all');
+  }
+  if (cleanQuery) {
+    query.set('q', cleanQuery);
+  }
+  const qs = query.toString();
+  return qs ? `/me?${qs}` : '/me';
+}
+
+export function buildMinimalBusinessUrl(
+  businessSlug: string,
+  params?: {
+    tab?: 'booking' | 'workshops';
+    workshopId?: string | null;
+    serviceId?: string | null;
+    specialistId?: string | null;
+    step?: string | null;
+  }
+): string {
+  const cleanSlug = String(businessSlug || '').trim();
+  const base = `/me/book/${encodeURIComponent(cleanSlug)}`;
+  const query = new URLSearchParams();
+  if (params?.tab === 'workshops' || params?.workshopId) {
+    query.set('tab', 'workshops');
+  }
+  if (params?.workshopId) {
+    query.set('workshop', params.workshopId);
+  }
+  if (params?.serviceId) {
+    query.set('service', params.serviceId);
+  }
+  if (params?.specialistId) {
+    query.set('specialist', params.specialistId);
+  }
+  if (params?.step) {
+    query.set('step', params.step);
+  }
+  const qs = query.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
 export const JALALI_MONTH_NAMES = [
   'فروردین',
   'اردیبهشت',

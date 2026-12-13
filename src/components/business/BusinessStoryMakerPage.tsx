@@ -136,13 +136,11 @@ export const BusinessStoryMakerPage: React.FC = () => {
 
   const publicBookingUrl = useMemo(() => {
     const slug = biz?.slug || 'salon';
-    const prefix =
-      biz?.type === BusinessType.IndependentSpecialist ? '/pro/' : '/salon/';
     if (typeof window !== 'undefined') {
-      return `${window.location.origin}${prefix}${slug}`;
+      return `${window.location.origin}/me/book/${slug}`;
     }
-    return `https://timeto.ir${prefix}${slug}`;
-  }, [biz?.slug, biz?.type]);
+    return `https://timeto.ir/me/book/${slug}`;
+  }, [biz?.slug]);
 
   const shortDisplayUrl = useMemo(() => {
     const slug = biz?.slug || 'your-salon';

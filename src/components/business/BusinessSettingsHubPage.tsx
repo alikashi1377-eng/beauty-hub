@@ -68,10 +68,7 @@ export const BusinessSettingsHubPage: React.FC = () => {
   const biz = currentBusiness;
   const salonName = biz?.name || 'کسب‌وکار شما';
   const businessSlug = biz?.slug || '';
-  const publicProfilePath =
-    biz?.type === BusinessType.IndependentSpecialist
-      ? `/pro/${businessSlug}`
-      : `/salon/${businessSlug}`;
+  const publicProfilePath = `/me/book/${businessSlug}`;
 
   const quotaStatus = useMemo(
     () =>

@@ -35,18 +35,18 @@ export const PublicMobileBottomNav: React.FC = () => {
       isActive: pathname === '/',
     },
     {
-      to: '/search',
+      to: '/me?cat=all',
       label: 'جست‌وجو',
       icon: Search,
       requiresAuth: false,
-      isActive: pathname.startsWith('/search'),
+      isActive: pathname === '/me' && location.search.includes('cat=all'),
     },
     {
-      to: '/categories',
+      to: '/me',
       label: 'دسته‌ها',
       icon: LayoutGrid,
       requiresAuth: false,
-      isActive: pathname.startsWith('/categories'),
+      isActive: pathname === '/me' && !location.search.includes('cat=all'),
     },
     {
       to: '/me/appointments',

@@ -28,6 +28,17 @@ import {
   normalizeReferralCodeInput,
   savePendingReferralCodeToStorage,
 } from './utils/referralEngine';
+import {
+  buildMinimalBusinessUrl,
+  buildMinimalDiscoveryUrl,
+} from './utils/customerPortalLogic';
+import {
+  doesBusinessBelongToUser,
+  isBusinessOnboardingComplete,
+} from './utils/businessResolution';
+import { readOnboardingProgressFromStorage } from './utils/businessOnboardingCatalog';
+import { isAutoPreviewDemoUser } from './utils/landingRedirectLogic';
+import { toEnglishDigitsClient } from './utils/formatters';
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -76,16 +87,6 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-const SearchPage = lazyWithRetry(() =>
-  import('./pages/public/PublicPages').then((m) => ({
-    default: m.SearchPage,
-  }))
-);
-const CategoriesPage = lazyWithRetry(() =>
-  import('./pages/public/PublicPages').then((m) => ({
-    default: m.CategoriesPage,
-  }))
-);
 const PricingPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.PricingPage,
@@ -117,11 +118,6 @@ const Icons3DShowcasePage = lazyWithRetry(() =>
   }))
 );
 
-const BusinessPublicProfileView = lazyWithRetry(() =>
-  import('./pages/public/BusinessPublicPages').then((m) => ({
-    default: m.BusinessPublicProfileView,
-  }))
-);
 const BookingConfirmPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.BookingConfirmPage,
@@ -130,11 +126,6 @@ const BookingConfirmPage = lazyWithRetry(() =>
 const BookingResultPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
     default: m.BookingResultPage,
-  }))
-);
-const BookingStepPage = lazyWithRetry(() =>
-  import('./pages/customer/CustomerPages').then((m) => ({
-    default: m.BookingStepPage,
   }))
 );
 const CustomerAppointmentsPage = lazyWithRetry(() =>
@@ -361,6 +352,67 @@ const NotFoundRouteWrapper: React.FC = () => {
   return <NotFoundState attemptedPath={location.pathname} />;
 };
 
+/**
+ * ریدایرکت خودکار مسیرهای جست‌وجو و دسته‌بندی قدیمی (/search، /categories) به ظاهر مینیمال جدید (/me)
+ */
+const LegacySearchRedirect: React.FC = () => {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const category = params.get('category') || params.get('cat');
+  const query = params.get('q');
+  const target = buildMinimalDiscoveryUrl({ category, query });
+  return <Navigate to={target} replace />;
+};
+
+/**
+ * ریدایرکت خودکار مسیرهای قدیمی سالن، متخصص و رزرو (/salon/:slug، /pro/:slug، /t/:slug، /booking/:slug) به /me/book/:slug
+ */
+const LegacyBusinessRedirect: React.FC = () => {
+  const { slug, businessSlug } = useParams<{
+    slug?: string;
+    businessSlug?: string;
+  }>();
+  const location = useLocation();
+  const targetSlug = (slug || businessSlug || '').trim();
+  if (!targetSlug) {
+    return <Navigate to="/me?cat=all" replace />;
+  }
+  const basePath = buildMinimalBusinessUrl(targetSlug);
+  return <Navigate to={`${basePath}${location.search || ''}`} replace />;
+};
+
+/**
+ * ریدایرکت لینک کوتاه اختصاصی (/:slug) فقط در صورت تطابق با یک کسب‌وکار واقعی
+ */
+const LegacySlugRedirect: React.FC = () => {
+  const { slug } = useParams<{ slug: string }>();
+  const location = useLocation();
+  const { businesses, isLoadingInitialData } = usePrototypeData();
+  const cleanSlug = (slug || '').trim();
+
+  if (isLoadingInitialData && businesses.length === 0) {
+    return (
+      <div className="py-12 text-center text-xs font-bold text-[#64748B]">
+        در حال بارگذاری...
+      </div>
+    );
+  }
+
+  const matched = businesses.find(
+    (b) => b.slug === cleanSlug || b.id === cleanSlug
+  );
+  if (matched) {
+    return (
+      <Navigate
+        to={`${buildMinimalBusinessUrl(matched.slug || matched.id)}${location.search || ''}`}
+        replace
+      />
+    );
+  }
+
+  return <NotFoundState attemptedPath={location.pathname} />;
+};
+
 const ReferralCaptureRedirect: React.FC = () => {
   const { code } = useParams<{ code: string }>();
   const normalized = normalizeReferralCodeInput(code);
@@ -373,6 +425,104 @@ const ReferralCaptureRedirect: React.FC = () => {
     ? `/business/register?ref=${encodeURIComponent(normalized)}`
     : '/business/register';
   return <Navigate to={target} replace />;
+};
+
+/**
+ * گارد سخت‌گیرانه پنل کسب‌وکار (/app/*):
+ * - کاربر مهمان -> هدایت به صفحه ورود
+ * - مشتری عادی بدون کسب‌وکار -> هدایت به صفحه مشتری (/me)
+ * - صاحب کسب‌وکار با ثبت‌نام نیمه‌کاره -> هدایت اجباری به /business/onboarding تا تکمیل کامل
+ * - هر کاربر فقط به کسب‌وکار متعلق به خودش دسترسی دارد
+ */
+const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
+  const location = useLocation();
+  const {
+    authUser,
+    isLoadingInitialData,
+    dataMode,
+    currentBusiness,
+    businesses,
+  } = usePrototypeData();
+
+  if (isLoadingInitialData) {
+    return (
+      <div
+        role="status"
+        className="max-w-md mx-auto my-16 p-8 rounded-3xl bg-white border border-[#E6E0F5] text-center space-y-3"
+      >
+        <p className="text-sm font-bold text-[#1E1B2E]">
+          در حال بررسی اعتبار نشست و دسترسی پنل کسب‌وکار...
+        </p>
+        <p className="text-xs text-[#6B6480]">لطفاً چند لحظه صبر کنید.</p>
+      </div>
+    );
+  }
+
+  if (dataMode === 'mock' && isAutoPreviewDemoUser(authUser)) {
+    return <>{children}</>;
+  }
+
+  if (!authUser) {
+    const redirectTarget = `${location.pathname}${location.search || ''}`;
+    return (
+      <Navigate
+        to={`/login?redirect=${encodeURIComponent(redirectTarget)}`}
+        replace
+      />
+    );
+  }
+
+  const isSuperAdmin =
+    Boolean(authUser.isPlatformAdmin) &&
+    authUser.roles.includes('PLATFORM_ADMIN');
+
+  if (isSuperAdmin) {
+    return <>{children}</>;
+  }
+
+  const ownsRealBusiness =
+    Boolean(currentBusiness && doesBusinessBelongToUser(currentBusiness, authUser)) ||
+    businesses.some((b) => doesBusinessBelongToUser(b, authUser));
+
+  const hasBusinessRole =
+    authUser.roles.includes('BUSINESS_OWNER') ||
+    (authUser.businessMemberships || []).length > 0;
+
+  if (!ownsRealBusiness && !hasBusinessRole) {
+    return <Navigate to="/me" replace />;
+  }
+
+  const progress = readOnboardingProgressFromStorage();
+  const userPhoneDigits = toEnglishDigitsClient(String(authUser.phone || '')).replace(
+    /\D/g,
+    ''
+  );
+  const progressPhoneDigits = toEnglishDigitsClient(
+    String(progress?.phone || '')
+  ).replace(/\D/g, '');
+  const progressBelongsToUser =
+    !progressPhoneDigits ||
+    !userPhoneDigits ||
+    progressPhoneDigits === userPhoneDigits;
+
+  const isCompleted = isBusinessOnboardingComplete(currentBusiness);
+  const isStaffMemberOnly =
+    (authUser.businessMemberships || []).length > 0 &&
+    !authUser.roles.includes('BUSINESS_OWNER');
+
+  if (
+    !isStaffMemberOnly &&
+    (!isCompleted ||
+      (progress?.phase === 'ONBOARDING' &&
+        progressBelongsToUser &&
+        !isCompleted))
+  ) {
+    return <Navigate to="/business/onboarding" replace />;
+  }
+
+  return <>{children}</>;
 };
 
 const RequirePlatformAdmin: React.FC<{ children: React.ReactNode }> = ({
@@ -460,8 +610,9 @@ export default function App() {
               {/* ۱. محیط عمومی */}
               <Route path="/" element={<HomePage />} />
               <Route path="/intro" element={<HomePage />} />
-              <Route path="/search" element={<SearchPage />} />
-              <Route path="/categories" element={<CategoriesPage />} />
+              {/* انتقال خودکار آدرس‌های قدیمی جست‌وجو و دسته‌بندی به ظاهر مینیمال جدید */}
+              <Route path="/search" element={<LegacySearchRedirect />} />
+              <Route path="/categories" element={<Navigate to="/me" replace />} />
               <Route path="/pricing" element={<PricingPage />} />
               <Route path="/about" element={<AboutPage />} />
               <Route path="/help" element={<HelpPage />} />
@@ -469,15 +620,9 @@ export default function App() {
               <Route path="/guides/:slug" element={<GuideDetailPage />} />
               <Route path="/3d-icons" element={<Icons3DShowcasePage />} />
 
-            {/* ۲. صفحه عمومی کسب‌وکار */}
-            <Route
-              path="/salon/:slug"
-              element={<BusinessPublicProfileView mode="salon" />}
-            />
-            <Route
-              path="/pro/:slug"
-              element={<BusinessPublicProfileView mode="pro" />}
-            />
+            {/* ۲. انتقال خودکار آدرس‌های قدیمی پروفایل کسب‌وکار به ظاهر جدید /me/book/:slug */}
+            <Route path="/salon/:slug" element={<LegacyBusinessRedirect />} />
+            <Route path="/pro/:slug" element={<LegacyBusinessRedirect />} />
 
             {/* ۳. محیط ثبت‌نام کسب‌وکار */}
             <Route path="/business/register" element={<BusinessRegisterPage />} />
@@ -495,47 +640,155 @@ export default function App() {
             />
             <Route path="/business/ready" element={<BusinessReadyStepPage />} />
 
-            {/* ۴. پنل کسب‌وکار */}
-            <Route path="/app" element={<BusinessDashboardPage />} />
-            <Route path="/app/calendar" element={<BusinessCalendarPage />} />
+            {/* ۴. پنل کسب‌وکار — محافظت‌شده با گارد مالکیت و تکمیل ثبت‌نام */}
+            <Route
+              path="/app"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessDashboardPage />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/calendar"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessCalendarPage />
+                </RequireBusinessOwner>
+              }
+            />
             <Route
               path="/app/appointments"
-              element={<BusinessAppointmentsPage />}
+              element={
+                <RequireBusinessOwner>
+                  <BusinessAppointmentsPage />
+                </RequireBusinessOwner>
+              }
             />
-            <Route path="/app/services" element={<BusinessServicesPage />} />
-            <Route path="/app/staff" element={<BusinessStaffPage />} />
-            <Route path="/app/customers" element={<BusinessCustomersPage />} />
-            <Route path="/app/gallery" element={<BusinessGalleryPage />} />
-            <Route path="/app/profile" element={<BusinessProfileEditPage />} />
+            <Route
+              path="/app/services"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessServicesPage />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/staff"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessStaffPage />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/customers"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessCustomersPage />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/gallery"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessGalleryPage />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/profile"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessProfileEditPage />
+                </RequireBusinessOwner>
+              }
+            />
             <Route
               path="/app/working-hours"
-              element={<BusinessWorkingHoursPage />}
+              element={
+                <RequireBusinessOwner>
+                  <BusinessWorkingHoursPage />
+                </RequireBusinessOwner>
+              }
             />
-            <Route path="/app/marketing" element={<BusinessMarketingPage />} />
-            <Route path="/app/analytics" element={<BusinessAnalyticsPage />} />
+            <Route
+              path="/app/marketing"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessMarketingPage />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/analytics"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessAnalyticsPage />
+                </RequireBusinessOwner>
+              }
+            />
             <Route
               path="/app/subscription"
-              element={<BusinessSubscriptionPage />}
+              element={
+                <RequireBusinessOwner>
+                  <BusinessSubscriptionPage />
+                </RequireBusinessOwner>
+              }
             />
-            <Route path="/app/settings" element={<BusinessSettingsPage />} />
-            <Route path="/app/workshops" element={<BusinessWorkshopsPage />} />
+            <Route
+              path="/app/plans"
+              element={<Navigate to="/app/subscription" replace />}
+            />
+            <Route
+              path="/app/settings"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessSettingsPage />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/workshops"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessWorkshopsPage />
+                </RequireBusinessOwner>
+              }
+            />
             <Route
               path="/app/time-blocker"
-              element={<BusinessTimeBlockerPage />}
+              element={
+                <RequireBusinessOwner>
+                  <BusinessTimeBlockerPage />
+                </RequireBusinessOwner>
+              }
             />
             <Route
               path="/app/story-maker"
-              element={<BusinessStoryMakerPage />}
+              element={
+                <RequireBusinessOwner>
+                  <BusinessStoryMakerPage />
+                </RequireBusinessOwner>
+              }
             />
-            <Route path="/app/more" element={<BusinessSettingsHubPage />} />
+            <Route
+              path="/app/more"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessSettingsHubPage />
+                </RequireBusinessOwner>
+              }
+            />
 
-            {/* ۵. محیط مشتری */}
+            {/* ۵. محیط مشتری (ظاهر مینیمال جدید) */}
             <Route path="/login" element={<CustomerLoginPage />} />
             <Route path="/booking/confirm" element={<BookingConfirmPage />} />
             <Route path="/booking/result" element={<BookingResultPage />} />
             <Route
               path="/booking/:businessSlug"
-              element={<BookingStepPage />}
+              element={<LegacyBusinessRedirect />}
             />
             <Route path="/me" element={<CustomerOverviewPage />} />
             <Route
@@ -638,15 +891,9 @@ export default function App() {
             {/* مسیر لینک دعوت و کد معرف برای ثبت‌نام با تخفیف ۵۰٪ اولین پلن */}
             <Route path="/r/:code" element={<ReferralCaptureRedirect />} />
 
-            {/* مسیرهای کوتاه اختصاصی پروفایل کسب‌وکار برای لینک بایو و اشتراک‌گذاری */}
-            <Route
-              path="/t/:slug"
-              element={<BusinessPublicProfileView mode="salon" />}
-            />
-            <Route
-              path="/:slug"
-              element={<BusinessPublicProfileView mode="salon" />}
-            />
+            {/* مسیرهای کوتاه اختصاصی پروفایل کسب‌وکار با ریدایرکت خودکار به ظاهر جدید */}
+            <Route path="/t/:slug" element={<LegacyBusinessRedirect />} />
+            <Route path="/:slug" element={<LegacySlugRedirect />} />
 
               {/* صفحه ۴۰۴ یافت نشد */}
               <Route path="*" element={<NotFoundRouteWrapper />} />

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   AlertCircle,
-  CheckCircle2,
   CreditCard,
   ExternalLink,
   Gift,
@@ -59,11 +58,8 @@ export const EasyCheckoutModal: React.FC<{
   item,
   businessId,
   businessName,
-  onPaymentSuccess,
 }) => {
   const {
-    paymentConfig,
-    submitPaymentOrder,
     currentBusiness,
     businesses,
     customers,
@@ -98,7 +94,10 @@ export const EasyCheckoutModal: React.FC<{
   const [modalReferralError, setModalReferralError] = useState<string>('');
   const [isConnectingZibal, setIsConnectingZibal] = useState<boolean>(false);
   const [zibalPaymentUrl, setZibalPaymentUrl] = useState<string | null>(null);
-  const [completedOrderId, setCompletedOrderId] = useState<string | null>(null);
+  const [zibalError, setZibalError] = useState<string>('');
+  const [pendingZibalTrackId, setPendingZibalTrackId] = useState<string | null>(
+    null
+  );
 
   React.useEffect(() => {
     if (item) {
@@ -112,7 +111,8 @@ export const EasyCheckoutModal: React.FC<{
       setModalReferralInput('');
       setModalReferralError('');
       setZibalPaymentUrl(null);
-      setCompletedOrderId(null);
+      setZibalError('');
+      setPendingZibalTrackId(null);
     }
   }, [item, isOpen]);
 
@@ -203,6 +203,7 @@ export const EasyCheckoutModal: React.FC<{
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setContractError('');
+    setZibalError('');
 
     if (item.itemType === 'PLAN' && !planContractAccepted) {
       setContractError(
@@ -213,7 +214,7 @@ export const EasyCheckoutModal: React.FC<{
 
     setIsConnectingZibal(true);
 
-    let zibalTrackId = `ZBL-${Math.floor(10000000 + Math.random() * 90000000)}`;
+    let zibalTrackId = '';
     let paymentGatewayUrl: string | null = null;
     const orderId = `ZBL-PL-${Date.now()}`;
     const zibalPurpose =
@@ -249,7 +250,12 @@ export const EasyCheckoutModal: React.FC<{
       targetPlanId: resolvedTargetPlanId,
       planIncludedSms: selectedPlanSpec?.freeMarketingSmsMonthly ?? 0,
       adPlacement: item.itemType === 'AD_PACKAGE' ? placementSlot : undefined,
-      durationDays: item.itemType === 'AD_PACKAGE' ? durationDays : undefined,
+      durationDays:
+        item.itemType === 'AD_PACKAGE'
+          ? durationDays
+          : item.itemType === 'WORKSHOPS_ADDON'
+            ? item.defaultDurationDays || 30
+            : undefined,
       requestedLabel:
         item.itemType === 'AD_PACKAGE' ? customBadgeLabel.trim() : undefined,
       requestedCategorySlug: item.defaultCategorySlug,
@@ -281,14 +287,11 @@ export const EasyCheckoutModal: React.FC<{
       const callbackUrl = `${window.location.origin}${window.location.pathname}?zibal_order=${encodeURIComponent(orderId)}`;
       const res = await fetch('/api/v1/payments/zibal/request', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          merchantId:
-            paymentConfig.zibalMerchantId ||
-            paymentConfig.zarinpalMerchantId ||
-            '',
           purpose: zibalPurpose,
           businessId,
           businessSlug: targetBiz?.slug || '',
@@ -300,21 +303,30 @@ export const EasyCheckoutModal: React.FC<{
           orderPayload,
         }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          trackId?: string;
-          paymentUrl?: string | null;
-        };
-        if (data?.trackId) {
-          zibalTrackId = String(data.trackId);
-        }
-        if (data?.paymentUrl) {
-          paymentGatewayUrl = data.paymentUrl;
-          setZibalPaymentUrl(data.paymentUrl);
-        }
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        trackId?: string | null;
+        paymentUrl?: string | null;
+        message?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok || !data?.paymentUrl) {
+        setZibalError(
+          data?.message ||
+            'اتصال به درگاه پرداخت واقعی زیبال انجام نشد. لطفاً کلید مرچنت زیبال و اتصال اینترنت را بررسی کنید.'
+        );
+        return;
       }
+
+      zibalTrackId = String(data.trackId || orderId);
+      paymentGatewayUrl = data.paymentUrl;
+      setZibalPaymentUrl(data.paymentUrl);
+      setPendingZibalTrackId(zibalTrackId);
     } catch {
-      // ادامه در صورت خطای شبکه
+      setZibalError(
+        'خطا در ارتباط با سرور برای اتصال به درگاه زیبال. لطفاً دوباره تلاش کنید.'
+      );
+      return;
     } finally {
       setIsConnectingZibal(false);
     }
@@ -327,6 +339,24 @@ export const EasyCheckoutModal: React.FC<{
       });
     }
 
+    try {
+      window.localStorage.setItem(
+        'timeto_pending_business_zibal_order_v1',
+        JSON.stringify({
+          orderId,
+          trackId: zibalTrackId,
+          businessId,
+          businessName,
+          amountToman: computedAmount,
+          purpose: zibalPurpose,
+          orderPayload,
+          createdAt: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // ignore storage error
+    }
+
     if (paymentGatewayUrl) {
       const isEmbeddedInIframe = (() => {
         try {
@@ -337,74 +367,9 @@ export const EasyCheckoutModal: React.FC<{
       })();
 
       if (!isEmbeddedInIframe) {
-        try {
-          window.localStorage.setItem(
-            'timeto_pending_business_zibal_order_v1',
-            JSON.stringify({
-              orderId,
-              trackId: zibalTrackId,
-              businessId,
-              businessName,
-              amountToman: computedAmount,
-              purpose: zibalPurpose,
-              orderPayload,
-              createdAt: new Date().toISOString(),
-            })
-          );
-        } catch {
-          // ignore storage error
-        }
         window.location.href = paymentGatewayUrl;
-        return;
       }
     }
-
-    const requiresAdminApproval = item.itemType === 'WORKSHOPS_ADDON';
-    const createdOrder = submitPaymentOrder(
-      {
-        businessId,
-        businessName,
-        itemType: item.itemType,
-        itemId: item.itemId,
-        itemTitle:
-          item.itemType === 'AD_PACKAGE'
-            ? `${resolvedItemTitle} (${toPersianDigits(durationDays)} روزه)`
-            : resolvedItemTitle,
-        amountToman: computedAmount,
-        originalAmountToman: orderPayload.originalAmountToman,
-        referralCode: orderPayload.referralCode,
-        referralDiscountToman: orderPayload.referralDiscountToman,
-        referrerName: orderPayload.referrerName,
-        referrerType: orderPayload.referrerType,
-        referrerEntityId: orderPayload.referrerEntityId,
-        referrerPhone: orderPayload.referrerPhone,
-        paymentMethod: 'ZIBAL',
-        trackingCode: zibalTrackId,
-        requestedPlacement:
-          item.itemType === 'AD_PACKAGE' ? placementSlot : undefined,
-        requestedDurationDays:
-          item.itemType === 'AD_PACKAGE'
-            ? durationDays
-            : item.itemType === 'WORKSHOPS_ADDON'
-              ? item.defaultDurationDays || 30
-              : undefined,
-        requestedLabel:
-          item.itemType === 'AD_PACKAGE' ? customBadgeLabel.trim() : undefined,
-        requestedCategorySlug: item.defaultCategorySlug,
-        requestedNeighborhood: item.defaultNeighborhood,
-        requestedSmsCount: item.smsCount,
-      },
-      !requiresAdminApproval
-    );
-    setCompletedOrderId(createdOrder.id);
-  };
-
-  const handleFinishAndClose = () => {
-    if (onPaymentSuccess && item) {
-      onPaymentSuccess(item);
-    }
-    setCompletedOrderId(null);
-    onClose();
   };
 
   const isWorkshopsAddonCheckout = item.itemType === 'WORKSHOPS_ADDON';
@@ -412,81 +377,64 @@ export const EasyCheckoutModal: React.FC<{
   return (
     <Modal
       isOpen={isOpen}
-      onClose={completedOrderId ? handleFinishAndClose : onClose}
+      onClose={onClose}
       title={
-        completedOrderId
-          ? isWorkshopsAddonCheckout
-            ? 'پرداخت ثبت و برای تایید مدیر کل ارسال شد'
-            : 'پرداخت با موفقیت ثبت شد'
+        zibalPaymentUrl
+          ? 'انتقال به درگاه پرداخت زیبال'
           : item.itemType === 'PLAN'
             ? 'تایید قرارداد و پرداخت اشتراک'
             : 'تایید و پرداخت آنلاین'
       }
       description={businessName}
     >
-      {completedOrderId ? (
+      {zibalPaymentUrl ? (
         <div className="space-y-4 text-xs py-1">
-          <div
-            className={`p-5 rounded-2xl border text-center space-y-2.5 ${
-              isWorkshopsAddonCheckout
-                ? 'bg-[#FFFBEB] border-[#FDE68A]'
-                : 'bg-[#F0FDF4] border-[#BBF7D0]'
-            }`}
-          >
-            <div
-              className={`w-11 h-11 rounded-2xl text-white inline-flex items-center justify-center mx-auto ${
-                isWorkshopsAddonCheckout ? 'bg-[#D97706]' : 'bg-[#059669]'
-              }`}
-            >
-              <CheckCircle2 className="w-5 h-5" />
+          <div className="p-5 rounded-2xl border bg-[#F0F7FF] border-[#BFDBFE] text-center space-y-3">
+            <div className="w-11 h-11 rounded-2xl bg-[#0057FF] text-white inline-flex items-center justify-center mx-auto">
+              <CreditCard className="w-5 h-5" />
             </div>
-            <h3
-              className={`text-sm font-extrabold ${
-                isWorkshopsAddonCheckout ? 'text-[#92400E]' : 'text-[#065F46]'
-              }`}
-            >
-              {isWorkshopsAddonCheckout
-                ? `پرداخت «${resolvedItemTitle}» ثبت شد و در انتظار تایید مدیر کل است`
-                : `سفارش «${resolvedItemTitle}» ثبت و فعال شد`}
+            <h3 className="text-sm font-extrabold text-[#061138]">
+              توکن درگاه زیبال با موفقیت صادر شد
             </h3>
-            {isWorkshopsAddonCheckout ? (
-              <p className="text-xs text-[#78350F] leading-relaxed">
-                اطلاعات پرداخت شما به مدیر کل اعلام شد. بلافاصله پس از بررسی و تایید مدیر کل، قفل بخش دوره‌ها و ورکشاپ‌ها به‌صورت خودکار برای شما باز می‌شود.
+            <p className="text-xs text-[#334155] leading-relaxed">
+              برای تکمیل پرداخت مبلغ{' '}
+              <strong className="text-[#0057FF] tabular-nums">
+                {formatPriceToman(computedAmount)}
+              </strong>{' '}
+              بابت «{resolvedItemTitle}»، روی دکمه زیر کلیک کنید. پس از پرداخت موفق در شاپرک،{' '}
+              {isWorkshopsAddonCheckout
+                ? 'پرداخت شما به مدیر کل اعلام شده و پس از تایید قفل افزونه باز می‌شود.'
+                : 'سرویس شما به‌صورت خودکار فعال خواهد شد.'}
+            </p>
+            {pendingZibalTrackId ? (
+              <p className="text-[11px] text-[#475569]">
+                کد رهگیری درگاه:{' '}
+                <strong dir="ltr" className="font-mono">
+                  {pendingZibalTrackId}
+                </strong>
               </p>
             ) : null}
-            <p
-              className={`text-xs leading-relaxed ${
-                isWorkshopsAddonCheckout ? 'text-[#92400E]' : 'text-[#047857]'
-              }`}
-            >
-              کد رهگیری:{' '}
-              <strong dir="ltr" className="font-mono">
-                {completedOrderId}
-              </strong>
-            </p>
-            {zibalPaymentUrl ? (
-              <div className="pt-1">
-                <a
-                  href={zibalPaymentUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0057FF] text-white font-extrabold text-xs hover:bg-[#061138] transition-colors"
-                >
-                  <span>ادامه در صفحه درگاه زیبال</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-            ) : null}
+            <div className="pt-1">
+              <a
+                href={zibalPaymentUrl}
+                target="_top"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#0057FF] text-white font-extrabold text-xs hover:bg-[#061138] transition-colors"
+              >
+                <span>ورود به صفحه پرداخت امن زیبال</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            </div>
           </div>
 
           <Button
             type="button"
-            variant="primary"
-            size="md"
+            variant="outline"
+            size="sm"
             fullWidth
-            onClick={handleFinishAndClose}
+            onClick={onClose}
           >
-            <span>بازگشت به پنل</span>
+            <span>بستن</span>
           </Button>
         </div>
       ) : (
@@ -764,6 +712,17 @@ export const EasyCheckoutModal: React.FC<{
               پیش از ورود به درگاه بانکی، فیلترشکن (VPN) را خاموش کنید.
             </p>
           </div>
+
+          {zibalError ? (
+            <div
+              role="alert"
+              data-testid="checkout-zibal-error"
+              className="p-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] flex items-start gap-2 text-[11px] font-bold text-[#B91C1C] leading-relaxed"
+            >
+              <AlertCircle className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" />
+              <span>{zibalError}</span>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-[auto_1fr] items-center gap-2 pt-3 border-t border-[#EEF2F7]">
             <Button

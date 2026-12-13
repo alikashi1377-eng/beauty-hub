@@ -65,11 +65,11 @@ export const PublicFooter: React.FC = () => {
       title: 'کشف سالن و خدمات',
       colSpanClass: 'lg:col-span-3',
       links: [
-        { to: '/search', label: 'جست‌وجوی سالن و متخصص' },
-        { to: '/categories', label: 'دسته‌بندی خدمات زیبایی' },
+        { to: '/me?cat=all', label: 'جست‌وجوی سالن و متخصص' },
+        { to: '/me', label: 'دسته‌بندی خدمات زیبایی' },
         { to: '/guides', label: 'راهنمای هزینه‌ها و انتخاب سالن' },
         ...footerServices.map((srv) => ({
-          to: srv.href,
+          to: `/me?cat=${encodeURIComponent(srv.categorySlug)}`,
           label: srv.shortLabel,
         })),
       ],
@@ -271,7 +271,7 @@ export const PublicFooter: React.FC = () => {
           {primaryCity.neighborhoods.slice(0, 10).map((area, idx, arr) => (
             <React.Fragment key={area}>
               <Link
-                to={`/search?q=${encodeURIComponent(area)}`}
+                to={`/me?cat=all&q=${encodeURIComponent(area)}`}
                 className="hover:text-white hover:underline underline-offset-4 transition-colors"
               >
                 {area}

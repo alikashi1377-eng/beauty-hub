@@ -217,14 +217,13 @@ export function getPublicVisibleWorkshopsForBusiness(params: {
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
 
-/** ساخت لینک مستقیم ثبت‌نام اختصاصی دوره برای قرار دادن در بیو/استوری اینستاگرام */
+/** ساخت لینک مستقیم ثبت‌نام اختصاصی دوره در ظاهر جدید برای قرار دادن در بیو/استوری اینستاگرام */
 export function buildWorkshopDirectSharePath(params: {
   businessSlug: string;
   businessType?: string;
   workshopId: string;
 }): string {
-  const prefix = params.businessType === 'INDEPENDENT_SPECIALIST' ? 'pro' : 'salon';
-  return `/${prefix}/${encodeURIComponent(params.businessSlug)}?workshop=${encodeURIComponent(params.workshopId)}`;
+  return `/me/book/${encodeURIComponent(params.businessSlug)}?tab=workshops&workshop=${encodeURIComponent(params.workshopId)}`;
 }
 
 export function formatRemainingSeatsPersian(

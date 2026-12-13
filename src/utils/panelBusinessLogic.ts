@@ -496,20 +496,34 @@ export function canCustomerUpgradeToBusiness(params: {
     Boolean(authUser.roles?.includes('PLATFORM_ADMIN'));
   if (isPlatformAdmin) return false;
 
-  if (
-    Boolean(ownedBusinessId) ||
-    Boolean(authUser.roles?.includes('BUSINESS_OWNER')) ||
-    Boolean(authUser.businessMemberships?.length)
-  ) {
-    return false;
-  }
-
   const normalizeDigits = (val?: string | null) =>
     String(val || '')
       .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
       .replace(/\D/g, '');
 
   const userPhone = normalizeDigits(authUser.phone);
+
+  if (
+    Boolean(authUser.roles?.includes('BUSINESS_OWNER')) ||
+    Boolean(authUser.businessMemberships?.length)
+  ) {
+    return false;
+  }
+
+  if (ownedBusinessId) {
+    const matchedOwned = businesses.find((b) => b.id === ownedBusinessId);
+    if (!matchedOwned) {
+      if (businesses.length === 0) return false;
+    } else if (!matchedOwned.isSampleShowcase && !/^biz-[1-8]$/.test(matchedOwned.id)) {
+      const bPhone = normalizeDigits(
+        matchedOwned.ownerPhone || matchedOwned.phoneDisplay
+      );
+      if (!userPhone || !bPhone || bPhone === userPhone) {
+        return false;
+      }
+    }
+  }
+
   if (userPhone) {
     const ownsRealBusiness = businesses.some((b) => {
       if (b.isSampleShowcase || /^biz-[1-8]$/.test(b.id)) return false;
@@ -582,7 +596,7 @@ export function buildSalonBookingTargetUrl(params: {
   );
 
   if (uniqueServiceIds.length === 0) {
-    return `/booking/${businessSlug}`;
+    return `/me/book/${businessSlug}`;
   }
 
   const query = new URLSearchParams();
@@ -601,7 +615,7 @@ export function buildSalonBookingTargetUrl(params: {
   const targetStep = specialistsCount <= 1 ? '3' : '2';
   query.set('step', targetStep);
 
-  return `/booking/${businessSlug}?${query.toString()}`;
+  return `/me/book/${businessSlug}?${query.toString()}`;
 }
 
 /**

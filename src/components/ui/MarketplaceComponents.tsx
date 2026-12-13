@@ -302,14 +302,11 @@ export const BusinessCard: React.FC<{
     if (!authUser) {
       e.preventDefault();
       e.stopPropagation();
-      navigate(`/login?redirect=${encodeURIComponent(`/booking/${business.slug}`)}`);
+      navigate(`/login?redirect=${encodeURIComponent(`/me/book/${business.slug}`)}`);
     }
   };
 
-  const profileLink =
-    business.type === BusinessType.IndependentSpecialist
-      ? `/pro/${business.slug}`
-      : `/salon/${business.slug}`;
+  const profileLink = `/me/book/${business.slug}`;
 
   const photoUrl =
     (compact
@@ -473,7 +470,7 @@ export const BusinessCard: React.FC<{
                   پروفایل
                 </Link>
                 <Link
-                  to={`/booking/${business.slug}`}
+                  to={`/me/book/${business.slug}`}
                   onClick={handleBookingClick}
                   className="px-3.5 py-1.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors shadow-2xs whitespace-nowrap"
                 >
@@ -658,7 +655,7 @@ export const BusinessCard: React.FC<{
                   پروفایل
                 </Link>
                 <Link
-                  to={`/booking/${business.slug}`}
+                  to={`/me/book/${business.slug}`}
                   onClick={handleBookingClick}
                   className="px-3.5 py-2 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors shadow-[0_6px_16px_-4px_rgba(0,87,255,0.42)] whitespace-nowrap"
                 >
@@ -698,9 +695,9 @@ export const ProfessionalCard: React.FC<{
   const parentBusiness = businesses.find(
     (b) => b.id === specialist.businessId || b.slug === specialist.businessId
   );
-  const targetUrl = `/pro/${specialist.slug}`;
+  const targetUrl = `/me/book/${parentBusiness?.slug || specialist.slug}`;
   const bookingUrl = businessSlug
-    ? `/booking/${businessSlug}?specialist=${specialist.id}`
+    ? `/me/book/${businessSlug}?specialist=${specialist.id}`
     : targetUrl;
   const portraitUrl =
     specialist.avatarUrl?.trim() ||

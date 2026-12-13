@@ -4,6 +4,7 @@ import { ArrowLeft, BookOpen, ChevronDown, Compass, MapPin } from 'lucide-react'
 import { BusinessItem } from '../../types';
 import { Button } from '../ui/Button';
 import { LOCAL_SEO_GUIDES } from '../../data/seoGuides';
+import { buildMinimalDiscoveryUrl } from '../../utils/customerPortalLogic';
 import {
   getActiveSeoCities,
   HOME_SEO_FAQS,
@@ -127,7 +128,7 @@ export const HomeSeoDiscoverySection: React.FC<HomeSeoDiscoverySectionProps> = (
                   مطالعه راهنما
                 </Link>
                 <Link
-                  to={guide.bookingHref}
+                  to={buildMinimalDiscoveryUrl({ category: guide.categorySlug })}
                   className="inline-flex items-center gap-1 font-bold text-[#0057FF] hover:underline whitespace-nowrap"
                 >
                   <span>رزرو</span>
@@ -213,7 +214,7 @@ export const HomeSeoDiscoverySection: React.FC<HomeSeoDiscoverySectionProps> = (
             </p>
           </div>
           <Link
-            to="/search"
+            to="/me?cat=all"
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#E2E8F0] text-xs font-extrabold text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF] transition-colors whitespace-nowrap shrink-0"
           >
             <span>همه سالن‌ها و متخصصان</span>
@@ -226,7 +227,7 @@ export const HomeSeoDiscoverySection: React.FC<HomeSeoDiscoverySectionProps> = (
           {SEO_SERVICE_DISCOVERY_LINKS.map((item) => (
             <Link
               key={item.categorySlug}
-              to={item.href}
+              to={buildMinimalDiscoveryUrl({ category: item.categorySlug })}
               className="group flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-transparent hover:border-[#0057FF]/20 transition-colors"
             >
               <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#0057FF] truncate">
@@ -255,7 +256,7 @@ export const HomeSeoDiscoverySection: React.FC<HomeSeoDiscoverySectionProps> = (
                 {city.neighborhoods.map((area, index) => (
                   <React.Fragment key={`${city.slug}-${area}`}>
                     <Link
-                      to={`/search?q=${encodeURIComponent(area)}`}
+                      to={`/me?cat=all&q=${encodeURIComponent(area)}`}
                       className="font-medium hover:text-[#0057FF] hover:underline underline-offset-4 transition-colors"
                     >
                       {area}

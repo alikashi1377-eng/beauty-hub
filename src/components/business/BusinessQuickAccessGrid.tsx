@@ -281,10 +281,7 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
   const [copiedLink, setCopiedLink] = useState(false);
 
   const businessSlug = currentBiz?.slug || '';
-  const publicProfilePath =
-    currentBiz?.type === BusinessType.IndependentSpecialist
-      ? `/pro/${businessSlug}`
-      : `/salon/${businessSlug}`;
+  const publicProfilePath = `/me/book/${businessSlug}`;
 
   const handleCopyBrandLink = async () => {
     if (!businessSlug || typeof window === 'undefined') return;
