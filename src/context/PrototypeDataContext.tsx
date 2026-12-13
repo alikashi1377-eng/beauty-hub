@@ -160,6 +160,12 @@ import {
 } from '../components/auth/timetoAuthFlow';
 import { saveVisitorRole } from '../components/home/timetoHomeData';
 import { dispatchBusinessPushNotification } from '../utils/businessNotifications';
+import {
+  CustomerAppointmentSnapshot,
+  detectCustomerAppointmentTransitions,
+  dispatchCustomerPushNotification,
+  findUpcomingCustomerReminders,
+} from '../utils/customerNotifications';
 import { resolveCurrentUserBusiness } from '../utils/businessResolution';
 import {
   computeAppointmentReminderSchedule,
@@ -2911,51 +2917,50 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           lastReferenceCode: undefined,
         }));
 
-        if (localPersistedUser || getSavedSessionToken()) {
-          try {
-            const sessionRes = await realApiClient.getCurrentUser();
-            const effectiveUser =
-              localPersistedUser &&
-              localPersistedUser.phone !== sessionRes.user.phone
-                ? sessionRes.user
-                : {
-                    ...sessionRes.user,
-                    fullName:
-                      localPersistedUser?.fullName &&
-                      localPersistedUser.fullName !== 'کاربر تایم تو'
-                        ? localPersistedUser.fullName
-                        : sessionRes.user.fullName,
-                    roles: localPersistedUser?.roles?.length
-                      ? Array.from(
-                          new Set([
-                            ...sessionRes.user.roles,
-                            ...localPersistedUser.roles,
-                          ])
-                        )
-                      : sessionRes.user.roles,
-                    isPlatformAdmin: Boolean(
-                      sessionRes.user.isPlatformAdmin ||
-                        localPersistedUser?.isPlatformAdmin
-                    ),
-                  };
-            setAuthUser(effectiveUser);
-            setBookingDraft((prev) => ({
-              ...prev,
-              customerName: effectiveUser.fullName || prev.customerName,
-              customerPhone: effectiveUser.phone || prev.customerPhone,
-            }));
-            await loadAuthenticatedRoleData(effectiveUser, nextServices);
-          } catch (err) {
-            if (isUnauthorizedSessionError(err) || !localPersistedUser) {
+        // بررسی دائمی نشست فعال سرور (کوکی HttpOnly یا توکن ذخیره شده) تا کاربر ثبت‌نام‌کرده در مراجعات بعدی مستقیماً وارد پنل خودش شود
+        try {
+          const sessionRes = await realApiClient.getCurrentUser();
+          const effectiveUser =
+            localPersistedUser &&
+            localPersistedUser.phone !== sessionRes.user.phone
+              ? sessionRes.user
+              : {
+                  ...sessionRes.user,
+                  fullName:
+                    localPersistedUser?.fullName &&
+                    localPersistedUser.fullName !== 'کاربر تایم تو'
+                      ? localPersistedUser.fullName
+                      : sessionRes.user.fullName,
+                  roles: localPersistedUser?.roles?.length
+                    ? Array.from(
+                        new Set([
+                          ...sessionRes.user.roles,
+                          ...localPersistedUser.roles,
+                        ])
+                      )
+                    : sessionRes.user.roles,
+                  isPlatformAdmin: Boolean(
+                    sessionRes.user.isPlatformAdmin ||
+                      localPersistedUser?.isPlatformAdmin
+                  ),
+                };
+          setAuthUser(effectiveUser);
+          setBookingDraft((prev) => ({
+            ...prev,
+            customerName: effectiveUser.fullName || prev.customerName,
+            customerPhone: effectiveUser.phone || prev.customerPhone,
+          }));
+          await loadAuthenticatedRoleData(effectiveUser, nextServices);
+        } catch (err) {
+          if (isUnauthorizedSessionError(err) || !localPersistedUser) {
+            if (isUnauthorizedSessionError(err)) {
               saveSessionTokenToStorage(null);
-              setAuthUser(null);
-            } else {
-              setAuthUser(localPersistedUser);
-              await loadAuthenticatedRoleData(localPersistedUser, nextServices);
             }
+            setAuthUser(null);
+          } else {
+            setAuthUser(localPersistedUser);
+            await loadAuthenticatedRoleData(localPersistedUser, nextServices);
           }
-        } else {
-          setAuthUser(null);
         }
       } else if (response.mode === 'mock') {
         clearRealBootstrapSnapshot();
@@ -4401,6 +4406,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       } catch {
         // در ادامه تلاش مستقیم برای ذخیره رمز با نشست فعال OTP انجام می‌شود
+      }
+
+      // تضمین ذخیره قطعی نام و آواتار کاربر در جدول users سرور برای مراجعات بعدی
+      if (payload.fullName && payload.fullName.trim().length >= 2) {
+        try {
+          const profileRes = await realApiClient.updateMyProfile({
+            fullName: payload.fullName.trim(),
+            avatarUrl: payload.avatarUrl || undefined,
+          });
+          if (profileRes?.user) {
+            sessionUser = {
+              ...sessionUser,
+              ...profileRes.user,
+              fullName: payload.fullName.trim() || profileRes.user.fullName,
+              avatarUrl: payload.avatarUrl || sessionUser.avatarUrl,
+              roles: Array.from(
+                new Set([...(sessionUser.roles || []), ...(profileRes.user.roles || [])])
+              ),
+            };
+            setAuthUser(sessionUser);
+          }
+        } catch {
+          // اگر قبلاً از طریق syncRegisteredAccounts ذخیره شده باشد مشکلی ایجاد نمی‌شود
+        }
       }
 
       // تضمین ثبت قطعی رمز عبور در جدول user_passwords سرور با نشست فعال کاربر
@@ -10003,6 +10032,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             // ادامه بدون متوقف‌کردن ثبت کسب‌وکار
           }
         }
+        clearOnboardingProgressStorage();
         showToast(
           `کسب‌وکار «${onboardingDraft.businessName}» با موفقیت در دیتابیس ثبت شد و برای تایید مدیر کل ارسال گردید.`
         );
@@ -10368,6 +10398,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       ...prev.filter((b) => b.id !== newBiz.id),
     ]);
     setOwnedBusinessId(newBizId);
+    clearOnboardingProgressStorage();
 
     showToast(
       `کسب‌وکار «${newBiz.name}» با موفقیت راه‌اندازی و آنلاین شد!`
@@ -12431,6 +12462,157 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         showToast('کد تخفیف با موفقیت حذف شد.', 'info');
         return true;
       };
+
+    // ناظر اعلان‌های واقعی گوشی/مرورگر برای مشتری: تایید، لغو، جابه‌جایی و یادآوری نوبت‌ها و ورکشاپ‌ها
+    const customerApptSnapshotRef = React.useRef<{
+      initializedForPhone: string | null;
+      byId: Record<string, CustomerAppointmentSnapshot>;
+      workshopRegIds: Set<string>;
+    }>({
+      initializedForPhone: null,
+      byId: {},
+      workshopRegIds: new Set(),
+    });
+
+    React.useEffect(() => {
+      const normalizedUserPhone = authUser?.phone
+        ? toEnglishDigitsClient(String(authUser.phone)).replace(/\D/g, '')
+        : '';
+      if (!authUser || !normalizedUserPhone) {
+        customerApptSnapshotRef.current = {
+          initializedForPhone: null,
+          byId: {},
+          workshopRegIds: new Set(),
+        };
+        return;
+      }
+
+      const myAppts = appointments.filter((a) => {
+        const apptPhone = toEnglishDigitsClient(
+          String(a.customerPhone || '')
+        ).replace(/\D/g, '');
+        return apptPhone === normalizedUserPhone;
+      });
+      const myWorkshopRegs = workshopRegistrations.filter((r) => {
+        const regPhone = toEnglishDigitsClient(
+          String(r.attendeePhone || '')
+        ).replace(/\D/g, '');
+        return regPhone === normalizedUserPhone;
+      });
+
+      // در اولین بارگذاری، وضعیت فعلی ذخیره می‌شود تا برای نوبت‌های قدیمی اعلان تکراری ارسال نشود
+      if (
+        customerApptSnapshotRef.current.initializedForPhone !==
+        normalizedUserPhone
+      ) {
+        const initialById: Record<string, CustomerAppointmentSnapshot> = {};
+        for (const a of myAppts) {
+          initialById[a.id] = {
+            status: a.status,
+            dateJalali: a.dateJalali,
+            timeSlot: a.timeSlot,
+          };
+        }
+        customerApptSnapshotRef.current = {
+          initializedForPhone: normalizedUserPhone,
+          byId: initialById,
+          workshopRegIds: new Set(myWorkshopRegs.map((r) => r.id)),
+        };
+        return;
+      }
+
+      const transitions = detectCustomerAppointmentTransitions({
+        previousMap: customerApptSnapshotRef.current.byId,
+        currentAppointments: myAppts,
+      });
+      for (const alert of transitions) {
+        dispatchCustomerPushNotification({
+          userKey: normalizedUserPhone,
+          event: alert.event,
+          title: alert.title,
+          body: alert.body,
+          dedupeKey: alert.dedupeKey,
+        });
+      }
+
+      for (const reg of myWorkshopRegs) {
+        if (!customerApptSnapshotRef.current.workshopRegIds.has(reg.id)) {
+          const ws = workshops.find((w) => w.id === reg.workshopId);
+          dispatchCustomerPushNotification({
+            userKey: normalizedUserPhone,
+            event: 'WORKSHOP_CONFIRMED',
+            title: `ثبت‌نام ورکشاپ تایید شد`,
+            body: ws
+              ? `${ws.title} — ${ws.dateJalali} ساعت ${ws.timeLabel}`
+              : `ثبت‌نام شما در دوره آموزشی ثبت گردید.`,
+            dedupeKey: `ws-confirmed-${reg.id}`,
+          });
+        }
+      }
+
+      const nextById: Record<string, CustomerAppointmentSnapshot> = {};
+      for (const a of myAppts) {
+        nextById[a.id] = {
+          status: a.status,
+          dateJalali: a.dateJalali,
+          timeSlot: a.timeSlot,
+        };
+      }
+      customerApptSnapshotRef.current = {
+        initializedForPhone: normalizedUserPhone,
+        byId: nextById,
+        workshopRegIds: new Set(myWorkshopRegs.map((r) => r.id)),
+      };
+    }, [authUser, appointments, workshopRegistrations, workshops]);
+
+    // بررسی دوره‌ای یادآوری نوبت‌ها و ورکشاپ‌های امروز و فردا برای مشتری
+    React.useEffect(() => {
+      const normalizedUserPhone = authUser?.phone
+        ? toEnglishDigitsClient(String(authUser.phone)).replace(/\D/g, '')
+        : '';
+      if (!authUser || !normalizedUserPhone) return;
+
+      const checkCustomerReminders = () => {
+        const upcomingDays = getUpcomingJalaliDays(2);
+        const todayDateJalali = upcomingDays[0]?.dateJalali;
+        const tomorrowDateJalali = upcomingDays[1]?.dateJalali;
+        if (!todayDateJalali) return;
+
+        const myAppts = appointments.filter((a) => {
+          const apptPhone = toEnglishDigitsClient(
+            String(a.customerPhone || '')
+          ).replace(/\D/g, '');
+          return apptPhone === normalizedUserPhone;
+        });
+        const myWorkshopRegs = workshopRegistrations.filter((r) => {
+          const regPhone = toEnglishDigitsClient(
+            String(r.attendeePhone || '')
+          ).replace(/\D/g, '');
+          return regPhone === normalizedUserPhone;
+        });
+
+        const reminders = findUpcomingCustomerReminders({
+          appointments: myAppts,
+          workshopRegistrations: myWorkshopRegs,
+          workshops,
+          todayDateJalali,
+          tomorrowDateJalali,
+        });
+        for (const rem of reminders) {
+          dispatchCustomerPushNotification({
+            userKey: normalizedUserPhone,
+            event: rem.event,
+            title: rem.title,
+            body: rem.body,
+            dedupeKey: rem.dedupeKey,
+          });
+        }
+      };
+
+      checkCustomerReminders();
+      const timer = window.setInterval(checkCustomerReminders, 5 * 60 * 1000);
+      return () => window.clearInterval(timer);
+    }, [authUser, appointments, workshopRegistrations, workshops]);
 
     return (
       <PrototypeDataContext.Provider

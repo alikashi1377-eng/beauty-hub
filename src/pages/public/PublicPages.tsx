@@ -27,6 +27,10 @@ import {
   Percent,
   Heart,
   X,
+  Gift,
+  BookOpen,
+  Building2,
+  Users,
 } from 'lucide-react';
 const TIMETO_HERO_SPA_WEBP_URL = '/assets/beauty/timeto-hero-spa.webp';
 import { IRAN_CITIES, ISFAHAN_NEIGHBORHOODS } from '../../mocks/sampleData';
@@ -62,6 +66,11 @@ import {
 } from '../../components/ui/MarketplaceComponents';
 import { isBusinessReadyForPublicDisplay } from '../../components/business/BusinessProfileCompletionWidget';
 import { SupportCenterView } from '../../components/public/SupportCenterView';
+import {
+  FREE_TRIAL_BOOKING_QUOTA,
+  FREE_TRIAL_DAYS_QUOTA,
+  TIMETO_MONTHLY_PACKAGES,
+} from '../../utils/financialEngine';
 
 const CATEGORY_ICON_MAP: Record<string, React.ReactNode> = {
   Sparkles: <Sparkles className="w-4 h-4 text-[#0057FF]" />,
@@ -938,250 +947,272 @@ export const CategoriesPage: React.FC = () => {
 
 /** ۴. صفحه شرایط همکاری و تعرفه پکیج‌های ماهانه ویژه سالن‌داران و متخصصان (/pricing) */
 export const PricingPage: React.FC = () => {
-  const subscriptionPackages = [
-    {
-      id: 'plan-independent',
-      title: 'پکیج ۱: پایه (متخصص مستقل)',
-      priceLabel: '۶۹۰,۰۰۰ تومان',
-      periodLabel: '/ ماهانه (۱ ماهه)',
-      badge: 'تا ۵۰ نوبت در ماه · کارمزد ۰٪',
-      isRecommended: false,
-      description:
-        'مناسب متخصصان مستقل (ناخن، مژه، فیشیال، میکاپ و پیرایشگر مستقل) با امکان ساخت پکیج‌های ترکیبی خدمات و بدون کسر هیچ کارمزدی از نوبت‌ها.',
-      features: [
-        '۱۰ نوبت اول کاملاً رایگان هدیه شروع فعالیت (با کارمزد ۰٪)',
-        'پذیرش تا ۵۰ نوبت آنلاین در ماه + پیامک تایید و یادآوری دوطرفه',
-        'کارمزد ۰٪ از نوبت‌ها — واریز ۱۰۰٪ بیعانه به کیف پول و تسویه هفتگی شبا',
-        'امکان ساخت پکیج‌های ترکیبی و تخفیف‌دار خدمات ✓',
-        'ثبت ۱ متخصص فعال + تقویم نوبت‌دهی، لینک اختصاصی بایو و QR کد',
-        'حسابداری دخل روزانه (آنلاین و حضوری) و پرونده مشتریان',
-      ],
-    },
-    {
-      id: 'plan-professional',
-      title: 'پکیج ۲: حرفه‌ای ⭐ (پرفروش)',
-      priceLabel: '۱,۰۹۰,۰۰۰ تومان',
-      periodLabel: '/ ماهانه (۱ ماهه)',
-      badge: 'تا ۱۳۰ نوبت · استوری + ۱۵٪ تخفیف بنر',
-      isRecommended: true,
-      description:
-        'بهترین انتخاب برای متخصصان پرمشتری و سالن‌های رو به رشد؛ شامل استوری بالای پروفایل، تیک آبی و ۱۵٪ تخفیف دائمی خرید جایگاه بنر و صدر جست‌وجو.',
-      features: [
-        '۱۰ نوبت اول کاملاً رایگان طی ۷ روز از تکمیل پروفایل (با کارمزد ۰٪)',
-        'پذیرش تا ۱۳۰ نوبت آنلاین در ماه + پیامک تایید و یادآوری خودکار',
-        'کارمزد ۰٪ از تمامی نوبت‌ها (واریز ۱۰۰٪ بیعانه به کیف پول)',
-        'امکان ساخت پکیج‌های ترکیبی خدمات + ثبت تا ۳ متخصص با تقویم مجزا',
-        'فعال شدن قابلیت انتشار «استوری نمونه کار و تخفیف» بالای پروفایل ✓',
-        '۱۵٪ تخفیف دائمی خرید جایگاه بنر صفحه اول و صدر نتایج جست‌وجو',
-        'تیک آبی «مجموعه تاییدشده ✓» + ۱۰۰ پیامک تبلیغاتی هدیه ماهانه',
-      ],
-    },
-    {
-      id: 'plan-vip-brand',
-      title: 'پکیج ۳: سالن و کلینیک VIP 👑',
-      priceLabel: '۱,۶۹۰,۰۰۰ تومان',
-      periodLabel: '/ ماهانه (۱ ماهه)',
-      badge: 'نوبت نامحدود · ۳۰٪ تخفیف بنر',
-      isRecommended: false,
-      description:
-        'ویژه سالن‌های بزرگ، کلینیک‌های زیبایی و مراکز لیزر پرمراجعه با تقویم چندمتخصصه، استوری طلایی و ۳۰٪ تخفیف خرید بنر و صدرنشینی.',
-      features: [
-        'پذیرش نوبت آنلاین نامحدود (تا ۴۰۰ نوبت در ماه) با کارمزد ۰٪',
-        'ساخت پکیج‌های ترکیبی خدمات VIP + ثبت تا ۱۰ متخصص هم‌زمان با تقویم مجزا',
-        'انتشار استوری نامحدود با کادر طلایی VIP + نشان طلایی منتخب شهر ★',
-        '۳۰٪ تخفیف دائمی خرید بنر صفحه اول و صدر نتایج جست‌وجو (۷ و ۱۴ روزه)',
-        'اولویت نمایش بالاتر در لیست جست‌وجوی شهر + ۳۰۰ پیامک تبلیغاتی هدیه',
-        'گزارش تفکیکی عملکرد و سهم درآمد هر متخصص + تسویه هفتگی شبا',
-      ],
-    },
-  ];
-
   return (
-    <div className="space-y-10">
-      <PageHeader
-        kicker="ویژه متخصصان مستقل، مدیران سالن و مراکز لیزر · کارمزد ۰٪ از نوبت‌ها"
-        title="شروع با ۱۰ نوبت هدیه در ۷ روز اول — سپس اشتراک شفاف ماهانه بدون کسر کارمزد"
-        subtitle="در تایم تو هیچ کارمزد درصدی از خدمات و بیعانه شما کسر نمی‌شود (کارمزد ۰٪)! پس از تکمیل پروفایل، تا ۷ روز یا ۱۰ نوبت اول کاملاً رایگان شروع کنید و سپس با یکی از ۳ پکیج ماهانه، ۱۰۰٪ درآمد نوبت‌های خود را حفظ نمایید."
-        breadcrumbs={[
-          { label: 'صفحه اصلی', href: '/' },
-          { label: 'تعرفه و شرایط همکاری' },
-        ]}
-      />
-
-      {/* بخش ارزش همکاری بدون ریسک برای متخصص و سالن‌دار */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="p-5 rounded-3xl bg-white border border-[#CBD5E1] shadow-2xs space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#ECFDF5] text-[#059669] text-xs font-extrabold">
-            <CalendarCheck className="w-4 h-4" />
-            <span>۱۰ نوبت رایگان در ۷ روز اول</span>
-          </div>
-          <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
-            ابتدا در عمل تست کنید، سپس اشتراک تهیه نمایید
-          </h2>
-          <p className="text-xs text-[#334155] leading-relaxed">
-            هر کسب‌وکار پس از تکمیل پروفایل و شروع پذیرش، تا ۷ روز یا تکمیل ۱۰ نوبت اول هدیه با پیامک دوطرفه و کارمزد ۰٪ دریافت می‌کند تا بدون هیچ هزینه‌ای روند کار را تجربه کند.
-          </p>
-        </div>
-
-        <div className="p-5 rounded-3xl bg-white border border-[#CBD5E1] shadow-2xs space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E0ECFF] text-[#0057FF] text-xs font-extrabold">
-            <TrendingUp className="w-4 h-4" />
-            <span>کارمزد ۰٪ از بیعانه و خدمات</span>
-          </div>
-          <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
-            حتی روی خدمات میلیونی، هیچ درصدی کسر نمی‌شود
-          </h2>
-          <p className="text-xs text-[#334155] leading-relaxed">
-            برخلاف پلتفرم‌های کمیسیونی، ۱۰۰٪ بیعانه پایه مشتری بدون کسر حتی یک ریال کمیسیون به کیف پول شما واریز می‌شود و مشتری ۲٪ هزینه درگاه بانکی را می‌پردازد.
-          </p>
-        </div>
-
-        <div className="p-5 rounded-3xl bg-white border border-[#CBD5E1] shadow-2xs space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#FEF3C7] text-[#D97706] text-xs font-extrabold">
-            <ShieldCheck className="w-4 h-4" />
-            <span>تسویه منظم هفتگی شبا (پایا)</span>
-          </div>
-          <h2 className="text-sm sm:text-base font-extrabold text-[#061138]">
-            واریز ۱۰۰٪ بیعانه‌ها در سیکل هفتگی شنبه‌ها
-          </h2>
-          <p className="text-xs text-[#334155] leading-relaxed">
-            پس از انجام نوبت مشتری، کل بیعانه‌های جمع‌شده در کیف پول شما در سیکل هفتگی پایا (شنبه‌ها) مستقیماً به شماره شبای ثبت‌شده شما واریز می‌گردد.
-          </p>
-        </div>
-      </div>
-
-      {/* کارت‌های ۳ پکیج اشتراک ماهانه (فقط ۱ ماهه) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-        {subscriptionPackages.map((pkg) => (
-          <Card
-            key={pkg.id}
-            className={`rounded-3xl flex flex-col justify-between space-y-6 ${
-              pkg.isRecommended
-                ? 'border-[#0057FF] ring-2 ring-[#0057FF]/15'
-                : ''
-            }`}
+    <div dir="rtl" className="bg-white min-h-[70vh]">
+      {/* هدر مدرن تعرفه‌ها */}
+      <section className="bg-[#F3F6FC] border-b border-[#E6ECF7] pt-10 pb-10 sm:pt-14 sm:pb-12 px-4 sm:px-6 lg:px-8">
+        <div className="max-w-5xl mx-auto space-y-4">
+          <nav
+            aria-label="مسیر صفحه"
+            className="flex items-center gap-2 text-xs text-[#64748B]"
           >
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-lg font-extrabold text-[#061138]">
-                  {pkg.title}
+            <Link to="/" className="hover:text-[#0057FF] transition-colors">
+              صفحه اصلی
+            </Link>
+            <span aria-hidden="true">/</span>
+            <span className="text-[#061138] font-bold">تعرفه‌ها و اشتراک‌ها</span>
+          </nav>
+
+          <div className="space-y-2.5 max-w-3xl">
+            <p className="text-xs font-extrabold text-[#0057FF]">
+              ویژه متخصصان مستقل، مدیران سالن و مراکز لیزر · کارمزد ۰٪ از نوبت‌ها
+            </p>
+            <h1 className="text-2xl sm:text-4xl font-black text-[#061138] leading-tight tracking-tight">
+              شروع با {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت رایگان در{' '}
+              {toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز اول
+            </h1>
+            <p className="text-sm sm:text-[15px] text-[#475569] leading-7">
+              در تایم‌تو هیچ کارمزد درصدی از خدمات و بیعانه شما کسر نمی‌شود. پس از
+              تکمیل پروفایل، ابتدا رایگان شروع کنید و سپس با یکی از پکیج‌های شفاف
+              ماهانه، ۱۰۰٪ درآمد نوبت‌های خود را حفظ نمایید.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <div className="py-10 sm:py-14 px-4 sm:px-6 lg:px-8">
+        <div className="max-w-5xl mx-auto space-y-12">
+          {/* کارت هدیه شروع بدون ریسک */}
+          <div className="rounded-3xl border border-[#C7DBFF] bg-[#F4F8FF] p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+            <div className="flex items-start gap-3.5">
+              <span className="w-11 h-11 rounded-2xl bg-[#0057FF] text-white flex items-center justify-center shrink-0">
+                <Gift className="w-5 h-5" />
+              </span>
+              <div className="space-y-1">
+                <p className="text-xs font-extrabold text-[#0057FF]">
+                  هدیه شروع فعالیت در تایم‌تو
+                </p>
+                <h2 className="text-base sm:text-lg font-black text-[#061138]">
+                  {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت آنلاین کاملاً رایگان
+                  طی {toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز اول — بدون کارت بانکی
                 </h2>
-                <span
-                  className={`px-3 py-1 rounded-full text-[11px] font-black shrink-0 ${
-                    pkg.isRecommended
-                      ? 'bg-[#0057FF] text-white'
-                      : 'bg-[#E0ECFF] text-[#0057FF]'
-                  }`}
-                >
-                  {pkg.badge}
-                </span>
+                <p className="text-xs sm:text-sm text-[#475569] leading-6">
+                  همه امکانات تقویم، بیعانه و پیامک یادآوری دوطرفه از روز اول برای
+                  شما فعال است تا در عمل نتیجه را ببینید.
+                </p>
               </div>
-              <p className="text-xs text-[#475569] leading-relaxed">
-                {pkg.description}
+            </div>
+            <Link
+              to="/business/register"
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#061138] hover:bg-[#0057FF] text-white text-xs sm:text-sm font-extrabold transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>شروع رایگان کسب‌وکار</span>
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+          </div>
+
+          {/* ۳ اصل شفافیت مالی تایم‌تو */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div className="rounded-3xl border border-[#E2E8F0] bg-white p-6 space-y-2.5">
+              <div className="w-10 h-10 rounded-2xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center">
+                <CalendarCheck className="w-5 h-5" />
+              </div>
+              <h2 className="text-sm sm:text-base font-black text-[#061138]">
+                ابتدا تست کنید، سپس اشتراک بگیرید
+              </h2>
+              <p className="text-xs sm:text-[13px] text-[#475569] leading-6">
+                تا {toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز یا تکمیل{' '}
+                {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت اول بدون هیچ هزینه‌ای
+                از تمامی ابزارهای نوبت‌دهی آنلاین استفاده کنید.
               </p>
-
-              <div className="pt-2 pb-4 border-b border-[#E2E8F0]">
-                <span className="text-2xl sm:text-3xl font-extrabold text-[#061138] tabular-nums">
-                  {pkg.priceLabel}
-                </span>
-                <span className="text-xs font-bold text-[#64748B] mr-1.5">
-                  {pkg.periodLabel}
-                </span>
-                <span className="block text-xs font-extrabold text-[#059669] mt-1">
-                  ✓ همراه با ۱۰ نوبت هدیه (تا ۷ روز) + کارمزد ۰٪
-                </span>
-              </div>
-
-              <ul className="space-y-2.5 pt-2">
-                {pkg.features.map((feat, idx) => (
-                  <li
-                    key={idx}
-                    className="flex items-start gap-2 text-xs text-[#061138]"
-                  >
-                    <Check className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" />
-                    <span>{feat}</span>
-                  </li>
-                ))}
-              </ul>
             </div>
 
-            <Link to="/business/register">
-              <Button
-                variant={pkg.isRecommended ? 'primary' : 'outline'}
-                fullWidth
+            <div className="rounded-3xl border border-[#E2E8F0] bg-white p-6 space-y-2.5">
+              <div className="w-10 h-10 rounded-2xl bg-[#ECFDF5] text-[#059669] flex items-center justify-center">
+                <TrendingUp className="w-5 h-5" />
+              </div>
+              <h2 className="text-sm sm:text-base font-black text-[#061138]">
+                کارمزد ۰٪ از بیعانه و خدمات
+              </h2>
+              <p className="text-xs sm:text-[13px] text-[#475569] leading-6">
+                برخلاف پلتفرم‌های کمیسیونی، ۱۰۰٪ بیعانه پایه مشتری بدون کسر حتی
+                یک ریال کمیسیون مستقیم به کیف پول سالن شما واریز می‌شود.
+              </p>
+            </div>
+
+            <div className="rounded-3xl border border-[#E2E8F0] bg-white p-6 space-y-2.5">
+              <div className="w-10 h-10 rounded-2xl bg-[#F3F6FC] text-[#061138] flex items-center justify-center">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <h2 className="text-sm sm:text-base font-black text-[#061138]">
+                تسویه منظم هفتگی شبا (پایا)
+              </h2>
+              <p className="text-xs sm:text-[13px] text-[#475569] leading-6">
+                پس از انجام نوبت مشتری، کل بیعانه‌های جمع‌شده در سیکل هفتگی شنبه‌ها
+                به‌صورت خودکار به شماره شبای ثبت‌شده شما واریز می‌گردد.
+              </p>
+            </div>
+          </div>
+
+          {/* کارت‌های ۳ پکیج واقعی اشتراک ماهانه تایم‌تو */}
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+              <h2 className="text-xl sm:text-2xl font-black text-[#061138]">
+                پکیج‌های اشتراک ماهانه تایم‌تو
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                بدون تعهد بلندمدت · قابل ارتقا در هر زمان
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
+              {TIMETO_MONTHLY_PACKAGES.map((pkg, idx) => {
+                const isRecommended = idx === 1;
+                return (
+                  <div
+                    key={pkg.id}
+                    className={`rounded-3xl p-6 flex flex-col justify-between gap-6 border transition-all ${
+                      isRecommended
+                        ? 'border-[#0057FF] bg-white shadow-[0_16px_40px_-20px_rgba(0,87,255,0.28)]'
+                        : 'border-[#E2E8F0] bg-[#FAFCFF]'
+                    }`}
+                  >
+                    <div className="space-y-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-lg font-black text-[#061138]">
+                            {pkg.name}
+                          </h3>
+                          {isRecommended ? (
+                            <span className="text-[11px] font-extrabold text-[#0057FF] whitespace-nowrap shrink-0">
+                              پیشنهاد محبوب
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="text-xs font-bold text-[#0057FF] tabular-nums">
+                          {pkg.staffLimitLabel} · {pkg.monthlyBookingCapLabel}
+                        </p>
+                      </div>
+
+                      <p className="text-xs text-[#475569] leading-6">
+                        {pkg.audience}
+                      </p>
+
+                      <div className="pt-2 pb-4 border-b border-[#E2E8F0] tabular-nums">
+                        <span className="text-2xl sm:text-3xl font-black text-[#061138]">
+                          {toPersianDigits(
+                            pkg.monthlyPriceToman.toLocaleString('en-US')
+                          )}
+                        </span>
+                        <span className="text-xs font-bold text-[#64748B] mr-1.5">
+                          تومان / ماهانه
+                        </span>
+                        <span className="block text-xs font-bold text-[#059669] mt-1.5">
+                          همراه با {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت
+                          هدیه ({toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز) · کارمزد
+                          ۰٪
+                        </span>
+                      </div>
+
+                      <ul className="space-y-2.5">
+                        {pkg.features.map((feat) => (
+                          <li
+                            key={feat}
+                            className="flex items-start gap-2.5 text-xs text-[#334155] leading-5"
+                          >
+                            <Check className="w-4 h-4 text-[#0057FF] shrink-0 mt-0.5" />
+                            <span>{feat}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <Link
+                      to="/business/register"
+                      className={`w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition-colors whitespace-nowrap ${
+                        isRecommended
+                          ? 'bg-[#0057FF] hover:bg-[#061138] text-white'
+                          : 'bg-[#061138] hover:bg-[#0057FF] text-white'
+                      }`}
+                    >
+                      <span>شروع رایگان و انتخاب پکیج</span>
+                      <ArrowLeft className="w-4 h-4" />
+                    </Link>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* جایگاه‌های تبلیغاتی ۷ و ۱۴ روزه */}
+          <div className="rounded-3xl bg-[#061138] text-white p-6 sm:p-8 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div className="space-y-1.5">
+                <p className="text-xs font-extrabold text-[#60A5FA]">
+                  جایگاه‌های تبلیغاتی ۷ و ۱۴ روزه · گردش منصفانه ویترین
+                </p>
+                <h2 className="text-lg sm:text-2xl font-black text-white leading-snug">
+                  بنر صفحه اول و صدر نتایج جست‌وجو با تخفیف ویژه مشترکین
+                </h2>
+              </div>
+              <Link
+                to="/app/marketing"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0057FF] hover:bg-[#1D6BFF] text-white text-xs font-extrabold transition-colors whitespace-nowrap shrink-0"
               >
-                شروع رایگان ۷ روزه و انتخاب پکیج
-              </Button>
-            </Link>
-          </Card>
-        ))}
-      </div>
+                <span>پنل تبلیغات سالن</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </Link>
+            </div>
 
-      {/* بخش جایگاه‌های تبلیغاتی ۷ روزه و ۱۴ روزه (حداکثر ۲ هفته) */}
-      <div className="rounded-3xl bg-[#061138] text-white p-6 sm:p-8 space-y-5 border border-[#1E293B]">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#00E5FF]">
-              <Sparkles className="w-4 h-4" />
-              <span>
-                جایگاه‌های تبلیغاتی ۷ روزه و ۱۴ روزه (حداکثر ۲ هفته جهت گردش منصفانه ویترین)
-              </span>
-            </span>
-            <h2 className="text-lg sm:text-xl font-extrabold text-white">
-              بنر صفحه اول و صدر نتایج جست‌وجو با ۱۵٪ تا ۳۰٪ تخفیف ویژه مشترکین حرفه‌ای و VIP
-            </h2>
-          </div>
-          <Link to="/app/marketing">
-            <Button variant="accent" size="sm">
-              <span>ورود به پنل تبلیغات سالن ←</span>
-            </Button>
-          </Link>
-        </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-2">
+                <p className="text-[11px] font-extrabold text-[#60A5FA]">
+                  صدرنشینی در جست‌وجو
+                </p>
+                <h3 className="text-sm font-black text-white">
+                  پین در ردیف اول نتایج جست‌وجو
+                </h3>
+                <p className="text-slate-300 leading-6">
+                  نمایش تضمینی سالن شما در بالای فهرست جست‌وجوی خدمات و محله‌ها به
+                  مدت ۷ یا ۱۴ روز.
+                </p>
+                <p className="font-extrabold text-white pt-1.5 tabular-nums">
+                  ۵۹۰,۰۰۰ تومان (۷ روز) · ۹۹۰,۰۰۰ تومان (۱۴ روز)
+                </p>
+              </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <div className="p-4 rounded-2xl bg-white/10 border border-white/15 space-y-2">
-            <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#00E5FF]/20 text-[#00E5FF] font-extrabold">
-              ★ صدرنشینی در جست‌وجو (حداکثر ۲ هفته)
-            </span>
-            <h3 className="text-sm font-extrabold text-white">
-              پین در ردیف اول نتایج جست‌وجو (/search)
-            </h3>
-            <p className="text-slate-200 leading-relaxed">
-              نمایش تضمینی سالن شما در بالای فهرست جست‌وجوی خدمات و محله‌ها به مدت ۷ یا ۱۴ روز (حداکثر ۲ هفته).
-            </p>
-            <p className="font-extrabold text-[#00E5FF] pt-1 tabular-nums">
-              ۵۹۰,۰۰۰ تومان (۷ روزه) | ۹۹۰,۰۰۰ تومان (۱۴ روزه)
-            </p>
-          </div>
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-2">
+                <p className="text-[11px] font-extrabold text-[#60A5FA]">
+                  ویترین صفحه اول
+                </p>
+                <h3 className="text-sm font-black text-white">
+                  بنر اختصاصی در صفحه اصلی تایم‌تو
+                </h3>
+                <p className="text-slate-300 leading-6">
+                  قرارگیری بنر تصویری سالن شما در بخش پیشنهادهای ویژه رزرو آنلاین به
+                  مدت ۱ یا ۲ هفته.
+                </p>
+                <p className="font-extrabold text-white pt-1.5 tabular-nums">
+                  ۸۹۰,۰۰۰ تومان (۷ روز) · ۱,۴۹۰,۰۰۰ تومان (۱۴ روز)
+                </p>
+              </div>
 
-          <div className="p-4 rounded-2xl bg-white/10 border border-white/15 space-y-2">
-            <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#00E5FF]/20 text-[#00E5FF] font-extrabold">
-              ویترین صفحه اول (حداکثر ۲ هفته)
-            </span>
-            <h3 className="text-sm font-extrabold text-white">
-              بنر اختصاصی در صفحه اول تایم تو
-            </h3>
-            <p className="text-slate-200 leading-relaxed">
-              قرارگیری بنر تصویری بزرگ سالن شما در بخش «پیشنهادهای ویژه رزرو آنلاین» صفحه اصلی به مدت ۱ یا ۲ هفته.
-            </p>
-            <p className="font-extrabold text-[#00E5FF] pt-1 tabular-nums">
-              ۸۹۰,۰۰۰ تومان (۷ روزه) | ۱,۴۹۰,۰۰۰ تومان (۱۴ روزه)
-            </p>
-          </div>
-
-          <div className="p-4 rounded-2xl bg-white/10 border border-white/15 space-y-2">
-            <span className="inline-block px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-extrabold">
-              پکیج ترکیبی VIP (حداکثر ۲ هفته)
-            </span>
-            <h3 className="text-sm font-extrabold text-white">
-              ویترین طلایی اول صفحه اصلی + صدر جست‌وجو
-            </h3>
-            <p className="text-slate-200 leading-relaxed">
-              جایگاه اول اسلایدر صفحه اصلی به همراه پین هم‌زمان در صدر نتایج جست‌وجوی شهر (با ۱۵٪ و ۳۰٪ تخفیف پکیج‌های ۲ و ۳).
-            </p>
-            <p className="font-extrabold text-amber-300 pt-1 tabular-nums">
-              ۱,۱۹۰,۰۰۰ تومان (۷ روزه) | ۱,۹۹۰,۰۰۰ تومان (۱۴ روزه)
-            </p>
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-2">
+                <p className="text-[11px] font-extrabold text-[#FBBF24]">
+                  پکیج ترکیبی VIP
+                </p>
+                <h3 className="text-sm font-black text-white">
+                  ویترین طلایی + صدر جست‌وجو
+                </h3>
+                <p className="text-slate-300 leading-6">
+                  جایگاه اول اسلایدر صفحه اصلی به همراه پین هم‌زمان در صدر نتایج
+                  جست‌وجوی شهر.
+                </p>
+                <p className="font-extrabold text-[#FBBF24] pt-1.5 tabular-nums">
+                  ۱,۱۹۰,۰۰۰ تومان (۷ روز) · ۱,۹۹۰,۰۰۰ تومان (۱۴ روز)
+                </p>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1191,118 +1222,268 @@ export const PricingPage: React.FC = () => {
 
 /** ۵. صفحه درباره ما (/about) */
 export const AboutPage: React.FC = () => {
+  const [heroImgError, setHeroImgError] = useState(false);
+
   return (
-    <div className="space-y-10">
-      <PageHeader
-        kicker="معرفی پلتفرم"
-        title="درباره Timeto (تایم تو)"
-        subtitle="پلتفرم تخصصی رزرو آنلاین خدمات زیبایی و مدیریت یکپارچه سالن‌ها، آرایشگاه‌ها و متخصصان در ایران"
-        breadcrumbs={[{ label: 'صفحه اصلی', href: '/' }, { label: 'درباره ما' }]}
-      />
+    <div dir="rtl" className="bg-white min-h-[70vh]">
+      {/* هدر تحریریه مدرن درباره تایم‌تو */}
+      <section className="bg-[#F3F6FC] border-b border-[#E6ECF7] pt-10 pb-10 sm:pt-14 sm:pb-12 px-4 sm:px-6 lg:px-8">
+        <div className="max-w-5xl mx-auto space-y-4">
+          <nav
+            aria-label="مسیر صفحه"
+            className="flex items-center gap-2 text-xs text-[#64748B]"
+          >
+            <Link to="/" className="hover:text-[#0057FF] transition-colors">
+              صفحه اصلی
+            </Link>
+            <span aria-hidden="true">/</span>
+            <span className="text-[#061138] font-bold">درباره تایم‌تو</span>
+          </nav>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <Card className="lg:col-span-7 rounded-3xl space-y-4 flex flex-col justify-between">
-          <div className="space-y-3">
-            <p className="text-xs font-bold text-[#0057FF]">
-              ماموریت Timeto (تایم تو)
+          <div className="space-y-2.5 max-w-3xl">
+            <p className="text-xs font-extrabold text-[#0057FF]">
+              درباره پلتفرم Timeto
             </p>
-            <h2 className="text-lg sm:text-xl font-extrabold text-[#061138]">
-              ساده‌سازی رزرو نوبت برای مراجعان و نظم‌بخشی به تقویم سالن‌ها
-            </h2>
-            <p className="text-xs sm:text-sm text-[#334155] leading-relaxed">
-              پیدا کردن یک سالن زیبایی، آرایشگاه مردانه یا متخصص پوست مطمئن با
-              تعرفه‌های شفاف و زمان‌های آزاد واقعی، نباید نیازمند تماس‌های مکرر
-              تلفنی باشد. Timeto به مراجعان کمک می‌کند در هر ساعت از شبانه‌روز
-              نوبت خود را رزرو کنند و به صاحبان سالن‌ها ابزارهای حرفه‌ای برای
-              مدیریت تقویم، بیعانه و پرونده مشتریان می‌دهد.
+            <h1 className="text-2xl sm:text-4xl font-black text-[#061138] leading-tight tracking-tight">
+              زیرساخت مدرن نوبت‌دهی آنلاین و مدیریت سالن‌های زیبایی در ایران
+            </h1>
+            <p className="text-sm sm:text-[15px] text-[#475569] leading-7">
+              تایم‌تو برای پایان دادن به هماهنگی‌های تلفنی و دایرکتی ساخته شده است؛
+              تا مشتریان در چند ثانیه نوبت واقعی رزرو کنند و سالن‌ها با آرامش روی
+              کیفیت کار خود تمرکز داشته باشند.
             </p>
           </div>
+        </div>
+      </section>
 
-          <div className="grid grid-cols-3 gap-3 pt-4 border-t border-[#E6E0F5] text-xs">
-            <div>
-              <p className="text-base font-extrabold text-[#8B5CF6]">تقویم شمسی</p>
-              <p className="text-[#6B6480]">محاسبه دقیق ساعات کاری</p>
+      <div className="py-10 sm:py-14 px-4 sm:px-6 lg:px-8">
+        <div className="max-w-5xl mx-auto space-y-12">
+          {/* بخش ماموریت و تصویر واقعی مدرن */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-stretch">
+            <div className="lg:col-span-7 rounded-3xl border border-[#E2E8F0] bg-white p-6 sm:p-8 flex flex-col justify-between gap-6">
+              <div className="space-y-3">
+                <p className="text-xs font-extrabold text-[#0057FF]">
+                  ماموریت تایم‌تو
+                </p>
+                <h2 className="text-xl sm:text-2xl font-black text-[#061138] leading-snug">
+                  ساده‌سازی رزرو نوبت برای مراجعان و نظم‌بخشی به تقویم سالن‌ها
+                </h2>
+                <p className="text-sm text-[#334155] leading-8">
+                  پیدا کردن یک سالن زیبایی، آرایشگاه مردانه، کلینیک پوست و لیزر یا
+                  متخصص مستقل مطمئن با تعرفه‌های شفاف و زمان‌های آزاد واقعی نباید
+                  نیازمند تماس‌های مکرر باشد. تایم‌تو به مراجعان امکان رزرو آنلاین
+                  شبانه‌روزی می‌دهد و به صاحبان سالن‌ها تقویم چندمتخصصه، بیعانه
+                  هوشمند، یادآور پیامکی و پرونده مشتریان را یکجا ارائه می‌کند.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-4 pt-5 border-t border-[#E6ECF7]">
+                <div className="space-y-1">
+                  <p className="text-lg sm:text-xl font-black text-[#0057FF] tabular-nums">
+                    ۰٪ کارمزد
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    روی تمامی نوبت‌ها و بیعانه‌ها
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-lg sm:text-xl font-black text-[#061138] tabular-nums">
+                    {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت رایگان
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    هدیه شروع در {toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز اول
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-lg sm:text-xl font-black text-[#061138] tabular-nums">
+                    ۲۴/۷ آنلاین
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    رزرو بدون تماس و یادآور پیامکی
+                  </p>
+                </div>
+              </div>
             </div>
-            <div>
-              <p className="text-base font-extrabold text-[#8B5CF6]">تعرفه شفاف</p>
-              <p className="text-[#6B6480]">نمایش قیمت و زمان هر خدمت</p>
-            </div>
-            <div>
-              <p className="text-base font-extrabold text-[#8B5CF6]">یادآور پیامکی</p>
-              <p className="text-[#6B6480]">کاهش عدم حضور در نوبت‌ها</p>
+
+            <div className="lg:col-span-5 rounded-3xl overflow-hidden border border-[#E2E8F0] bg-[#061138] relative min-h-[260px]">
+              {!heroImgError ? (
+                <img
+                  src="/assets/beauty/salon-women-2.jpg"
+                  alt="فضای مدرن سالن زیبایی و تجربه رزرو آنلاین تایم‌تو"
+                  loading="lazy"
+                  onError={() => setHeroImgError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-[#061138] via-[#0B246A] to-[#0057FF] flex items-center justify-center p-8 text-white">
+                  <Sparkles className="w-10 h-10 opacity-80" />
+                </div>
+              )}
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#061138]/90 via-[#061138]/45 to-transparent p-6 text-white space-y-1">
+                <p className="text-xs font-extrabold text-[#60A5FA]">
+                  طراحی‌شده برای صنعت زیبایی ایران
+                </p>
+                <p className="text-sm sm:text-base font-black">
+                  ترکیب ویترین حرفه‌ای سالن و تقویم هوشمند شمسی
+                </p>
+              </div>
             </div>
           </div>
-        </Card>
 
-        <div className="lg:col-span-5">
-          <VisualMediaIllustration
-            theme="rose"
-            composition="mirror"
-            categoryLabel="تجربه مدرن رزرو"
-            title="طراحی‌شده برای صنعت زیبایی ایران"
-            subtitle="ترکیب ویترین آنلاین سالن و تقویم هوشمند"
-            city="سراسر ایران"
-            className="h-full min-h-[240px]"
-          />
+          {/* ۳ مخاطب اصلی تایم‌تو */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div className="rounded-3xl border border-[#E2E8F0] bg-[#FAFCFF] p-6 space-y-3">
+              <span className="w-10 h-10 rounded-2xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center">
+                <Users className="w-5 h-5" />
+              </span>
+              <h3 className="text-base font-black text-[#061138]">
+                برای مشتریان و مراجعان
+              </h3>
+              <p className="text-xs sm:text-[13px] text-[#475569] leading-7">
+                مشاهده فهرست کامل خدمات، تعرفه شفاف به تومان، نمونه‌کارها، نظرات
+                واقعی و ثبت نوبت آنلاین در چند ثانیه با کد رهگیری و پیامک یادآور.
+              </p>
+            </div>
+
+            <div className="rounded-3xl border border-[#E2E8F0] bg-[#FAFCFF] p-6 space-y-3">
+              <span className="w-10 h-10 rounded-2xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center">
+                <Building2 className="w-5 h-5" />
+              </span>
+              <h3 className="text-base font-black text-[#061138]">
+                برای سالن‌ها و کلینیک‌ها
+              </h3>
+              <p className="text-xs sm:text-[13px] text-[#475569] leading-7">
+                مدیریت تقویم چندین متخصص به‌صورت هم‌زمان، تنظیم بیعانه برای کاهش
+                کنسلی، گزارش درآمد روزانه و پرونده اختصاصی مراجعان در یک پنل یکپارچه.
+              </p>
+            </div>
+
+            <div className="rounded-3xl border border-[#E2E8F0] bg-[#FAFCFF] p-6 space-y-3">
+              <span className="w-10 h-10 rounded-2xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center">
+                <Sparkles className="w-5 h-5" />
+              </span>
+              <h3 className="text-base font-black text-[#061138]">
+                برای متخصصان مستقل
+              </h3>
+              <p className="text-xs sm:text-[13px] text-[#475569] leading-7">
+                لینک اختصاصی نوبت‌دهی برای بایو اینستاگرام، نمایش تخصص‌ها و
+                نمونه‌کارها، دریافت بیعانه امن و پذیرش خودکار مشتری بدون پاسخ‌گویی
+                مداوم به دایرکت.
+              </p>
+            </div>
+          </div>
+
+          {/* نماد اعتماد الکترونیکی (اینماد) — حفظ دقیق کد رسمی اینماد */}
+          <div className="rounded-3xl border border-[#E2E8F0] bg-white p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-6">
+            <div className="space-y-2 text-center sm:text-right">
+              <p className="text-xs font-extrabold text-[#0057FF]">
+                مجوز رسمی و نماد اعتماد الکترونیکی
+              </p>
+              <h3 className="text-base sm:text-lg font-black text-[#061138]">
+                دارای نماد اعتماد الکترونیکی (اینماد) از مرکز توسعه تجارت الکترونیکی
+              </h3>
+              <p className="text-xs sm:text-sm text-[#475569] leading-7 max-w-xl">
+                جهت استعلام اصالت و مشاهده شناسنامه نماد اعتماد الکترونیکی پلتفرم
+                تایم‌تو (timeto24.ir)، روی لوگوی اینماد کلیک فرمایید.
+              </p>
+            </div>
+
+            <div
+              className="shrink-0 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 flex items-center justify-center min-w-[110px] min-h-[110px]"
+              dangerouslySetInnerHTML={{
+                __html: `<a referrerpolicy='origin' target='_blank' href='https://trustseal.enamad.ir/?id=8562558&Code=FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp'><img referrerpolicy='origin' src='https://trustseal.enamad.ir/logo.aspx?id=8562558&Code=FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp' alt='' style='cursor:pointer' code='FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp'></a>`,
+              }}
+            />
+          </div>
+
+          {/* نوار اقدام نهایی */}
+          <div className="rounded-3xl bg-[#061138] text-white p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div className="space-y-1.5">
+              <h2 className="text-lg sm:text-xl font-black">
+                آماده شروع تجربه مدرن رزرو آنلاین هستید؟
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300 leading-6">
+                سالن خود را با {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت
+                رایگان راه‌اندازی کنید یا مقالات آموزشی تایم‌تو را بخوانید.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <Link
+                to="/business/register"
+                className="inline-flex items-center gap-1.5 px-5 py-3 rounded-xl bg-[#0057FF] hover:bg-[#1D6BFF] text-white text-xs sm:text-sm font-extrabold transition-colors whitespace-nowrap"
+              >
+                <span>ثبت کسب‌وکار</span>
+                <ArrowLeft className="w-4 h-4" />
+              </Link>
+              <Link
+                to="/blog"
+                className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs sm:text-sm font-extrabold transition-colors whitespace-nowrap"
+              >
+                <BookOpen className="w-4 h-4" />
+                <span>وبلاگ تایم‌تو</span>
+              </Link>
+            </div>
+          </div>
         </div>
       </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <Card className="rounded-3xl space-y-2.5">
-          <h3 className="text-base font-extrabold text-[#1E1B2E]">
-            برای مشتریان و مراجعان
-          </h3>
-          <p className="text-xs text-[#6B6480] leading-relaxed">
-            مشاهده فهرست کامل خدمات، تعرفه به تومان، نمونه‌کارها و ثبت نوبت
-            آنلاین با دریافت کد رهگیری.
-          </p>
-        </Card>
-
-        <Card className="rounded-3xl space-y-2.5">
-          <h3 className="text-base font-extrabold text-[#1E1B2E]">
-            برای سالن‌های زیبایی
-          </h3>
-          <p className="text-xs text-[#6B6480] leading-relaxed">
-            مدیریت تقویم چندین متخصص، تعریف ساعات کاری و استثنائات، و ثبت
-            پرونده مراجعان در یک محیط ساده.
-          </p>
-        </Card>
-
-        <Card className="rounded-3xl space-y-2.5">
-          <h3 className="text-base font-extrabold text-[#1E1B2E]">
-            برای متخصصان مستقل
-          </h3>
-          <p className="text-xs text-[#6B6480] leading-relaxed">
-            صفحه پروفایل اختصاصی برای معرفی تخصص‌ها، نمایش نمونه‌کارها و پذیرش
-            مستقیم نوبت از مراجعان.
-          </p>
-        </Card>
-      </div>
-
-      {/* نماد اعتماد الکترونیکی (اینماد) — فقط در صفحه درباره ما */}
-      <Card className="rounded-3xl flex flex-col sm:flex-row items-center justify-between gap-6 border border-[#E2E8F0] bg-white">
-        <div className="space-y-1.5 text-center sm:text-right">
-          <p className="text-xs font-extrabold text-[#0057FF]">
-            مجوز رسمی و نماد اعتماد الکترونیکی
-          </p>
-          <h3 className="text-base font-extrabold text-[#061138]">
-            دارای نماد اعتماد الکترونیکی (اینماد) از مرکز توسعه تجارت الکترونیکی
-          </h3>
-          <p className="text-xs text-[#64748B] leading-relaxed max-w-xl">
-            جهت استعلام اصالت و مشاهده شناسنامه نماد اعتماد الکترونیکی پلتفرم تایم تو (timeto24.ir)، روی لوگوی اینماد کلیک فرمایید.
-          </p>
-        </div>
-
-        <div
-          className="shrink-0 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 flex items-center justify-center min-w-[110px] min-h-[110px]"
-          dangerouslySetInnerHTML={{
-            __html: `<a referrerpolicy='origin' target='_blank' href='https://trustseal.enamad.ir/?id=8562558&Code=FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp'><img referrerpolicy='origin' src='https://trustseal.enamad.ir/logo.aspx?id=8562558&Code=FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp' alt='' style='cursor:pointer' code='FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp'></a>`,
-          }}
-        />
-      </Card>
     </div>
   );
 };
 
 /** ۶. صفحه راهنما و پشتیبانی (/help) */
-export const HelpPage: React.FC = () => <SupportCenterView />;
+export const HelpPage: React.FC = () => (
+  <div dir="rtl" className="bg-white min-h-[70vh]">
+    {/* هدر مدرن یکپارچه با برند جدید تایم‌تو */}
+    <section className="bg-[#F3F6FC] border-b border-[#E6ECF7] pt-10 pb-9 sm:pt-14 sm:pb-11 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-5xl mx-auto space-y-4">
+        <nav
+          aria-label="مسیر صفحه"
+          className="flex items-center gap-2 text-xs text-[#64748B]"
+        >
+          <Link to="/" className="hover:text-[#0057FF] transition-colors">
+            صفحه اصلی
+          </Link>
+          <span aria-hidden="true">/</span>
+          <span className="text-[#061138] font-bold">پشتیبانی و راهنما</span>
+        </nav>
+
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="space-y-2 max-w-2xl">
+            <p className="text-xs font-extrabold text-[#0057FF]">
+              پاسخگویی مستقیم به مشتریان و صاحبان کسب‌وکار
+            </p>
+            <h1 className="text-2xl sm:text-4xl font-black text-[#061138] leading-tight tracking-tight">
+              مرکز پشتیبانی و راهنمای تایم‌تو
+            </h1>
+            <p className="text-sm sm:text-[15px] text-[#475569] leading-7">
+              برای پیگیری نوبت، راه‌اندازی پنل سالن یا پرسش درباره اشتراک‌ها
+              می‌توانید مستقیم تماس بگیرید، تیکت ثبت کنید یا پاسخ سوالات متداول را
+              ببینید.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              to="/blog"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] text-xs font-extrabold text-[#061138] hover:text-[#0057FF] transition-colors whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#0057FF]" />
+              <span>وبلاگ تایم‌تو</span>
+            </Link>
+            <Link
+              to="/guides"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] text-xs font-extrabold text-[#061138] hover:text-[#0057FF] transition-colors whitespace-nowrap"
+            >
+              <span>مرکز آموزش‌ها</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div className="py-8 sm:py-12 px-4 sm:px-6 lg:px-8">
+      <SupportCenterView hideHeader />
+    </div>
+  </div>
+);

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link,
+  useLocation,
   useNavigate,
   useParams,
   useSearchParams,
@@ -40,6 +41,11 @@ import QRCode from 'qrcode';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { CustomerMinimalSubHeader } from './CustomerAccountSubPages';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
+import {
+  buildGuestLoginRedirectUrl,
+  GuestRegistrationGateModal,
+  isRegisteredCustomerUser,
+} from '../../components/customer/GuestRegistrationGateModal';
 import {
   DEFAULT_STORY_COVER_URL,
   InstagramStoryCircle,
@@ -209,6 +215,14 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     amountPaidToman: number;
   } | null>(null);
 
+  const location = useLocation();
+  const isRealLoggedInUser = isRegisteredCustomerUser(authUser);
+  const guestLoginHref = buildGuestLoginRedirectUrl(
+    location.pathname,
+    location.search
+  );
+  const [guestGateAction, setGuestGateAction] = useState<string | null>(null);
+
   const [step, setStep] = useState<MinimalBookingStep>(1);
   const [stepTransition, setStepTransition] = useState<
     'none' | 'forward' | 'backward'
@@ -227,6 +241,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   }, [step]);
   const initializedBookingSlugRef = useRef<string | null>(null);
   const goToStep = (nextStep: MinimalBookingStep) => {
+    if (nextStep >= 2 && !isRealLoggedInUser) {
+      setGuestGateAction('انتخاب زمان و ثبت نوبت');
+      return;
+    }
     if (nextStep >= 2 && selectedServiceIds.length === 0) {
       return;
     }
@@ -499,7 +517,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     } else if (bizServices.length === 0) {
       setActiveSection('workshops');
     }
-    if (requestedWorkshopId) {
+    if (requestedWorkshopId && isRealLoggedInUser) {
       const matched = publicWorkshops.find(
         (w) => w.id === requestedWorkshopId
       );
@@ -523,6 +541,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     bizServices.length,
     authUser?.fullName,
     authUser?.phone,
+    isRealLoggedInUser,
   ]);
 
   // تایید بازگشت پرداخت زیبال برای ثبت‌نام در دوره‌ها و ورکشاپ‌ها
@@ -1689,6 +1708,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   };
 
   const handleCompletePayment = async () => {
+    if (!isRealLoggedInUser) {
+      setGuestGateAction('تکمیل رزرو و پرداخت نوبت');
+      return;
+    }
     setFormError('');
     if (
       !bookingDraft.customerName.trim() ||
@@ -1956,6 +1979,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   const isFav = favoriteBusinessIds.includes(business.id);
 
   const openMinimalWorkshopModal = (workshop: BusinessWorkshopItem) => {
+    if (!isRealLoggedInUser) {
+      setGuestGateAction('ثبت‌نام در دوره و ورکشاپ');
+      return;
+    }
     setSelectedWorkshopForModal(workshop);
     setWorkshopSuccessReg(null);
     setWorkshopFormError('');
@@ -1982,6 +2009,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
   const handleMinimalWorkshopSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isRealLoggedInUser) {
+      setGuestGateAction('ثبت‌نام در دوره و ورکشاپ');
+      return;
+    }
     if (!selectedWorkshopForModal || !business) return;
     setWorkshopFormError('');
     setWorkshopZibalCard(null);
@@ -2316,7 +2347,13 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => toggleFavoriteBusiness(business.id)}
+                onClick={() => {
+                  if (!isRealLoggedInUser) {
+                    setGuestGateAction('افزودن سالن به علاقه‌مندی‌ها');
+                    return;
+                  }
+                  toggleFavoriteBusiness(business.id);
+                }}
                 aria-label="نشان کردن سالن"
                 className="absolute top-3 left-3 w-9 h-9 rounded-full bg-white/90 dark:bg-slate-900/90 flex items-center justify-center shadow-sm cursor-pointer"
               >
@@ -2448,6 +2485,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                       type="button"
                       data-testid="minimal-action-consultation"
                       onClick={() => {
+                        if (!isRealLoggedInUser) {
+                          setGuestGateAction('درخواست مشاوره از سالن');
+                          return;
+                        }
                         setConsultSubmitted(false);
                         setConsultPhone(authUser?.phone || '');
                         setActiveSalonModal('CONSULTATION');
@@ -4176,6 +4217,11 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
+                    if (!isRealLoggedInUser) {
+                      setActiveSalonModal(null);
+                      setGuestGateAction('ثبت امتیاز و دیدگاه');
+                      return;
+                    }
                     if (reviewRating < 1 || reviewRating > 5) {
                       showToast(
                         'لطفاً ابتدا بین ۱ تا ۵ ستاره انتخاب کنید.',
@@ -4683,6 +4729,17 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           </div>
         </div>
       ) : null}
+
+      <GuestRegistrationGateModal
+        open={Boolean(guestGateAction)}
+        actionLabel={guestGateAction || 'انجام این اقدام'}
+        redirectHref={guestLoginHref}
+        onClose={() => setGuestGateAction(null)}
+        onProceedToAuth={(href) => {
+          setGuestGateAction(null);
+          navigate(href);
+        }}
+      />
     </div>
   );
 };

@@ -171,9 +171,17 @@ export const BusinessRegisterPage: React.FC = () => {
     [currentBusiness]
   );
 
+  const [step, setStep] = useState<RegisterStepId>(() =>
+    savedProgress?.phase === 'REGISTER' ? savedProgress.registerStep : 'PHONE'
+  );
+  const isMidRegisterFlowRef = useRef(false);
+
   // اگر کاربر در میانه مسیر ویزارد ۶ مرحله‌ای بوده است، مستقیماً به همان مرحله هدایت می‌شود
   // و هرگز تا تکمیل کامل مراحل اجازه ورود به /app داده نمی‌شود
   useEffect(() => {
+    if (isMidRegisterFlowRef.current || step === 'INTRO' || step === 'OTP') {
+      return;
+    }
     if (savedProgress?.phase === 'ONBOARDING') {
       navigate('/business/onboarding', { replace: true });
       return;
@@ -196,11 +204,8 @@ export const BusinessRegisterPage: React.FC = () => {
     navigate,
     savedProgress,
     searchParams,
+    step,
   ]);
-
-  const [step, setStep] = useState<RegisterStepId>(() =>
-    savedProgress?.phase === 'REGISTER' ? savedProgress.registerStep : 'PHONE'
-  );
   const [phoneInput, setPhoneInput] = useState<string>(
     () =>
       (savedProgress?.phase === 'REGISTER' ? savedProgress.phone : '') ||
@@ -456,21 +461,39 @@ export const BusinessRegisterPage: React.FC = () => {
 
     setOtpError('');
     setOtpVerified(true);
+    isMidRegisterFlowRef.current = true;
     otpRefs.current.forEach((el) => el?.blur());
     if (otpAdvanceTimerRef.current !== null) {
       window.clearTimeout(otpAdvanceTimerRef.current);
     }
-    otpAdvanceTimerRef.current = window.setTimeout(() => {
-      saveOnboardingProgressToStorage({
-        phase: 'REGISTER',
-        registerStep: 'INTRO',
-        phone: effectivePhone,
-        selectedPillId,
-      });
-      setOtpVerified(false);
-      setStep('INTRO');
-      otpAdvanceTimerRef.current = null;
-    }, 750);
+
+    // ثبت و تایید واقعی OTP روی سرور برای صاحب کسب‌وکار جدید جهت صدور نشست ماندگار پیش از معرفی سالن
+    void (async () => {
+      try {
+        if (effectivePhone) {
+          await verifyOtpLogin(effectivePhone, codeToVerify);
+        }
+        otpAdvanceTimerRef.current = window.setTimeout(() => {
+          saveOnboardingProgressToStorage({
+            phase: 'REGISTER',
+            registerStep: 'INTRO',
+            phone: effectivePhone,
+            selectedPillId,
+          });
+          setOtpVerified(false);
+          setStep('INTRO');
+          otpAdvanceTimerRef.current = null;
+        }, 450);
+      } catch (err) {
+        isMidRegisterFlowRef.current = false;
+        setOtpVerified(false);
+        setOtpError(
+          err instanceof Error
+            ? err.message
+            : 'کد تایید واردشده صحیح نیست. لطفاً دوباره بررسی کنید.'
+        );
+      }
+    })();
   };
 
   const handleOtpDigitChange = (index: number, rawValue: string) => {
@@ -860,7 +883,14 @@ export const BusinessRegisterPage: React.FC = () => {
               ) : (
                 <button
                   type="button"
-                  onClick={() => setOtpCountdown(115)}
+                  onClick={() => {
+                    const effectivePhone =
+                      normalizeIranMobileInput(phoneInput) || onboardingDraft.phone || '';
+                    setOtpCountdown(115);
+                    if (effectivePhone) {
+                      void requestOtpLogin(effectivePhone).catch(() => undefined);
+                    }
+                  }}
                   className="font-extrabold text-[#0057FF] hover:underline cursor-pointer"
                 >
                   ارسال مجدد کد پیامکی
@@ -873,7 +903,7 @@ export const BusinessRegisterPage: React.FC = () => {
                 disabled={otpVerified}
                 onClick={() => {
                   setOtpDigits(['1', '2', '3', '4', '5', '6']);
-                  triggerOtpSuccessTransition();
+                  triggerOtpSuccessTransition('123456');
                 }}
                 className="text-[11px] font-extrabold text-[#0057FF] bg-[#EFF6FF] hover:bg-[#DBEAFE] px-2.5 py-1 rounded-full cursor-pointer transition-colors disabled:opacity-60"
               >
@@ -1278,12 +1308,24 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   const isTeamMode = (onboardingDraft.teamEnvironment || 'SOLO') === 'TEAM';
   const totalWizardSteps = isTeamMode ? 6 : 5;
 
-  // اگر کاربر در حالت تک‌نفره قرار گرفت، مرحله تیمی را به صورت امن رد کند
+  // اگر کاربر در حالت تک‌نفره قرار گرفت یا هنوز خدمتی انتخاب نکرده، به مرحله مجاز هدایت شود
   useEffect(() => {
+    if (
+      (stage === 'STEP_TEAM_STAFF' ||
+        stage === 'STEP_4_HOURS' ||
+        stage === 'STEP_5_RULES' ||
+        stage === 'STEP_6_PROFILE' ||
+        stage === 'CELEBRATION') &&
+      onboardingDraft.services.length === 0
+    ) {
+      setServicesValidationError(true);
+      setStage('STEP_2_SERVICES');
+      return;
+    }
     if (stage === 'STEP_TEAM_STAFF' && !isTeamMode) {
       setStage('STEP_2_SERVICES');
     }
-  }, [stage, isTeamMode]);
+  }, [stage, isTeamMode, onboardingDraft.services.length]);
 
   // ذخیره خودکار مرحله فعلی ویزارد برای ادامه مسیر در مراجعات بعدی
   useEffect(() => {
@@ -1355,8 +1397,15 @@ export const BusinessOnboardingStepPage: React.FC = () => {
 
   // استیت مرحله ۲ (پنل باز و بسته شونده خدمات انتخاب‌شده، دراور زیردسته‌ها و ویرایشگر خدمت)
   const [selectedServicesPanelOpen, setSelectedServicesPanelOpen] = useState(true);
+  const [servicesValidationError, setServicesValidationError] = useState(false);
   const [activeCategoryDrawer, setActiveCategoryDrawer] =
     useState<OnboardingServiceCategoryGroup | null>(null);
+
+  useEffect(() => {
+    if (onboardingDraft.services.length > 0 && servicesValidationError) {
+      setServicesValidationError(false);
+    }
+  }, [onboardingDraft.services.length, servicesValidationError]);
   const [serviceEditorState, setServiceEditorState] = useState<
     | {
         mode: 'ADD' | 'EDIT';
@@ -2375,7 +2424,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
       className="min-h-screen bg-white text-[#061138] flex flex-col justify-between py-5 px-4 sm:px-6"
     >
       {/* هدر ثابت مراحل ویزارد */}
-      <div className="w-full max-w-[460px] mx-auto space-y-3">
+      <div className="w-full max-w-[460px] mx-auto space-y-3 pb-4 border-b border-[#E2E8F0]">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
@@ -2405,7 +2454,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
       </div>
 
       {/* محتوای مرحله جاری */}
-      <div className="w-full max-w-[460px] mx-auto flex-1 py-6 flex flex-col justify-between">
+      <div className="w-full max-w-[460px] mx-auto flex-1 py-5 flex flex-col justify-between">
         {/* مرحله ۱ از ۶: چه محیطی میخوای؟ (Screenshot 202) */}
         {stage === 'STEP_1_ENVIRONMENT' ? (
           <div
@@ -2494,14 +2543,16 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="wizard-step-1-next"
-              onClick={() => setStage('STEP_2_SERVICES')}
-              className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
-            >
-              ادامه
-            </button>
+            <div className="pt-4 border-t border-[#E2E8F0]">
+              <button
+                type="button"
+                data-testid="wizard-step-1-next"
+                onClick={() => setStage('STEP_2_SERVICES')}
+                className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
+              >
+                ادامه
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -2529,84 +2580,100 @@ export const BusinessOnboardingStepPage: React.FC = () => {
 
               {/* بخش باز و بسته شونده «خدمات انتخاب‌شده» در بالای صفحه */}
               {onboardingDraft.services.length > 0 ? (
-                <div
-                  data-testid="selected-services-accordion"
-                  className="rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] overflow-hidden"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedServicesPanelOpen((prev) => !prev)}
-                    className="w-full px-4 py-3 flex items-center justify-between gap-2 text-right cursor-pointer hover:bg-white/70 transition-colors"
+                <div className="pt-4 border-t border-[#E2E8F0] space-y-4">
+                  <div
+                    data-testid="selected-services-accordion"
+                    className="rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] overflow-hidden"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-xs sm:text-sm font-black text-[#061138]">
-                        خدمات انتخاب‌شده
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-[#061138] text-white text-[10px] font-extrabold tabular-nums">
-                        {toPersianDigits(onboardingDraft.services.length)} خدمت
-                      </span>
-                    </div>
-                    <ChevronDown
-                      className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
-                        selectedServicesPanelOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedServicesPanelOpen((prev) => !prev)}
+                      className="w-full px-4 py-3 flex items-center justify-between gap-2 text-right cursor-pointer hover:bg-white/70 transition-colors"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs sm:text-sm font-black text-[#061138]">
+                          خدمات انتخاب‌شده
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-[#061138] text-white text-[10px] font-extrabold tabular-nums">
+                          {toPersianDigits(onboardingDraft.services.length)} خدمت
+                        </span>
+                      </div>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                          selectedServicesPanelOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
 
-                  {selectedServicesPanelOpen ? (
-                    <div className="px-3 pb-3 pt-1 space-y-2 border-t border-[#E2E8F0] max-h-[240px] overflow-y-auto">
-                      {onboardingDraft.services.map((srv) => (
-                        <div
-                          key={srv.id}
-                          data-testid={`selected-service-row-${srv.id}`}
-                          className="rounded-xl bg-white border border-[#E2E8F0] px-3 py-2.5 flex items-center justify-between gap-2.5"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <p className="text-xs font-black text-[#061138] truncate">
-                                {srv.title}
+                    {selectedServicesPanelOpen ? (
+                      <div className="px-3 pb-3 pt-2 space-y-2 border-t border-[#E2E8F0] max-h-[240px] overflow-y-auto">
+                        {onboardingDraft.services.map((srv) => (
+                          <div
+                            key={srv.id}
+                            data-testid={`selected-service-row-${srv.id}`}
+                            className="rounded-xl bg-white border border-[#E2E8F0] px-3 py-2.5 flex items-center justify-between gap-2.5"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <p className="text-xs font-black text-[#061138] truncate">
+                                  {srv.title}
+                                </p>
+                                <span className="text-[10px] font-semibold text-[#64748B] shrink-0">
+                                  · {srv.category}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[#64748B] tabular-nums truncate">
+                                {formatDurationMinutes(srv.durationMinutes)} ·{' '}
+                                <span className="font-extrabold text-[#0057FF]">
+                                  {formatDraftServicePrice(srv)}
+                                </span>
+                                {srv.addons && srv.addons.length > 0
+                                  ? ` · +${toPersianDigits(srv.addons.length)} خدمت جانبی`
+                                  : ''}
                               </p>
-                              <span className="text-[10px] font-semibold text-[#64748B] shrink-0">
-                                · {srv.category}
-                              </span>
                             </div>
-                            <p className="text-[11px] text-[#64748B] tabular-nums truncate">
-                              {formatDurationMinutes(srv.durationMinutes)} ·{' '}
-                              <span className="font-extrabold text-[#0057FF]">
-                                {formatDraftServicePrice(srv)}
-                              </span>
-                              {srv.addons && srv.addons.length > 0
-                                ? ` · +${toPersianDigits(srv.addons.length)} خدمت جانبی`
-                                : ''}
-                            </p>
-                          </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              aria-label={`ویرایش ${srv.title}`}
-                              data-testid={`edit-selected-service-${srv.id}`}
-                              onClick={() => openEditServiceEditor(srv)}
-                              className="w-8 h-8 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#0057FF] hover:text-[#0057FF] text-[#334155] inline-flex items-center justify-center cursor-pointer transition-colors"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`حذف ${srv.title}`}
-                              data-testid={`remove-selected-service-${srv.id}`}
-                              onClick={() => handleRemoveDraftService(srv.id)}
-                              className="w-8 h-8 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#EF4444] hover:text-[#EF4444] text-[#64748B] inline-flex items-center justify-center cursor-pointer transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                aria-label={`ویرایش ${srv.title}`}
+                                data-testid={`edit-selected-service-${srv.id}`}
+                                onClick={() => openEditServiceEditor(srv)}
+                                className="w-8 h-8 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#0057FF] hover:text-[#0057FF] text-[#334155] inline-flex items-center justify-center cursor-pointer transition-colors"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`حذف ${srv.title}`}
+                                data-testid={`remove-selected-service-${srv.id}`}
+                                onClick={() => handleRemoveDraftService(srv.id)}
+                                className="w-8 h-8 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#EF4444] hover:text-[#EF4444] text-[#64748B] inline-flex items-center justify-center cursor-pointer transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[11px] font-extrabold text-[#64748B] shrink-0">
+                      انتخاب از دسته‌بندی خدمات
+                    </span>
+                    <span className="flex-1 h-px bg-[#E2E8F0]" />
+                  </div>
                 </div>
-              ) : null}
+              ) : (
+                <div className="flex items-center gap-2.5 pt-3 border-t border-[#E2E8F0]">
+                  <span className="text-[11px] font-extrabold text-[#64748B] shrink-0">
+                    دسته‌بندی خدمات
+                  </span>
+                  <span className="flex-1 h-px bg-[#E2E8F0]" />
+                </div>
+              )}
 
               {/* لیست دسته‌بندی‌های خدمات دقیقاً به سبک مینیمال */}
               <div className="space-y-2 max-h-[380px] overflow-y-auto pr-0.5">
@@ -2646,19 +2713,45 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="wizard-step-2-next"
-              onClick={() =>
-                setStage(isTeamMode ? 'STEP_TEAM_STAFF' : 'STEP_4_HOURS')
-              }
-              className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
-            >
-              ذخیره انتخاب
-              {onboardingDraft.services.length > 0
-                ? ` (${toPersianDigits(onboardingDraft.services.length)} خدمت)`
-                : ''}
-            </button>
+            <div className="space-y-2.5 pt-4 border-t border-[#E2E8F0]">
+              {servicesValidationError && onboardingDraft.services.length === 0 ? (
+                <div
+                  role="alert"
+                  data-testid="wizard-step-2-error"
+                  className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 py-2.5 text-center text-xs font-extrabold text-[#B91C1C]"
+                >
+                  برای رفتن به مرحله بعد، انتخاب یا ثبت حداقل یک خدمت الزامی است.
+                </div>
+              ) : null}
+
+              <button
+                type="button"
+                data-testid="wizard-step-2-next"
+                aria-disabled={onboardingDraft.services.length === 0}
+                onClick={() => {
+                  if (onboardingDraft.services.length === 0) {
+                    setServicesValidationError(true);
+                    showToast(
+                      'لطفاً ابتدا حداقل یک خدمت را انتخاب یا اضافه کنید.',
+                      'warning'
+                    );
+                    return;
+                  }
+                  setServicesValidationError(false);
+                  setStage(isTeamMode ? 'STEP_TEAM_STAFF' : 'STEP_4_HOURS');
+                }}
+                className={`w-full rounded-2xl py-3.5 px-6 text-sm font-black transition-all cursor-pointer ${
+                  onboardingDraft.services.length === 0
+                    ? 'bg-[#94A3B8] hover:bg-[#64748B] text-white'
+                    : 'bg-[#061138] hover:bg-[#0B1E5B] text-white'
+                }`}
+              >
+                ذخیره انتخاب
+                {onboardingDraft.services.length > 0
+                  ? ` (${toPersianDigits(onboardingDraft.services.length)} خدمت)`
+                  : ' (حداقل ۱ خدمت)'}
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -2743,7 +2836,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               {onboardingDraft.staff.length > 0 ? (
                 <div
                   data-testid="team-members-list"
-                  className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5"
+                  className="pt-4 border-t border-[#E2E8F0] space-y-2 max-h-[260px] overflow-y-auto pr-0.5"
                 >
                   <div className="flex items-center justify-between px-1">
                     <span className="text-xs font-extrabold text-[#334155]">
@@ -2822,86 +2915,92 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                   })}
                 </div>
               ) : (
-                <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC]/70 px-4 py-3.5 text-center">
-                  <p className="text-[11px] font-semibold text-[#64748B] leading-relaxed">
-                    {onboardingDraft.includeOwnerAsSpecialist ?? true
-                      ? 'فعلاً خودتان به‌عنوان متخصص ثبت می‌شوید؛ هر زمان بخواهید می‌توانید از همینجا یا پیشخوان پرسنل اضافه کنید.'
-                      : 'برای ادامه، خودتان را فعال کنید یا حداقل یک پرسنل اضافه نمایید.'}
-                  </p>
+                <div className="pt-4 border-t border-[#E2E8F0]">
+                  <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC]/70 px-4 py-3.5 text-center">
+                    <p className="text-[11px] font-semibold text-[#64748B] leading-relaxed">
+                      {onboardingDraft.includeOwnerAsSpecialist ?? true
+                        ? 'فعلاً خودتان به‌عنوان متخصص ثبت می‌شوید؛ هر زمان بخواهید می‌توانید از همینجا یا پیشخوان پرسنل اضافه کنید.'
+                        : 'برای ادامه، خودتان را فعال کنید یا حداقل یک پرسنل اضافه نمایید.'}
+                    </p>
+                  </div>
                 </div>
               )}
 
               {/* راهنمای شفاف تفاوت پرسنل داخلی و متخصص پروفایل‌دار + ساعت کاری */}
-              <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setTeamGuideOpen((prev) => !prev)}
-                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right cursor-pointer hover:bg-white/70 transition-colors"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Info className="w-4 h-4 text-[#0057FF] shrink-0" />
-                    <span className="text-[11px] font-extrabold text-[#061138]">
-                      فرق پرسنل داخلی و متخصص پروفایل‌دار + ساعت کاری‌شون چطوریه؟
-                    </span>
-                  </div>
-                  <ChevronDown
-                    className={`w-4 h-4 text-[#64748B] shrink-0 transition-transform duration-200 ${
-                      teamGuideOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-                {teamGuideOpen ? (
-                  <div className="px-3.5 pb-3 pt-2 border-t border-[#E2E8F0] space-y-2 text-[11px] leading-relaxed text-[#334155]">
-                    <p>
-                      <span className="font-black text-[#061138]">
-                        • پرسنل داخلی:
-                      </span>{' '}
-                      پروفایل جداگانه ندارد و مدیریت نوبت‌ها و خدماتش با شماست.{' '}
-                      <span className="font-bold text-[#0057FF]">
-                        ساعت کاری او طبق ساعت کاری مجموعه
-                      </span>{' '}
-                      (که در مرحله بعد ثبت می‌کنید) تنظیم می‌شود و در پیشخوان قابل تغییر به شیفت اختصاصی است.
-                    </p>
-                    <p>
-                      <span className="font-black text-[#061138]">
-                        • متخصص پروفایل‌دار:
-                      </span>{' '}
-                      حساب مستقل دارد؛{' '}
-                      <span className="font-bold text-[#0057FF]">
-                        ساعت کاری، مرخصی و تقویم شخصی کاملاً دست خودش است
-                      </span>{' '}
-                      و مدیر سالن فقط نوبت‌های ثبت‌شده در مجموعه، لاین‌های مجاز و تسویه مالی آن را می‌بیند.
-                    </p>
-                  </div>
-                ) : null}
+              <div className="pt-4 border-t border-[#E2E8F0]">
+                <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setTeamGuideOpen((prev) => !prev)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right cursor-pointer hover:bg-white/70 transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Info className="w-4 h-4 text-[#0057FF] shrink-0" />
+                      <span className="text-[11px] font-extrabold text-[#061138]">
+                        فرق پرسنل داخلی و متخصص پروفایل‌دار + ساعت کاری‌شون چطوریه؟
+                      </span>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#64748B] shrink-0 transition-transform duration-200 ${
+                        teamGuideOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {teamGuideOpen ? (
+                    <div className="px-3.5 pb-3 pt-2 border-t border-[#E2E8F0] space-y-2 text-[11px] leading-relaxed text-[#334155]">
+                      <p>
+                        <span className="font-black text-[#061138]">
+                          • پرسنل داخلی:
+                        </span>{' '}
+                        پروفایل جداگانه ندارد و مدیریت نوبت‌ها و خدماتش با شماست.{' '}
+                        <span className="font-bold text-[#0057FF]">
+                          ساعت کاری او طبق ساعت کاری مجموعه
+                        </span>{' '}
+                        (که در مرحله بعد ثبت می‌کنید) تنظیم می‌شود و در پیشخوان قابل تغییر به شیفت اختصاصی است.
+                      </p>
+                      <p>
+                        <span className="font-black text-[#061138]">
+                          • متخصص پروفایل‌دار:
+                        </span>{' '}
+                        حساب مستقل دارد؛{' '}
+                        <span className="font-bold text-[#0057FF]">
+                          ساعت کاری، مرخصی و تقویم شخصی کاملاً دست خودش است
+                        </span>{' '}
+                        و مدیر سالن فقط نوبت‌های ثبت‌شده در مجموعه، لاین‌های مجاز و تسویه مالی آن را می‌بیند.
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="wizard-step-team-next"
-              onClick={() => {
-                const includeOwner =
-                  onboardingDraft.includeOwnerAsSpecialist ?? true;
-                if (!includeOwner && onboardingDraft.staff.length === 0) {
-                  showToast(
-                    'حداقل یک متخصص (خودتان یا یکی از اعضای تیم) باید فعال باشد.',
-                    'warning'
-                  );
-                  return;
-                }
-                setStage('STEP_4_HOURS');
-              }}
-              className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
-            >
-              ادامه
-              {onboardingDraft.staff.length > 0
-                ? ` (${toPersianDigits(
-                    onboardingDraft.staff.length +
-                      (onboardingDraft.includeOwnerAsSpecialist ?? true ? 1 : 0)
-                  )} متخصص)`
-                : ''}
-            </button>
+            <div className="pt-4 border-t border-[#E2E8F0]">
+              <button
+                type="button"
+                data-testid="wizard-step-team-next"
+                onClick={() => {
+                  const includeOwner =
+                    onboardingDraft.includeOwnerAsSpecialist ?? true;
+                  if (!includeOwner && onboardingDraft.staff.length === 0) {
+                    showToast(
+                      'حداقل یک متخصص (خودتان یا یکی از اعضای تیم) باید فعال باشد.',
+                      'warning'
+                    );
+                    return;
+                  }
+                  setStage('STEP_4_HOURS');
+                }}
+                className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
+              >
+                ادامه
+                {onboardingDraft.staff.length > 0
+                  ? ` (${toPersianDigits(
+                      onboardingDraft.staff.length +
+                        (onboardingDraft.includeOwnerAsSpecialist ?? true ? 1 : 0)
+                    )} متخصص)`
+                  : ''}
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -2921,7 +3020,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                 </p>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 py-3 border-y border-[#E2E8F0]">
                 <span className="text-[11px] font-bold text-[#64748B]">
                   الگوی شنبه روی همه روزها
                 </span>
@@ -3196,58 +3295,60 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="wizard-step-4-next"
-              onClick={() => {
-                const openDays = onboardingDraft.workingHours.filter(
-                  (d) => d.isOpen
-                );
-                if (openDays.length === 0) {
-                  showToast(
-                    'همه روزهای هفته بسته است. لطفاً حداقل یک روز کاری فعال انتخاب کنید.',
-                    'warning'
+            <div className="pt-4 border-t border-[#E2E8F0]">
+              <button
+                type="button"
+                data-testid="wizard-step-4-next"
+                onClick={() => {
+                  const openDays = onboardingDraft.workingHours.filter(
+                    (d) => d.isOpen
                   );
-                  return;
-                }
-                for (const d of openDays) {
-                  const openMin = parseTimeToMinutes(d.openTime);
-                  const closeMin = parseTimeToMinutes(d.closeTime);
-                  if (closeMin <= openMin) {
+                  if (openDays.length === 0) {
                     showToast(
-                      `در روز «${d.dayName}»، ساعت پایان (${d.closeTime}) باید بعد از ساعت شروع (${d.openTime}) باشد.`,
+                      'همه روزهای هفته بسته است. لطفاً حداقل یک روز کاری فعال انتخاب کنید.',
                       'warning'
                     );
                     return;
                   }
-                  if (d.hasBreak) {
-                    const s2Open = d.secondOpenTime || '۱۶:۰۰';
-                    const s2Close = d.secondCloseTime || '۲۰:۰۰';
-                    if (parseTimeToMinutes(s2Open) < closeMin) {
+                  for (const d of openDays) {
+                    const openMin = parseTimeToMinutes(d.openTime);
+                    const closeMin = parseTimeToMinutes(d.closeTime);
+                    if (closeMin <= openMin) {
                       showToast(
-                        `در روز «${d.dayName}»، شروع شیفت دوم (${s2Open}) نباید قبل از پایان شیفت اول (${d.closeTime}) باشد.`,
+                        `در روز «${d.dayName}»، ساعت پایان (${d.closeTime}) باید بعد از ساعت شروع (${d.openTime}) باشد.`,
                         'warning'
                       );
                       return;
                     }
-                    if (
-                      parseTimeToMinutes(s2Close) <=
-                      parseTimeToMinutes(s2Open)
-                    ) {
-                      showToast(
-                        `در روز «${d.dayName}»، پایان شیفت دوم (${s2Close}) باید بعد از شروع شیفت دوم (${s2Open}) باشد.`,
-                        'warning'
-                      );
-                      return;
+                    if (d.hasBreak) {
+                      const s2Open = d.secondOpenTime || '۱۶:۰۰';
+                      const s2Close = d.secondCloseTime || '۲۰:۰۰';
+                      if (parseTimeToMinutes(s2Open) < closeMin) {
+                        showToast(
+                          `در روز «${d.dayName}»، شروع شیفت دوم (${s2Open}) نباید قبل از پایان شیفت اول (${d.closeTime}) باشد.`,
+                          'warning'
+                        );
+                        return;
+                      }
+                      if (
+                        parseTimeToMinutes(s2Close) <=
+                        parseTimeToMinutes(s2Open)
+                      ) {
+                        showToast(
+                          `در روز «${d.dayName}»، پایان شیفت دوم (${s2Close}) باید بعد از شروع شیفت دوم (${s2Open}) باشد.`,
+                          'warning'
+                        );
+                        return;
+                      }
                     }
                   }
-                }
-                setStage('STEP_5_RULES');
-              }}
-              className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
-            >
-              ادامه
-            </button>
+                  setStage('STEP_5_RULES');
+                }}
+                className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
+              >
+                ادامه
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -3319,7 +3420,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
             className="flex-1 flex flex-col justify-between space-y-6"
             data-testid="wizard-step-5"
           >
-            <div className="space-y-5">
+            <div className="space-y-4">
               <div className="text-center space-y-1">
                 <h1 className="text-lg sm:text-xl font-black text-[#061138]">
                   قواعد رزرو نوبتت چیه؟
@@ -3330,7 +3431,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* ۱. کمترین فاصله تا نوبت */}
-              <div className="space-y-2">
+              <div className="space-y-2 pt-4 border-t border-[#E2E8F0]">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-black text-[#061138]">
                     کمترین فاصله تا نوبت
@@ -3389,7 +3490,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* ۲. رزرو تا چند روز جلوتر */}
-              <div className="space-y-2">
+              <div className="space-y-2 pt-4 border-t border-[#E2E8F0]">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-black text-[#061138]">
                     رزرو تا چند روز جلوتر
@@ -3447,7 +3548,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* ۳. لغو تا چند ساعت قبل */}
-              <div className="space-y-2">
+              <div className="space-y-2 pt-4 border-t border-[#E2E8F0]">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-black text-[#061138]">
                     لغو تا چند ساعت قبل
@@ -3506,7 +3607,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* ۴. خسارت لغو دیرهنگام نوبت (دقیقاً زیر لغو تا چند ساعت قبل) */}
-              <div className="space-y-2 pt-1 border-t border-[#F1F5F9]">
+              <div className="space-y-2 pt-4 border-t border-[#E2E8F0]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-black text-[#061138]">
                     خسارت لغو دیرهنگام نوبت
@@ -3553,7 +3654,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* ۵. درصد بیعانه آنلاین (مزیت اختصاصی تایم‌تو) */}
-              <div className="space-y-2 pt-1 border-t border-[#F1F5F9]">
+              <div className="space-y-2 pt-4 border-t border-[#E2E8F0]">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-black text-[#061138]">
                     دریافت بیعانه آنلاین هنگام رزرو
@@ -3586,7 +3687,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* ۶. اطلاعات حساب بانکی جهت تسویه بیعانه‌ها */}
-              <div className="space-y-2.5 pt-2 border-t border-[#F1F5F9]">
+              <div className="space-y-2.5 pt-4 border-t border-[#E2E8F0]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-black text-[#061138]">
                     اطلاعات حساب بانکی
@@ -3737,14 +3838,16 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="wizard-step-5-next"
-              onClick={handleContinueStep5Rules}
-              className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
-            >
-              ادامه
-            </button>
+            <div className="pt-4 border-t border-[#E2E8F0]">
+              <button
+                type="button"
+                data-testid="wizard-step-5-next"
+                onClick={handleContinueStep5Rules}
+                className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
+              >
+                ادامه
+              </button>
+            </div>
           </div>
           );
         })() : null}
@@ -3864,7 +3967,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* شهر و استان */}
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 pt-4 border-t border-[#E2E8F0]">
                 <label
                   htmlFor="wiz-city"
                   className="block text-xs font-extrabold text-[#334155]"
@@ -3891,7 +3994,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* محله / منطقه */}
-              <div className="space-y-2">
+              <div className="space-y-2 pt-4 border-t border-[#E2E8F0]">
                 <label
                   htmlFor="wiz-neighborhood"
                   className="block text-xs font-extrabold text-[#334155]"
@@ -3936,7 +4039,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
 
               {/* آدرس دقیق (الزامی) */}
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 pt-4 border-t border-[#E2E8F0]">
                 <label
                   htmlFor="wiz-address"
                   className="block text-xs font-extrabold text-[#334155]"
@@ -3975,14 +4078,16 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="wizard-step-6-finish"
-              onClick={() => void handleFinishWizard()}
-              className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer shadow-sm"
-            >
-              ادامه و آنلاین کردن کسب‌وکار
-            </button>
+            <div className="pt-4 border-t border-[#E2E8F0]">
+              <button
+                type="button"
+                data-testid="wizard-step-6-finish"
+                onClick={() => void handleFinishWizard()}
+                className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer shadow-sm"
+              >
+                ادامه و آنلاین کردن کسب‌وکار
+              </button>
+            </div>
           </div>
         ) : null}
       </div>

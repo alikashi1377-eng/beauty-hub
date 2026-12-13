@@ -137,7 +137,7 @@ export function extractSessionTokenFromRequest(req: Request): string | null {
 }
 
 /**
- * تنظیم کوکی امن نشست کاربری با ویژگی‌های HttpOnly، SameSite=Lax و Secure در Production
+ * تنظیم کوکی امن نشست کاربری با ویژگی‌های HttpOnly و پایداری در محیط‌های HTTPS/Embedded
  */
 export function setSessionCookie(
   res: Response,
@@ -149,11 +149,12 @@ export function setSessionCookie(
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(signedToken)}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    isProduction ? 'SameSite=None' : 'SameSite=Lax',
     `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ];
   if (isProduction) {
     attributes.push('Secure');
+    attributes.push('Partitioned');
   }
   res.setHeader('Set-Cookie', attributes.join('; '));
 }
@@ -166,12 +167,13 @@ export function clearSessionCookie(res: Response, isProduction: boolean): void {
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    isProduction ? 'SameSite=None' : 'SameSite=Lax',
     'Max-Age=0',
     'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
   ];
   if (isProduction) {
     attributes.push('Secure');
+    attributes.push('Partitioned');
   }
   res.setHeader('Set-Cookie', attributes.join('; '));
 }

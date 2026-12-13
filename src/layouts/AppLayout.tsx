@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { Bell } from 'lucide-react';
 import { PublicHeader } from '../components/navigation/PublicHeader';
 import { LandingHeader } from '../components/navigation/LandingHeader';
+import { LandingFooter } from '../components/navigation/LandingFooter';
 import { PublicFooter } from '../components/navigation/PublicFooter';
 import { PublicMobileBottomNav } from '../components/navigation/PublicMobileBottomNav';
 import {
@@ -126,20 +127,46 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
   const isBusinessPanel = pathname === '/app' || pathname.startsWith('/app/');
   const isAdminPanel = pathname === '/admin' || pathname.startsWith('/admin/');
-  const isLandingPage = pathname === '/' || pathname === '/intro';
+  const isLandingPage =
+    pathname === '/' ||
+    pathname === '/intro' ||
+    pathname === '/blog' ||
+    pathname.startsWith('/blog/') ||
+    pathname === '/guides' ||
+    pathname.startsWith('/guides/') ||
+    pathname === '/help' ||
+    pathname === '/about' ||
+    pathname === '/pricing';
   const isCustomerMinimalShell =
     pathname === '/login' ||
     pathname === '/me' ||
     pathname.startsWith('/me/');
   const isBusinessOnboardingShell = pathname.startsWith('/business/');
+  const isKnownLegacyPublicShell = [
+    '/3d-icons',
+    '/booking',
+    '/search',
+    '/categories',
+    '/salon',
+    '/pro',
+    '/t',
+    '/r',
+  ].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+  const isStandaloneMinimalShell =
+    isCustomerMinimalShell ||
+    (!isBusinessPanel &&
+      !isAdminPanel &&
+      !isLandingPage &&
+      !isBusinessOnboardingShell &&
+      !isKnownLegacyPublicShell);
 
   React.useEffect(() => {
-    if (isCustomerMinimalShell) {
+    if (isStandaloneMinimalShell) {
       applyCustomerThemeClass(readStoredCustomerTheme());
     } else {
       clearCustomerThemeClass();
     }
-  }, [isCustomerMinimalShell]);
+  }, [isStandaloneMinimalShell]);
 
   const normalizedPathname = pathname.replace(/\/+$/, '') || '/';
   const showBusinessShellNav = shouldShowBusinessShellChrome(
@@ -609,8 +636,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         <div className="flex-1 flex flex-col w-full min-h-screen bg-white">
           <LandingHeader />
           <main className="flex-1 w-full bg-white min-w-0">{children}</main>
+          <LandingFooter />
         </div>
-      ) : isCustomerMinimalShell ? (
+      ) : isStandaloneMinimalShell ? (
         <div className="flex-1 flex flex-col w-full min-h-screen bg-[#F6F8FC] dark:bg-[#070D1F] transition-colors">
           <main className="flex-1 w-full bg-[#F6F8FC] dark:bg-[#070D1F] min-w-0 transition-colors">
             {children}
@@ -690,7 +718,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       {!isBusinessPanel &&
       !isAdminPanel &&
       !isLandingPage &&
-      !isCustomerMinimalShell &&
+      !isStandaloneMinimalShell &&
       !isBusinessOnboardingShell &&
       !pathname.startsWith('/booking') ? (
         <PWAMobileInstallBanner />

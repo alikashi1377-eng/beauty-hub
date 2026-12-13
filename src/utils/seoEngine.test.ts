@@ -203,3 +203,37 @@ test('local booking guide routes emit Article JSON-LD and appear in sitemap.xml'
   );
 });
 
+test('blog archive and article routes emit Blog/BlogPosting JSON-LD and appear in sitemap.xml', () => {
+  const indexMeta = buildPageSeoMetadata({
+    pathname: '/blog',
+    baseUrl: 'https://timeto24.ir',
+  });
+  assert.equal(indexMeta.robots, 'index, follow');
+  assert.equal(indexMeta.canonicalPath, '/blog');
+  assert.equal(indexMeta.jsonLd[0]['@type'], 'Blog');
+  assert.equal(indexMeta.jsonLd[1]['@type'], 'BreadcrumbList');
+
+  const articleMeta = buildPageSeoMetadata({
+    pathname: '/blog/kahesh-cancel-nobat-salon-ba-beyaneh',
+    baseUrl: 'https://timeto24.ir',
+  });
+  assert.equal(articleMeta.robots, 'index, follow');
+  assert.equal(articleMeta.ogType, 'article');
+  assert.equal(
+    articleMeta.canonicalPath,
+    '/blog/kahesh-cancel-nobat-salon-ba-beyaneh'
+  );
+  assert.equal(articleMeta.jsonLd[0]['@type'], 'BlogPosting');
+  assert.equal(articleMeta.jsonLd[1]['@type'], 'BreadcrumbList');
+  assert.equal(articleMeta.jsonLd[2]['@type'], 'FAQPage');
+
+  const xml = buildSitemapXml({ baseUrl: 'https://timeto24.ir' });
+  assert.ok(xml.includes('<loc>https://timeto24.ir/blog</loc>'));
+  assert.ok(
+    xml.includes(
+      '<loc>https://timeto24.ir/blog/kahesh-cancel-nobat-salon-ba-beyaneh</loc>'
+    )
+  );
+});
+
+

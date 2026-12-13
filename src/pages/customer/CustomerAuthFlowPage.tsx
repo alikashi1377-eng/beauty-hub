@@ -131,6 +131,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
   );
   const [errorText, setErrorText] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [otpVerified, setOtpVerified] = useState(false);
   const [isReturningUser, setIsReturningUser] = useState(false);
   const [returningUserMeta, setReturningUserMeta] = useState<{
     hasBusiness: boolean;
@@ -138,10 +139,21 @@ export const CustomerAuthFlowPage: React.FC = () => {
   }>({ hasBusiness: false, hasCompletedOnboarding: false });
 
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const isMidNewRegistrationRef = useRef(false);
+  const otpAdvanceTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (otpAdvanceTimerRef.current !== null) {
+        window.clearTimeout(otpAdvanceTimerRef.current);
+      }
+    };
+  }, []);
 
   // اگر کاربر واقعی قبلاً وارد شده، بدون نمایش فرم ثبت‌نام مستقیماً به پیشخوان خودش هدایت شود
   useEffect(() => {
     if (isBusinessAuthRoute) return;
+    if (isMidNewRegistrationRef.current || otpVerified || step === 'AVATAR') return;
     if (!authUser || isAutoPreviewDemoUser(authUser)) return;
     if (
       authUser.isPlatformAdmin &&
@@ -164,7 +176,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
       return;
     }
     navigate(safeRedirectPath, { replace: true });
-  }, [authUser, currentBusiness, isBusinessAuthRoute, safeRedirectPath, navigate]);
+  }, [authUser, currentBusiness, isBusinessAuthRoute, safeRedirectPath, navigate, step, otpVerified]);
 
   // ذخیره خودکار مراحل و اطلاعات ثبت‌نام مشتری برای ادامه مسیر در مراجعات بعدی
   useEffect(() => {
@@ -241,7 +253,13 @@ export const CustomerAuthFlowPage: React.FC = () => {
   }
 
   const handleRestartRegistration = () => {
+    if (otpAdvanceTimerRef.current !== null) {
+      window.clearTimeout(otpAdvanceTimerRef.current);
+      otpAdvanceTimerRef.current = null;
+    }
     clearCustomerAuthDraftStorage();
+    setOtpVerified(false);
+    isMidNewRegistrationRef.current = false;
     setErrorText('');
     setPhoneInput('');
     setNormalizedPhone('');
@@ -256,6 +274,11 @@ export const CustomerAuthFlowPage: React.FC = () => {
   };
 
   const handleBack = () => {
+    if (otpAdvanceTimerRef.current !== null) {
+      window.clearTimeout(otpAdvanceTimerRef.current);
+      otpAdvanceTimerRef.current = null;
+    }
+    setOtpVerified(false);
     setErrorText('');
     if (step === 'AVATAR') {
       saveCustomerAuthDraftToStorage({ step: 'OTP' });
@@ -453,21 +476,100 @@ export const CustomerAuthFlowPage: React.FC = () => {
     }
   };
 
+  const verifyAndAdvanceOtp = async (overrideCode?: string) => {
+    if (otpVerified || isSubmitting) return;
+    const code = overrideCode ?? otpDigits.join('');
+    if (code.length < OTP_LENGTH) {
+      setErrorText('لطفاً هر ۶ رقم کد تایید را وارد کنید.');
+      return;
+    }
+    setErrorText('');
+    setIsSubmitting(true);
+    if (!isReturningUser) {
+      isMidNewRegistrationRef.current = true;
+    }
+
+    try {
+      const loggedInUser = await verifyOtpLogin(normalizedPhone, code);
+      setOtpVerified(true);
+      otpRefs.current.forEach((el) => el?.blur());
+
+      if (otpAdvanceTimerRef.current !== null) {
+        window.clearTimeout(otpAdvanceTimerRef.current);
+      }
+
+      otpAdvanceTimerRef.current = window.setTimeout(() => {
+        otpAdvanceTimerRef.current = null;
+        if (isReturningUser) {
+          clearCustomerAuthDraftStorage();
+          setOtpVerified(false);
+          if (
+            loggedInUser.isPlatformAdmin &&
+            loggedInUser.roles.includes('PLATFORM_ADMIN') &&
+            safeRedirectPath === '/me'
+          ) {
+            navigate('/admin', { replace: true });
+            return;
+          }
+          const isBizAccount =
+            returningUserMeta.hasBusiness ||
+            loggedInUser.roles.includes('BUSINESS_OWNER') ||
+            (loggedInUser.businessMemberships || []).length > 0;
+          if (isBizAccount && safeRedirectPath === '/me') {
+            navigate(
+              returningUserMeta.hasCompletedOnboarding
+                ? '/app'
+                : '/business/onboarding',
+              { replace: true }
+            );
+            return;
+          }
+          navigate(safeRedirectPath, { replace: true });
+          return;
+        }
+
+        saveCustomerAuthDraftToStorage({ step: 'AVATAR' });
+        setOtpVerified(false);
+        setStep('AVATAR');
+      }, 480);
+    } catch (err) {
+      isMidNewRegistrationRef.current = false;
+      setOtpVerified(false);
+      setErrorText(
+        err instanceof Error
+          ? err.message
+          : 'کد تایید واردشده صحیح نیست. لطفاً دوباره تلاش کنید.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleOtpInput = (index: number, rawVal: string) => {
+    if (otpVerified) return;
     const clean = normalizeOtpCodeDigits(rawVal, OTP_LENGTH);
+    setErrorText('');
     if (clean.length > 1) {
       const next = Array(OTP_LENGTH).fill('');
       for (let i = 0; i < Math.min(clean.length, OTP_LENGTH); i += 1) {
         next[i] = clean[i];
       }
       setOtpDigits(next);
-      const focusIdx = Math.min(clean.length, OTP_LENGTH - 1);
-      otpRefs.current[focusIdx]?.focus();
+      if (next.every((d) => /^\d$/.test(d))) {
+        void verifyAndAdvanceOtp(next.join(''));
+      } else {
+        const focusIdx = Math.min(clean.length, OTP_LENGTH - 1);
+        otpRefs.current[focusIdx]?.focus();
+      }
       return;
     }
     const next = [...otpDigits];
     next[index] = clean;
     setOtpDigits(next);
+    if (next.every((d) => /^\d$/.test(d))) {
+      void verifyAndAdvanceOtp(next.join(''));
+      return;
+    }
     if (clean && index < OTP_LENGTH - 1) {
       otpRefs.current[index + 1]?.focus();
     }
@@ -477,6 +579,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
     index: number,
     event: React.KeyboardEvent<HTMLInputElement>
   ) => {
+    if (otpVerified) return;
     if (event.key === 'Backspace' && !otpDigits[index] && index > 0) {
       otpRefs.current[index - 1]?.focus();
     }
@@ -484,55 +587,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
 
   const handleOtpSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    const code = otpDigits.join('');
-    if (code.length < OTP_LENGTH) {
-      setErrorText('لطفاً هر ۶ رقم کد تایید را وارد کنید.');
-      return;
-    }
-    setErrorText('');
-
-    // کاربرانی که قبلاً ثبت‌نام کرده‌اند پس از تایید کد، بدون تکرار فرم ثبت‌نام مستقیم وارد حساب می‌شوند
-    if (isReturningUser) {
-      setIsSubmitting(true);
-      try {
-        const loggedInUser = await verifyOtpLogin(normalizedPhone, code);
-        clearCustomerAuthDraftStorage();
-        if (
-          loggedInUser.isPlatformAdmin &&
-          loggedInUser.roles.includes('PLATFORM_ADMIN') &&
-          safeRedirectPath === '/me'
-        ) {
-          navigate('/admin', { replace: true });
-          return;
-        }
-        const isBizAccount =
-          returningUserMeta.hasBusiness ||
-          loggedInUser.roles.includes('BUSINESS_OWNER') ||
-          (loggedInUser.businessMemberships || []).length > 0;
-        if (isBizAccount && safeRedirectPath === '/me') {
-          navigate(
-            returningUserMeta.hasCompletedOnboarding
-              ? '/app'
-              : '/business/onboarding',
-            { replace: true }
-          );
-          return;
-        }
-        navigate(safeRedirectPath, { replace: true });
-      } catch (err) {
-        setErrorText(
-          err instanceof Error
-            ? err.message
-            : 'کد تایید واردشده صحیح نیست. لطفاً دوباره تلاش کنید.'
-        );
-      } finally {
-        setIsSubmitting(false);
-      }
-      return;
-    }
-
-    saveCustomerAuthDraftToStorage({ step: 'AVATAR' });
-    setStep('AVATAR');
+    await verifyAndAdvanceOtp();
   };
 
   const handleConfirmAvatar = async () => {
@@ -571,6 +626,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
         // ignore storage quota errors
       }
 
+      isMidNewRegistrationRef.current = false;
       navigate(safeRedirectPath, { replace: true });
     } catch (err) {
       setErrorText(
@@ -902,12 +958,24 @@ export const CustomerAuthFlowPage: React.FC = () => {
                       type="text"
                       inputMode="numeric"
                       maxLength={OTP_LENGTH}
+                      readOnly={otpVerified}
                       value={digit}
                       onChange={(e) => handleOtpInput(index, e.target.value)}
                       onKeyDown={(e) => handleOtpKeyDown(index, e)}
                       aria-label={`رقم ${index + 1} کد تایید`}
                       data-testid={`customer-otp-box-${index}`}
-                      className="w-full h-12 rounded-[12px] bg-[#F1F5F9] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] focus:ring-2 focus:ring-[#0057FF]/15 text-center text-base font-black text-[#061138] dark:text-white tabular-nums focus:outline-none transition-all"
+                      style={
+                        otpVerified
+                          ? { animationDelay: `${index * 45}ms` }
+                          : undefined
+                      }
+                      className={`w-full h-12 rounded-[12px] border text-center text-base font-black tabular-nums focus:outline-none transition-all duration-300 ${
+                        otpVerified
+                          ? 'border-[#10B981] bg-[#ECFDF5] dark:bg-emerald-950/50 text-[#047857] dark:text-emerald-300 ring-4 ring-[#10B981]/20 shadow-[0_6px_18px_-4px_rgba(16,185,129,0.28)] animate-timeto-otp-pop'
+                          : errorText
+                            ? 'border-[#EF4444] bg-[#FEF2F2] dark:bg-red-950/30 text-[#B91C1C] dark:text-red-300 ring-2 ring-[#EF4444]/15'
+                            : 'bg-[#F1F5F9] dark:bg-slate-800 border-[#E2E8F0] dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] focus:ring-2 focus:ring-[#0057FF]/15 text-[#061138] dark:text-white'
+                      }`}
                     />
                   ))}
                 </div>
@@ -921,9 +989,9 @@ export const CustomerAuthFlowPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleResendOtp}
-                    disabled={resendTimer > 0 || isSubmitting}
+                    disabled={resendTimer > 0 || isSubmitting || otpVerified}
                     className={`inline-flex items-center gap-1 font-bold transition-colors ${
-                      resendTimer > 0
+                      resendTimer > 0 || otpVerified
                         ? 'text-[#94A3B8] cursor-not-allowed'
                         : 'text-[#0057FF] dark:text-[#38BDF8] hover:text-[#061138] cursor-pointer'
                     }`}
@@ -936,9 +1004,13 @@ export const CustomerAuthFlowPage: React.FC = () => {
                 {dataMode === 'mock' ? (
                   <button
                     type="button"
-                    onClick={() => setOtpDigits(['1', '2', '3', '4', '5', '6'])}
+                    disabled={otpVerified || isSubmitting}
+                    onClick={() => {
+                      setOtpDigits(['1', '2', '3', '4', '5', '6']);
+                      void verifyAndAdvanceOtp('123456');
+                    }}
                     data-testid="customer-otp-autofill-demo"
-                    className="w-full py-1.5 rounded-[10px] bg-[#EFF6FF] dark:bg-blue-950/50 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold hover:bg-[#DBEAFE] transition-colors cursor-pointer"
+                    className="w-full py-1.5 rounded-[10px] bg-[#EFF6FF] dark:bg-blue-950/50 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold hover:bg-[#DBEAFE] transition-colors cursor-pointer disabled:opacity-60"
                   >
                     تکمیل سریع کد آزمایشی (۱۲۳۴۵۶)
                   </button>
@@ -956,10 +1028,19 @@ export const CustomerAuthFlowPage: React.FC = () => {
 
               <button
                 type="submit"
+                disabled={otpVerified || isSubmitting}
                 data-testid="customer-otp-submit"
-                className="w-full h-12 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
+                className={`w-full h-12 rounded-full text-white text-sm font-extrabold transition-all cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)] ${
+                  otpVerified
+                    ? 'bg-[#10B981]'
+                    : 'bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] disabled:opacity-60'
+                }`}
               >
-                ثبت کد تایید
+                {otpVerified
+                  ? '✓ کد تایید شد...'
+                  : isSubmitting
+                    ? 'در حال بررسی...'
+                    : 'ثبت کد تایید'}
               </button>
             </form>
           ) : null}
@@ -1068,7 +1149,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
               <p className="text-xs text-[#64748B] dark:text-slate-300 mt-0.5">
                 همین حالا با{' '}
                 <Link
-                  to="/help"
+                  to="/me/help"
                   className="font-extrabold text-[#0057FF] hover:underline"
                 >
                   پشتیبانی
@@ -1076,16 +1157,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
                 در ارتباط باشید
               </p>
             </div>
-            <div className="pt-2 border-t border-[#F1F5F9] dark:border-slate-800 space-y-2">
-              <div>
-                <Link
-                  to="/login?mode=login"
-                  data-testid="customer-auth-unified-login-link"
-                  className="text-[11px] font-extrabold text-[#0057FF] hover:underline"
-                >
-                  قبلاً حساب دارید یا مدیر / همکار هستید؟ ورود با رمز عبور یا کد تایید
-                </Link>
-              </div>
+            <div className="pt-2 border-t border-[#F1F5F9] dark:border-slate-800">
               <div>
                 <Link
                   to="/business/register"

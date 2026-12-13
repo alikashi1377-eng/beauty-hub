@@ -76,7 +76,9 @@ const TICKET_CATEGORIES = [
   { value: 'سایر موارد و پیشنهادات', label: 'سایر موارد و پیشنهادات' },
 ];
 
-export const SupportCenterView: React.FC = () => {
+export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
+  hideHeader = false,
+}) => {
   const {
     authUser,
     currentBusiness,
@@ -192,29 +194,31 @@ export const SupportCenterView: React.FC = () => {
   return (
     <div className="max-w-5xl mx-auto space-y-4 sm:space-y-6 pb-6">
       {/* هدر فشرده و خلوت — تمام توضیحات داخل پاپ‌اور */}
-      <header className="flex items-center justify-between gap-3 pt-0.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <h1 className="text-lg sm:text-2xl font-black text-[#061138] tracking-tight truncate">
-            مرکز پشتیبانی
-          </h1>
-          <ClickPopover
-            iconOnly
-            iconType="info"
-            tone="blue"
-            align="center"
-            title="درباره مرکز پشتیبانی تایم‌تو"
-          >
-            <p>
-              ارتباط مستقیم مشتریان و صاحبان سالن‌ها با تیم پشتیبانی Timeto.
-              برای موارد فوری می‌توانید مستقیم تماس بگیرید یا از طریق تیکت پیام
-              بگذارید و پاسخ را در بخش «تیکت‌های من» همین صفحه مشاهده کنید.
-            </p>
-          </ClickPopover>
-        </div>
-        <span className="text-[11px] font-medium text-[#64748B] whitespace-nowrap">
-          پاسخگویی مستقیم
-        </span>
-      </header>
+      {!hideHeader ? (
+        <header className="flex items-center justify-between gap-3 pt-0.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="text-lg sm:text-2xl font-black text-[#061138] tracking-tight truncate">
+              مرکز پشتیبانی
+            </h1>
+            <ClickPopover
+              iconOnly
+              iconType="info"
+              tone="blue"
+              align="center"
+              title="درباره مرکز پشتیبانی تایم‌تو"
+            >
+              <p>
+                ارتباط مستقیم مشتریان و صاحبان سالن‌ها با تیم پشتیبانی Timeto.
+                برای موارد فوری می‌توانید مستقیم تماس بگیرید یا از طریق تیکت پیام
+                بگذارید و پاسخ را در بخش «تیکت‌های من» همین صفحه مشاهده کنید.
+              </p>
+            </ClickPopover>
+          </div>
+          <span className="text-[11px] font-medium text-[#64748B] whitespace-nowrap">
+            پاسخگویی مستقیم
+          </span>
+        </header>
+      ) : null}
 
       {/* نوار سریع تماس و اینستاگرام — دو کارت فشرده و لمس‌پذیر */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
@@ -574,7 +578,7 @@ export const SupportCenterView: React.FC = () => {
                         className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-2.5 py-2.5 rounded-2xl text-right transition-colors cursor-pointer ${
                           isOpen
                             ? 'bg-[#EFF6FF] text-[#0057FF]'
-                            : 'hover:bg-[#F8FAFC] text-[#1E1B2E]'
+                            : 'hover:bg-[#F8FAFC] text-[#061138]'
                         }`}
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">

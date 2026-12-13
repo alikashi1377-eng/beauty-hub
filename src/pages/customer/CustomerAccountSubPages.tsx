@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Award,
+  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -64,6 +65,11 @@ import {
   normalizeReferralCodeInput,
   REFERRER_REWARD_TOMAN,
 } from '../../utils/referralEngine';
+import {
+  disableCustomerBrowserNotifications,
+  getCustomerNotificationUiStatus,
+  requestCustomerBrowserNotifications,
+} from '../../utils/customerNotifications';
 import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import { canCustomerUpgradeToBusiness } from '../../utils/panelBusinessLogic';
 import { resolveCustomerProfileBusinessAction } from '../../utils/businessResolution';
@@ -196,10 +202,53 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
     customerWalletBalanceToman,
     logoutUser,
     openAuthModal,
+    showToast,
   } = usePrototypeData();
 
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [providerSheetOpen, setProviderSheetOpen] = useState(false);
+  const customerNotifKey = authUser?.phone || authUser?.userId || null;
+  const [notifStatus, setNotifStatus] = useState(() =>
+    getCustomerNotificationUiStatus(customerNotifKey)
+  );
+  const [notifBusy, setNotifBusy] = useState(false);
+
+  useEffect(() => {
+    setNotifStatus(getCustomerNotificationUiStatus(customerNotifKey));
+  }, [customerNotifKey]);
+
+  const handleToggleCustomerNotifications = async () => {
+    if (notifBusy) return;
+    if (notifStatus.enabled) {
+      disableCustomerBrowserNotifications(customerNotifKey);
+      setNotifStatus(getCustomerNotificationUiStatus(customerNotifKey));
+      showToast('اعلان‌های گوشی برای این دستگاه غیرفعال شد.', 'info');
+      return;
+    }
+    setNotifBusy(true);
+    try {
+      const result = await requestCustomerBrowserNotifications(customerNotifKey);
+      setNotifStatus(getCustomerNotificationUiStatus(customerNotifKey));
+      if (result.status === 'granted') {
+        showToast(
+          'اعلان‌های گوشی فعال شد! تایید، لغو، جابه‌جایی و یادآوری نوبت‌ها و ورکشاپ‌ها برایتان ارسال می‌شود.',
+          'success'
+        );
+      } else if (result.status === 'denied') {
+        showToast(
+          'دسترسی اعلان در مرورگر مسدود است. از تنظیمات مرورگر یا گوشی اعلان این سایت را مجاز کنید.',
+          'warning'
+        );
+      } else if (result.status === 'unsupported') {
+        showToast(
+          'این مرورگر از اعلان‌های مستقیم دستگاه پشتیبانی نمی‌کند.',
+          'warning'
+        );
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  };
 
   const extra = useMemo(
     () => readExtraProfile(authUser?.phone),
@@ -330,6 +379,45 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#94A3B8]">
                 <span>{theme === 'dark' ? 'تیره' : 'روشن'}</span>
                 <ChevronLeft className="w-4 h-4" />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleCustomerNotifications}
+              disabled={notifBusy}
+              data-testid="hub-btn-customer-notifications"
+              className="w-full px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <span className="inline-flex items-center gap-3">
+                <Bell
+                  className={`w-4 h-4 ${
+                    notifStatus.enabled
+                      ? 'text-[#0057FF] dark:text-[#38BDF8]'
+                      : 'text-[#475569] dark:text-slate-400'
+                  }`}
+                />
+                <span>اعلان‌های گوشی و مرورگر</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold">
+                <span
+                  className={
+                    notifStatus.enabled
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : notifStatus.permission === 'denied'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-[#94A3B8]'
+                  }
+                >
+                  {notifStatus.enabled
+                    ? 'فعال'
+                    : notifStatus.permission === 'denied'
+                      ? 'مسدود در مرورگر'
+                      : notifStatus.permission === 'unsupported'
+                        ? 'پشتیبانی نمی‌شود'
+                        : 'غیرفعال'}
+                </span>
+                <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
               </span>
             </button>
 

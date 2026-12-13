@@ -8,6 +8,10 @@ import {
   getLocalSeoGuideBySlug,
   LOCAL_SEO_GUIDES,
 } from '../data/seoGuides';
+import {
+  BLOG_ARTICLES,
+  getBlogArticleBySlug,
+} from '../data/blogArticles';
 
 export const SEO_DEFAULT_ORIGIN = 'https://timeto24.ir';
 export const SEO_BRAND_TITLE = 'تایم تو (Timeto)';
@@ -162,7 +166,7 @@ export interface PageSeoMetadata {
   description: string;
   canonicalPath: string;
   robots: 'index, follow' | 'noindex, nofollow';
-  ogType: 'website' | 'profile';
+  ogType: 'website' | 'profile' | 'article';
   ogImage: string;
   jsonLd: Record<string, unknown>[];
 }
@@ -188,6 +192,7 @@ const PRIVATE_ROUTE_PREFIXES = [
 const RESERVED_PUBLIC_ROOTS = new Set([
   '',
   'intro',
+  'blog',
   'search',
   'categories',
   'pricing',
@@ -677,6 +682,125 @@ export function buildPageSeoMetadata(input: ResolveSeoInput): PageSeoMetadata {
     };
   }
 
+  // ۷.۴ وبلاگ سئوشده تایم تو (/blog و /blog/:slug)
+  if (pathname === '/blog') {
+    return {
+      title: 'وبلاگ و مجله تخصصی تایم تو | رشد سالن زیبایی و راهنمای مشتریان',
+      description:
+        'مقالات کاربردی و سئوشده برای مدیران سالن‌های زیبایی، متخصصان مستقل و مشتریان: کاهش کنسلی نوبت، جذب مشتری از اینستاگرام و راهنمای انتخاب مراکز استاندارد.',
+      canonicalPath: '/blog',
+      robots: 'index, follow',
+      ogType: 'website',
+      ogImage: resolveAbsoluteUrl(baseUrl, '/assets/beauty/salon-women-1.jpg'),
+      jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'Blog',
+          name: 'وبلاگ و مجله تخصصی تایم تو',
+          description:
+            'مقالات تخصصی مدیریت و رشد سالن‌های زیبایی، رزرو آنلاین نوبت و راهنمای مراقبت و انتخاب مراکز استاندارد.',
+          url: resolveAbsoluteUrl(baseUrl, '/blog'),
+          inLanguage: 'fa-IR',
+          publisher: {
+            '@type': 'Organization',
+            name: SEO_BRAND_TITLE,
+            logo: {
+              '@type': 'ImageObject',
+              url: resolveAbsoluteUrl(baseUrl, SEO_DEFAULT_OG_IMAGE),
+            },
+          },
+          blogPost: BLOG_ARTICLES.map((article) => ({
+            '@type': 'BlogPosting',
+            headline: article.title,
+            url: resolveAbsoluteUrl(
+              baseUrl,
+              `/blog/${encodeURIComponent(article.slug)}`
+            ),
+            datePublished: article.publishedIso,
+            dateModified: article.updatedIso,
+            image: resolveAbsoluteUrl(baseUrl, article.coverImage),
+          })),
+        },
+        buildBreadcrumbSchema(baseUrl, [
+          { name: 'صفحه اصلی تایم تو', path: '/' },
+          { name: 'وبلاگ تایم تو', path: '/blog' },
+        ]),
+      ],
+    };
+  }
+
+  if (pathname.startsWith('/blog/')) {
+    const blogSlug = pathname.slice('/blog/'.length);
+    const article = getBlogArticleBySlug(blogSlug);
+    if (article) {
+      const canonicalPath = `/blog/${encodeURIComponent(article.slug)}`;
+      const jsonLd: Record<string, unknown>[] = [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BlogPosting',
+          headline: article.title,
+          description: article.metaDescription,
+          image: [resolveAbsoluteUrl(baseUrl, article.coverImage)],
+          keywords: article.keywords.join(', '),
+          articleSection: article.categoryLabel,
+          inLanguage: 'fa-IR',
+          datePublished: article.publishedIso,
+          dateModified: article.updatedIso,
+          mainEntityOfPage: {
+            '@type': 'WebPage',
+            '@id': resolveAbsoluteUrl(baseUrl, canonicalPath),
+          },
+          author: {
+            '@type': 'Person',
+            name: article.authorName,
+          },
+          publisher: {
+            '@type': 'Organization',
+            name: SEO_BRAND_TITLE,
+            logo: {
+              '@type': 'ImageObject',
+              url: resolveAbsoluteUrl(baseUrl, SEO_DEFAULT_OG_IMAGE),
+            },
+          },
+        },
+        buildBreadcrumbSchema(baseUrl, [
+          { name: 'صفحه اصلی تایم تو', path: '/' },
+          { name: 'وبلاگ تایم تو', path: '/blog' },
+          { name: article.shortTitle, path: canonicalPath },
+        ]),
+      ];
+
+      if (article.faqs.length > 0) {
+        jsonLd.push(
+          buildFaqSchema(
+            article.faqs.map((faq) => ({ q: faq.question, a: faq.answer }))
+          )
+        );
+      }
+
+      return {
+        title: article.metaTitle,
+        description: article.metaDescription,
+        canonicalPath,
+        robots: 'index, follow',
+        ogType: 'article',
+        ogImage: resolveAbsoluteUrl(baseUrl, article.coverImage),
+        jsonLd,
+      };
+    }
+
+    return {
+      title: 'مقاله مورد نظر یافت نشد | وبلاگ تایم تو',
+      description:
+        'فهرست مقالات تخصصی رشد سالن‌های زیبایی و راهنمای انتخاب خدمات در وبلاگ تایم تو.',
+      canonicalPath: '/blog',
+      robots: 'noindex, nofollow',
+      ogType: 'website',
+      ogImage: resolveAbsoluteUrl(baseUrl, SEO_DEFAULT_OG_IMAGE),
+      jsonLd: [],
+    };
+  }
+
   // ۷.۵ راهنمای هزینه‌ها و انتخاب سالن (/guides و /guides/:slug)
   if (pathname === '/guides') {
     return {
@@ -879,12 +1003,23 @@ export function buildSitemapXml(input: BuildSitemapInput = {}): string {
 
   // صفحات اصلی عمومی
   pushEntry('/', 'daily', '1.0');
+  pushEntry('/blog', 'weekly', '0.92');
   pushEntry('/search', 'daily', '0.9');
   pushEntry('/categories', 'weekly', '0.85');
   pushEntry('/guides', 'weekly', '0.85');
   pushEntry('/pricing', 'weekly', '0.8');
   pushEntry('/help', 'monthly', '0.7');
   pushEntry('/about', 'monthly', '0.6');
+
+  // مقالات سئوشده وبلاگ تایم تو
+  for (const article of BLOG_ARTICLES) {
+    pushEntry(
+      `/blog/${encodeURIComponent(article.slug)}`,
+      'weekly',
+      '0.86',
+      article.updatedIso
+    );
+  }
 
   // راهنماهای هدفمند هزینه و انتخاب خدمات
   for (const guide of LOCAL_SEO_GUIDES) {

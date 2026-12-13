@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Award,
   Bell,
@@ -10,6 +10,7 @@ import {
   Copy,
   GraduationCap,
   Heart,
+  Lock,
   MapPin,
   Search,
   Sparkles,
@@ -19,6 +20,11 @@ import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoIconMark, TimetoLogo } from '../../components/ui/TimetoLogo';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
 import { CustomerHeroSlider } from '../../components/customer/CustomerHeroSlider';
+import {
+  buildGuestLoginRedirectUrl,
+  GuestRegistrationGateModal,
+  isRegisteredCustomerUser,
+} from '../../components/customer/GuestRegistrationGateModal';
 import {
   DEFAULT_STORY_COVER_URL,
   InstagramStoryCircle,
@@ -50,6 +56,12 @@ import {
   getWorkshopModeLabel,
   getWorkshopPricingSummary,
 } from '../../utils/workshopLogic';
+import {
+  dismissCustomerNotifPrompt,
+  getCustomerNotificationUiStatus,
+  requestCustomerBrowserNotifications,
+  shouldShowCustomerNotifPromptCard,
+} from '../../utils/customerNotifications';
 import { CUSTOMER_TOUR_PENDING_KEY } from './CustomerAuthFlowPage';
 import { formatPriceToman, toPersianDigits } from '../../utils/formatters';
 import { AppointmentStatus } from '../../types';
@@ -94,6 +106,7 @@ const WELCOME_TOUR_SLIDES: WelcomeTourSlide[] = [
  */
 export const CustomerMinimalDashboardPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   useCustomerTheme();
   const {
@@ -107,6 +120,14 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
     toggleFavoriteBusiness,
     showToast,
   } = usePrototypeData();
+
+  const isRealLoggedInUser = isRegisteredCustomerUser(authUser);
+  const customerNotifKey = authUser?.phone || authUser?.userId || null;
+  const guestLoginHref = buildGuestLoginRedirectUrl(
+    location.pathname,
+    location.search
+  );
+  const [guestGateAction, setGuestGateAction] = useState<string | null>(null);
 
   const rawCatParam = searchParams.get('cat') || searchParams.get('category');
   const rawQueryParam = (searchParams.get('q') || '').trim();
@@ -136,19 +157,39 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
   const [tourIndex, setTourIndex] = useState(0);
   const [notifCardHidden, setNotifCardHidden] = useState(() => {
     try {
-      return window.localStorage.getItem(NOTIF_DISMISSED_KEY) === '1';
+      if (window.localStorage.getItem(NOTIF_DISMISSED_KEY) === '1') {
+        return true;
+      }
+      return !shouldShowCustomerNotifPromptCard(customerNotifKey);
     } catch {
       return false;
     }
   });
-  const [notifEnabled, setNotifEnabled] = useState(false);
+  const [notifEnabled, setNotifEnabled] = useState(
+    () => getCustomerNotificationUiStatus(customerNotifKey).enabled
+  );
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifPermissionDenied, setNotifPermissionDenied] = useState(
+    () =>
+      getCustomerNotificationUiStatus(customerNotifKey).permission === 'denied'
+  );
   const [activeStoryBusinessId, setActiveStoryBusinessId] = useState<
     string | null
   >(null);
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
 
+  useEffect(() => {
+    const status = getCustomerNotificationUiStatus(customerNotifKey);
+    setNotifEnabled(status.enabled);
+    setNotifPermissionDenied(status.permission === 'denied');
+    if (status.enabled || status.permission === 'unsupported') {
+      setNotifCardHidden(true);
+    }
+  }, [customerNotifKey]);
+
   // نمایش تور خوش‌آمدگویی ۴ مرحله‌ای پس از اولین ثبت‌نام مشتری
   useEffect(() => {
+    if (!isRealLoggedInUser) return;
     try {
       const pendingPhone = window.localStorage.getItem(
         CUSTOMER_TOUR_PENDING_KEY
@@ -163,7 +204,7 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
     } catch {
       // ignore
     }
-  }, [authUser?.phone]);
+  }, [authUser?.phone, isRealLoggedInUser]);
 
   const closeWelcomeTour = () => {
     setTourOpen(false);
@@ -187,21 +228,56 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
     setSearchParams({});
   };
 
-  const handleEnableNotifications = () => {
-    setNotifEnabled(true);
-    showToast('اعلان‌های یادآوری نوبت و پیشنهادهای تایم تو فعال شد.', 'success');
-    window.setTimeout(() => {
-      setNotifCardHidden(true);
-      try {
-        window.localStorage.setItem(NOTIF_DISMISSED_KEY, '1');
-      } catch {
-        // ignore
+  const handleEnableNotifications = async () => {
+    if (!isRealLoggedInUser) {
+      setGuestGateAction('فعال‌سازی اعلان‌های نوبت');
+      return;
+    }
+    if (notifBusy) return;
+    setNotifBusy(true);
+    try {
+      const result = await requestCustomerBrowserNotifications(customerNotifKey);
+      if (result.status === 'granted') {
+        setNotifEnabled(true);
+        setNotifPermissionDenied(false);
+        showToast(
+          'اعلان‌های گوشی فعال شد! تایید، لغو، جابه‌جایی و یادآوری نوبت‌ها و ورکشاپ‌ها برایتان ارسال می‌شود.',
+          'success'
+        );
+        window.setTimeout(() => {
+          setNotifCardHidden(true);
+          try {
+            window.localStorage.setItem(NOTIF_DISMISSED_KEY, '1');
+          } catch {
+            // ignore
+          }
+        }, 900);
+      } else if (result.status === 'denied') {
+        setNotifPermissionDenied(true);
+        showToast(
+          'دسترسی اعلان در مرورگر مسدود است. لطفاً از تنظیمات مرورگر یا گوشی اعلان این سایت را فعال کنید.',
+          'warning'
+        );
+      } else if (result.status === 'unsupported') {
+        showToast(
+          'این مرورگر از اعلان‌های مستقیم دستگاه پشتیبانی نمی‌کند.',
+          'warning'
+        );
+        setNotifCardHidden(true);
+      } else {
+        showToast(
+          'درخواست دسترسی اعلان تایید نشد؛ هر زمان خواستید می‌توانید دوباره فعال کنید.',
+          'info'
+        );
       }
-    }, 900);
+    } finally {
+      setNotifBusy(false);
+    }
   };
 
   const handleDismissNotifCard = () => {
     setNotifCardHidden(true);
+    dismissCustomerNotifPrompt(customerNotifKey);
     try {
       window.localStorage.setItem(NOTIF_DISMISSED_KEY, '1');
     } catch {
@@ -247,6 +323,29 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
       className="min-h-screen w-full bg-[#F6F8FC] dark:bg-[#070D1F] pb-28 transition-colors"
     >
       <div className="w-full max-w-[480px] mx-auto px-4 pt-3 sm:pt-5">
+        {!isRealLoggedInUser ? (
+          <div
+            data-testid="customer-guest-browsing-banner"
+            className="mb-4 bg-white dark:bg-slate-900 rounded-[18px] border border-[#DBEAFE] dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2.5 shadow-[0_6px_20px_-14px_rgba(0,87,255,0.14)]"
+          >
+            <div className="min-w-0 text-right">
+              <p className="text-[11.5px] font-black text-[#061138] dark:text-white truncate">
+                مرور به‌عنوان مهمان
+              </p>
+              <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 truncate">
+                برای رزرو نوبت، ابتدا ثبت‌نام خود را تکمیل کنید.
+              </p>
+            </div>
+            <Link
+              to={guestLoginHref}
+              data-testid="customer-guest-banner-login-btn"
+              className="px-3 py-2 rounded-[10px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors"
+            >
+              ورود / ثبت‌نام
+            </Link>
+          </div>
+        ) : null}
+
         {!activeCategoryMeta ? (
           /* نمای اصلی داشبورد مشتری */
           <div className="space-y-6">
@@ -334,8 +433,8 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
               })}
             </div>
 
-            {/* کارت فعال‌سازی اعلان‌ها */}
-            {!notifCardHidden ? (
+            {/* کارت فعال‌سازی اعلان‌های واقعی گوشی/مرورگر */}
+            {isRealLoggedInUser && !notifCardHidden ? (
               <div
                 data-testid="customer-notif-card"
                 className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 shadow-[0_8px_28px_-14px_rgba(6,17,56,0.08)] p-4.5 space-y-4"
@@ -346,11 +445,12 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                   </div>
                   <div className="min-w-0 text-right">
                     <h2 className="text-sm font-black text-[#061138] dark:text-white">
-                      از خبرهای تایم تو جا نمون
+                      اعلان‌های نوبت و ورکشاپ را روشن کن
                     </h2>
                     <p className="text-[11.5px] text-[#64748B] dark:text-slate-400 mt-0.5 leading-5">
-                      اعلان را روشن کنید تا یادآوری نوبت و تخفیف‌های ویژه را
-                      زودتر ببینید.
+                      {notifPermissionDenied
+                        ? 'دسترسی اعلان در مرورگر مسدود شده است؛ برای دریافت یادآوری نوبت‌ها از تنظیمات مرورگر اجازه اعلان را فعال کنید.'
+                        : 'با تایید دسترسی گوشی، تایید، لغو، جابه‌جایی و یادآوری نوبت‌ها و ورکشاپ‌ها بلافاصله به شما اطلاع داده می‌شود.'}
                     </p>
                   </div>
                 </div>
@@ -358,11 +458,16 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
+                    disabled={notifBusy}
                     onClick={handleEnableNotifications}
                     data-testid="customer-notif-enable-btn"
-                    className="flex-1 h-11 rounded-[12px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold transition-colors cursor-pointer"
+                    className="flex-1 h-11 rounded-[12px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60"
                   >
-                    {notifEnabled ? '✓ اعلان‌ها فعال شد' : 'روشن کردن اعلان'}
+                    {notifEnabled
+                      ? '✓ اعلان‌های گوشی فعال شد'
+                      : notifBusy
+                        ? 'در حال درخواست دسترسی...'
+                        : 'روشن کردن اعلان گوشی'}
                   </button>
                   <button
                     type="button"
@@ -558,7 +663,13 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                             </Link>
                             <button
                               type="button"
-                              onClick={() => toggleFavoriteBusiness(biz.id)}
+                              onClick={() => {
+                                if (!isRealLoggedInUser) {
+                                  setGuestGateAction('افزودن به علاقه‌مندی‌ها');
+                                  return;
+                                }
+                                toggleFavoriteBusiness(biz.id);
+                              }}
                               aria-label="نشان کردن کسب‌وکار"
                               className="w-7 h-7 rounded-full flex items-center justify-center text-[#94A3B8] hover:text-[#EF4444] shrink-0 cursor-pointer"
                             >
@@ -829,6 +940,17 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
         </div>
       ) : null}
 
+      <GuestRegistrationGateModal
+        open={Boolean(guestGateAction)}
+        actionLabel={guestGateAction || 'انجام این اقدام'}
+        redirectHref={guestLoginHref}
+        onClose={() => setGuestGateAction(null)}
+        onProceedToAuth={(href) => {
+          setGuestGateAction(null);
+          navigate(href);
+        }}
+      />
+
       <CustomerMinimalBottomNav />
     </div>
   );
@@ -1014,7 +1136,39 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
           </button>
         </div>
 
-        {sectionMode === 'appointments' ? (
+        {!isRegisteredCustomerUser(authUser) ? (
+          <div
+            data-testid="customer-bookings-guest-gate"
+            className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 px-6 py-10 text-center space-y-4 shadow-[0_8px_24px_-14px_rgba(6,17,56,0.08)]"
+          >
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8] flex items-center justify-center">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                برای مشاهده نوبت‌ها و ثبت رزرو وارد شوید
+              </h2>
+              <p className="text-xs text-[#64748B] dark:text-slate-400 leading-6">
+                می‌توانید سالن‌ها و خدمات را آزادانه ببینید؛ اما برای ثبت نوبت و
+                مدیریت رزروها ابتدا ثبت‌نام خود را تکمیل کنید.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+              <Link
+                to="/login?redirect=%2Fme%2Fappointments"
+                className="w-full sm:w-auto px-5 h-11 rounded-[12px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold inline-flex items-center justify-center transition-colors"
+              >
+                ورود / تکمیل ثبت‌نام
+              </Link>
+              <Link
+                to="/me"
+                className="w-full sm:w-auto px-4 h-11 rounded-[12px] bg-[#EEF3FA] dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-extrabold inline-flex items-center justify-center transition-colors"
+              >
+                مشاهده دسته‌بندی‌ها
+              </Link>
+            </div>
+          </div>
+        ) : sectionMode === 'appointments' ? (
           <>
             {/* تب سه‌تایی: در جریان | تکمیل شده | کنسل شده */}
             <div

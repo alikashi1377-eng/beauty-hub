@@ -120,7 +120,7 @@ export function shouldAutoShowBusinessNotifPrompt(
   return true;
 }
 
-async function showBrowserOrSwNotification(
+export async function showBrowserOrSwNotification(
   title: string,
   body: string,
   tag: string

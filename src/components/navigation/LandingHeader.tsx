@@ -15,7 +15,11 @@ export const LandingHeader: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const panelShortcut = resolveLandingPanelShortcut(authUser, ownedBusinessId);
-  const isRealLoggedInUser = Boolean(authUser && !isAutoPreviewDemoUser(authUser));
+  const isRealLoggedInUser = Boolean(
+    authUser && !isAutoPreviewDemoUser(authUser)
+  );
+  const isOnIntroPage =
+    location.pathname === '/' || location.pathname === '/intro';
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -66,7 +70,11 @@ export const LandingHeader: React.FC = () => {
   const scrollToSection = (sectionId: string) => {
     setMenuOpen(false);
     if (sectionId === 'top') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (isOnIntroPage) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        navigate(isRealLoggedInUser ? '/intro' : '/');
+      }
       return;
     }
     const targetEl = document.getElementById(sectionId);
@@ -74,18 +82,24 @@ export const LandingHeader: React.FC = () => {
       targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
-    if (location.pathname !== '/' && location.pathname !== '/intro') {
-      navigate(`/intro#${sectionId}`);
-    }
+    navigate(`/intro#${sectionId}`);
   };
+
+  const navigateAndClose = (path: string) => {
+    setMenuOpen(false);
+    navigate(path);
+  };
+
+  const isRouteActive = (prefix: string) =>
+    location.pathname === prefix || location.pathname.startsWith(`${prefix}/`);
 
   return (
     <>
       <header className="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-md border-b border-[#E9EEF6]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
           {/* راست: لوگوی مینیمال تایم تو */}
           <Link
-            to={authUser ? '/intro' : '/'}
+            to={isRealLoggedInUser ? '/intro' : '/'}
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
             aria-label="صفحه اصلی تایم تو"
             className="inline-flex items-center shrink-0 focus:outline-none"
@@ -96,6 +110,64 @@ export const LandingHeader: React.FC = () => {
               showPersianSubtitle={false}
             />
           </Link>
+
+          {/* مرکز (دسکتاپ): لینک‌های کلیدی ناوبری با تایپوگرافی تمیز */}
+          <nav
+            aria-label="ناوبری اصلی تایم تو"
+            className="hidden md:flex items-center gap-6 text-[13px] font-bold text-[#334155]"
+          >
+            <Link
+              to="/blog"
+              data-testid="landing-nav-blog"
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#0057FF] ${
+                isRouteActive('/blog')
+                  ? 'text-[#0057FF] underline underline-offset-8 decoration-2'
+                  : ''
+              }`}
+            >
+              وبلاگ
+            </Link>
+            <Link
+              to="/guides"
+              data-testid="landing-nav-guides"
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#0057FF] ${
+                isRouteActive('/guides')
+                  ? 'text-[#0057FF] underline underline-offset-8 decoration-2'
+                  : ''
+              }`}
+            >
+              مرکز آموزش
+            </Link>
+            <button
+              type="button"
+              onClick={() => scrollToSection('pricing')}
+              className="whitespace-nowrap shrink-0 transition-colors hover:text-[#0057FF] cursor-pointer"
+            >
+              تعرفه‌ها
+            </button>
+            <Link
+              to="/help"
+              data-testid="landing-nav-help"
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#0057FF] ${
+                isRouteActive('/help')
+                  ? 'text-[#0057FF] underline underline-offset-8 decoration-2'
+                  : ''
+              }`}
+            >
+              پشتیبانی
+            </Link>
+            <Link
+              to="/about"
+              data-testid="landing-nav-about"
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#0057FF] ${
+                isRouteActive('/about')
+                  ? 'text-[#0057FF] underline underline-offset-8 decoration-2'
+                  : ''
+              }`}
+            >
+              درباره ما
+            </Link>
+          </nav>
 
           {/* چپ: ثبت‌نام کسب‌وکار + ورود + منوی همبرگری */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -142,7 +214,7 @@ export const LandingHeader: React.FC = () => {
         </div>
       </header>
 
-      {/* منوی همبرگری تمام‌صفحه مینیمال مطابق ساختار مرجع */}
+      {/* منوی همبرگری تمام‌صفحه مینیمال */}
       {menuOpen ? (
         <div
           role="dialog"
@@ -152,7 +224,6 @@ export const LandingHeader: React.FC = () => {
           className="fixed inset-0 z-[70] bg-[#F6F8FC] overflow-y-auto"
         >
           <div className="max-w-[540px] mx-auto px-5 py-6 sm:py-10 min-h-full flex flex-col">
-            {/* دکمه بستن در گوشه چپ بالا */}
             <div className="flex items-center justify-end">
               <button
                 type="button"
@@ -165,7 +236,6 @@ export const LandingHeader: React.FC = () => {
               </button>
             </div>
 
-            {/* تیتر بخش اصلی */}
             <h2 className="text-2xl sm:text-[28px] font-black text-[#061138] tracking-tight mt-6 mb-5 text-right">
               برای کسب‌وکارها
             </h2>
@@ -245,28 +315,48 @@ export const LandingHeader: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => scrollToSection('faq')}
+                onClick={() => navigateAndClose('/blog')}
+                data-testid="landing-menu-blog-btn"
                 className="w-full px-5 py-4 flex items-center justify-between text-right hover:bg-[#F8FAFC] transition-colors cursor-pointer group"
               >
                 <span className="text-[15px] font-bold text-[#0F172A]">
-                  سوالات متداول
+                  وبلاگ تایم تو
+                </span>
+                <ChevronLeft className="w-4 h-4 text-[#64748B] transition-transform group-hover:-translate-x-0.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateAndClose('/guides')}
+                className="w-full px-5 py-4 flex items-center justify-between text-right hover:bg-[#F8FAFC] transition-colors cursor-pointer group"
+              >
+                <span className="text-[15px] font-bold text-[#0F172A]">
+                  مرکز آموزش و راهنماها
                 </span>
                 <ChevronLeft className="w-4 h-4 text-[#64748B] transition-transform group-hover:-translate-x-0.5" />
               </button>
             </nav>
 
-            {/* کارت دوم: پشتیبانی */}
-            <div className="mt-4 bg-white rounded-2xl border border-[#EAEEF5] shadow-[0_2px_14px_rgba(6,17,56,0.03)] overflow-hidden">
+            {/* کارت دوم: پشتیبانی و درباره ما */}
+            <div className="mt-4 bg-white rounded-2xl border border-[#EAEEF5] shadow-[0_2px_14px_rgba(6,17,56,0.03)] divide-y divide-[#F1F5F9] overflow-hidden">
               <button
                 type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  navigate('/help');
-                }}
+                onClick={() => navigateAndClose('/help')}
                 className="w-full px-5 py-4 flex items-center justify-between text-right hover:bg-[#F8FAFC] transition-colors cursor-pointer group"
               >
                 <span className="text-[15px] font-bold text-[#0F172A]">
-                  پشتیبانی
+                  پشتیبانی و راهنما
+                </span>
+                <ChevronLeft className="w-4 h-4 text-[#64748B] transition-transform group-hover:-translate-x-0.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateAndClose('/about')}
+                className="w-full px-5 py-4 flex items-center justify-between text-right hover:bg-[#F8FAFC] transition-colors cursor-pointer group"
+              >
+                <span className="text-[15px] font-bold text-[#0F172A]">
+                  درباره تایم تو
                 </span>
                 <ChevronLeft className="w-4 h-4 text-[#64748B] transition-transform group-hover:-translate-x-0.5" />
               </button>

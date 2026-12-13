@@ -39,6 +39,7 @@ import {
 import { readOnboardingProgressFromStorage } from './utils/businessOnboardingCatalog';
 import { isAutoPreviewDemoUser } from './utils/landingRedirectLogic';
 import { toEnglishDigitsClient } from './utils/formatters';
+import { isRegisteredCustomerUser } from './components/customer/GuestRegistrationGateModal';
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -110,6 +111,16 @@ const GuidesIndexPage = lazyWithRetry(() =>
 const GuideDetailPage = lazyWithRetry(() =>
   import('./pages/public/GuidesPages').then((m) => ({
     default: m.GuideDetailPage,
+  }))
+);
+const BlogIndexPage = lazyWithRetry(() =>
+  import('./pages/public/BlogPages').then((m) => ({
+    default: m.BlogIndexPage,
+  }))
+);
+const BlogArticlePage = lazyWithRetry(() =>
+  import('./pages/public/BlogPages').then((m) => ({
+    default: m.BlogArticlePage,
   }))
 );
 const Icons3DShowcasePage = lazyWithRetry(() =>
@@ -392,8 +403,8 @@ const LegacySlugRedirect: React.FC = () => {
 
   if (isLoadingInitialData && businesses.length === 0) {
     return (
-      <div className="py-12 text-center text-xs font-bold text-[#64748B]">
-        در حال بارگذاری...
+      <div className="min-h-screen flex items-center justify-center bg-[#F6F8FC] dark:bg-[#070D1F]">
+        <div className="w-7 h-7 rounded-full border-2 border-[#061138]/15 border-t-[#0057FF] animate-spin" />
       </div>
     );
   }
@@ -411,6 +422,41 @@ const LegacySlugRedirect: React.FC = () => {
   }
 
   return <NotFoundState attemptedPath={location.pathname} />;
+};
+
+/**
+ * گارد صفحات شخصی و پیشخوان حساب مشتری (/me/appointments، /me/profile، /me/wallet و ...):
+ * - مشاهده دسته‌بندی‌ها و سالن‌ها (/me و /me/book/:slug) برای مهمان آزاد است،
+ * - اما ورود به صفحات حساب کاربری و پیشخوان شخصی بدون ثبت‌نام کامل مجاز نیست.
+ */
+const RequireRegisteredCustomer: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
+  const location = useLocation();
+  const { authUser, isLoadingInitialData } = usePrototypeData();
+
+  if (isLoadingInitialData) {
+    return (
+      <div
+        role="status"
+        className="min-h-screen flex items-center justify-center bg-[#F6F8FC] dark:bg-[#070D1F]"
+      >
+        <div className="w-7 h-7 rounded-full border-2 border-[#061138]/15 border-t-[#0057FF] animate-spin" />
+      </div>
+    );
+  }
+
+  if (!isRegisteredCustomerUser(authUser)) {
+    const redirectTarget = `${location.pathname}${location.search || ''}`;
+    return (
+      <Navigate
+        to={`/login?redirect=${encodeURIComponent(redirectTarget)}`}
+        replace
+      />
+    );
+  }
+
+  return <>{children}</>;
 };
 
 const ReferralCaptureRedirect: React.FC = () => {
@@ -616,6 +662,8 @@ export default function App() {
               <Route path="/pricing" element={<PricingPage />} />
               <Route path="/about" element={<AboutPage />} />
               <Route path="/help" element={<HelpPage />} />
+              <Route path="/blog" element={<BlogIndexPage />} />
+              <Route path="/blog/:slug" element={<BlogArticlePage />} />
               <Route path="/guides" element={<GuidesIndexPage />} />
               <Route path="/guides/:slug" element={<GuideDetailPage />} />
               <Route path="/3d-icons" element={<Icons3DShowcasePage />} />
@@ -797,21 +845,68 @@ export default function App() {
             />
             <Route
               path="/me/appointments"
-              element={<CustomerAppointmentsPage />}
+              element={
+                <RequireRegisteredCustomer>
+                  <CustomerAppointmentsPage />
+                </RequireRegisteredCustomer>
+              }
             />
-            <Route path="/me/favorites" element={<CustomerFavoritesPage />} />
-            <Route path="/me/profile" element={<CustomerProfilePage />} />
+            <Route
+              path="/me/favorites"
+              element={
+                <RequireRegisteredCustomer>
+                  <CustomerFavoritesPage />
+                </RequireRegisteredCustomer>
+              }
+            />
+            <Route
+              path="/me/profile"
+              element={
+                <RequireRegisteredCustomer>
+                  <CustomerProfilePage />
+                </RequireRegisteredCustomer>
+              }
+            />
             <Route
               path="/me/profile/edit"
-              element={<CustomerProfileEditPage />}
+              element={
+                <RequireRegisteredCustomer>
+                  <CustomerProfileEditPage />
+                </RequireRegisteredCustomer>
+              }
             />
-            <Route path="/me/wallet" element={<CustomerWalletPage />} />
+            <Route
+              path="/me/wallet"
+              element={
+                <RequireRegisteredCustomer>
+                  <CustomerWalletPage />
+                </RequireRegisteredCustomer>
+              }
+            />
             <Route
               path="/me/transactions"
-              element={<CustomerTransactionsPage />}
+              element={
+                <RequireRegisteredCustomer>
+                  <CustomerTransactionsPage />
+                </RequireRegisteredCustomer>
+              }
             />
-            <Route path="/me/referral" element={<CustomerReferralPage />} />
-            <Route path="/me/rewards" element={<CustomerRewardsPage />} />
+            <Route
+              path="/me/referral"
+              element={
+                <RequireRegisteredCustomer>
+                  <CustomerReferralPage />
+                </RequireRegisteredCustomer>
+              }
+            />
+            <Route
+              path="/me/rewards"
+              element={
+                <RequireRegisteredCustomer>
+                  <CustomerRewardsPage />
+                </RequireRegisteredCustomer>
+              }
+            />
             <Route path="/me/help" element={<CustomerHelpPage />} />
 
             {/* ۶. پنل مدیریت پلتفرم — محافظت‌شده با نشست سرور و نقش PLATFORM_ADMIN */}

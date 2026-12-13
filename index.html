@@ -29,7 +29,6 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=6" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png?v=6" />
     <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png?v=6" />
-    <link rel="preload" as="image" href="/assets/beauty/timeto-hero-spa.webp" type="image/webp" fetchpriority="high" />
     <link rel="preload" href="/fonts/Estedad-Variable.woff2" as="font" type="font/woff2" crossorigin />
     <style>
       @font-face {
@@ -44,107 +43,66 @@
         padding: 0;
         direction: rtl;
         font-family: 'Estedad', system-ui, -apple-system, sans-serif;
-        background-color: #F3F6FC;
+        background-color: #FFFFFF;
         color: #061138;
         -webkit-font-smoothing: antialiased;
       }
-      .not-home #initial-hero-shell {
-        display: none !important;
-      }
-      #initial-hero-shell {
+      #timeto-initial-splash {
         min-height: 100vh;
-        background-color: #04123B;
-        color: #ffffff;
+        width: 100%;
+        background-color: #FFFFFF;
         display: flex;
         flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
       }
-      .ih-header {
-        min-height: 56px;
-        background: #061138;
-        color: #ffffff;
+      .tt-splash-mark {
+        width: 58px;
+        height: 58px;
+        border-radius: 18px;
+        background: linear-gradient(135deg, #0057FF 0%, #00E5FF 100%);
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
-        border-bottom: 1px solid #1E293B;
+        justify-content: center;
+        box-shadow: 0 14px 32px -12px rgba(0, 87, 255, 0.35);
+        animation: ttSplashPulse 1.4s ease-in-out infinite;
       }
-      .ih-brand {
-        font-weight: 800;
-        font-size: 18px;
-        letter-spacing: -0.02em;
-        color: #ffffff;
-      }
-      .ih-hero {
-        position: relative;
-        flex: 1;
-        min-height: calc(100vh - 56px);
-        overflow: hidden;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        background-color: #04123B;
-      }
-      .ih-bg {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-      }
-      .ih-bg img {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        object-position: 24% center;
-        display: block;
-      }
-      .ih-grad {
-        position: absolute;
-        inset: 0;
-        background: linear-gradient(270deg, rgba(4,16,54,0.72) 0%, rgba(5,22,74,0.34) 38%, rgba(5,22,74,0) 64%);
-      }
-      .ih-content {
-        position: relative;
-        z-index: 2;
-        padding: 28px 16px 64px;
-        max-width: 440px;
-        margin-left: auto;
-        text-align: right;
-      }
-      .ih-title {
-        font-size: 24px;
+      .tt-splash-title {
+        font-size: 16px;
         font-weight: 900;
-        line-height: 1.35;
-        margin: 0 0 8px;
-        color: #ffffff;
+        letter-spacing: -0.02em;
+        color: #061138;
       }
-      .ih-accent {
-        color: #38BDF8;
-        display: block;
-      }
-      .ih-sub {
-        font-size: 12px;
-        font-weight: 600;
-        line-height: 1.7;
-        color: rgba(255,255,255,0.95);
-        margin: 0;
-      }
-      .ih-cta {
-        display: inline-flex;
+      .tt-splash-dots {
+        display: flex;
         align-items: center;
         gap: 6px;
-        margin-top: 220px;
-        padding: 10px 20px;
+      }
+      .tt-splash-dots span {
+        width: 6px;
+        height: 6px;
         border-radius: 9999px;
-        background: linear-gradient(270deg, #0077FF, #0047FF);
-        color: #ffffff;
-        font-size: 12px;
-        font-weight: 800;
-        text-decoration: none;
+        background-color: #0057FF;
+        opacity: 0.28;
+        animation: ttDotBounce 1.1s ease-in-out infinite;
+      }
+      .tt-splash-dots span:nth-child(2) {
+        animation-delay: 0.16s;
+      }
+      .tt-splash-dots span:nth-child(3) {
+        animation-delay: 0.32s;
+      }
+      @keyframes ttSplashPulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.05); }
+      }
+      @keyframes ttDotBounce {
+        0%, 100% { opacity: 0.25; transform: translateY(0); }
+        50% { opacity: 1; transform: translateY(-3px); }
       }
     </style>
     <script>
-      if (window.location.pathname !== '/') {
-        document.documentElement.classList.add('not-home');
-      }
       window.__deferredPwaPrompt = null;
       window.addEventListener('beforeinstallprompt', function (e) {
         e.preventDefault();
@@ -152,34 +110,19 @@
       });
     </script>
   </head>
-  <body class="bg-[#F4F7FB] text-[#0B132B] antialiased selection:bg-[#0057FF] selection:text-white">
+  <body class="bg-white text-[#061138] antialiased selection:bg-[#0057FF] selection:text-white">
     <div id="root">
-      <div id="initial-hero-shell">
-        <div class="ih-header">
-          <span class="ih-brand">Timeto</span>
+      <div id="timeto-initial-splash" aria-label="در حال بارگذاری تایم‌تو">
+        <div class="tt-splash-mark">
+          <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <circle cx="16" cy="16" r="11" stroke="#FFFFFF" stroke-width="2.6" stroke-opacity="0.92" />
+            <path d="M16 10V16.4L20.2 19" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
         </div>
-        <section class="ih-hero">
-          <div class="ih-bg">
-            <img
-              src="/assets/beauty/timeto-hero-spa.webp"
-              srcset="/assets/beauty/timeto-hero-spa.webp 1x, /assets/beauty/timeto-hero-spa-hd.webp 2x"
-              alt="رزرو آنلاین خدمات زیبایی و مراقبت فردی در تایم تو"
-              width="1024"
-              height="1024"
-              fetchpriority="high"
-              decoding="sync"
-            />
-            <div class="ih-grad"></div>
-          </div>
-          <div class="ih-content">
-            <h1 class="ih-title">
-              <span>وقت زیبایی تو،</span>
-              <span class="ih-accent">به انتخاب تو</span>
-            </h1>
-            <p class="ih-sub">رزرو آنلاین خدمات زیبایی<br />و مراقبت فردی در بهترین سالن‌ها</p>
-            <a href="/search" class="ih-cta">مشاهده سالن‌های زیبایی</a>
-          </div>
-        </section>
+        <div class="tt-splash-title">تایم‌تو</div>
+        <div class="tt-splash-dots" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </div>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>
