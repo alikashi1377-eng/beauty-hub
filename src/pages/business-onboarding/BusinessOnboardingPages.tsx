@@ -1296,7 +1296,7 @@ export const BusinessRegisterPage: React.FC = () => {
               </p>
             ) : null}
 
-            <div className="flex items-center justify-between text-xs px-1">
+            <div className="flex items-center justify-center text-xs px-1">
               {otpCountdown > 0 ? (
                 <span className="text-[#64748B] font-semibold tabular-nums">
                   {formatCountdown(otpCountdown)} تا ارسال مجدد کد
@@ -1317,19 +1317,6 @@ export const BusinessRegisterPage: React.FC = () => {
                   ارسال مجدد کد پیامکی
                 </button>
               )}
-
-              <button
-                type="button"
-                data-testid="biz-reg-fill-demo-otp"
-                disabled={otpVerified}
-                onClick={() => {
-                  setOtpDigits(['1', '2', '3', '4', '5', '6']);
-                  triggerOtpSuccessTransition('123456');
-                }}
-                className="text-[11px] font-extrabold text-[#0057FF] bg-[#EFF6FF] hover:bg-[#DBEAFE] px-2.5 py-1 rounded-full cursor-pointer transition-colors disabled:opacity-60"
-              >
-                درج کد آزمایشی (۱۲۳۴۵۶)
-              </button>
             </div>
 
             <button
@@ -1649,13 +1636,7 @@ export const BusinessRegisterPage: React.FC = () => {
           <span>قبلاً ثبت‌نام کرده‌اید؟</span>
           <button
             type="button"
-            onClick={() =>
-              openAuthModal({
-                initialScreen: 'LOGIN',
-                defaultRole: 'BUSINESS_OWNER',
-                redirectTo: '/app',
-              })
-            }
+            onClick={() => navigate('/login?mode=login&redirect=%2Fapp')}
             className="font-extrabold text-[#061138] hover:text-[#0057FF] cursor-pointer underline"
           >
             ورود به پنل

@@ -21,16 +21,20 @@ import {
 } from '../../utils/customerPortalLogic';
 import {
   isAutoPreviewDemoUser,
+  resolvePostAuthDestination,
   shouldDelegateToUnifiedAuthCard,
 } from '../../utils/landingRedirectLogic';
 import { toPersianDigits } from '../../utils/formatters';
 import { useCustomerTheme } from '../../utils/customerTheme';
-import { CustomerLoginPage as LegacyBusinessLoginPage } from './CustomerPages';
 import { realApiClient } from '../../services/apiClient';
 import {
   isBusinessOnboardingComplete,
   isSampleBusiness,
 } from '../../utils/businessResolution';
+import {
+  readPendingInviteHostSlug,
+  savePendingInviteHostSlug,
+} from '../../utils/staffScheduleLogic';
 
 type CustomerAuthStep = CustomerAuthProgressStep;
 
@@ -56,14 +60,34 @@ export const CustomerAuthFlowPage: React.FC = () => {
     verifyOtpLogin,
     loginWithPassword,
     completeUnifiedAuthSession,
+    updateOnboardingDraft,
     showToast,
   } = usePrototypeData();
   const { theme } = useCustomerTheme();
 
-  // اگر لینک مربوط به مدیر کل، پنل کسب‌وکار، دعوت‌نامه یا ورود با رمز عبور باشد، کارت یکپارچه ورود نمایش داده می‌شود
+  // تشخیص مسیر ورود پنل/مدیریت یا دعوت‌نامه روی همین رابط جدید (بدون بازگشت به ظاهر قدیمی)
   const isBusinessAuthRoute = useMemo(
     () => shouldDelegateToUnifiedAuthCard(searchParams.toString()),
     [searchParams]
+  );
+
+  const inviteHostParam = (searchParams.get('inviteHost') || '').trim();
+  const inviteHostSlug = inviteHostParam || readPendingInviteHostSlug();
+
+  useEffect(() => {
+    if (inviteHostParam) {
+      savePendingInviteHostSlug(inviteHostParam);
+    }
+  }, [inviteHostParam]);
+
+  const invitedHostBusiness = useMemo(
+    () =>
+      inviteHostSlug
+        ? businesses.find(
+            (b) => b.slug === inviteHostSlug || b.id === inviteHostSlug
+          ) || null
+        : null,
+    [businesses, inviteHostSlug]
   );
 
   const rawRedirect = searchParams.get('redirect') || '';
@@ -149,6 +173,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
   const [existingLoginMode, setExistingLoginMode] = useState<'CHOICE' | 'PASSWORD'>('CHOICE');
   const [existingPasswordInput, setExistingPasswordInput] = useState('');
   const [showExistingPassword, setShowExistingPassword] = useState(false);
+  const [directPasswordMode, setDirectPasswordMode] = useState(false);
 
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
   const isMidNewRegistrationRef = useRef(false);
@@ -162,33 +187,31 @@ export const CustomerAuthFlowPage: React.FC = () => {
     };
   }, []);
 
-  // اگر کاربر واقعی قبلاً وارد شده، بدون نمایش فرم ثبت‌نام مستقیماً به پیشخوان خودش هدایت شود
+  // اگر کاربر واقعی قبلاً وارد شده، بدون نمایش فرم ورود مستقیماً به پیشخوان خودش هدایت شود
   useEffect(() => {
-    if (isBusinessAuthRoute) return;
     if (isMidNewRegistrationRef.current || otpVerified || step === 'AVATAR') return;
     if (!authUser || isAutoPreviewDemoUser(authUser)) return;
-    if (
-      authUser.isPlatformAdmin &&
-      authUser.roles.includes('PLATFORM_ADMIN') &&
-      safeRedirectPath === '/me'
-    ) {
-      navigate('/admin', { replace: true });
-      return;
-    }
-    if (
+    const isSuperAdmin = Boolean(
+      authUser.isPlatformAdmin && authUser.roles.includes('PLATFORM_ADMIN')
+    );
+    const isBizOwner =
       authUser.roles.includes('BUSINESS_OWNER') ||
-      (authUser.businessMemberships || []).length > 0
-    ) {
-      const target = isBusinessOnboardingComplete(currentBusiness)
-        ? safeRedirectPath !== '/me'
-          ? safeRedirectPath
-          : '/app'
-        : '/business/onboarding';
-      navigate(target, { replace: true });
+      (authUser.businessMemberships || []).length > 0;
+    if (isBizOwner && !isSuperAdmin && !isBusinessOnboardingComplete(currentBusiness)) {
+      navigate('/business/onboarding', { replace: true });
       return;
     }
-    navigate(safeRedirectPath, { replace: true });
-  }, [authUser, currentBusiness, isBusinessAuthRoute, safeRedirectPath, navigate, step, otpVerified]);
+    const dest =
+      resolvePostAuthDestination({
+        redirectTo: safeRedirectPath !== '/me' ? safeRedirectPath : undefined,
+        isPlatformAdmin: isSuperAdmin,
+        isBusinessOwner: isBizOwner,
+        defaultFallback: inviteHostSlug
+          ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
+          : '/me',
+      }) || '/me';
+    navigate(dest, { replace: true });
+  }, [authUser, currentBusiness, safeRedirectPath, inviteHostSlug, navigate, step, otpVerified]);
 
   // ذخیره خودکار مراحل و اطلاعات ثبت‌نام مشتری برای ادامه مسیر در مراجعات بعدی
   useEffect(() => {
@@ -260,10 +283,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
     [genderAvatars, selectedAvatarId]
   );
 
-  if (isBusinessAuthRoute) {
-    return <LegacyBusinessLoginPage />;
-  }
-
   const handleRestartRegistration = () => {
     if (otpAdvanceTimerRef.current !== null) {
       window.clearTimeout(otpAdvanceTimerRef.current);
@@ -327,26 +346,25 @@ export const CustomerAuthFlowPage: React.FC = () => {
   ) => {
     clearCustomerAuthDraftStorage();
     const roles = Array.isArray(loggedInUser.roles) ? loggedInUser.roles : [];
-    if (
-      loggedInUser.isPlatformAdmin &&
-      roles.includes('PLATFORM_ADMIN') &&
-      safeRedirectPath === '/me'
-    ) {
-      navigate('/admin', { replace: true });
-      return;
-    }
+    const isSuperAdmin = Boolean(
+      loggedInUser.isPlatformAdmin && roles.includes('PLATFORM_ADMIN')
+    );
     const isBizAccount =
       meta.hasBusiness ||
       roles.includes('BUSINESS_OWNER') ||
       (loggedInUser.businessMemberships || []).length > 0;
-    if (isBizAccount && safeRedirectPath === '/me') {
-      navigate(
-        meta.hasCompletedOnboarding ? '/app' : '/business/onboarding',
-        { replace: true }
-      );
+    if (isBizAccount && !isSuperAdmin && !meta.hasCompletedOnboarding) {
+      navigate('/business/onboarding', { replace: true });
       return;
     }
-    navigate(safeRedirectPath, { replace: true });
+    const dest =
+      resolvePostAuthDestination({
+        redirectTo: safeRedirectPath !== '/me' ? safeRedirectPath : undefined,
+        isPlatformAdmin: isSuperAdmin,
+        isBusinessOwner: isBizAccount,
+        defaultFallback: '/me',
+      }) || '/me';
+    navigate(dest, { replace: true });
   };
 
   const checkLocalRegisteredPhoneStatus = (phone: string) => {
@@ -486,6 +504,49 @@ export const CustomerAuthFlowPage: React.FC = () => {
       return;
     }
 
+    if (directPasswordMode) {
+      if (existingPasswordInput.trim().length < 4) {
+        setErrorText('لطفاً رمز عبور حساب خود را وارد کنید.');
+        return;
+      }
+      setErrorText('');
+      setNormalizedPhone(check.normalized);
+      setIsSubmitting(true);
+      try {
+        let localMeta = checkLocalRegisteredPhoneStatus(check.normalized);
+        if (dataMode === 'real') {
+          try {
+            const remoteStatus = await realApiClient.checkPhoneStatus(
+              check.normalized
+            );
+            localMeta = {
+              exists: remoteStatus.exists,
+              hasCompletedProfile: remoteStatus.hasCompletedProfile,
+              hasBusiness: remoteStatus.hasBusiness,
+              hasCompletedOnboarding: remoteStatus.hasCompletedOnboarding,
+              hasPassword: Boolean(remoteStatus.hasPassword),
+            };
+          } catch {
+            // fallback
+          }
+        }
+        const loggedInUser = await loginWithPassword(
+          check.normalized,
+          existingPasswordInput.trim()
+        );
+        routeReturningLoggedInUser(loggedInUser, localMeta);
+      } catch (err) {
+        setErrorText(
+          err instanceof Error
+            ? err.message
+            : 'شماره موبایل یا رمز عبور اشتباه است. می‌توانید با کد پیامکی وارد شوید.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     if (existingAccountNotice && existingAccountNotice.phone === check.normalized) {
       if (existingLoginMode === 'PASSWORD') {
         await handleExistingUserPasswordLogin();
@@ -533,6 +594,17 @@ export const CustomerAuthFlowPage: React.FC = () => {
         });
         setExistingLoginMode('CHOICE');
         setExistingPasswordInput('');
+        return;
+      }
+
+      if (searchParams.get('role') === 'BUSINESS_OWNER' || inviteHostSlug) {
+        updateOnboardingDraft({ phone: check.normalized });
+        navigate(
+          inviteHostSlug
+            ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
+            : '/business/register',
+          { replace: true }
+        );
         return;
       }
 
@@ -644,30 +716,8 @@ export const CustomerAuthFlowPage: React.FC = () => {
       otpAdvanceTimerRef.current = window.setTimeout(() => {
         otpAdvanceTimerRef.current = null;
         if (isReturningUser) {
-          clearCustomerAuthDraftStorage();
           setOtpVerified(false);
-          if (
-            loggedInUser.isPlatformAdmin &&
-            loggedInUser.roles.includes('PLATFORM_ADMIN') &&
-            safeRedirectPath === '/me'
-          ) {
-            navigate('/admin', { replace: true });
-            return;
-          }
-          const isBizAccount =
-            returningUserMeta.hasBusiness ||
-            loggedInUser.roles.includes('BUSINESS_OWNER') ||
-            (loggedInUser.businessMemberships || []).length > 0;
-          if (isBizAccount && safeRedirectPath === '/me') {
-            navigate(
-              returningUserMeta.hasCompletedOnboarding
-                ? '/app'
-                : '/business/onboarding',
-              { replace: true }
-            );
-            return;
-          }
-          navigate(safeRedirectPath, { replace: true });
+          routeReturningLoggedInUser(loggedInUser, returningUserMeta);
           return;
         }
 
@@ -814,6 +864,23 @@ export const CustomerAuthFlowPage: React.FC = () => {
           </Link>
         </div>
 
+        {inviteHostSlug ? (
+          <div
+            data-testid="login-invite-host-banner"
+            className="mb-4 rounded-2xl border border-[#0057FF]/25 bg-[#EFF6FF] dark:bg-slate-900 p-4 space-y-1 text-right"
+          >
+            <p className="text-xs font-black text-[#061138] dark:text-white">
+              دعوت‌نامه همکاری از طرف{' '}
+              <span className="text-[#0057FF]">
+                «{invitedHostBusiness?.name || 'مجموعه زیبایی میزبان'}»
+              </span>
+            </p>
+            <p className="text-[11px] font-semibold text-[#334155] dark:text-slate-300 leading-relaxed">
+              با شماره موبایل خود وارد شوید یا ثبت‌نام کنید تا به‌عنوان متخصص به تیم مجموعه متصل شوید.
+            </p>
+          </div>
+        ) : null}
+
         {/* کارت اصلی مراحل */}
         <div className="bg-white dark:bg-slate-900 rounded-[24px] border border-[#E8EEF6] dark:border-slate-800 shadow-[0_14px_40px_-18px_rgba(6,17,56,0.09)] px-6 py-7 sm:px-7 sm:py-8">
           {/* گام ۱: شماره موبایل */}
@@ -825,13 +892,21 @@ export const CustomerAuthFlowPage: React.FC = () => {
             >
               <div className="text-center space-y-1.5">
                 <p className="text-xs font-medium text-[#94A3B8]">
-                  به تایم تو خوش آمدید
+                  {safeRedirectPath.startsWith('/admin')
+                    ? 'پنل مدیریت تایم تو'
+                    : isBusinessAuthRoute
+                      ? 'ورود به پیشخوان تایم تو'
+                      : 'به تایم تو خوش آمدید'}
                 </p>
                 <h1 className="text-xl sm:text-[22px] font-black text-[#061138] dark:text-white leading-snug">
                   شماره موبایل خود را وارد نمایید
                 </h1>
                 <p className="text-xs text-[#64748B] dark:text-slate-400">
-                  برای رزرو آنلاین نوبت و مشاهده نوبت‌های خود وارد شوید
+                  {safeRedirectPath.startsWith('/admin')
+                    ? 'برای ورود به پنل مدیریت با کد پیامکی یا رمز عبور اقدام کنید'
+                    : isBusinessAuthRoute
+                      ? 'برای ورود به پیشخوان کسب‌وکار یا حساب خود شماره موبایل را وارد کنید'
+                      : 'برای رزرو آنلاین نوبت و مشاهده نوبت‌های خود وارد شوید'}
                 </p>
               </div>
 
@@ -864,6 +939,46 @@ export const CustomerAuthFlowPage: React.FC = () => {
                   className="w-full h-12 px-4 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-center text-sm font-bold text-[#061138] dark:text-white tabular-nums tracking-wider focus:outline-none transition-colors"
                 />
               </div>
+
+              {directPasswordMode && !existingAccountNotice ? (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="customer-direct-password-input"
+                    className="block text-xs font-bold text-[#334155] dark:text-slate-300"
+                  >
+                    رمز عبور
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="customer-direct-password-input"
+                      type={showExistingPassword ? 'text' : 'password'}
+                      dir="ltr"
+                      autoComplete="current-password"
+                      value={existingPasswordInput}
+                      onChange={(e) => {
+                        setExistingPasswordInput(e.target.value);
+                        if (errorText) setErrorText('');
+                      }}
+                      placeholder="رمز عبور حساب کاربری"
+                      data-testid="customer-direct-password-input"
+                      className="w-full h-12 pr-10 pl-10 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-center text-sm font-bold text-[#061138] dark:text-white focus:outline-none transition-colors"
+                    />
+                    <Lock className="pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2 w-4 h-4 text-[#64748B]" />
+                    <button
+                      type="button"
+                      onClick={() => setShowExistingPassword((v) => !v)}
+                      aria-label="نمایش رمز عبور"
+                      className="absolute top-1/2 left-3.5 -translate-y-1/2 text-[#64748B] hover:text-[#061138] dark:hover:text-white cursor-pointer"
+                    >
+                      {showExistingPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               {existingAccountNotice ? (
                 <div
@@ -994,8 +1109,33 @@ export const CustomerAuthFlowPage: React.FC = () => {
                     data-testid="customer-phone-submit"
                     className="w-full h-12 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] disabled:opacity-60 text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
                   >
-                    {isSubmitting ? 'در حال بررسی...' : 'ادامه'}
+                    {isSubmitting
+                      ? directPasswordMode
+                        ? 'در حال ورود...'
+                        : 'در حال بررسی...'
+                      : directPasswordMode
+                        ? 'ورود با رمز عبور'
+                        : 'ادامه'}
                   </button>
+
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDirectPasswordMode((prev) => !prev);
+                        setErrorText('');
+                      }}
+                      data-testid="customer-toggle-direct-password"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0057FF] hover:underline cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>
+                        {directPasswordMode
+                          ? 'ورود یا ثبت‌نام با کد پیامکی'
+                          : 'ورود مستقیم با رمز عبور'}
+                      </span>
+                    </button>
+                  </div>
                 </>
               )}
             </form>
@@ -1266,21 +1406,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
                     <span>درخواست مجدد کد</span>
                   </button>
                 </div>
-
-                {dataMode === 'mock' ? (
-                  <button
-                    type="button"
-                    disabled={otpVerified || isSubmitting}
-                    onClick={() => {
-                      setOtpDigits(['1', '2', '3', '4', '5', '6']);
-                      void verifyAndAdvanceOtp('123456');
-                    }}
-                    data-testid="customer-otp-autofill-demo"
-                    className="w-full py-1.5 rounded-[10px] bg-[#EFF6FF] dark:bg-blue-950/50 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold hover:bg-[#DBEAFE] transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    تکمیل سریع کد آزمایشی (۱۲۳۴۵۶)
-                  </button>
-                ) : null}
               </div>
 
               {errorText ? (

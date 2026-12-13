@@ -52,10 +52,7 @@ export const LandingHeader: React.FC = () => {
       navigate(panelShortcut.to);
       return;
     }
-    openAuthModal({
-      initialScreen: 'LOGIN',
-      defaultRole: 'BUSINESS_OWNER',
-    });
+    navigate('/login?mode=login&redirect=%2Fapp');
   };
 
   const handleCustomerLogin = () => {
