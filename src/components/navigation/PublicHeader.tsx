@@ -434,7 +434,7 @@ export const PublicHeader: React.FC = () => {
                   onClick={() => {
                     setProfileMenuOpen(false);
                     void logoutUser();
-                    navigate('/');
+                    navigate('/intro', { replace: true });
                   }}
                   className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-xs font-extrabold transition-colors cursor-pointer"
                 >

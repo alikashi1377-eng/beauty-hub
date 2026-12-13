@@ -467,8 +467,8 @@ export const BusinessSettingsHubPage: React.FC = () => {
       <button
         type="button"
         onClick={() => {
-          logoutUser();
-          navigate('/');
+          void logoutUser();
+          navigate('/intro', { replace: true });
         }}
         className="w-full flex items-center justify-center gap-2 px-4 min-h-[50px] rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#FECACA] hover:bg-[#FEF2F2] text-[13px] font-extrabold text-[#DC2626] transition-colors cursor-pointer shadow-2xs"
       >

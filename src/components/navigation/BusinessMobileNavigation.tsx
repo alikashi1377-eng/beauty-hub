@@ -315,8 +315,8 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
 
   const handleLogoutAccount = () => {
     closeMenu();
-    logoutUser();
-    navigate('/');
+    void logoutUser();
+    navigate('/intro', { replace: true });
   };
 
   return (

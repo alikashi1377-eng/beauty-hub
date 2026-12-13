@@ -48,6 +48,7 @@ import {
 import { TIMETO_LOGO_IMAGE_PATH } from '../ui/TimetoLogo';
 import { shouldAllowAuthModalOpen } from '../../utils/panelBusinessLogic';
 import { resolvePostAuthDestination } from '../../utils/landingRedirectLogic';
+import { realApiClient } from '../../services/apiClient';
 import {
   CLINIC_SERVICE_LINE_OPTIONS,
   createCustomServiceLineSlug,
@@ -85,9 +86,11 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
 }) => {
   const navigate = useNavigate();
   const {
+    dataMode,
     authUser,
     adminUsers,
     businesses,
+    customers,
     requestOtpLogin,
     verifyOtpLogin,
     loginWithPassword,
@@ -677,14 +680,16 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
       return Boolean(normalizedCandidate && bPhone === normalizedCandidate);
     });
     if (existingSalonForPhone) {
+      setPhone(normalizedCandidate);
       setError(
-        `با این شماره موبایل قبلاً کسب‌وکار «${existingSalonForPhone.name}» ثبت شده است. هر شماره فقط امکان ثبت یک سالن یا تخصص را دارد؛ لطفاً از بخش «ورود به حساب» وارد پیشخوان خود شوید.`
+        `این شماره موبایل قبلاً ثبت‌نام شده و به کسب‌وکار «${existingSalonForPhone.name}» متصل است. هر شماره فقط یک حساب کاربری دارد؛ لطفاً با کد پیامکی یا رمز عبور وارد شوید.`
       );
       return;
     }
 
     const knownPhones = [
       ...adminUsers.map((u) => u.phone || ''),
+      ...customers.map((c) => c.phone || ''),
       ...businesses
         .filter((b) => !b.isSampleShowcase && !/^biz-[1-8]$/.test(b.id))
         .map((b) => b.ownerPhone || b.phoneDisplay || ''),
@@ -697,6 +702,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
       existingPhones: knownPhones,
     });
     if (!check.valid) {
+      if (normalizedCandidate) setPhone(normalizedCandidate);
       setError(check.error || 'اطلاعات واردشده معتبر نیست.');
       return;
     }
@@ -705,6 +711,25 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
     setError('');
     setIsSubmitting(true);
     try {
+      if (dataMode === 'real') {
+        try {
+          const remoteStatus = await realApiClient.checkPhoneStatus(
+            check.normalizedPhone
+          );
+          if (
+            remoteStatus.exists &&
+            (remoteStatus.hasCompletedProfile || remoteStatus.hasBusiness)
+          ) {
+            setError(
+              'این شماره موبایل قبلاً ثبت‌نام شده است. هر شماره فقط یک بار می‌تواند ثبت‌نام کند؛ لطفاً با کد پیامکی یا رمز عبور وارد حساب خود شوید.'
+            );
+            setIsSubmitting(false);
+            return;
+          }
+        } catch {
+          // اگر بررسی سرور در دسترس نبود، ادامه با اعتبارسنجی محلی
+        }
+      }
       await requestOtpLogin(check.normalizedPhone);
       // ذخیره رمز در حافظه مرورگر تا کاربر نیازی به تایپ مجدد نداشته باشد
       try {
@@ -1574,20 +1599,30 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
               </div>
 
               {error ? (
-                <div className="rounded-xl bg-rose-50 px-3 py-2.5 text-center text-xs font-bold text-rose-600 border border-rose-200 space-y-2">
+                <div className="rounded-xl bg-rose-50 px-3 py-2.5 text-center text-xs font-bold text-rose-600 border border-rose-200 space-y-2.5">
                   <p>{error}</p>
-                  {error.includes('قبلاً ثبت‌نام') ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        setShowPasswordInputInLogin(true);
-                        setScreen('LOGIN');
-                      }}
-                      className="inline-flex items-center justify-center rounded-xl bg-[#0057FF] px-3 py-1.5 text-[11px] font-extrabold text-white cursor-pointer"
-                    >
-                      ورود با همین شماره ←
-                    </button>
+                  {error.includes('قبلاً ثبت') ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => void handleLoginWithCodeClick()}
+                        className="inline-flex items-center justify-center rounded-xl bg-[#0057FF] hover:bg-[#0046CC] px-3 py-2 text-[11px] font-extrabold text-white cursor-pointer"
+                      >
+                        ورود با کد پیامکی
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError('');
+                          setShowPasswordInputInLogin(true);
+                          setScreen('LOGIN');
+                        }}
+                        className="inline-flex items-center justify-center rounded-xl bg-white border border-[#0057FF]/30 px-3 py-2 text-[11px] font-extrabold text-[#061138] cursor-pointer"
+                      >
+                        ورود با رمز عبور
+                      </button>
+                    </div>
                   ) : null}
                 </div>
               ) : null}

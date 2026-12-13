@@ -19,10 +19,14 @@ import {
   Crop,
   Crown,
   ExternalLink,
+  Eye,
+  EyeOff,
   Gift,
   Image as ImageIcon,
   Info,
+  KeyRound,
   Loader2,
+  Lock,
   Pencil,
   Plus,
   Share2,
@@ -132,6 +136,7 @@ export const BusinessRegisterPage: React.FC = () => {
     updateOnboardingDraft,
     requestOtpLogin,
     verifyOtpLogin,
+    loginWithPassword,
     completeUnifiedAuthSession,
     openAuthModal,
     showToast,
@@ -328,9 +333,22 @@ export const BusinessRegisterPage: React.FC = () => {
   const [otpError, setOtpError] = useState<string>('');
   const [otpVerified, setOtpVerified] = useState<boolean>(false);
   const [returningBizStatus, setReturningBizStatus] = useState<{
+    exists: boolean;
     hasBusiness: boolean;
     hasCompletedOnboarding: boolean;
+    hasPassword?: boolean;
   } | null>(null);
+  const [existingAccountNotice, setExistingAccountNotice] = useState<{
+    phone: string;
+    hasBusiness: boolean;
+    hasCompletedOnboarding: boolean;
+    hasPassword?: boolean;
+  } | null>(null);
+  const [existingLoginMode, setExistingLoginMode] = useState<'CHOICE' | 'PASSWORD'>('CHOICE');
+  const [existingPasswordInput, setExistingPasswordInput] = useState<string>('');
+  const [showExistingPassword, setShowExistingPassword] = useState<boolean>(false);
+  const [existingPasswordError, setExistingPasswordError] = useState<string>('');
+  const [isCheckingPhoneOrLoggingIn, setIsCheckingPhoneOrLoggingIn] = useState<boolean>(false);
   const [otpCountdown, setOtpCountdown] = useState<number>(() =>
     savedProgress?.phase === 'REGISTER' && savedProgress.registerStep === 'OTP'
       ? 0
@@ -465,51 +483,114 @@ export const BusinessRegisterPage: React.FC = () => {
     [slugInput, businessName, existingSlugs, currentBusiness?.slug]
   );
 
-  const handleRequestOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const normalized = normalizeIranMobileInput(phoneInput);
-    if (!isValidIranMobile(normalized)) {
-      setPhoneError('لطفاً شماره موبایل معتبر ۱۱ رقمی (با شروع ۰۹) وارد کنید.');
+  const routeLoggedInReturningUser = (
+    user: {
+      isPlatformAdmin?: boolean;
+      roles?: string[];
+      businessMemberships?: ReadonlyArray<unknown>;
+    },
+    meta: { hasBusiness: boolean; hasCompletedOnboarding: boolean } | null
+  ) => {
+    clearOnboardingProgressStorage();
+    const roles = Array.isArray(user.roles) ? user.roles : [];
+    if (user.isPlatformAdmin && roles.includes('PLATFORM_ADMIN')) {
+      navigate('/admin', { replace: true });
       return;
     }
-    setPhoneError('');
-    setPhoneInput(normalized);
-    updateOnboardingDraft({ phone: normalized });
+    const isBiz =
+      Boolean(meta?.hasBusiness) ||
+      roles.includes('BUSINESS_OWNER') ||
+      (user.businessMemberships || []).length > 0;
+    if (isBiz) {
+      navigate(
+        meta?.hasCompletedOnboarding ? '/app' : '/business/onboarding',
+        { replace: true }
+      );
+      return;
+    }
+    navigate('/me', { replace: true });
+  };
 
-    // بررسی اینکه آیا این شماره قبلاً کسب‌وکار ثبت‌نام‌شده دارد تا پس از OTP مستقیم وارد شود
-    let nextReturningBiz: {
+  const checkLocalRegisteredAccountStatus = (normalized: string) => {
+    let memExists = false;
+    let memBizId: string | undefined;
+    try {
+      const raw = window.localStorage.getItem('timeto_memory_accounts_v1');
+      if (raw) {
+        const accounts = JSON.parse(raw) as Record<
+          string,
+          { fullName?: string; role?: string; businessId?: string }
+        >;
+        if (accounts && accounts[normalized]) {
+          memExists = true;
+          memBizId = accounts[normalized].businessId;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    let hasLocalPassword = false;
+    try {
+      const rawPwd = window.localStorage.getItem('timeto_local_passwords_v1');
+      if (rawPwd) {
+        const parsed = JSON.parse(rawPwd) as Record<string, string>;
+        hasLocalPassword = Boolean(parsed && parsed[normalized]);
+      }
+    } catch {
+      // ignore
+    }
+
+    const matchingBusinesses = businesses.filter((b) => {
+      if (isSampleBusiness(b)) return false;
+      const bPhone = normalizeIranMobileInput(
+        b.ownerPhone || b.phoneDisplay || ''
+      );
+      return (memBizId && b.id === memBizId) || bPhone === normalized;
+    });
+    const matchedBiz =
+      matchingBusinesses.find((b) => isBusinessOnboardingComplete(b)) ||
+      matchingBusinesses[0] ||
+      null;
+    const matchedCust = customers.find(
+      (c) => normalizeIranMobileInput(c.phone || '') === normalized
+    );
+    const matchedAdmin = adminUsers.find(
+      (u) => normalizeIranMobileInput(u.phone || '') === normalized
+    );
+
+    const exists = Boolean(
+      memExists || matchedBiz || matchedCust || matchedAdmin
+    );
+    return {
+      exists,
+      hasCompletedProfile: Boolean(
+        memExists ||
+          matchedBiz ||
+          matchedAdmin ||
+          (matchedCust && matchedCust.fullName && matchedCust.fullName.trim().length >= 2)
+      ),
+      hasBusiness: Boolean(matchedBiz),
+      hasCompletedOnboarding: Boolean(
+        matchedBiz && isBusinessOnboardingComplete(matchedBiz)
+      ),
+      hasPassword: hasLocalPassword || Boolean(matchedAdmin),
+    };
+  };
+
+  const proceedToOtpStepForPhone = async (
+    normalized: string,
+    returningStatus: {
+      exists: boolean;
       hasBusiness: boolean;
       hasCompletedOnboarding: boolean;
-    } | null = null;
-    if (dataMode === 'real') {
-      try {
-        const status = await realApiClient.checkPhoneStatus(normalized);
-        if (status.hasBusiness) {
-          nextReturningBiz = {
-            hasBusiness: true,
-            hasCompletedOnboarding: status.hasCompletedOnboarding,
-          };
-        }
-      } catch {
-        // fallback به بررسی محلی
-      }
-    }
-    if (!nextReturningBiz) {
-      const localBiz = businesses.find((b) => {
-        if (isSampleBusiness(b)) return false;
-        const bPhone = normalizeIranMobileInput(
-          b.ownerPhone || b.phoneDisplay || ''
-        );
-        return bPhone === normalized;
-      });
-      if (localBiz) {
-        nextReturningBiz = {
-          hasBusiness: true,
-          hasCompletedOnboarding: isBusinessOnboardingComplete(localBiz),
-        };
-      }
-    }
-    setReturningBizStatus(nextReturningBiz);
+      hasPassword?: boolean;
+    } | null
+  ) => {
+    setReturningBizStatus(returningStatus);
+    setExistingAccountNotice(null);
+    setExistingLoginMode('CHOICE');
+    setExistingPasswordError('');
 
     saveOnboardingProgressToStorage({
       phase: 'REGISTER',
@@ -536,27 +617,116 @@ export const BusinessRegisterPage: React.FC = () => {
     }, 60);
   };
 
+  const handleExistingAccountPasswordLogin = async () => {
+    if (!existingAccountNotice) return;
+    if (existingPasswordInput.trim().length < 4) {
+      setExistingPasswordError('لطفاً رمز عبور حساب خود را وارد کنید.');
+      return;
+    }
+    setExistingPasswordError('');
+    setIsCheckingPhoneOrLoggingIn(true);
+    try {
+      const loggedInUser = await loginWithPassword(
+        existingAccountNotice.phone,
+        existingPasswordInput.trim()
+      );
+      routeLoggedInReturningUser(loggedInUser, existingAccountNotice);
+    } catch (err) {
+      setExistingPasswordError(
+        err instanceof Error
+          ? err.message
+          : 'رمز عبور اشتباه است یا هنوز رمزی برای این شماره ثبت نشده؛ می‌توانید با کد پیامکی وارد شوید.'
+      );
+    } finally {
+      setIsCheckingPhoneOrLoggingIn(false);
+    }
+  };
+
+  const handleRequestOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isCheckingPhoneOrLoggingIn) return;
+    const normalized = normalizeIranMobileInput(phoneInput);
+    if (!isValidIranMobile(normalized)) {
+      setPhoneError('لطفاً شماره موبایل معتبر ۱۱ رقمی (با شروع ۰۹) وارد کنید.');
+      return;
+    }
+    if (existingAccountNotice && existingAccountNotice.phone === normalized) {
+      if (existingLoginMode === 'PASSWORD') {
+        await handleExistingAccountPasswordLogin();
+      } else {
+        setIsCheckingPhoneOrLoggingIn(true);
+        try {
+          await proceedToOtpStepForPhone(normalized, {
+            exists: true,
+            hasBusiness: existingAccountNotice.hasBusiness,
+            hasCompletedOnboarding: existingAccountNotice.hasCompletedOnboarding,
+            hasPassword: existingAccountNotice.hasPassword,
+          });
+        } finally {
+          setIsCheckingPhoneOrLoggingIn(false);
+        }
+      }
+      return;
+    }
+
+    setPhoneError('');
+    setPhoneInput(normalized);
+    updateOnboardingDraft({ phone: normalized });
+    setIsCheckingPhoneOrLoggingIn(true);
+
+    try {
+      // بررسی اینکه آیا این شماره قبلاً در تایم‌تو ثبت‌نام کرده است (هر شماره فقط یک حساب کاربری دارد)
+      let status = checkLocalRegisteredAccountStatus(normalized);
+      if (dataMode === 'real') {
+        try {
+          const remoteStatus = await realApiClient.checkPhoneStatus(normalized);
+          status = {
+            exists: remoteStatus.exists,
+            hasCompletedProfile: remoteStatus.hasCompletedProfile,
+            hasBusiness: remoteStatus.hasBusiness,
+            hasCompletedOnboarding: remoteStatus.hasCompletedOnboarding,
+            hasPassword: Boolean(remoteStatus.hasPassword),
+          };
+        } catch {
+          // fallback به بررسی محلی
+        }
+      }
+
+      if (status.exists && (status.hasBusiness || status.hasCompletedProfile)) {
+        setReturningBizStatus(status);
+        setExistingAccountNotice({
+          phone: normalized,
+          hasBusiness: status.hasBusiness,
+          hasCompletedOnboarding: status.hasCompletedOnboarding,
+          hasPassword: status.hasPassword,
+        });
+        setExistingLoginMode('CHOICE');
+        setExistingPasswordInput('');
+        setExistingPasswordError('');
+        return;
+      }
+
+      await proceedToOtpStepForPhone(normalized, null);
+    } finally {
+      setIsCheckingPhoneOrLoggingIn(false);
+    }
+  };
+
   const triggerOtpSuccessTransition = (overrideCode?: string) => {
     if (otpVerified) return;
     const codeToVerify = overrideCode || otpDigits.join('');
     const effectivePhone =
       normalizeIranMobileInput(phoneInput) || onboardingDraft.phone || '';
 
-    // اگر این شماره قبلاً کسب‌وکار ثبت کرده باشد، مستقیماً OTP تایید شده و به پیشخوان یا ادامه مراحل هدایت می‌شود
-    if (returningBizStatus?.hasBusiness && effectivePhone) {
+    // اگر این شماره قبلاً در تایم‌تو ثبت‌نام کرده باشد، پس از تایید OTP مستقیماً وارد حساب موجود خود می‌شود
+    if (returningBizStatus?.exists && effectivePhone) {
       setOtpError('');
       setOtpVerified(true);
       otpRefs.current.forEach((el) => el?.blur());
       void (async () => {
         try {
-          await verifyOtpLogin(effectivePhone, codeToVerify);
-          clearOnboardingProgressStorage();
-          navigate(
-            returningBizStatus.hasCompletedOnboarding
-              ? '/app'
-              : '/business/onboarding',
-            { replace: true }
-          );
+          const loggedInUser = await verifyOtpLogin(effectivePhone, codeToVerify);
+          routeLoggedInReturningUser(loggedInUser, returningBizStatus);
         } catch (err) {
           setOtpVerified(false);
           setOtpError(
@@ -865,6 +1035,13 @@ export const BusinessRegisterPage: React.FC = () => {
                     selectedPillId,
                   });
                   if (phoneError) setPhoneError('');
+                  if (existingAccountNotice) {
+                    setExistingAccountNotice(null);
+                    setExistingLoginMode('CHOICE');
+                    setExistingPasswordInput('');
+                    setExistingPasswordError('');
+                    setReturningBizStatus(null);
+                  }
                 }}
                 className={`w-full rounded-2xl border px-4 py-3.5 text-base font-extrabold text-left tracking-wider tabular-nums outline-none transition-all ${
                   phoneError
@@ -879,13 +1056,147 @@ export const BusinessRegisterPage: React.FC = () => {
               ) : null}
             </div>
 
-            <button
-              type="submit"
-              data-testid="biz-reg-send-otp-btn"
-              className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-5 text-sm font-black shadow-sm transition-all cursor-pointer"
-            >
-              دریافت کد
-            </button>
+            {existingAccountNotice ? (
+              <div
+                data-testid="biz-reg-existing-phone-notice"
+                className="rounded-2xl border border-[#0057FF]/25 bg-[#EFF6FF] p-4 space-y-3 text-right"
+              >
+                <div className="flex items-start gap-2.5">
+                  <Info className="w-4 h-4 text-[#0057FF] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-xs font-black text-[#061138]">
+                      این شماره موبایل قبلاً در تایم‌تو ثبت‌نام شده است
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#334155] leading-relaxed">
+                      هر کاربر تنها با یک شماره می‌تواند ثبت‌نام کند. برای ورود به حساب قبلی خود از کد پیامکی یا رمز عبور استفاده کنید، یا یک شماره موبایل جدید وارد نمایید.
+                    </p>
+                  </div>
+                </div>
+
+                {existingLoginMode === 'PASSWORD' ? (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="relative">
+                      <input
+                        type={showExistingPassword ? 'text' : 'password'}
+                        dir="ltr"
+                        autoComplete="current-password"
+                        value={existingPasswordInput}
+                        onChange={(e) => {
+                          setExistingPasswordInput(e.target.value);
+                          if (existingPasswordError) setExistingPasswordError('');
+                        }}
+                        placeholder="رمز عبور حساب کاربری"
+                        data-testid="biz-reg-existing-password-input"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white py-3 pr-10 pl-10 text-left text-sm font-bold text-[#061138] outline-none focus:border-[#0057FF] focus:ring-4 focus:ring-[#0057FF]/10"
+                      />
+                      <Lock className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 w-4 h-4 text-[#64748B]" />
+                      <button
+                        type="button"
+                        onClick={() => setShowExistingPassword((v) => !v)}
+                        aria-label="نمایش رمز عبور"
+                        className="absolute top-1/2 left-3 -translate-y-1/2 text-[#64748B] hover:text-[#061138] cursor-pointer"
+                      >
+                        {showExistingPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                    {existingPasswordError ? (
+                      <p className="text-[11px] font-bold text-[#DC2626]">
+                        {existingPasswordError}
+                      </p>
+                    ) : null}
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="submit"
+                        disabled={isCheckingPhoneOrLoggingIn}
+                        data-testid="biz-reg-existing-password-submit"
+                        className="rounded-xl bg-[#061138] hover:bg-[#0B1E5B] disabled:opacity-60 text-white py-2.5 px-3 text-xs font-black transition-colors cursor-pointer"
+                      >
+                        {isCheckingPhoneOrLoggingIn ? 'در حال ورود...' : 'ورود با رمز عبور'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCheckingPhoneOrLoggingIn}
+                        onClick={async () => {
+                          setIsCheckingPhoneOrLoggingIn(true);
+                          try {
+                            await proceedToOtpStepForPhone(
+                              existingAccountNotice.phone,
+                              {
+                                exists: true,
+                                hasBusiness: existingAccountNotice.hasBusiness,
+                                hasCompletedOnboarding:
+                                  existingAccountNotice.hasCompletedOnboarding,
+                                hasPassword: existingAccountNotice.hasPassword,
+                              }
+                            );
+                          } finally {
+                            setIsCheckingPhoneOrLoggingIn(false);
+                          }
+                        }}
+                        data-testid="biz-reg-existing-otp-btn"
+                        className="rounded-xl bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] text-[#0057FF] py-2.5 px-3 text-xs font-extrabold transition-colors cursor-pointer"
+                      >
+                        ورود با کد پیامکی
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isCheckingPhoneOrLoggingIn}
+                      onClick={async () => {
+                        setIsCheckingPhoneOrLoggingIn(true);
+                        try {
+                          await proceedToOtpStepForPhone(
+                            existingAccountNotice.phone,
+                            {
+                              exists: true,
+                              hasBusiness: existingAccountNotice.hasBusiness,
+                              hasCompletedOnboarding:
+                                existingAccountNotice.hasCompletedOnboarding,
+                              hasPassword: existingAccountNotice.hasPassword,
+                            }
+                          );
+                        } finally {
+                          setIsCheckingPhoneOrLoggingIn(false);
+                        }
+                      }}
+                      data-testid="biz-reg-existing-otp-btn"
+                      className="rounded-xl bg-[#0057FF] hover:bg-[#0046CC] disabled:opacity-60 text-white py-2.5 px-3 text-xs font-black transition-colors cursor-pointer"
+                    >
+                      ورود با کد پیامکی
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isCheckingPhoneOrLoggingIn}
+                      onClick={() => {
+                        setExistingLoginMode('PASSWORD');
+                        setExistingPasswordError('');
+                      }}
+                      data-testid="biz-reg-existing-password-toggle"
+                      className="rounded-xl bg-white hover:bg-[#F8FAFC] border border-[#0057FF]/30 text-[#061138] py-2.5 px-3 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-[#0057FF]" />
+                      <span>ورود با رمز عبور</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <button
+                type="submit"
+                disabled={isCheckingPhoneOrLoggingIn}
+                data-testid="biz-reg-send-otp-btn"
+                className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] disabled:opacity-60 text-white py-3.5 px-5 text-sm font-black shadow-sm transition-all cursor-pointer"
+              >
+                {isCheckingPhoneOrLoggingIn ? 'در حال بررسی شماره...' : 'دریافت کد'}
+              </button>
+            )}
           </form>
         ) : null}
 

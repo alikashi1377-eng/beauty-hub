@@ -301,7 +301,7 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
 
   const handleLogout = async () => {
     await logoutUser();
-    navigate('/', { replace: true });
+    navigate('/intro', { replace: true });
   };
 
   return (

@@ -179,8 +179,8 @@ export const AdminSidebar: React.FC = () => {
 
   const handleLogout = () => {
     setDrawerOpen(false);
-    logoutUser();
-    navigate('/');
+    void logoutUser();
+    navigate('/intro', { replace: true });
   };
 
   const getBadgeToneClass = (

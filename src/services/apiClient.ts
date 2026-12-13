@@ -184,6 +184,7 @@ export const realApiClient = {
     hasCompletedProfile: boolean;
     hasBusiness: boolean;
     hasCompletedOnboarding: boolean;
+    hasPassword?: boolean;
   }> {
     return requestJson<{
       ok: boolean;
@@ -191,6 +192,7 @@ export const realApiClient = {
       hasCompletedProfile: boolean;
       hasBusiness: boolean;
       hasCompletedOnboarding: boolean;
+      hasPassword?: boolean;
     }>('/api/v1/auth/phone-status', {
       method: 'POST',
       body: JSON.stringify({ phone }),

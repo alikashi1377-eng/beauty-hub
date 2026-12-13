@@ -2671,7 +2671,15 @@ export function createApiV1Router(
         FROM business_members bm
         JOIN businesses b ON b.id = bm.business_id
         WHERE bm.user_id = $1 AND bm.is_active = TRUE
-        ORDER BY bm.created_at DESC
+        ORDER BY
+          CASE
+            WHEN COALESCE(b.status, '') <> 'PENDING_INCOMPLETE'
+              AND btrim(COALESCE(b.address, '')) <> ''
+              AND EXISTS (SELECT 1 FROM business_working_hours wh WHERE wh.business_id = b.id)
+            THEN 0
+            ELSE 1
+          END ASC,
+          bm.created_at DESC
         LIMIT 1
         `,
         [userRow.id]
@@ -2690,6 +2698,30 @@ export function createApiV1Router(
           String(bizRow.status || '') !== 'PENDING_INCOMPLETE';
       }
 
+      let hasPassword = false;
+      try {
+        const pwdRes = await pool.query(
+          `
+          SELECT
+            EXISTS (
+              SELECT 1 FROM user_passwords up
+              WHERE up.user_id = $1 AND btrim(COALESCE(up.password_hash, '')) <> ''
+            ) AS has_user_pwd,
+            EXISTS (
+              SELECT 1 FROM platform_admins pa
+              WHERE pa.user_id = $1 AND pa.is_active = TRUE AND pa.revoked_at IS NULL
+                AND btrim(COALESCE(pa.password_hash, '')) <> ''
+            ) AS has_admin_pwd
+          `,
+          [userRow.id]
+        );
+        hasPassword = Boolean(
+          pwdRes.rows[0]?.has_user_pwd || pwdRes.rows[0]?.has_admin_pwd
+        );
+      } catch {
+        hasPassword = false;
+      }
+
       res.status(200).json({
         ok: true,
         mode: 'real',
@@ -2697,6 +2729,7 @@ export function createApiV1Router(
         hasCompletedProfile,
         hasBusiness,
         hasCompletedOnboarding,
+        hasPassword,
       });
     } catch (err) {
       handleRealModeRouteError(res, err);

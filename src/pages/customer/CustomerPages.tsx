@@ -328,7 +328,10 @@ export const CustomerLoginPage: React.FC = () => {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void logoutUser()}
+              onClick={() => {
+                void logoutUser();
+                navigate('/intro', { replace: true });
+              }}
             >
               خروج
             </Button>
@@ -4164,7 +4167,7 @@ export const CustomerOverviewPage: React.FC = () => {
                     size="sm"
                     onClick={() => {
                       void logoutUser();
-                      navigate('/');
+                      navigate('/intro', { replace: true });
                     }}
                     className="text-[#DC2626] border-[#FECACA] hover:bg-[#FEF2F2]"
                   >
@@ -5361,7 +5364,7 @@ export const CustomerProfilePage: React.FC = () => {
                   fullWidth
                   onClick={() => {
                     void logoutUser();
-                    navigate('/');
+                    navigate('/intro', { replace: true });
                   }}
                   className="text-[#DC2626] border-[#FECACA] hover:bg-[#FEF2F2]"
                 >

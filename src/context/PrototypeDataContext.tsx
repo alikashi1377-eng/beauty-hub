@@ -4552,6 +4552,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     saveSessionTokenToStorage(null);
     setAuthUser(null);
     setOwnedBusinessId(null);
+    setIsAuthModalOpen(false);
     setOnboardingDraft(INITIAL_ONBOARDING_DRAFT);
     clearCustomerAuthDraftStorage();
     clearOnboardingProgressStorage();

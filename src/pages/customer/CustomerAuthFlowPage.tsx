@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Check, ChevronRight, RefreshCw } from 'lucide-react';
+import { Check, ChevronRight, Eye, EyeOff, Info, KeyRound, Lock, RefreshCw } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../../components/ui/TimetoLogo';
 import {
@@ -51,8 +51,10 @@ export const CustomerAuthFlowPage: React.FC = () => {
     currentBusiness,
     businesses,
     customers,
+    adminUsers,
     requestOtpLogin,
     verifyOtpLogin,
+    loginWithPassword,
     completeUnifiedAuthSession,
     showToast,
   } = usePrototypeData();
@@ -136,7 +138,17 @@ export const CustomerAuthFlowPage: React.FC = () => {
   const [returningUserMeta, setReturningUserMeta] = useState<{
     hasBusiness: boolean;
     hasCompletedOnboarding: boolean;
+    hasPassword?: boolean;
   }>({ hasBusiness: false, hasCompletedOnboarding: false });
+  const [existingAccountNotice, setExistingAccountNotice] = useState<{
+    phone: string;
+    hasBusiness: boolean;
+    hasCompletedOnboarding: boolean;
+    hasPassword?: boolean;
+  } | null>(null);
+  const [existingLoginMode, setExistingLoginMode] = useState<'CHOICE' | 'PASSWORD'>('CHOICE');
+  const [existingPasswordInput, setExistingPasswordInput] = useState('');
+  const [showExistingPassword, setShowExistingPassword] = useState(false);
 
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
   const isMidNewRegistrationRef = useRef(false);
@@ -305,6 +317,38 @@ export const CustomerAuthFlowPage: React.FC = () => {
     navigate('/intro');
   };
 
+  const routeReturningLoggedInUser = (
+    loggedInUser: {
+      isPlatformAdmin?: boolean;
+      roles?: string[];
+      businessMemberships?: ReadonlyArray<unknown>;
+    },
+    meta: { hasBusiness: boolean; hasCompletedOnboarding: boolean }
+  ) => {
+    clearCustomerAuthDraftStorage();
+    const roles = Array.isArray(loggedInUser.roles) ? loggedInUser.roles : [];
+    if (
+      loggedInUser.isPlatformAdmin &&
+      roles.includes('PLATFORM_ADMIN') &&
+      safeRedirectPath === '/me'
+    ) {
+      navigate('/admin', { replace: true });
+      return;
+    }
+    const isBizAccount =
+      meta.hasBusiness ||
+      roles.includes('BUSINESS_OWNER') ||
+      (loggedInUser.businessMemberships || []).length > 0;
+    if (isBizAccount && safeRedirectPath === '/me') {
+      navigate(
+        meta.hasCompletedOnboarding ? '/app' : '/business/onboarding',
+        { replace: true }
+      );
+      return;
+    }
+    navigate(safeRedirectPath, { replace: true });
+  };
+
   const checkLocalRegisteredPhoneStatus = (phone: string) => {
     let memExists = false;
     let memBizId: string | undefined;
@@ -323,20 +367,38 @@ export const CustomerAuthFlowPage: React.FC = () => {
     } catch {
       // ignore
     }
-    const matchedBiz = businesses.find((b) => {
+    let hasLocalPassword = false;
+    try {
+      const rawPwd = window.localStorage.getItem('timeto_local_passwords_v1');
+      if (rawPwd) {
+        const parsed = JSON.parse(rawPwd) as Record<string, string>;
+        hasLocalPassword = Boolean(parsed && parsed[phone]);
+      }
+    } catch {
+      // ignore
+    }
+    const matchingBusinesses = businesses.filter((b) => {
       if (isSampleBusiness(b)) return false;
       const bPhone = normalizeIranianCustomerPhone(
         b.ownerPhone || b.phoneDisplay || ''
       );
       return (memBizId && b.id === memBizId) || bPhone === phone;
     });
+    const matchedBiz =
+      matchingBusinesses.find((b) => isBusinessOnboardingComplete(b)) ||
+      matchingBusinesses[0] ||
+      null;
     const matchedCust = customers.find(
       (c) => normalizeIranianCustomerPhone(c.phone || '') === phone
     );
-    const exists = Boolean(memExists || matchedBiz || matchedCust);
+    const matchedAdmin = adminUsers.find(
+      (u) => normalizeIranianCustomerPhone(u.phone || '') === phone
+    );
+    const exists = Boolean(memExists || matchedBiz || matchedCust || matchedAdmin);
     const hasCompletedProfile = Boolean(
       memExists ||
         matchedBiz ||
+        matchedAdmin ||
         (matchedCust && matchedCust.fullName && matchedCust.fullName.trim().length >= 2)
     );
     return {
@@ -346,16 +408,93 @@ export const CustomerAuthFlowPage: React.FC = () => {
       hasCompletedOnboarding: Boolean(
         matchedBiz && isBusinessOnboardingComplete(matchedBiz)
       ),
+      hasPassword: hasLocalPassword || Boolean(matchedAdmin),
     };
+  };
+
+  const handleExistingUserOtpLogin = async (notice: {
+    phone: string;
+    hasBusiness: boolean;
+    hasCompletedOnboarding: boolean;
+    hasPassword?: boolean;
+  }) => {
+    setErrorText('');
+    setIsSubmitting(true);
+    try {
+      setIsReturningUser(true);
+      setReturningUserMeta({
+        hasBusiness: notice.hasBusiness,
+        hasCompletedOnboarding: notice.hasCompletedOnboarding,
+        hasPassword: notice.hasPassword,
+      });
+      await requestOtpLogin(notice.phone);
+      setExistingAccountNotice(null);
+      setExistingLoginMode('CHOICE');
+      setOtpDigits(Array(OTP_LENGTH).fill(''));
+      setResendTimer(OTP_RESEND_SECONDS);
+      saveCustomerAuthDraftToStorage({
+        step: 'OTP',
+        phoneInput: notice.phone,
+        normalizedPhone: notice.phone,
+      });
+      setStep('OTP');
+      window.setTimeout(() => {
+        otpRefs.current[0]?.focus();
+      }, 60);
+    } catch (err) {
+      setErrorText(
+        err instanceof Error
+          ? err.message
+          : 'ارسال کد تایید با خطا مواجه شد. لطفاً دوباره تلاش کنید.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleExistingUserPasswordLogin = async () => {
+    if (!existingAccountNotice) return;
+    if (existingPasswordInput.trim().length < 4) {
+      setErrorText('لطفاً رمز عبور حساب خود را وارد کنید.');
+      return;
+    }
+    setErrorText('');
+    setIsSubmitting(true);
+    try {
+      const loggedInUser = await loginWithPassword(
+        existingAccountNotice.phone,
+        existingPasswordInput.trim()
+      );
+      routeReturningLoggedInUser(loggedInUser, existingAccountNotice);
+    } catch (err) {
+      setErrorText(
+        err instanceof Error
+          ? err.message
+          : 'رمز عبور اشتباه است یا هنوز رمزی ثبت نشده؛ می‌توانید با کد پیامکی وارد شوید.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handlePhoneSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (isSubmitting) return;
     const check = validateIranianCustomerPhone(phoneInput);
     if (!check.valid) {
       setErrorText(check.error || 'شماره موبایل معتبر نیست.');
       return;
     }
+
+    if (existingAccountNotice && existingAccountNotice.phone === check.normalized) {
+      if (existingLoginMode === 'PASSWORD') {
+        await handleExistingUserPasswordLogin();
+      } else {
+        await handleExistingUserOtpLogin(existingAccountNotice);
+      }
+      return;
+    }
+
     setErrorText('');
     setNormalizedPhone(check.normalized);
     setIsSubmitting(true);
@@ -367,33 +506,37 @@ export const CustomerAuthFlowPage: React.FC = () => {
           const remoteStatus = await realApiClient.checkPhoneStatus(
             check.normalized
           );
-          status = remoteStatus;
+          status = {
+            exists: remoteStatus.exists,
+            hasCompletedProfile: remoteStatus.hasCompletedProfile,
+            hasBusiness: remoteStatus.hasBusiness,
+            hasCompletedOnboarding: remoteStatus.hasCompletedOnboarding,
+            hasPassword: Boolean(remoteStatus.hasPassword),
+          };
         } catch {
           // اگر بررسی وضعیت با خطای شبکه مواجه شد، وضعیت محلی استفاده می‌شود
         }
       }
 
-      if (status.exists && status.hasCompletedProfile) {
+      if (status.exists && (status.hasCompletedProfile || status.hasBusiness)) {
         setIsReturningUser(true);
         setReturningUserMeta({
           hasBusiness: status.hasBusiness,
           hasCompletedOnboarding: status.hasCompletedOnboarding,
+          hasPassword: status.hasPassword,
         });
-        await requestOtpLogin(check.normalized);
-        setOtpDigits(Array(OTP_LENGTH).fill(''));
-        setResendTimer(OTP_RESEND_SECONDS);
-        saveCustomerAuthDraftToStorage({
-          step: 'OTP',
-          phoneInput: check.normalized,
-          normalizedPhone: check.normalized,
+        setExistingAccountNotice({
+          phone: check.normalized,
+          hasBusiness: status.hasBusiness,
+          hasCompletedOnboarding: status.hasCompletedOnboarding,
+          hasPassword: status.hasPassword,
         });
-        setStep('OTP');
-        window.setTimeout(() => {
-          otpRefs.current[0]?.focus();
-        }, 60);
+        setExistingLoginMode('CHOICE');
+        setExistingPasswordInput('');
         return;
       }
 
+      setExistingAccountNotice(null);
       setIsReturningUser(false);
       setReturningUserMeta({ hasBusiness: false, hasCompletedOnboarding: false });
       saveCustomerAuthDraftToStorage({
@@ -406,7 +549,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
       setErrorText(
         err instanceof Error
           ? err.message
-          : 'ارسال کد تایید با خطا مواجه شد. لطفاً دوباره تلاش کنید.'
+          : 'بررسی شماره موبایل با خطا مواجه شد. لطفاً دوباره تلاش کنید.'
       );
     } finally {
       setIsSubmitting(false);
@@ -709,6 +852,12 @@ export const CustomerAuthFlowPage: React.FC = () => {
                   onChange={(e) => {
                     setPhoneInput(normalizeIranianCustomerPhone(e.target.value));
                     if (errorText) setErrorText('');
+                    if (existingAccountNotice) {
+                      setExistingAccountNotice(null);
+                      setExistingLoginMode('CHOICE');
+                      setExistingPasswordInput('');
+                      setIsReturningUser(false);
+                    }
                   }}
                   placeholder="09123456789"
                   data-testid="customer-phone-input"
@@ -716,22 +865,139 @@ export const CustomerAuthFlowPage: React.FC = () => {
                 />
               </div>
 
-              {errorText ? (
-                <p
-                  role="alert"
-                  className="text-xs font-bold text-[#DC2626] dark:text-red-400 text-center"
+              {existingAccountNotice ? (
+                <div
+                  data-testid="customer-existing-phone-notice"
+                  className="rounded-2xl border border-[#0057FF]/25 bg-[#EFF6FF] dark:bg-slate-800/80 p-4 space-y-3 text-right"
                 >
-                  {errorText}
-                </p>
-              ) : null}
+                  <div className="flex items-start gap-2.5">
+                    <Info className="w-4 h-4 text-[#0057FF] shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="text-xs font-black text-[#061138] dark:text-white">
+                        این شماره موبایل قبلاً ثبت‌نام شده است
+                      </p>
+                      <p className="text-[11px] font-semibold text-[#334155] dark:text-slate-300 leading-relaxed">
+                        هر شماره فقط یک حساب کاربری دارد. برای ورود به حسابتان از کد پیامکی یا رمز عبور استفاده کنید، یا با شماره جدید ثبت‌نام نمایید.
+                      </p>
+                    </div>
+                  </div>
 
-              <button
-                type="submit"
-                data-testid="customer-phone-submit"
-                className="w-full h-12 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
-              >
-                ادامه
-              </button>
+                  {existingLoginMode === 'PASSWORD' ? (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="relative">
+                        <input
+                          type={showExistingPassword ? 'text' : 'password'}
+                          dir="ltr"
+                          autoComplete="current-password"
+                          value={existingPasswordInput}
+                          onChange={(e) => {
+                            setExistingPasswordInput(e.target.value);
+                            if (errorText) setErrorText('');
+                          }}
+                          placeholder="رمز عبور حساب کاربری"
+                          data-testid="customer-existing-password-input"
+                          className="w-full h-11 pr-10 pl-10 rounded-full bg-white dark:bg-slate-900 border border-[#CBD5E1] dark:border-slate-700 focus:border-[#0057FF] text-center text-sm font-bold text-[#061138] dark:text-white focus:outline-none transition-colors"
+                        />
+                        <Lock className="pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2 w-4 h-4 text-[#64748B]" />
+                        <button
+                          type="button"
+                          onClick={() => setShowExistingPassword((v) => !v)}
+                          aria-label="نمایش رمز عبور"
+                          className="absolute top-1/2 left-3.5 -translate-y-1/2 text-[#64748B] hover:text-[#061138] dark:hover:text-white cursor-pointer"
+                        >
+                          {showExistingPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                      {errorText ? (
+                        <p
+                          role="alert"
+                          className="text-xs font-bold text-[#DC2626] dark:text-red-400 text-center"
+                        >
+                          {errorText}
+                        </p>
+                      ) : null}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="submit"
+                          disabled={isSubmitting}
+                          data-testid="customer-existing-password-submit"
+                          className="h-11 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] disabled:opacity-60 text-white text-xs font-extrabold transition-colors cursor-pointer"
+                        >
+                          {isSubmitting ? 'در حال ورود...' : 'ورود با رمز عبور'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSubmitting}
+                          onClick={() => void handleExistingUserOtpLogin(existingAccountNotice)}
+                          data-testid="customer-existing-otp-btn"
+                          className="h-11 rounded-full bg-white dark:bg-slate-900 border border-[#CBD5E1] dark:border-slate-700 text-[#0057FF] text-xs font-extrabold transition-colors cursor-pointer"
+                        >
+                          ورود با کد پیامکی
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 pt-1">
+                      {errorText ? (
+                        <p
+                          role="alert"
+                          className="text-xs font-bold text-[#DC2626] dark:text-red-400 text-center"
+                        >
+                          {errorText}
+                        </p>
+                      ) : null}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isSubmitting}
+                          onClick={() => void handleExistingUserOtpLogin(existingAccountNotice)}
+                          data-testid="customer-existing-otp-btn"
+                          className="h-11 rounded-full bg-[#0057FF] hover:bg-[#0046CC] disabled:opacity-60 text-white text-xs font-extrabold transition-colors cursor-pointer"
+                        >
+                          ورود با کد پیامکی
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSubmitting}
+                          onClick={() => {
+                            setExistingLoginMode('PASSWORD');
+                            setErrorText('');
+                          }}
+                          data-testid="customer-existing-password-toggle"
+                          className="h-11 rounded-full bg-white dark:bg-slate-900 border border-[#0057FF]/30 text-[#061138] dark:text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-[#0057FF]" />
+                          <span>ورود با رمز عبور</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {errorText ? (
+                    <p
+                      role="alert"
+                      className="text-xs font-bold text-[#DC2626] dark:text-red-400 text-center"
+                    >
+                      {errorText}
+                    </p>
+                  ) : null}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    data-testid="customer-phone-submit"
+                    className="w-full h-12 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] disabled:opacity-60 text-white text-sm font-extrabold transition-colors cursor-pointer shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
+                  >
+                    {isSubmitting ? 'در حال بررسی...' : 'ادامه'}
+                  </button>
+                </>
+              )}
             </form>
           ) : null}
 
