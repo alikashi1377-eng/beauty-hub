@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Link,
+  useNavigate,
+  useNavigationType,
+  useSearchParams,
+} from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -78,6 +83,7 @@ import {
   CANCELLATION_DEADLINE_HOURS_OPTIONS,
   checkBusinessSlugAvailability,
   clearOnboardingProgressStorage,
+  computeOnboardingHistoryBackDelta,
   DEPOSIT_PERCENT_OPTIONS,
   IRAN_CITY_NEIGHBORHOODS,
   isValidFullName,
@@ -90,12 +96,16 @@ import {
   ONBOARDING_SERVICE_CATEGORIES,
   OnboardingServiceCategoryGroup,
   OnboardingSubServiceTemplate,
+  queryParamToRegisterStep,
   queryParamToWizardStage,
   readOnboardingProgressFromStorage,
+  reconcileOnboardingHistoryStack,
   RegisterStepId,
+  registerStepToQueryParam,
   sanitizeBusinessSlugInput,
   saveOnboardingProgressToStorage,
   WizardStageId,
+  wizardStageToQueryParam,
 } from '../../utils/businessOnboardingCatalog';
 import { isBusinessAccountUser } from '../../utils/landingRedirectLogic';
 import {
@@ -109,7 +119,8 @@ import {
  */
 export const BusinessRegisterPage: React.FC = () => {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const navigationType = useNavigationType();
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     dataMode,
     authUser,
@@ -171,18 +182,112 @@ export const BusinessRegisterPage: React.FC = () => {
     [currentBusiness]
   );
 
-  const [step, setStep] = useState<RegisterStepId>(() =>
-    savedProgress?.phase === 'REGISTER' ? savedProgress.registerStep : 'PHONE'
-  );
+  const [step, setStep] = useState<RegisterStepId>(() => {
+    const fromQuery = queryParamToRegisterStep(searchParams.get('regStep'));
+    if (fromQuery) return fromQuery;
+    return savedProgress?.phase === 'REGISTER' ? savedProgress.registerStep : 'PHONE';
+  });
   const isMidRegisterFlowRef = useRef(false);
+  const pushedRegisterHistoryRef = useRef<RegisterStepId[]>([step]);
+  const hasSyncedInitialRegUrlRef = useRef(false);
 
-  // اگر کاربر در میانه مسیر ویزارد ۶ مرحله‌ای بوده است، مستقیماً به همان مرحله هدایت می‌شود
-  // و هرگز تا تکمیل کامل مراحل اجازه ورود به /app داده نمی‌شود
+  const goToRegisterStep = (
+    nextStep: RegisterStepId,
+    options?: { replaceHistory?: boolean }
+  ) => {
+    if (nextStep === step) return;
+    const isBackward =
+      (step === 'OTP' && nextStep === 'PHONE') ||
+      (step === 'INTRO' && (nextStep === 'OTP' || nextStep === 'PHONE'));
+
+    if (isBackward && !options?.replaceHistory) {
+      const backDelta = computeOnboardingHistoryBackDelta(
+        pushedRegisterHistoryRef.current,
+        nextStep
+      );
+      if (backDelta !== null) {
+        pushedRegisterHistoryRef.current =
+          pushedRegisterHistoryRef.current.slice(
+            0,
+            pushedRegisterHistoryRef.current.length + backDelta
+          );
+        setStep(nextStep);
+        navigate(backDelta);
+        return;
+      }
+    }
+
+    setStep(nextStep);
+    const shouldReplace = Boolean(options?.replaceHistory) || isBackward;
+    if (shouldReplace) {
+      const stack = pushedRegisterHistoryRef.current;
+      pushedRegisterHistoryRef.current =
+        stack.length > 0 ? [...stack.slice(0, -1), nextStep] : [nextStep];
+    } else {
+      pushedRegisterHistoryRef.current = [
+        ...pushedRegisterHistoryRef.current,
+        nextStep,
+      ];
+    }
+    const nextParams = new URLSearchParams(searchParams);
+    const qVal = registerStepToQueryParam(nextStep);
+    if (qVal) {
+      nextParams.set('regStep', qVal);
+    } else {
+      nextParams.delete('regStep');
+    }
+    setSearchParams(nextParams, { replace: shouldReplace });
+  };
+
+  // همگام‌سازی مراحل ثبت‌نام با دکمه بک/جلو مرورگر گوشی
+  const rawRegStepParam = searchParams.get('regStep');
+  useEffect(() => {
+    if (!hasSyncedInitialRegUrlRef.current) {
+      hasSyncedInitialRegUrlRef.current = true;
+      if (!rawRegStepParam && step !== 'PHONE') {
+        const nextParams = new URLSearchParams(searchParams);
+        const qVal = registerStepToQueryParam(step);
+        if (qVal) {
+          nextParams.set('regStep', qVal);
+          setSearchParams(nextParams, { replace: true });
+        }
+        return;
+      }
+    }
+    const fromQuery = queryParamToRegisterStep(rawRegStepParam) ?? 'PHONE';
+    if (fromQuery === 'INTRO' && !phoneInput && !onboardingDraft.phone && !authUser?.phone) {
+      return;
+    }
+    if (fromQuery !== step) {
+      setStep(fromQuery);
+      pushedRegisterHistoryRef.current = reconcileOnboardingHistoryStack(
+        pushedRegisterHistoryRef.current,
+        fromQuery
+      );
+    }
+  }, [rawRegStepParam]);
+
+  // اگر کاربر در میانه مسیر ویزارد ۶ مرحله‌ای بوده یا ثبت‌نام را کامل کرده است،
+  // صاحب کسب‌وکار تکمیل‌شده مستقیماً به /app هدایت می‌شود و در بازگشت با دکمه بک گوشی از مرحله خوش‌آمدگویی، به صفحه اینترو برمی‌گردد
   useEffect(() => {
     if (isMidRegisterFlowRef.current || step === 'INTRO' || step === 'OTP') {
       return;
     }
+    if (
+      isBusinessAccountUser(authUser, currentBusiness?.id) &&
+      ownedBusinessIsCompleted &&
+      !inviteHostSlug &&
+      searchParams.get('restart') !== '1'
+    ) {
+      clearOnboardingProgressStorage();
+      navigate('/app', { replace: true });
+      return;
+    }
     if (savedProgress?.phase === 'ONBOARDING') {
+      if (navigationType === 'POP') {
+        navigate('/intro', { replace: true });
+        return;
+      }
       navigate('/business/onboarding', { replace: true });
       return;
     }
@@ -192,6 +297,10 @@ export const BusinessRegisterPage: React.FC = () => {
       !inviteHostSlug &&
       searchParams.get('restart') !== '1'
     ) {
+      if (navigationType === 'POP' && !ownedBusinessIsCompleted) {
+        navigate('/intro', { replace: true });
+        return;
+      }
       navigate(ownedBusinessIsCompleted ? '/app' : '/business/onboarding', {
         replace: true,
       });
@@ -202,6 +311,7 @@ export const BusinessRegisterPage: React.FC = () => {
     ownedBusinessIsCompleted,
     inviteHostSlug,
     navigate,
+    navigationType,
     savedProgress,
     searchParams,
     step,
@@ -420,7 +530,7 @@ export const BusinessRegisterPage: React.FC = () => {
       otpAdvanceTimerRef.current = null;
     }
     setOtpCountdown(115);
-    setStep('OTP');
+    goToRegisterStep('OTP');
     window.setTimeout(() => {
       otpRefs.current[0]?.focus();
     }, 60);
@@ -481,7 +591,7 @@ export const BusinessRegisterPage: React.FC = () => {
             selectedPillId,
           });
           setOtpVerified(false);
-          setStep('INTRO');
+          goToRegisterStep('INTRO', { replaceHistory: true });
           otpAdvanceTimerRef.current = null;
         }, 450);
       } catch (err) {
@@ -647,7 +757,7 @@ export const BusinessRegisterPage: React.FC = () => {
       selectedPillId,
     });
     showToast('پنل اولیه شما ساخته شد! حالا در ۶ گام کوتاه راه‌اندازی را کامل کنید.');
-    navigate('/business/onboarding');
+    navigate('/business/onboarding', { replace: true });
   };
 
   const formatCountdown = (sec: number) => {
@@ -801,7 +911,7 @@ export const BusinessRegisterPage: React.FC = () => {
                     phone: phoneInput,
                     selectedPillId,
                   });
-                  setStep('PHONE');
+                  goToRegisterStep('PHONE');
                 }}
                 className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0057FF] hover:underline cursor-pointer"
               >
@@ -940,7 +1050,7 @@ export const BusinessRegisterPage: React.FC = () => {
                   clearOnboardingProgressStorage();
                   setOtpVerified(false);
                   setOtpDigits(['', '', '', '', '', '']);
-                  setStep('PHONE');
+                  goToRegisterStep('PHONE');
                 }}
                 className="inline-flex items-center gap-1 font-extrabold text-[#0057FF] hover:underline cursor-pointer"
               >
@@ -1287,6 +1397,8 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     dataMode,
+    authUser,
+    isLoadingInitialData,
     businesses,
     currentBusiness,
     onboardingDraft,
@@ -1294,6 +1406,12 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     submitBusinessOnboarding,
     showToast,
   } = usePrototypeData();
+
+  const completedInThisSessionRef = useRef(false);
+  const isBusinessAlreadyCompleted = useMemo(
+    () => isBusinessOnboardingComplete(currentBusiness),
+    [currentBusiness]
+  );
 
   const [stage, setStage] = useState<OnboardingWizardStage>(() => {
     const stageFromQuery = queryParamToWizardStage(searchParams.get('stage'));
@@ -1305,42 +1423,248 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     return 'WELCOME';
   });
 
+  const pushedStageHistoryRef = useRef<OnboardingWizardStage[]>([stage]);
+  const hasSyncedInitialWizardUrlRef = useRef(false);
   const isTeamMode = (onboardingDraft.teamEnvironment || 'SOLO') === 'TEAM';
   const totalWizardSteps = isTeamMode ? 6 : 5;
 
+  const getWizardStageOrder = (s: OnboardingWizardStage): number => {
+    switch (s) {
+      case 'WELCOME':
+        return 0;
+      case 'STEP_1_ENVIRONMENT':
+        return 1;
+      case 'STEP_2_SERVICES':
+        return 2;
+      case 'STEP_TEAM_STAFF':
+        return 3;
+      case 'STEP_4_HOURS':
+        return 4;
+      case 'STEP_5_RULES':
+        return 5;
+      case 'STEP_6_PROFILE':
+        return 6;
+      case 'CELEBRATION':
+        return 7;
+    }
+  };
+
+  const goToWizardStage = (
+    nextStage: OnboardingWizardStage,
+    options?: { replaceHistory?: boolean }
+  ) => {
+    if (nextStage === stage) return;
+    const isBackward =
+      getWizardStageOrder(nextStage) < getWizardStageOrder(stage);
+
+    if (isBackward && !options?.replaceHistory) {
+      const backDelta = computeOnboardingHistoryBackDelta(
+        pushedStageHistoryRef.current,
+        nextStage
+      );
+      if (backDelta !== null) {
+        pushedStageHistoryRef.current = pushedStageHistoryRef.current.slice(
+          0,
+          pushedStageHistoryRef.current.length + backDelta
+        );
+        setStage(nextStage);
+        navigate(backDelta);
+        try {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch {
+          // ignore
+        }
+        return;
+      }
+    }
+
+    setStage(nextStage);
+    const shouldReplace =
+      Boolean(options?.replaceHistory) ||
+      nextStage === 'CELEBRATION' ||
+      isBackward;
+    if (shouldReplace) {
+      const stack = pushedStageHistoryRef.current;
+      pushedStageHistoryRef.current =
+        stack.length > 0 ? [...stack.slice(0, -1), nextStage] : [nextStage];
+    } else {
+      pushedStageHistoryRef.current = [
+        ...pushedStageHistoryRef.current,
+        nextStage,
+      ];
+    }
+    const nextParams = new URLSearchParams(searchParams);
+    const qVal = wizardStageToQueryParam(nextStage);
+    if (qVal) {
+      nextParams.set('stage', qVal);
+    } else {
+      nextParams.delete('stage');
+    }
+    setSearchParams(nextParams, { replace: shouldReplace });
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      // ignore
+    }
+  };
+
+  // اگر صاحب کسب‌وکار قبلاً مراحل را کامل کرده باشد (مثلاً پس از کلیک روی مشاهده صفحه یا زدن دکمه بک)،
+  // هرگز دوباره به ویزارد راه‌اندازی برنمی‌گردد و مستقیم وارد پیشخوان (/app) می‌شود
+  const savedWizardProgress = readOnboardingProgressFromStorage();
+  const normalizedCurrentOwnerPhone = normalizeIranMobileInput(
+    authUser?.phone || onboardingDraft.phone || currentBusiness?.ownerPhone || ''
+  );
+  const normalizedSavedOwnerPhone = normalizeIranMobileInput(
+    savedWizardProgress?.phone || ''
+  );
+  const savedCompletedBelongsToCurrentUser =
+    savedWizardProgress?.phase === 'COMPLETED' &&
+    isBusinessAccountUser(authUser, currentBusiness?.id) &&
+    (!normalizedSavedOwnerPhone ||
+      !normalizedCurrentOwnerPhone ||
+      normalizedSavedOwnerPhone === normalizedCurrentOwnerPhone);
+
+  const shouldRedirectCompletedOwnerToApp =
+    !isLoadingInitialData &&
+    !completedInThisSessionRef.current &&
+    (isBusinessAlreadyCompleted || savedCompletedBelongsToCurrentUser);
+
+  useEffect(() => {
+    if (shouldRedirectCompletedOwnerToApp) {
+      navigate('/app', { replace: true });
+    }
+  }, [shouldRedirectCompletedOwnerToApp, navigate]);
+
+  // همگام‌سازی مراحل ویزارد با دکمه بک/جلو مرورگر گوشی
+  const rawWizardStageParam = searchParams.get('stage');
+  useEffect(() => {
+    if (shouldRedirectCompletedOwnerToApp) return;
+
+    if (!hasSyncedInitialWizardUrlRef.current) {
+      hasSyncedInitialWizardUrlRef.current = true;
+      if (!rawWizardStageParam && stage !== 'WELCOME') {
+        const nextParams = new URLSearchParams(searchParams);
+        const qVal = wizardStageToQueryParam(stage);
+        if (qVal) {
+          nextParams.set('stage', qVal);
+          setSearchParams(nextParams, { replace: true });
+        }
+        return;
+      }
+    }
+
+    const fromQuery = queryParamToWizardStage(rawWizardStageParam) ?? 'WELCOME';
+
+    // اگر کسب‌وکار در همین نشست تکمیل شده و روی صفحه جشن هستیم و کاربر دکمه بک گوشی را زد، مستقیم وارد پیشخوان شود
+    if (
+      completedInThisSessionRef.current &&
+      stage === 'CELEBRATION' &&
+      fromQuery !== 'CELEBRATION'
+    ) {
+      saveOnboardingProgressToStorage({
+        phase: 'COMPLETED',
+        wizardStage: 'CELEBRATION',
+        phone:
+          authUser?.phone ||
+          onboardingDraft.phone ||
+          currentBusiness?.ownerPhone ||
+          undefined,
+      });
+      navigate('/app', { replace: true });
+      return;
+    }
+
+    if (fromQuery !== stage) {
+      // جلوگیری از ورود به مراحل بعد بدون انتخاب خدمت
+      if (
+        (fromQuery === 'STEP_TEAM_STAFF' ||
+          fromQuery === 'STEP_4_HOURS' ||
+          fromQuery === 'STEP_5_RULES' ||
+          fromQuery === 'STEP_6_PROFILE') &&
+        onboardingDraft.services.length === 0
+      ) {
+        setStage('STEP_2_SERVICES');
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set('stage', 'step2');
+        setSearchParams(nextParams, { replace: true });
+        return;
+      }
+      if (fromQuery === 'STEP_TEAM_STAFF' && !isTeamMode) {
+        setStage('STEP_2_SERVICES');
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set('stage', 'step2');
+        setSearchParams(nextParams, { replace: true });
+        return;
+      }
+      if (
+        fromQuery === 'CELEBRATION' &&
+        !completedInThisSessionRef.current &&
+        !isBusinessAlreadyCompleted
+      ) {
+        setStage('STEP_6_PROFILE');
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set('stage', 'step6');
+        setSearchParams(nextParams, { replace: true });
+        return;
+      }
+      setStage(fromQuery);
+      pushedStageHistoryRef.current = reconcileOnboardingHistoryStack(
+        pushedStageHistoryRef.current,
+        fromQuery
+      );
+      try {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch {
+        // ignore
+      }
+    }
+  }, [rawWizardStageParam, shouldRedirectCompletedOwnerToApp]);
+
   // اگر کاربر در حالت تک‌نفره قرار گرفت یا هنوز خدمتی انتخاب نکرده، به مرحله مجاز هدایت شود
   useEffect(() => {
+    if (shouldRedirectCompletedOwnerToApp || stage === 'CELEBRATION') {
+      return;
+    }
     if (
       (stage === 'STEP_TEAM_STAFF' ||
         stage === 'STEP_4_HOURS' ||
         stage === 'STEP_5_RULES' ||
-        stage === 'STEP_6_PROFILE' ||
-        stage === 'CELEBRATION') &&
+        stage === 'STEP_6_PROFILE') &&
       onboardingDraft.services.length === 0
     ) {
       setServicesValidationError(true);
-      setStage('STEP_2_SERVICES');
+      goToWizardStage('STEP_2_SERVICES', { replaceHistory: true });
       return;
     }
     if (stage === 'STEP_TEAM_STAFF' && !isTeamMode) {
-      setStage('STEP_2_SERVICES');
+      goToWizardStage('STEP_2_SERVICES', { replaceHistory: true });
     }
-  }, [stage, isTeamMode, onboardingDraft.services.length]);
+  }, [
+    stage,
+    isTeamMode,
+    onboardingDraft.services.length,
+    shouldRedirectCompletedOwnerToApp,
+  ]);
 
-  // ذخیره خودکار مرحله فعلی ویزارد برای ادامه مسیر در مراجعات بعدی
+  // ذخیره خودکار مرحله فعلی ویزارد برای ادامه مسیر در مراجعات بعدی (بدون بازنویسی وضعیت COMPLETED)
   useEffect(() => {
+    if (shouldRedirectCompletedOwnerToApp) return;
+    if (stage === 'CELEBRATION' || completedInThisSessionRef.current) {
+      saveOnboardingProgressToStorage({
+        phase: 'COMPLETED',
+        wizardStage: 'CELEBRATION',
+        phone: onboardingDraft.phone || currentBusiness?.ownerPhone || undefined,
+      });
+      return;
+    }
     saveOnboardingProgressToStorage({
       phase: 'ONBOARDING',
       wizardStage: stage,
       phone: onboardingDraft.phone || currentBusiness?.ownerPhone || undefined,
     });
-    if (searchParams.has('stage')) {
-      setSearchParams({}, { replace: true });
-    }
   }, [
     stage,
-    searchParams,
-    setSearchParams,
+    shouldRedirectCompletedOwnerToApp,
     onboardingDraft.phone,
     currentBusiness?.ownerPhone,
   ]);
@@ -2038,22 +2362,22 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   const handleBackStep = () => {
     switch (stage) {
       case 'STEP_1_ENVIRONMENT':
-        setStage('WELCOME');
+        goToWizardStage('WELCOME');
         break;
       case 'STEP_2_SERVICES':
-        setStage('STEP_1_ENVIRONMENT');
+        goToWizardStage('STEP_1_ENVIRONMENT');
         break;
       case 'STEP_TEAM_STAFF':
-        setStage('STEP_2_SERVICES');
+        goToWizardStage('STEP_2_SERVICES');
         break;
       case 'STEP_4_HOURS':
-        setStage(isTeamMode ? 'STEP_TEAM_STAFF' : 'STEP_2_SERVICES');
+        goToWizardStage(isTeamMode ? 'STEP_TEAM_STAFF' : 'STEP_2_SERVICES');
         break;
       case 'STEP_5_RULES':
-        setStage('STEP_4_HOURS');
+        goToWizardStage('STEP_4_HOURS');
         break;
       case 'STEP_6_PROFILE':
-        setStage('STEP_5_RULES');
+        goToWizardStage('STEP_5_RULES');
         break;
       default:
         navigate('/intro');
@@ -2120,12 +2444,20 @@ export const BusinessOnboardingStepPage: React.FC = () => {
       }
     }
     await submitBusinessOnboarding();
-    setStage('CELEBRATION');
+    completedInThisSessionRef.current = true;
+    saveOnboardingProgressToStorage({
+      phase: 'COMPLETED',
+      wizardStage: 'CELEBRATION',
+      phone: onboardingDraft.phone || currentBusiness?.ownerPhone || undefined,
+    });
+    goToWizardStage('CELEBRATION', { replaceHistory: true });
   };
 
   const effectiveSlug =
+    (currentBusiness && !currentBusiness.isSampleShowcase && currentBusiness.slug
+      ? currentBusiness.slug
+      : '') ||
     onboardingDraft.slug ||
-    currentBusiness?.slug ||
     sanitizeBusinessSlugInput(
       suggestSlugFromName(onboardingDraft.businessName || 'my-salon')
     ) ||
@@ -2158,6 +2490,10 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     onboardingDraft.avatarUrl ||
     currentBusiness?.avatarUrl ||
     TIMETO_3D_CATEGORY_ICONS.hairBeauty;
+
+  if (shouldRedirectCompletedOwnerToApp) {
+    return null;
+  }
 
   // ==========================================
   // صفحه خوش‌آمدگویی (WELCOME SPLASH — Screenshot 201)
@@ -2273,7 +2609,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
           <button
             type="button"
             data-testid="onboarding-start-btn"
-            onClick={() => setStage('STEP_1_ENVIRONMENT')}
+            onClick={() => goToWizardStage('STEP_1_ENVIRONMENT')}
             className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black shadow-sm transition-all cursor-pointer"
           >
             شروع
@@ -2379,8 +2715,12 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                 saveOnboardingProgressToStorage({
                   phase: 'COMPLETED',
                   wizardStage: 'CELEBRATION',
+                  phone:
+                    onboardingDraft.phone ||
+                    currentBusiness?.ownerPhone ||
+                    undefined,
                 });
-                navigate('/app');
+                navigate('/app', { replace: true });
               }}
               className="rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-4 text-xs sm:text-sm font-black inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-sm"
             >
@@ -2547,7 +2887,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               <button
                 type="button"
                 data-testid="wizard-step-1-next"
-                onClick={() => setStage('STEP_2_SERVICES')}
+                onClick={() => goToWizardStage('STEP_2_SERVICES')}
                 className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
               >
                 ادامه
@@ -2738,7 +3078,9 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                     return;
                   }
                   setServicesValidationError(false);
-                  setStage(isTeamMode ? 'STEP_TEAM_STAFF' : 'STEP_4_HOURS');
+                  goToWizardStage(
+                    isTeamMode ? 'STEP_TEAM_STAFF' : 'STEP_4_HOURS'
+                  );
                 }}
                 className={`w-full rounded-2xl py-3.5 px-6 text-sm font-black transition-all cursor-pointer ${
                   onboardingDraft.services.length === 0
@@ -2988,7 +3330,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                     );
                     return;
                   }
-                  setStage('STEP_4_HOURS');
+                  goToWizardStage('STEP_4_HOURS');
                 }}
                 className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
               >
@@ -3342,7 +3684,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                       }
                     }
                   }
-                  setStage('STEP_5_RULES');
+                  goToWizardStage('STEP_5_RULES');
                 }}
                 className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
               >
@@ -3412,7 +3754,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
             }
 
             setBankValidationAttempted(false);
-            setStage('STEP_6_PROFILE');
+            goToWizardStage('STEP_6_PROFILE');
           };
 
           return (

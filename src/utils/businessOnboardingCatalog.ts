@@ -1518,6 +1518,67 @@ export function queryParamToWizardStage(param: string | null | undefined): Wizar
   return null;
 }
 
+export function wizardStageToQueryParam(stage: WizardStageId): string | null {
+  switch (stage) {
+    case 'WELCOME':
+      return null;
+    case 'STEP_1_ENVIRONMENT':
+      return 'step1';
+    case 'STEP_2_SERVICES':
+      return 'step2';
+    case 'STEP_TEAM_STAFF':
+      return 'stepteam';
+    case 'STEP_4_HOURS':
+      return 'step4';
+    case 'STEP_5_RULES':
+      return 'step5';
+    case 'STEP_6_PROFILE':
+      return 'step6';
+    case 'CELEBRATION':
+      return 'celebration';
+  }
+}
+
+export function queryParamToRegisterStep(
+  param: string | null | undefined
+): RegisterStepId | null {
+  const normalized = String(param || '').trim().toLowerCase();
+  if (normalized === 'phone') return 'PHONE';
+  if (normalized === 'otp') return 'OTP';
+  if (normalized === 'intro') return 'INTRO';
+  return null;
+}
+
+export function registerStepToQueryParam(step: RegisterStepId): string | null {
+  if (step === 'OTP') return 'otp';
+  if (step === 'INTRO') return 'intro';
+  return null;
+}
+
+export function computeOnboardingHistoryBackDelta<T extends string>(
+  pushedStack: T[],
+  targetStep: T
+): number | null {
+  if (pushedStack.length <= 1) return null;
+  for (let i = pushedStack.length - 2; i >= 0; i -= 1) {
+    if (pushedStack[i] === targetStep) {
+      return i - (pushedStack.length - 1);
+    }
+  }
+  return null;
+}
+
+export function reconcileOnboardingHistoryStack<T extends string>(
+  currentStack: T[],
+  resolvedStep: T
+): T[] {
+  const existingIdx = currentStack.lastIndexOf(resolvedStep);
+  if (existingIdx >= 0) {
+    return currentStack.slice(0, existingIdx + 1);
+  }
+  return [...currentStack, resolvedStep];
+}
+
 export function readOnboardingProgressFromStorage(
   storage?: Pick<Storage, 'getItem'> | null
 ): OnboardingProgressState | null {

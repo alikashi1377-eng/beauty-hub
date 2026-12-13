@@ -7919,10 +7919,10 @@ export async function onboardBusinessInDb(
       extraSmsBalance: 0,
       smsSentCount: 0,
       isSampleShowcase: false,
+      workingHoursConfigured: true,
       ...(hasCustomWorkingHours
         ? {
             workingHours: draft.workingHours,
-            workingHoursConfigured: true,
           }
         : {}),
     };

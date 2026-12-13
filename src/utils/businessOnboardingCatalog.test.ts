@@ -3,14 +3,19 @@ import test from 'node:test';
 import {
   checkBusinessSlugAvailability,
   clearOnboardingProgressStorage,
+  computeOnboardingHistoryBackDelta,
   isValidFullName,
   normalizeFullName,
   ONBOARDING_SERVICE_CATEGORIES,
+  queryParamToRegisterStep,
   queryParamToWizardStage,
   readOnboardingProgressFromStorage,
+  reconcileOnboardingHistoryStack,
+  registerStepToQueryParam,
   sanitizeBusinessSlugInput,
   saveOnboardingProgressToStorage,
   TIMETO_ONBOARDING_PRESET_KITS,
+  wizardStageToQueryParam,
 } from './businessOnboardingCatalog.ts';
 
 test('sanitizeBusinessSlugInput strips @ and instagram URLs and formats clean slug', () => {
@@ -84,6 +89,55 @@ test('onboarding progress persistence saves, merges, resumes, and clears safely'
   assert.equal(readOnboardingProgressFromStorage(mockStorage), null);
 });
 
+test('wizardStageToQueryParam and registerStepToQueryParam round-trip cleanly with query parsers', () => {
+  assert.equal(wizardStageToQueryParam('WELCOME'), null);
+  assert.equal(wizardStageToQueryParam('STEP_1_ENVIRONMENT'), 'step1');
+  assert.equal(wizardStageToQueryParam('STEP_2_SERVICES'), 'step2');
+  assert.equal(wizardStageToQueryParam('STEP_TEAM_STAFF'), 'stepteam');
+  assert.equal(wizardStageToQueryParam('STEP_4_HOURS'), 'step4');
+  assert.equal(wizardStageToQueryParam('STEP_5_RULES'), 'step5');
+  assert.equal(wizardStageToQueryParam('STEP_6_PROFILE'), 'step6');
+  assert.equal(wizardStageToQueryParam('CELEBRATION'), 'celebration');
+
+  assert.equal(
+    queryParamToWizardStage(wizardStageToQueryParam('STEP_TEAM_STAFF')),
+    'STEP_TEAM_STAFF'
+  );
+  assert.equal(
+    queryParamToWizardStage(wizardStageToQueryParam('STEP_6_PROFILE')),
+    'STEP_6_PROFILE'
+  );
+  assert.equal(
+    queryParamToWizardStage(wizardStageToQueryParam('CELEBRATION')),
+    'CELEBRATION'
+  );
+
+  assert.equal(registerStepToQueryParam('PHONE'), null);
+  assert.equal(registerStepToQueryParam('OTP'), 'otp');
+  assert.equal(registerStepToQueryParam('INTRO'), 'intro');
+  assert.equal(queryParamToRegisterStep('otp'), 'OTP');
+  assert.equal(queryParamToRegisterStep('intro'), 'INTRO');
+  assert.equal(queryParamToRegisterStep('phone'), 'PHONE');
+  assert.equal(queryParamToRegisterStep('invalid'), null);
+});
+
+test('onboarding history stack helpers compute exact back delta and reconcile browser pop navigation', () => {
+  const stack = ['WELCOME', 'STEP_1_ENVIRONMENT', 'STEP_2_SERVICES', 'STEP_4_HOURS'];
+  assert.equal(computeOnboardingHistoryBackDelta(stack, 'STEP_2_SERVICES'), -1);
+  assert.equal(computeOnboardingHistoryBackDelta(stack, 'WELCOME'), -3);
+  assert.equal(computeOnboardingHistoryBackDelta(stack, 'STEP_4_HOURS'), null);
+  assert.equal(computeOnboardingHistoryBackDelta(stack, 'STEP_5_RULES'), null);
+
+  assert.deepEqual(
+    reconcileOnboardingHistoryStack(stack, 'STEP_2_SERVICES'),
+    ['WELCOME', 'STEP_1_ENVIRONMENT', 'STEP_2_SERVICES']
+  );
+  assert.deepEqual(
+    reconcileOnboardingHistoryStack(stack, 'STEP_5_RULES'),
+    ['WELCOME', 'STEP_1_ENVIRONMENT', 'STEP_2_SERVICES', 'STEP_4_HOURS', 'STEP_5_RULES']
+  );
+});
+
 test('isValidFullName requires both first name and last name with valid letters', () => {
   assert.equal(normalizeFullName('  سارا    احمدی  '), 'سارا احمدی');
   assert.equal(isValidFullName('سارا احمدی'), true);
@@ -96,4 +150,5 @@ test('isValidFullName requires both first name and last name with valid letters'
   assert.equal(isValidFullName('سارا ا'), false);
   assert.equal(isValidFullName('1234 5678'), false);
 });
+
 

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildBookingStepSearchParams,
   buildMinimalStoryBookingUrl,
   classifyCustomerAppointmentTab,
   classifyWorkshopRegistrationStatus,
   clearCustomerAuthDraftStorage,
+  computeBookingHistoryBackDelta,
   countBusinessActiveServices,
   CUSTOMER_DASHBOARD_CATEGORIES,
   filterBusinessGalleryItems,
@@ -17,7 +19,10 @@ import {
   hasResumableCustomerAuthDraft,
   normalizeIranianCustomerPhone,
   normalizeOtpCodeDigits,
+  parseMinimalBookingStepParam,
   readCustomerAuthDraftFromStorage,
+  reconcileBookingStepHistoryStack,
+  resolveValidMinimalBookingStep,
   saveCustomerAuthDraftToStorage,
   validateCustomerProfileStep,
   validateIranianCustomerPhone,
@@ -659,6 +664,72 @@ test('filters active usable discount codes for favorite and visited salons only'
   assert.equal(results[2].isFavorite, false);
   assert.equal(results[2].isVisited, true);
 });
+
+test('minimal booking step URL & browser back-button history helpers step back cleanly one stage at a time', () => {
+  assert.equal(parseMinimalBookingStepParam(null), 1);
+  assert.equal(parseMinimalBookingStepParam('1'), 1);
+  assert.equal(parseMinimalBookingStepParam('2'), 2);
+  assert.equal(parseMinimalBookingStepParam('3'), 3);
+  assert.equal(parseMinimalBookingStepParam('4'), 4);
+  assert.equal(parseMinimalBookingStepParam('99'), 1);
+
+  const p1 = new URLSearchParams('service=srv-1');
+  const p2 = buildBookingStepSearchParams(p1, 2);
+  assert.equal(p2.get('step'), '2');
+  assert.equal(p2.get('service'), 'srv-1');
+  const pBack1 = buildBookingStepSearchParams(p2, 1);
+  assert.equal(pBack1.has('step'), false);
+  assert.equal(pBack1.get('service'), 'srv-1');
+
+  // Guard checks when restoring step from browser history
+  assert.equal(
+    resolveValidMinimalBookingStep({
+      requestedStep: 3,
+      hasSelectedServices: true,
+      isRealLoggedInUser: true,
+      hasReceipt: false,
+    }),
+    3
+  );
+  assert.equal(
+    resolveValidMinimalBookingStep({
+      requestedStep: 2,
+      hasSelectedServices: false,
+      isRealLoggedInUser: true,
+      hasReceipt: false,
+    }),
+    1
+  );
+  assert.equal(
+    resolveValidMinimalBookingStep({
+      requestedStep: 4,
+      hasSelectedServices: true,
+      isRealLoggedInUser: true,
+      hasReceipt: false,
+    }),
+    2
+  );
+  assert.equal(
+    resolveValidMinimalBookingStep({
+      requestedStep: 4,
+      hasSelectedServices: true,
+      isRealLoggedInUser: true,
+      hasReceipt: true,
+    }),
+    4
+  );
+
+  // Back delta avoids duplicate history entries when using in-app back/stepper
+  assert.equal(computeBookingHistoryBackDelta([1, 2, 3], 2), -1);
+  assert.equal(computeBookingHistoryBackDelta([1, 2, 3], 1), -2);
+  assert.equal(computeBookingHistoryBackDelta([2], 1), null);
+
+  // Reconciling stack after hardware Back/Forward
+  assert.deepEqual(reconcileBookingStepHistoryStack([1, 2, 3], 2), [1, 2]);
+  assert.deepEqual(reconcileBookingStepHistoryStack([1, 2], 1), [1]);
+  assert.deepEqual(reconcileBookingStepHistoryStack([1, 2], 3), [1, 2, 3]);
+});
+
 
 
 

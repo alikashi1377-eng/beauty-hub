@@ -116,3 +116,66 @@ test('resolveCurrentUserBusiness matches strictly by businessMemberships or owne
   assert.equal(resolved?.id, 'biz-spec-own');
   assert.equal(resolved?.name, 'ناخن زهرا');
 });
+
+test('resolveCurrentUserBusiness prioritizes completed business over an older incomplete draft membership', () => {
+  const incompleteDraft: BusinessItem = {
+    ...otherOwnerBusiness,
+    id: 'biz-draft-1',
+    slug: 'orkideh-salon',
+    name: 'سالن ارکیده',
+    ownerName: 'مریم رضایی',
+    ownerPhone: '09135554433',
+    phoneDisplay: '09135554433',
+    address: '',
+    approvalStatus: 'PENDING_REVIEW',
+    workingHoursConfigured: false,
+  };
+
+  const completedBusiness: BusinessItem = {
+    ...otherOwnerBusiness,
+    id: 'biz-completed-2',
+    slug: 'orkideh-salon-ab12',
+    name: 'سالن ارکیده',
+    ownerName: 'مریم رضایی',
+    ownerPhone: '09135554433',
+    phoneDisplay: '09135554433',
+    address: 'اصفهان، خیابان نظر میانی، پلاک ۴۲',
+    approvalStatus: 'PENDING_REVIEW',
+    workingHoursConfigured: true,
+  };
+
+  const ownerUser: AuthenticatedSessionUser = {
+    sessionId: 'sess-owner-2',
+    userId: 'user-owner-2',
+    fullName: 'مریم رضایی',
+    phone: '09135554433',
+    defaultCity: 'اصفهان',
+    roles: ['BUSINESS_OWNER'],
+    isPlatformAdmin: false,
+    businessMemberships: [
+      {
+        businessId: 'biz-draft-1',
+        businessUuid: 'biz-draft-1',
+        businessSlug: 'orkideh-salon',
+        memberRole: 'OWNER',
+      },
+      {
+        businessId: 'biz-completed-2',
+        businessUuid: 'biz-completed-2',
+        businessSlug: 'orkideh-salon-ab12',
+        memberRole: 'OWNER',
+      },
+    ],
+  };
+
+  const resolved = resolveCurrentUserBusiness({
+    authUser: ownerUser,
+    ownedBusinessId: 'biz-draft-1',
+    businesses: [incompleteDraft, completedBusiness],
+    fallbackWorkingHours: fallbackHours,
+  });
+
+  assert.equal(resolved?.id, 'biz-completed-2');
+  assert.equal(resolved?.slug, 'orkideh-salon-ab12');
+});
+

@@ -91,7 +91,6 @@ import {
   DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
   resolveEffectiveSmsConfig,
   sendCancellationNoticeSmsViaGateway,
-  sendOtpSmsViaGateway,
   sendPatternSmsViaGateway,
 } from '../services/smsGateway';
 import {
@@ -949,7 +948,10 @@ export function createApiV1Router(
         if (created.sessionToken) {
           setSessionCookie(res, created.sessionToken, isProdMode());
         }
-        // ارسال پیامک اطلاع‌رسانی آنی به موبایل مدیر کل پلتفرم در صورت فعال بودن درگاه ملی‌پیامک
+        // ارسال پیامک اطلاع‌رسانی ثبت سالن جدید فقط در صورت تعریف صریح الگوی اختصاصی (بدون استفاده از الگوی کد ورود OTP)
+        const dedicatedNewBizTemplate = String(
+          process.env.SMS_NEW_BUSINESS_TEMPLATE || ''
+        ).trim();
         const ownerPhone = (
           process.env.INITIAL_ADMIN_PHONE || '09138201042'
         ).trim();
@@ -957,16 +959,24 @@ export function createApiV1Router(
         const effectiveSms = customEnv
           ? config.sms
           : resolveEffectiveSmsConfig(config.sms);
-        if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
+        if (
+          dedicatedNewBizTemplate &&
+          /^\d+$/.test(dedicatedNewBizTemplate) &&
+          effectiveSms.provider === 'melipayamak' &&
+          effectiveSms.apiKey
+        ) {
           const salonTitle = String(
             req.body?.businessName || 'سالن جدید'
           ).slice(0, 30);
-          void sendOtpSmsViaGateway(
-            ownerPhone,
-            `سالن جدید: ${salonTitle}`,
-            effectiveSms,
-            config.nodeEnv
-          ).catch(() => {});
+          void sendPatternSmsViaGateway({
+            phone: ownerPhone,
+            args: [salonTitle],
+            fallbackSingleArg: salonTitle,
+            customTemplateId: dedicatedNewBizTemplate,
+            strictDedicatedPattern: true,
+            config: effectiveSms,
+            nodeEnv: config.nodeEnv,
+          }).catch(() => {});
         }
         const data = await getBootstrapPayload(pool);
         res.status(201).json({

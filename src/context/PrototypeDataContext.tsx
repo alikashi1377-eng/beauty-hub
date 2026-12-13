@@ -2302,7 +2302,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const loadAuthenticatedRoleData = async (
     currentUser: AuthenticatedSessionUser,
-    baselineServices?: ServiceItem[]
+    baselineServices?: ServiceItem[],
+    preferredBusinessId?: string
   ) => {
     const canCustomerBootstrapOverwrite =
       shouldCustomerBootstrapOverwriteAppointments(currentUser.roles);
@@ -2314,7 +2315,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       await Promise.allSettled([
         realApiClient.fetchCustomerBootstrap(),
         realApiClient.fetchMyWallet(),
-        isOwner ? realApiClient.fetchBusinessWorkspace() : Promise.resolve(null),
+        isOwner
+          ? realApiClient.fetchBusinessWorkspace(preferredBusinessId)
+          : Promise.resolve(null),
         isAdmin ? realApiClient.fetchAdminOverview() : Promise.resolve(null),
       ]);
 
@@ -9992,6 +9995,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       try {
         const res = await realApiClient.onboardBusiness(onboardingDraft);
         setOwnedBusinessId(res.businessId);
+        if (res.slug) {
+          setOnboardingDraft((prev) => ({ ...prev, slug: res.slug }));
+        }
         try {
           window.localStorage.setItem(
             'timeto_owned_business_id_v1',
@@ -10004,12 +10010,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         setBusinesses(mergeBusinessOverrides(res.data.businesses, undefined, true));
         if (res.user) {
           setAuthUser(res.user);
-          await loadAuthenticatedRoleData(res.user);
+          await loadAuthenticatedRoleData(res.user, undefined, res.businessId);
         } else {
           try {
             const sessionRes = await realApiClient.getCurrentUser();
             setAuthUser(sessionRes.user);
-            await loadAuthenticatedRoleData(sessionRes.user);
+            await loadAuthenticatedRoleData(
+              sessionRes.user,
+              undefined,
+              res.businessId
+            );
           } catch {
             // ادامه
           }
@@ -10143,7 +10153,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         targetExistingBiz?.aboutText ||
         'پذیرش منظم آنلاین با کادر مجرب و رعایت کامل استانداردهای بهداشتی.',
       verifiedBadge: targetExistingBiz?.verifiedBadge ?? false,
-      approvalStatus: targetExistingBiz?.approvalStatus ?? 'PENDING_REVIEW',
+      approvalStatus:
+        targetExistingBiz?.approvalStatus &&
+        String(targetExistingBiz.approvalStatus) !== 'PENDING_INCOMPLETE'
+          ? targetExistingBiz.approvalStatus
+          : 'PENDING_REVIEW',
       subscriptionPlan: chosenPlan?.name ?? 'شروع رایگان (پایه)',
       subscriptionStatus: isFreePlan
         ? SubscriptionStatus.Trial

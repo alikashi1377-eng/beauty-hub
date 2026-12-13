@@ -180,8 +180,19 @@ export function resolveCurrentUserBusiness(params: {
     if (adminSelected) return adminSelected;
   }
 
-  // ۲. اولویت اصلی: تطبیق دقیق با عضویت‌های واقعی کاربر در سرور (businessMemberships)
+  // ۲. اگر ownedBusinessId به یک کسب‌وکار تکمیل‌شده متعلق به همین کاربر اشاره دارد، اولویت اول با آن است
+  const ownedMatched = ownedBusinessId
+    ? realBusinesses.find(
+        (b) => b.id === ownedBusinessId && doesBusinessBelongToUser(b, authUser)
+      )
+    : undefined;
+  if (ownedMatched && isBusinessOnboardingComplete(ownedMatched)) {
+    return ownedMatched;
+  }
+
+  // ۳. تطبیق دقیق با عضویت‌های واقعی کاربر در سرور (businessMemberships) با اولویت کسب‌وکار تکمیل‌شده
   const memberships = authUser.businessMemberships || [];
+  let firstIncompleteMemberBiz: BusinessItem | null = null;
   for (const membership of memberships) {
     const foundMemberBiz = realBusinesses.find(
       (b) =>
@@ -189,22 +200,28 @@ export function resolveCurrentUserBusiness(params: {
         b.slug === membership.businessSlug ||
         b.id === membership.businessUuid
     );
-    if (foundMemberBiz) return foundMemberBiz;
+    if (foundMemberBiz) {
+      if (isBusinessOnboardingComplete(foundMemberBiz)) {
+        return foundMemberBiz;
+      }
+      if (!firstIncompleteMemberBiz) {
+        firstIncompleteMemberBiz = foundMemberBiz;
+      }
+    }
   }
 
-  // ۳. اگر ownedBusinessId ست شده، فقط در صورتی قبول کن که متعلق به همین کاربر باشد
-  if (ownedBusinessId) {
-    const foundOwned = realBusinesses.find(
-      (b) => b.id === ownedBusinessId && doesBusinessBelongToUser(b, authUser)
-    );
-    if (foundOwned) return foundOwned;
-  }
-
-  // ۴. جستجوی دقیق بر اساس شماره موبایل صاحب کسب‌وکار
-  const matchedByPhone = realBusinesses.find((b) =>
+  // ۴. جستجوی دقیق بر اساس شماره موبایل صاحب کسب‌وکار (با اولویت کسب‌وکار تکمیل‌شده)
+  const allMatchedByOwner = realBusinesses.filter((b) =>
     doesBusinessBelongToUser(b, authUser)
   );
-  if (matchedByPhone) return matchedByPhone;
+  const completedOwnerBiz = allMatchedByOwner.find((b) =>
+    isBusinessOnboardingComplete(b)
+  );
+  if (completedOwnerBiz) return completedOwnerBiz;
+
+  if (ownedMatched) return ownedMatched;
+  if (firstIncompleteMemberBiz) return firstIncompleteMemberBiz;
+  if (allMatchedByOwner.length > 0) return allMatchedByOwner[0];
 
   // ۵. اگر کاربر نقش صاحب کسب‌وکار دارد ولی رکوردش هنوز در لیست businesses لود نشده،
   // یک فضای کاری خالیِ اختصاصی فقط با مشخصات خود همین کاربر بساز (هرگز سالن شخص دیگری برنگردان!)

@@ -1088,5 +1088,107 @@ export function filterCustomerRewardsDiscountCodes<
   });
 }
 
+export type MinimalBookingFlowStep = 1 | 2 | 3 | 4;
+
+/**
+ * استخراج شماره مرحله رزرو مینیمال از پارامتر URL (`?step=...`).
+ */
+export function parseMinimalBookingStepParam(
+  rawStep: string | null | undefined
+): MinimalBookingFlowStep {
+  const num = Number(rawStep);
+  if (num === 2) return 2;
+  if (num === 3) return 3;
+  if (num === 4) return 4;
+  return 1;
+}
+
+/**
+ * ساخت SearchParams جدید برای مرحله رزرو (برای مرحله ۱ پارامتر step حذف می‌شود تا URL تمیز بماند).
+ */
+export function buildBookingStepSearchParams(
+  currentParams: URLSearchParams,
+  nextStep: MinimalBookingFlowStep
+): URLSearchParams {
+  const next = new URLSearchParams(currentParams);
+  if (nextStep <= 1) {
+    next.delete('step');
+  } else {
+    next.set('step', String(nextStep));
+  }
+  return next;
+}
+
+/**
+ * اعتبارسنجی مرحله درخواستی از تاریخچه مرورگر (دکمه بک/جلو گوشی) بر اساس وضعیت فعلی رزرو.
+ */
+export function resolveValidMinimalBookingStep(params: {
+  requestedStep: MinimalBookingFlowStep;
+  hasSelectedServices: boolean;
+  isRealLoggedInUser: boolean;
+  hasReceipt: boolean;
+  isZibalReturn?: boolean;
+}): MinimalBookingFlowStep {
+  const {
+    requestedStep,
+    hasSelectedServices,
+    isRealLoggedInUser,
+    hasReceipt,
+    isZibalReturn = false,
+  } = params;
+
+  if (requestedStep === 4) {
+    if (hasReceipt) return 4;
+    if (isZibalReturn) return 3;
+    return hasSelectedServices && isRealLoggedInUser ? 2 : 1;
+  }
+
+  if (requestedStep >= 2) {
+    if (isZibalReturn) return requestedStep;
+    if (!isRealLoggedInUser || !hasSelectedServices) return 1;
+    return requestedStep;
+  }
+
+  return 1;
+}
+
+/**
+ * محاسبه تعداد گام‌های navigate(-n) هنگام بازگشت درون‌برنامه‌ای به مرحله قبلی،
+ * تا تاریخچه مرورگر گوشی بدون ورودی تکراری و بدون خروج ناگهانی به لیست سالن‌ها باقی بماند.
+ */
+export function computeBookingHistoryBackDelta(
+  pushedStepStack: MinimalBookingFlowStep[],
+  targetStep: MinimalBookingFlowStep
+): number | null {
+  if (pushedStepStack.length <= 1) return null;
+  for (let i = pushedStepStack.length - 2; i >= 0; i -= 1) {
+    if (pushedStepStack[i] === targetStep) {
+      return i - (pushedStepStack.length - 1);
+    }
+  }
+  return null;
+}
+
+/**
+ * به‌روزرسانی پشته مراحل ثبت‌شده در تاریخچه پس از تغییر مرحله از طریق دکمه بک/جلو مرورگر گوشی.
+ */
+export function reconcileBookingStepHistoryStack(
+  currentStack: MinimalBookingFlowStep[],
+  resolvedStep: MinimalBookingFlowStep
+): MinimalBookingFlowStep[] {
+  const existingIdx = currentStack.lastIndexOf(resolvedStep);
+  if (existingIdx >= 0) {
+    return currentStack.slice(0, existingIdx + 1);
+  }
+  if (
+    currentStack.length > 0 &&
+    resolvedStep > currentStack[currentStack.length - 1]
+  ) {
+    return [...currentStack, resolvedStep];
+  }
+  return [resolvedStep];
+}
+
+
 
 

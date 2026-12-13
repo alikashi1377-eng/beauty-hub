@@ -106,9 +106,14 @@ import {
 } from '../../utils/financialEngine';
 import { formatAppointmentCancellationPolicySummary } from '../../utils/panelBusinessLogic';
 import {
+  buildBookingStepSearchParams,
   buildMinimalStoryBookingUrl,
+  computeBookingHistoryBackDelta,
   countBusinessActiveServices,
   filterBusinessGalleryItems,
+  parseMinimalBookingStepParam,
+  reconcileBookingStepHistoryStack,
+  resolveValidMinimalBookingStep,
 } from '../../utils/customerPortalLogic';
 import {
   computeWorkshopCapacityStats,
@@ -240,18 +245,60 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     return () => window.cancelAnimationFrame(rafId);
   }, [step]);
   const initializedBookingSlugRef = useRef<string | null>(null);
-  const goToStep = (nextStep: MinimalBookingStep) => {
+  const pushedStepHistoryRef = useRef<MinimalBookingStep[]>([1]);
+  const goToStep = (
+    nextStep: MinimalBookingStep,
+    options?: { replaceHistory?: boolean }
+  ) => {
     if (nextStep >= 2 && !isRealLoggedInUser) {
       setGuestGateAction('انتخاب زمان و ثبت نوبت');
       return;
     }
-    if (nextStep >= 2 && selectedServiceIds.length === 0) {
+    if (nextStep >= 2 && nextStep <= 3 && selectedServiceIds.length === 0) {
       return;
     }
-    setStep((prev) => {
-      if (prev === nextStep) return prev;
-      setStepTransition(nextStep > prev ? 'forward' : 'backward');
-      return nextStep;
+    if (nextStep === step) return;
+
+    const direction: 'forward' | 'backward' =
+      nextStep > step ? 'forward' : 'backward';
+    setStepTransition(direction);
+
+    if (direction === 'backward' && !options?.replaceHistory) {
+      const backDelta = computeBookingHistoryBackDelta(
+        pushedStepHistoryRef.current,
+        nextStep
+      );
+      if (backDelta !== null) {
+        pushedStepHistoryRef.current = pushedStepHistoryRef.current.slice(
+          0,
+          pushedStepHistoryRef.current.length + backDelta
+        );
+        setStep(nextStep);
+        navigate(backDelta);
+        try {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch {
+          // ignore
+        }
+        return;
+      }
+    }
+
+    setStep(nextStep);
+    const shouldReplace =
+      Boolean(options?.replaceHistory) || nextStep === 4;
+    if (shouldReplace) {
+      const stack = pushedStepHistoryRef.current;
+      pushedStepHistoryRef.current =
+        stack.length > 0 ? [...stack.slice(0, -1), nextStep] : [nextStep];
+    } else {
+      pushedStepHistoryRef.current = [
+        ...pushedStepHistoryRef.current,
+        nextStep,
+      ];
+    }
+    setSearchParams(buildBookingStepSearchParams(searchParams, nextStep), {
+      replace: shouldReplace,
     });
     try {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -823,7 +870,15 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       nextServiceIds.length > 0 &&
       (preStepParam === 2 || preStepParam === 3)
     ) {
-      setStep(preStepParam === 3 ? 2 : 2);
+      pushedStepHistoryRef.current = [2];
+      setStep(2);
+      if (preStepParam === 3) {
+        setSearchParams(buildBookingStepSearchParams(searchParams, 2), {
+          replace: true,
+        });
+      }
+    } else if (isFreshEntry && !isZibalReturn) {
+      pushedStepHistoryRef.current = [1];
     }
   }, [
     business?.slug,
@@ -854,6 +909,63 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   );
 
   const selectedServiceIds = selectedServicesSummary.services.map((s) => s.id);
+
+  // همگام‌سازی مراحل رزرو با دکمه بک/جلو گوشی و تاریخچه مرورگر
+  const rawUrlStepParam = searchParams.get('step');
+  const isZibalCallbackPending =
+    searchParams.get('zibal_booking') === '1' ||
+    searchParams.get('zibal_wallet') === '1';
+
+  useEffect(() => {
+    if (
+      isLoadingInitialData ||
+      !business ||
+      !draftBelongsToThisBusiness ||
+      activeSection !== 'booking' ||
+      isZibalCallbackPending
+    ) {
+      return;
+    }
+
+    const requestedStep = parseMinimalBookingStepParam(rawUrlStepParam);
+    const resolvedStep = resolveValidMinimalBookingStep({
+      requestedStep,
+      hasSelectedServices: selectedServiceIds.length > 0,
+      isRealLoggedInUser,
+      hasReceipt: Boolean(receipt),
+    });
+
+    if (resolvedStep !== requestedStep) {
+      setSearchParams(
+        buildBookingStepSearchParams(searchParams, resolvedStep),
+        { replace: true }
+      );
+    }
+
+    if (resolvedStep !== step) {
+      setStepTransition(resolvedStep > step ? 'forward' : 'backward');
+      setStep(resolvedStep);
+      pushedStepHistoryRef.current = reconcileBookingStepHistoryStack(
+        pushedStepHistoryRef.current,
+        resolvedStep
+      );
+      try {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch {
+        // ignore
+      }
+    }
+  }, [
+    rawUrlStepParam,
+    isLoadingInitialData,
+    business?.slug,
+    draftBelongsToThisBusiness,
+    activeSection,
+    isZibalCallbackPending,
+    selectedServiceIds.length,
+    isRealLoggedInUser,
+    Boolean(receipt),
+  ]);
   const selectedAddonKeys = draftBelongsToThisBusiness
     ? (bookingDraft.selectedAddonKeys ?? [])
     : [];
@@ -1039,17 +1151,24 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         };
         if (cancelled) return;
 
-        const cleanParams = new URLSearchParams(searchParams);
-        cleanParams.delete('zibal_booking');
-        cleanParams.delete('zibal_wallet');
-        cleanParams.delete('trackId');
-        cleanParams.delete('success');
-        cleanParams.delete('status');
-        cleanParams.delete('orderId');
-        setSearchParams(cleanParams, { replace: true });
+        const applyCleanStepUrl = (targetStep: MinimalBookingStep) => {
+          const cleanParams = new URLSearchParams(searchParams);
+          cleanParams.delete('zibal_booking');
+          cleanParams.delete('zibal_wallet');
+          cleanParams.delete('trackId');
+          cleanParams.delete('success');
+          cleanParams.delete('status');
+          cleanParams.delete('orderId');
+          pushedStepHistoryRef.current = [targetStep];
+          setSearchParams(
+            buildBookingStepSearchParams(cleanParams, targetStep),
+            { replace: true }
+          );
+        };
 
         if (!data?.verified) {
           setStep(3);
+          applyCleanStepUrl(3);
           setFormError(
             `پرداخت در درگاه زیبال انجام نشد یا لغو گردید (کد پیگیری: ${trackId}).`
           );
@@ -1084,6 +1203,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           }
           setPaymentMethod('WALLET');
           setStep(3);
+          applyCleanStepUrl(3);
           showToast(
             `کیف پول شما به مبلغ ${formatPriceToman(amt)} شارژ شد.`,
             'success'
@@ -1149,9 +1269,21 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           paymentTrackingCode: trackingRef,
         });
         setStep(4);
+        applyCleanStepUrl(4);
       } catch {
         if (!cancelled) {
           setStep(3);
+          const cleanParams = new URLSearchParams(searchParams);
+          cleanParams.delete('zibal_booking');
+          cleanParams.delete('zibal_wallet');
+          cleanParams.delete('trackId');
+          cleanParams.delete('success');
+          cleanParams.delete('status');
+          cleanParams.delete('orderId');
+          pushedStepHistoryRef.current = [3];
+          setSearchParams(buildBookingStepSearchParams(cleanParams, 3), {
+            replace: true,
+          });
           setFormError(
             'خطا در استعلام تاییدیه پرداخت از درگاه زیبال. لطفاً دوباره بررسی کنید.'
           );
@@ -4644,7 +4776,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
               }
             }
             setActiveSection('booking');
-            setStep(1);
+            goToStep(1, { replaceHistory: true });
             setActiveStoryIndex(null);
           }}
         />
