@@ -1,14 +1,5 @@
-const CACHE_NAME = 'timeto-pwa-v8';
-const PRECACHE_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest?v=6',
-  '/pwa-192x192.png?v=6',
-  '/pwa-512x512.png?v=6',
-  '/pwa-maskable-192x192.png?v=6',
-  '/pwa-maskable-512x512.png?v=6',
-  '/apple-touch-icon.png?v=6',
-];
+const CACHE_NAME = 'timeto-pwa-v9';
+const PRECACHE_ASSETS = ['/index.html'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -57,7 +48,12 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/.well-known/')
+  ) {
+    return;
+  }
 
   // ناوبری صفحات: همیشه اول شبکه (Network-First) تا هرگز HTML نسخه قدیمی نمایش داده نشود
   if (request.mode === 'navigate') {

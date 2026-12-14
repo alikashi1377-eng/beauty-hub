@@ -27,6 +27,7 @@ import {
   resolveBusinessSubscriptionQuotaStatus,
 } from '../../utils/financialEngine';
 import { AppointmentStatus } from '../../types';
+import { ThemeToggleIconButton } from '../ui/ThemeToggleIconButton';
 
 export interface BusinessSubTabItem {
   to: string;
@@ -387,7 +388,7 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
                 role="menu"
                 aria-label="گزینه‌های پروفایل سالن‌دار"
                 data-testid="business-profile-drawer"
-                className={`w-full max-w-[332px] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-3xl bg-white border border-[#E6E0F5] shadow-[0_24px_60px_-15px_rgba(30,27,46,0.34)] p-3.5 space-y-2.5 text-right origin-top-right transition-all duration-200 ease-out ${
+                className={`w-full max-w-[332px] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 border border-[#E6E0F5] dark:border-slate-800 shadow-[0_24px_60px_-15px_rgba(30,27,46,0.34)] p-3.5 space-y-2.5 text-right origin-top-right transition-all duration-200 ease-out ${
                   animPhase === 'open'
                     ? 'translate-x-0 translate-y-0 opacity-100 scale-100'
                     : animPhase === 'closing'
@@ -396,15 +397,15 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
                 }`}
               >
                 {/* هدر نام سالن (راست) و دکمه بستن (چپ) */}
-                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl bg-[#FAF8FF] border border-[#E6E0F5]">
-                  <p className="text-xs sm:text-sm font-black text-[#061138] truncate">
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl bg-[#FAF8FF] dark:bg-slate-800 border border-[#E6E0F5] dark:border-slate-700">
+                  <p className="text-xs sm:text-sm font-black text-[#061138] dark:text-white truncate">
                     {salonName}
                   </p>
                   <button
                     type="button"
                     onClick={closeMenu}
                     aria-label="بستن منوی پروفایل"
-                    className="w-7 h-7 rounded-full hover:bg-[#EDE9FE] text-[#475569] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                    className="w-7 h-7 rounded-full hover:bg-[#EDE9FE] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-300 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -625,24 +626,29 @@ export const BusinessCategorySubTabs: React.FC = () => {
         aria-label="سربرگ صفحه"
         className="px-3.5 sm:px-6 pt-3 pb-1 relative md:sticky md:top-0 z-10 lg:hidden"
       >
-        <div className="max-w-[680px] mx-auto bg-white/95 backdrop-blur-md rounded-full border border-[#E8EEF6] shadow-[0_6px_20px_-14px_rgba(6,17,56,0.1)] px-3 py-1.5 flex items-center justify-between gap-2">
+        <div className="max-w-[680px] mx-auto bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-full border border-[#E8EEF6] dark:border-slate-800 shadow-[0_6px_20px_-14px_rgba(6,17,56,0.1)] px-3 py-1.5 flex items-center justify-between gap-2 transition-colors">
           <Link
             to="/app/more"
             aria-label="بازگشت به تنظیمات"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#475569] hover:bg-[#F3F6FC] hover:text-[#061138] active:bg-[#E0ECFF] transition-colors shrink-0"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[#475569] dark:text-slate-300 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 hover:text-[#061138] dark:hover:text-white active:bg-[#E0ECFF] transition-colors shrink-0"
           >
             <ChevronRight className="w-5 h-5" />
           </Link>
-          <span className="text-sm font-black text-[#061138] truncate">
+          <span className="text-sm font-black text-[#061138] dark:text-white truncate">
             {meta?.title || 'تنظیمات'}
           </span>
-          <Link
-            to="/app"
-            aria-label="بازگشت به پیشخوان"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#94A3B8] hover:bg-[#F3F6FC] hover:text-[#061138] transition-colors shrink-0"
-          >
-            <Home className="w-4 h-4" />
-          </Link>
+          <div className="flex items-center gap-1 shrink-0">
+            {normalizedPath === '/app/settings' ? (
+              <ThemeToggleIconButton testId="business-settings-mobile-theme-toggle" />
+            ) : null}
+            <Link
+              to="/app"
+              aria-label="بازگشت به پیشخوان"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-[#94A3B8] dark:text-slate-400 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 hover:text-[#061138] dark:hover:text-white transition-colors shrink-0"
+            >
+              <Home className="w-4 h-4" />
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -655,7 +661,7 @@ export const BusinessCategorySubTabs: React.FC = () => {
   return (
     <div
       aria-label={`زیرمجموعه‌های بخش ${activeGroup.label}`}
-      className="bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-3.5 sm:px-6 py-2 relative md:sticky md:top-[61px] z-10 lg:hidden"
+      className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#E2E8F0] dark:border-slate-800 px-3.5 sm:px-6 py-2 relative md:sticky md:top-[61px] z-10 lg:hidden transition-colors"
     >
       <div className="max-w-[1140px] mx-auto grid grid-cols-2 gap-1.5">
         {activeGroup.subTabs.map((sub) => (
@@ -667,7 +673,7 @@ export const BusinessCategorySubTabs: React.FC = () => {
               `inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition-all ${
                 isActive
                   ? 'bg-[#0057FF] text-white shadow-[0_4px_12px_-3px_rgba(0,87,255,0.45)]'
-                  : 'bg-[#F3F6FC] text-[#334155] border border-[#CBD5E1] hover:bg-[#E0ECFF] hover:text-[#0057FF]'
+                  : 'bg-[#F3F6FC] dark:bg-slate-800 text-[#334155] dark:text-slate-200 border border-[#CBD5E1] dark:border-slate-700 hover:bg-[#E0ECFF] dark:hover:bg-slate-700 hover:text-[#0057FF] dark:hover:text-[#38BDF8]'
               }`
             }
           >
@@ -731,7 +737,7 @@ export const BusinessStickyBottomNav: React.FC = () => {
         className={`relative z-10 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 min-h-[44px] rounded-xl transition-colors duration-200 ${
           isCurrentGroup
             ? 'text-white'
-            : 'text-[#475569] hover:text-[#061138]'
+            : 'text-[#475569] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
         }`}
       >
         <div
@@ -763,7 +769,7 @@ export const BusinessStickyBottomNav: React.FC = () => {
     <nav
       data-testid="business-sticky-bottom-nav"
       aria-label="منوی چسبان پایین پنل کسب‌وکار"
-      className="fixed bottom-2.5 inset-x-3 z-30 lg:hidden bg-white/85 backdrop-blur-2xl rounded-2xl border border-[#BFDBFE]/90 shadow-[0_14px_34px_-10px_rgba(6,17,56,0.22),inset_0_1px_0_rgba(255,255,255,0.95)] px-2 py-1.5"
+      className="fixed bottom-2.5 inset-x-3 z-30 lg:hidden bg-white/85 dark:bg-slate-900/90 backdrop-blur-2xl rounded-2xl border border-[#BFDBFE]/90 dark:border-slate-700/80 shadow-[0_14px_34px_-10px_rgba(6,17,56,0.22),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_14px_34px_-10px_rgba(0,0,0,0.65)] px-2 py-1.5 transition-colors"
     >
       <div
         dir="rtl"

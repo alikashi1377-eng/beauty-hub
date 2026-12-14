@@ -61,12 +61,18 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({
 export const PWAProfileInstallRow: React.FC<{
   variant?: 'card' | 'menu-row';
 }> = ({ variant = 'card' }) => {
-  const { isInstalled, justInstalled, install, confirmInstalled } =
-    usePWAInstall();
+  const {
+    isInstalled,
+    isCardDismissed,
+    install,
+    dismissCard,
+    confirmInstalled,
+  } = usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  if (isInstalled && variant === 'menu-row') return null;
+  if (isInstalled) return null;
+  if (variant === 'card' && isCardDismissed) return null;
 
   const handleAction = async () => {
     setStatusMessage(null);
@@ -82,38 +88,14 @@ export const PWAProfileInstallRow: React.FC<{
     }
   };
 
-  if (isInstalled) {
-    return (
-      <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46]">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-[#10B981] text-white flex items-center justify-center shrink-0">
-            <CheckCircle2 className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-extrabold text-[#065F46] truncate">
-              {justInstalled
-                ? 'اپلیکیشن تایم تو با موفقیت نصب شد!'
-                : 'اپلیکیشن تایم تو روی این دستگاه نصب است'}
-            </p>
-            <p className="text-[11px] text-[#047857] truncate">
-              می‌توانید مستقیم از آیکون تایم تو در صفحه اصلی گوشی وارد شوید
-            </p>
-          </div>
-        </div>
-        <span className="px-2.5 py-1 rounded-full bg-white text-[#059669] border border-[#A7F3D0] text-[11px] font-extrabold shrink-0">
-          نصب شده ✓
-        </span>
-      </div>
-    );
-  }
-
   return (
     <>
       {variant === 'menu-row' ? (
         <button
           type="button"
+          data-testid="pwa-profile-install-row"
           onClick={() => void handleAction()}
-          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-[#EFF6FF] hover:bg-[#E0ECFF] border border-[#0057FF]/25 text-right transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-[#EFF6FF] dark:bg-slate-800 hover:bg-[#E0ECFF] dark:hover:bg-slate-700 border border-[#0057FF]/25 dark:border-slate-700 text-right transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-2 min-w-0">
             <img
@@ -121,7 +103,7 @@ export const PWAProfileInstallRow: React.FC<{
               alt="آیکون اپ تایم تو"
               className="w-7 h-7 rounded-lg object-cover bg-[#010414] shrink-0"
             />
-            <span className="text-xs font-extrabold text-[#061138] truncate">
+            <span className="text-xs font-extrabold text-[#061138] dark:text-white truncate">
               نصب وب‌اپلیکیشن
             </span>
           </div>
@@ -131,8 +113,8 @@ export const PWAProfileInstallRow: React.FC<{
           </span>
         </button>
       ) : (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-gradient-to-l from-[#061138] to-[#0B1E5B] text-white border border-[#00E5FF]/30 shadow-xs">
+        <div className="space-y-2" data-testid="pwa-profile-install-row">
+          <div className="flex items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-gradient-to-l from-[#061138] to-[#0B1E5B] text-white border border-[#00E5FF]/30 shadow-xs">
             <div className="flex items-center gap-2.5 min-w-0">
               <img
                 src={PWA_INSTALL_ICON_SRC}
@@ -148,17 +130,29 @@ export const PWAProfileInstallRow: React.FC<{
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleAction()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#00E5FF] hover:bg-[#38BDF8] text-[#061138] text-xs font-extrabold shrink-0 cursor-pointer transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>نصب اپ</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleAction()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#00E5FF] hover:bg-[#38BDF8] text-[#061138] text-xs font-extrabold shrink-0 cursor-pointer transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>نصب اپ</span>
+              </button>
+              <button
+                type="button"
+                onClick={dismissCard}
+                data-testid="pwa-profile-install-close"
+                aria-label="بستن پیشنهاد نصب اپلیکیشن"
+                title="بستن"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
           {statusMessage ? (
-            <p className="text-[11px] font-bold text-[#0F172A] bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl px-3 py-2">
+            <p className="text-[11px] font-bold text-[#0F172A] dark:text-slate-100 bg-[#EFF6FF] dark:bg-slate-800 border border-[#BFDBFE] dark:border-slate-700 rounded-xl px-3 py-2">
               {statusMessage}
             </p>
           ) : null}
@@ -205,14 +199,14 @@ export const PWAMobileInstallBanner: React.FC = () => {
     }
 
     const handleScroll = () => {
-      if (window.scrollY > 80) {
+      if (window.scrollY > 40) {
         setHasTriggeredByScrollOrDelay(true);
       }
     };
 
     const timer = window.setTimeout(() => {
       setHasTriggeredByScrollOrDelay(true);
-    }, 12000);
+    }, 6000);
 
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
@@ -226,7 +220,7 @@ export const PWAMobileInstallBanner: React.FC = () => {
       <div
         role="status"
         aria-live="polite"
-        className="fixed bottom-20 sm:bottom-5 inset-x-3 sm:inset-x-auto sm:left-5 sm:w-96 z-50 rounded-2xl bg-[#065F46] text-white px-4 py-3.5 shadow-2xl border-2 border-[#34D399] flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-4 duration-300"
+        className="fixed bottom-22 sm:bottom-6 inset-x-3 sm:inset-x-auto sm:left-5 sm:w-96 z-50 rounded-2xl bg-[#065F46] text-white px-4 py-3.5 shadow-2xl border-2 border-[#34D399] flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-4 duration-300"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-[#10B981] text-white flex items-center justify-center shrink-0">
@@ -268,8 +262,9 @@ export const PWAMobileInstallBanner: React.FC = () => {
     <>
       <div
         role="region"
+        data-testid="pwa-mobile-install-banner"
         aria-label="پاپ‌آپ نصب وب‌اپلیکیشن تایم تو"
-        className="fixed bottom-20 sm:bottom-5 inset-x-3 sm:inset-x-auto sm:left-5 sm:w-88 z-40 rounded-2xl bg-[#061138] text-white px-3.5 py-3 shadow-[0_16px_40px_-8px_rgba(6,17,56,0.85)] border border-[#00E5FF]/45 flex items-center justify-between gap-2.5 animate-in fade-in slide-in-from-bottom-4 duration-300"
+        className="fixed bottom-22 sm:bottom-6 inset-x-3 sm:inset-x-auto sm:left-5 sm:w-88 z-40 rounded-2xl bg-[#061138] text-white px-3.5 py-3 shadow-[0_16px_40px_-8px_rgba(6,17,56,0.85)] border border-[#00E5FF]/45 flex items-center justify-between gap-2.5 animate-in fade-in slide-in-from-bottom-4 duration-300"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <img
@@ -329,7 +324,7 @@ export const PWAInstallGuideModal: React.FC<{
       aria-label="راهنمای نصب اپلیکیشن تایم تو روی گوشی"
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#061138]/75 backdrop-blur-sm p-4"
     >
-      <div className="w-full max-w-md rounded-3xl bg-white border border-[#CBD5E1] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-[#CBD5E1] dark:border-slate-700 shadow-2xl overflow-hidden">
         <div className="relative py-5 px-5 bg-[#02081D] overflow-hidden flex flex-col items-center text-center gap-2.5">
           <button
             type="button"
@@ -379,7 +374,7 @@ export const PWAInstallGuideModal: React.FC<{
           ) : null}
 
           {isInAppBrowser ? (
-            <div className="p-3 rounded-2xl bg-[#FFFBEB] border border-[#FCD34D] text-[#92400E] text-xs space-y-1">
+            <div className="p-3 rounded-2xl bg-[#FFFBEB] dark:bg-amber-950/50 border border-[#FCD34D] dark:border-amber-700 text-[#92400E] dark:text-amber-200 text-xs space-y-1">
               <p className="font-extrabold">
                 ⚠️ شما داخل مرورگر اینستاگرام یا تلگرام هستید
               </p>
@@ -392,7 +387,7 @@ export const PWAInstallGuideModal: React.FC<{
           ) : null}
 
           {isIOS ? (
-            <p className="text-[11px] text-[#475569] font-semibold leading-relaxed">
+            <p className="text-[11px] text-[#475569] dark:text-slate-300 font-semibold leading-relaxed">
               در گوشی‌های آیفون (به‌دلیل محدودیت امنیتی سیستم‌عامل iOS اپل)، نصب
               برنامه در ۲ ثانیه از طریق منوی پایین مرورگر <strong>Safari</strong>{' '}
               انجام می‌شود:
@@ -400,12 +395,12 @@ export const PWAInstallGuideModal: React.FC<{
           ) : null}
 
           <div className="space-y-2.5 text-xs">
-            <div className="p-3 rounded-2xl bg-[#F4F7FB] border border-[#CBD5E1] flex items-center gap-3">
+            <div className="p-3 rounded-2xl bg-[#F4F7FB] dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 flex items-center gap-3">
               <div className="w-8 h-8 rounded-xl bg-[#061138] text-[#00E5FF] flex items-center justify-center shrink-0">
                 <Share className="w-4 h-4" />
               </div>
               <div>
-                <p className="font-extrabold text-[#0B132B]">
+                <p className="font-extrabold text-[#0B132B] dark:text-slate-100">
                   {isIOS
                     ? '۱. در نوار پایین Safari دکمه Share (اشتراک‌گذاری) را بزنید'
                     : '۱. در بالای مرورگر کروم منوی سه نقطه (⋮) را بزنید'}
@@ -413,12 +408,12 @@ export const PWAInstallGuideModal: React.FC<{
               </div>
             </div>
 
-            <div className="p-3 rounded-2xl bg-[#F4F7FB] border border-[#CBD5E1] flex items-center gap-3">
+            <div className="p-3 rounded-2xl bg-[#F4F7FB] dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 flex items-center gap-3">
               <div className="w-8 h-8 rounded-xl bg-[#0057FF] text-white flex items-center justify-center shrink-0">
                 <PlusSquare className="w-4 h-4" />
               </div>
               <div>
-                <p className="font-extrabold text-[#0B132B]">
+                <p className="font-extrabold text-[#0B132B] dark:text-slate-100">
                   {isIOS
                     ? '۲. منو را بالا بکشید و گزینه «Add to Home Screen» را بزنید'
                     : '۲. گزینه «Install App» یا «Add to Home Screen» را بزنید'}
@@ -426,7 +421,7 @@ export const PWAInstallGuideModal: React.FC<{
               </div>
             </div>
 
-            <div className="p-3 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center gap-2.5 text-[#065F46]">
+            <div className="p-3 rounded-2xl bg-[#ECFDF5] dark:bg-emerald-950/50 border border-[#A7F3D0] dark:border-emerald-800 flex items-center gap-2.5 text-[#065F46] dark:text-emerald-200">
               <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
               <span className="font-bold">
                 ۳. دکمه Add را بزنید تا آیکون Timeto به صفحه اصلی اضافه شود
@@ -445,7 +440,7 @@ export const PWAInstallGuideModal: React.FC<{
             <button
               type="button"
               onClick={onClose}
-              className="px-5 py-2.5 rounded-full bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#061138] text-xs font-extrabold cursor-pointer transition-colors"
+              className="px-5 py-2.5 rounded-full bg-[#F1F5F9] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 text-[#061138] dark:text-slate-200 text-xs font-extrabold cursor-pointer transition-colors"
             >
               بستن
             </button>

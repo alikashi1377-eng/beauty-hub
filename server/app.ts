@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import express, { Express, Request, Response, NextFunction } from 'express';
 import {
   clearSessionCookie,
@@ -57,7 +58,161 @@ export function createApiApp(
     next();
   });
 
+  /** فشرده‌سازی خودکار Brotli / Gzip پیش از تمامی مسیرهای API و صفحات HTML */
+  const COMPRESSIBLE_CONTENT_TYPE_RE =
+    /^(text\/|application\/(javascript|json|manifest\+json|xml|xhtml\+xml)|image\/svg\+xml)/i;
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      next();
+      return;
+    }
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const supportsBrotli = /\bbr\b/i.test(acceptEncoding);
+    const supportsGzip = /\bgzip\b/i.test(acceptEncoding);
+    if (!supportsBrotli && !supportsGzip) {
+      next();
+      return;
+    }
+
+    const origSend = res.send.bind(res);
+    res.send = ((body?: unknown) => {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return origSend(body);
+      }
+      const contentType = String(res.getHeader('Content-Type') || '');
+      if (contentType && !COMPRESSIBLE_CONTENT_TYPE_RE.test(contentType)) {
+        return origSend(body);
+      }
+      const rawBuffer = Buffer.isBuffer(body)
+        ? body
+        : typeof body === 'string'
+          ? Buffer.from(body, 'utf8')
+          : null;
+      if (!rawBuffer || rawBuffer.byteLength < 150) {
+        return origSend(body);
+      }
+      try {
+        if (supportsBrotli) {
+          const compressed = zlib.brotliCompressSync(rawBuffer, {
+            params: {
+              [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+            },
+          });
+          res.setHeader('Content-Encoding', 'br');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', String(compressed.byteLength));
+          return origSend(compressed);
+        }
+        const compressed = zlib.gzipSync(rawBuffer, {
+          level: zlib.constants.Z_BEST_SPEED,
+        });
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', String(compressed.byteLength));
+        return origSend(compressed);
+      } catch {
+        return origSend(body);
+      }
+    }) as typeof res.send;
+
+    next();
+  });
+
   app.use(express.json({ limit: '1mb' }));
+
+  /** فایل استاندارد کشف منابع ایجنتیک (Agentic Resource Discovery — /.well-known/ard.json) */
+  app.get('/.well-known/ard.json', (req: Request, res: Response) => {
+    const proto =
+      String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+        .split(',')[0]
+        .trim() || 'https';
+    const host =
+      String(req.headers['x-forwarded-host'] || req.headers.host || 'timeto24.ir')
+        .split(',')[0]
+        .trim() || 'timeto24.ir';
+    const baseUrl = host.includes('timeto24.ir')
+      ? 'https://timeto24.ir'
+      : `${proto}://${host}`;
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).json({
+      schema_version: '1.0',
+      name: 'تایم تو (Timeto)',
+      description:
+        'پلتفرم رزرو آنلاین نوبت و مدیریت هوشمند سالن‌های زیبایی، مراکز لیزر، آرایشگاه‌های مردانه و متخصصان مستقل در ایران.',
+      url: baseUrl,
+      language: 'fa-IR',
+      sitemap: `${baseUrl}/sitemap.xml`,
+      resources: [
+        {
+          id: 'home',
+          title: 'صفحه اصلی تایم تو',
+          url: `${baseUrl}/`,
+          type: 'text/html',
+          description:
+            'معرفی پلتفرم رزرو آنلاین نوبت تایم تو، تعرفه پلن‌ها و سوالات متداول.',
+        },
+        {
+          id: 'discover',
+          title: 'جست‌وجو و رزرو آنلاین سالن‌ها و متخصصان',
+          url: `${baseUrl}/me`,
+          type: 'text/html',
+          description:
+            'مشاهده و مقایسه سالن‌های زیبایی، آرایشگاه‌های مردانه، ناخن‌کارها و مراکز پوست و لیزر با رزرو آنلاین.',
+        },
+        {
+          id: 'blog',
+          title: 'وبلاگ و مجله زیبایی تایم تو',
+          url: `${baseUrl}/blog`,
+          type: 'text/html',
+          description:
+            'مقالات آموزشی مدیریت سالن، افزایش رزرو آنلاین و راهنمای خدمات زیبایی.',
+        },
+        {
+          id: 'guides',
+          title: 'راهنمای هزینه خدمات زیبایی',
+          url: `${baseUrl}/guides`,
+          type: 'text/html',
+          description:
+            'برآورد شفاف هزینه خدمات زیبایی، مو، ناخن، پوست و لیزر.',
+        },
+        {
+          id: 'pricing',
+          title: 'تعرفه و ثبت‌نام کسب‌وکارها',
+          url: `${baseUrl}/pricing`,
+          type: 'text/html',
+          description:
+            'پلن‌های اشتراک تایم تو با ۱۰ نوبت رایگان شروع و کارمزد صفر.',
+        },
+        {
+          id: 'help',
+          title: 'پشتیبانی و راهنما',
+          url: `${baseUrl}/help`,
+          type: 'text/html',
+          description:
+            'مرکز راهنما، سوالات متداول و پشتیبانی ۲۴ ساعته تایم تو.',
+        },
+        {
+          id: 'about',
+          title: 'درباره تایم تو',
+          url: `${baseUrl}/about`,
+          type: 'text/html',
+          description: 'آشنایی با ماموریت و خدمات سامانه نوبت‌دهی آنلاین تایم تو.',
+        },
+      ],
+      endpoints: {
+        health: `${baseUrl}/api/v1/health`,
+        bootstrap: `${baseUrl}/api/v1/bootstrap`,
+        sitemap: `${baseUrl}/sitemap.xml`,
+      },
+      contact: {
+        website: `${baseUrl}/help`,
+        instagram: 'https://www.instagram.com/timeto24_app',
+      },
+    });
+  });
 
   /**
    * اندپوینت بررسی سلامت سرویس و وضعیت اتصال دیتابیس
@@ -445,7 +600,7 @@ export function createApiApp(
     res.json({
       ok: true,
       version: appBuildVersion,
-      cacheVersion: 'timeto-pwa-v7',
+      cacheVersion: 'timeto-pwa-v9',
     });
   });
 

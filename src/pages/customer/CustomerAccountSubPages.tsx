@@ -23,7 +23,6 @@ import {
   MapPin,
   MessageSquare,
   MessageSquarePlus,
-  Moon,
   Phone,
   Plus,
   ReceiptText,
@@ -32,13 +31,14 @@ import {
   Sparkles,
   Star,
   Store,
-  Sun,
   Ticket,
   User,
   UserCheck,
   Wallet,
   X,
 } from 'lucide-react';
+import { ThemeToggleIconButton } from '../../components/ui/ThemeToggleIconButton';
+import { PWAProfileInstallRow } from '../../components/ui/PWAInstallPrompt';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
 import {
@@ -146,7 +146,8 @@ export const CustomerMinimalSubHeader: React.FC<{
   title: string;
   backTo?: string;
   onBack?: () => void;
-}> = ({ title, backTo = '/me', onBack }) => {
+  showThemeToggle?: boolean;
+}> = ({ title, backTo = '/me', onBack, showThemeToggle = false }) => {
   const navigate = useNavigate();
 
   const handleBack = () => {
@@ -158,27 +159,34 @@ export const CustomerMinimalSubHeader: React.FC<{
   };
 
   return (
-    <header className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between shadow-[0_6px_20px_-14px_rgba(6,17,56,0.08)]">
-      <button
-        type="button"
-        onClick={handleBack}
-        aria-label="بازگشت"
-        className="w-9 h-9 rounded-full flex items-center justify-center text-[#475569] dark:text-slate-300 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-      >
-        <ChevronRight className="w-5 h-5" />
-      </button>
+    <header className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 px-3.5 py-2.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 shadow-[0_6px_20px_-14px_rgba(6,17,56,0.08)]">
+      <div className="justify-self-start">
+        <button
+          type="button"
+          onClick={handleBack}
+          aria-label="بازگشت"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-[#475569] dark:text-slate-300 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+      </div>
 
-      <h1 className="text-sm sm:text-base font-black text-[#061138] dark:text-white truncate">
+      <h1 className="text-sm sm:text-base font-black text-[#061138] dark:text-white truncate text-center">
         {title}
       </h1>
 
-      <Link
-        to="/intro"
-        aria-label="صفحه معرفی تایم تو"
-        className="w-9 h-9 rounded-full flex items-center justify-center text-[#94A3B8] dark:text-slate-400 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 hover:text-[#061138] dark:hover:text-white transition-colors shrink-0"
-      >
-        <Home className="w-4 h-4" />
-      </Link>
+      <div className="justify-self-end flex items-center gap-1.5">
+        {showThemeToggle ? (
+          <ThemeToggleIconButton testId="customer-account-theme-toggle" />
+        ) : null}
+        <Link
+          to="/intro"
+          aria-label="صفحه معرفی تایم تو"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-[#94A3B8] dark:text-slate-400 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 hover:text-[#061138] dark:hover:text-white transition-colors shrink-0"
+        >
+          <Home className="w-4 h-4" />
+        </Link>
+      </div>
     </header>
   );
 };
@@ -189,7 +197,7 @@ export const CustomerMinimalSubHeader: React.FC<{
  */
 export const CustomerMinimalAccountHubPage: React.FC = () => {
   const navigate = useNavigate();
-  const { theme, setTheme } = useCustomerTheme();
+  useCustomerTheme();
   const {
     authUser,
     ownedBusinessId,
@@ -205,7 +213,6 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
     showToast,
   } = usePrototypeData();
 
-  const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [providerSheetOpen, setProviderSheetOpen] = useState(false);
   const customerNotifKey = authUser?.phone || authUser?.userId || null;
   const [notifStatus, setNotifStatus] = useState(() =>
@@ -310,7 +317,11 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
       className="min-h-screen w-full bg-[#F6F8FC] dark:bg-[#070D1F] pb-28 transition-colors"
     >
       <div className="w-full max-w-[480px] mx-auto px-4 pt-4 space-y-5">
-        <CustomerMinimalSubHeader title="حساب کاربری" backTo="/me" />
+        <CustomerMinimalSubHeader
+          title="حساب کاربری"
+          backTo="/me"
+          showThemeToggle
+        />
 
         {/* کارت هویت کاربر بالای لیست */}
         <Link
@@ -344,6 +355,9 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
           <ChevronLeft className="w-4 h-4 text-[#94A3B8] shrink-0" />
         </Link>
 
+        {/* کارت نصب وب‌اپلیکیشن روی گوشی */}
+        <PWAProfileInstallRow variant="card" />
+
         {/* بخش ۱: عمومی */}
         <section className="space-y-2">
           <h2 className="px-2 text-xs font-bold text-[#64748B] dark:text-slate-400">
@@ -361,26 +375,6 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
               </span>
               <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
             </Link>
-
-            <button
-              type="button"
-              onClick={() => setThemeModalOpen(true)}
-              data-testid="hub-btn-theme"
-              className="w-full px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-3">
-                {theme === 'dark' ? (
-                  <Moon className="w-4 h-4 text-[#38BDF8]" />
-                ) : (
-                  <Sun className="w-4 h-4 text-[#475569]" />
-                )}
-                <span>انتخاب تم</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#94A3B8]">
-                <span>{theme === 'dark' ? 'تیره' : 'روشن'}</span>
-                <ChevronLeft className="w-4 h-4" />
-              </span>
-            </button>
 
             <button
               type="button"
@@ -653,76 +647,6 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
           )}
         </div>
       </div>
-
-      {/* مودال انتخاب تم (روشن / تیره) */}
-      {themeModalOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="انتخاب تم"
-          data-testid="customer-theme-modal"
-          onClick={() => setThemeModalOpen(false)}
-          className="fixed inset-0 z-[80] bg-[#061138]/55 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[340px] bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 overflow-hidden shadow-2xl"
-          >
-            <div className="px-5 py-3.5 border-b border-[#F1F5F9] dark:border-slate-800 text-center">
-              <h3 className="text-sm font-black text-[#061138] dark:text-white">
-                انتخاب تم
-              </h3>
-            </div>
-            <div className="divide-y divide-[#F1F5F9] dark:divide-slate-800">
-              <button
-                type="button"
-                data-testid="theme-option-light"
-                onClick={() => {
-                  setTheme('light');
-                  setThemeModalOpen(false);
-                }}
-                className="w-full px-5 py-3.5 flex items-center justify-between text-xs sm:text-sm font-bold text-[#061138] dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
-              >
-                <span>روشن</span>
-                <span
-                  className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                    theme === 'light'
-                      ? 'border-[#061138] dark:border-[#38BDF8]'
-                      : 'border-[#CBD5E1] dark:border-slate-600'
-                  }`}
-                >
-                  {theme === 'light' ? (
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#061138] dark:bg-[#38BDF8]" />
-                  ) : null}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="theme-option-dark"
-                onClick={() => {
-                  setTheme('dark');
-                  setThemeModalOpen(false);
-                }}
-                className="w-full px-5 py-3.5 flex items-center justify-between text-xs sm:text-sm font-bold text-[#061138] dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
-              >
-                <span>تیره</span>
-                <span
-                  className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                    theme === 'dark'
-                      ? 'border-[#061138] dark:border-[#38BDF8]'
-                      : 'border-[#CBD5E1] dark:border-slate-600'
-                  }`}
-                >
-                  {theme === 'dark' ? (
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#061138] dark:bg-[#38BDF8]" />
-                  ) : null}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
 
       {/* مودال انتخاب نوع خدمت‌دهنده برای ارتقا */}
       {providerSheetOpen ? (

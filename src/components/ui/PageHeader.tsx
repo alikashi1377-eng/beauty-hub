@@ -36,9 +36,9 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   }
 
   return (
-    <div className="pb-2 sm:pb-3 mb-2.5 sm:mb-4 border-b border-[#E2E8F0]">
+    <div className="pb-2 sm:pb-3 mb-2.5 sm:mb-4 border-b border-[#E2E8F0] dark:border-slate-800">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-[15px] sm:text-lg lg:text-xl font-extrabold text-[#061138] tracking-tight leading-snug">
+        <h1 className="text-[15px] sm:text-lg lg:text-xl font-extrabold text-[#061138] dark:text-white tracking-tight leading-snug">
           {title}
         </h1>
         {actions ? (

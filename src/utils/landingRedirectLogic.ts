@@ -134,6 +134,25 @@ export function isExplicitLandingBypass(
   );
 }
 
+/**
+ * مسیرهای عمومی و معرفی که برای بازدیدکننده مهمان نیازی به دریافت پایگاه‌داده کامل (/api/v1/bootstrap) در لحظه اول ندارند.
+ */
+export function isLightweightMarketingRoute(pathname: string): boolean {
+  const clean = (pathname || '/').replace(/\/+$/, '') || '/';
+  return (
+    clean === '/' ||
+    clean === '/intro' ||
+    clean === '/pricing' ||
+    clean === '/about' ||
+    clean === '/help' ||
+    clean === '/blog' ||
+    clean.startsWith('/blog/') ||
+    clean === '/guides' ||
+    clean.startsWith('/guides/') ||
+    clean === '/3d-icons'
+  );
+}
+
 export function isBusinessAccountUser(
   authUser: LandingRedirectAuthUser | null,
   ownedBusinessId?: string | null

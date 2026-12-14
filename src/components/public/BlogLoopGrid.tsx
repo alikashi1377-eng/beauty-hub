@@ -44,7 +44,10 @@ export const BlogCoverMedia: React.FC<BlogCoverMediaProps> = ({
     <img
       src={src}
       alt={alt}
+      width={480}
+      height={300}
       loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setHasError(true)}
       className={`w-full h-full object-cover ${className}`}
@@ -92,7 +95,7 @@ export const BlogLayoutSwitcher: React.FC<BlogLayoutSwitcherProps> = ({
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               active
                 ? 'bg-white text-[#061138] shadow-2xs'
-                : 'text-[#64748B] hover:text-[#061138]'
+                : 'text-[#334155] hover:text-[#061138]'
             }`}
           >
             <IconComp className="w-3.5 h-3.5 shrink-0" />
@@ -144,7 +147,7 @@ export const BlogLoopGrid: React.FC<BlogLoopGridProps> = ({
             </Link>
 
             <div className="flex-1 min-w-0 space-y-2 text-right">
-              <div className="flex items-center flex-wrap gap-2 text-xs text-[#64748B]">
+              <div className="flex items-center flex-wrap gap-2 text-xs text-[#475569]">
                 <span className="font-bold text-[#0057FF]">
                   {article.categoryLabel}
                 </span>
@@ -208,7 +211,7 @@ export const BlogLoopGrid: React.FC<BlogLoopGridProps> = ({
                 />
               </Link>
               <div className="p-5 sm:p-6 space-y-3 text-right">
-                <div className="flex items-center flex-wrap gap-2 text-xs text-[#64748B]">
+                <div className="flex items-center flex-wrap gap-2 text-xs text-[#475569]">
                   <span className="font-bold text-[#0057FF]">
                     {leadArticle.categoryLabel}
                   </span>
@@ -236,7 +239,7 @@ export const BlogLoopGrid: React.FC<BlogLoopGridProps> = ({
             </div>
 
             <div className="px-5 sm:px-6 pb-5 sm:pb-6 pt-3 border-t border-[#F1F5F9] flex items-center justify-between gap-3">
-              <span className="text-xs font-medium text-[#64748B] truncate">
+              <span className="text-xs font-medium text-[#475569] truncate">
                 {leadArticle.authorName}
               </span>
               <Link
@@ -268,7 +271,7 @@ export const BlogLoopGrid: React.FC<BlogLoopGridProps> = ({
                   />
                 </Link>
                 <div className="flex-1 min-w-0 space-y-1.5 text-right">
-                  <div className="flex items-center gap-1.5 text-[11px] text-[#64748B]">
+                  <div className="flex items-center gap-1.5 text-[11px] text-[#475569]">
                     <span className="font-bold text-[#0057FF] truncate">
                       {article.categoryLabel}
                     </span>
@@ -339,7 +342,7 @@ const BlogGridCard: React.FC<{ article: BlogArticle }> = ({ article }) => (
       </Link>
 
       <div className="p-5 space-y-2.5 text-right">
-        <div className="flex items-center flex-wrap gap-1.5 text-[11.5px] text-[#64748B]">
+        <div className="flex items-center flex-wrap gap-1.5 text-[11.5px] text-[#475569]">
           <span className="font-bold text-[#0057FF]">
             {article.categoryLabel}
           </span>
@@ -367,7 +370,7 @@ const BlogGridCard: React.FC<{ article: BlogArticle }> = ({ article }) => (
     </div>
 
     <div className="px-5 pb-5 pt-3 border-t border-[#F1F5F9] flex items-center justify-between gap-2">
-      <span className="text-[11px] font-medium text-[#64748B] truncate">
+      <span className="text-[11px] font-medium text-[#475569] truncate">
         {article.audience === 'BUSINESS' ? 'ویژه صاحبان کسب‌وکار' : 'ویژه مشتریان'}
       </span>
       <Link

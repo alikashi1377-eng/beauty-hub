@@ -161,12 +161,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       !isKnownLegacyPublicShell);
 
   React.useEffect(() => {
-    if (isStandaloneMinimalShell) {
+    if (isStandaloneMinimalShell || isBusinessPanel) {
       applyCustomerThemeClass(readStoredCustomerTheme());
     } else {
       clearCustomerThemeClass();
     }
-  }, [isStandaloneMinimalShell]);
+  }, [isStandaloneMinimalShell, isBusinessPanel]);
 
   const normalizedPathname = pathname.replace(/\/+$/, '') || '/';
   const showBusinessShellNav = shouldShowBusinessShellChrome(
@@ -327,7 +327,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     pathname === '/support';
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F3F6FC] text-[#061138]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F3F6FC] dark:bg-[#070D1F] text-[#061138] dark:text-slate-100 transition-colors">
       {/* نوار پیش‌نمایش سریع بخش‌های مختلف سامانه ویژه محیط AI Studio (هرگز روی دامنه اصلی نمایش داده یا فلش نمی‌شود) */}
       {shouldShowAiStudioPreviewBar({
         dataMode,
@@ -484,10 +484,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       ) : null}
 
       {isBusinessPanel ? (
-        <div className="flex-1 flex flex-col w-full min-h-screen">
+        <div
+          data-timeto-business-panel="true"
+          className="flex-1 flex flex-col w-full min-h-screen bg-[#F3F6FC] dark:bg-[#070D1F] text-[#061138] dark:text-slate-100 transition-colors"
+        >
           {/* سربرگ مینیمال پنل کسب‌وکار فقط در تب‌های پیشخوان، رزروها، صفحه اول خدمات و تنظیمات */}
           {showBusinessShellNav ? (
-            <header className="bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-4 sm:px-6 lg:px-10 pb-2.5 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] relative md:sticky md:top-0 z-20">
+            <header className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#E2E8F0] dark:border-slate-800 px-4 sm:px-6 lg:px-10 pb-2.5 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] relative md:sticky md:top-0 z-20 transition-colors">
               <div className="max-w-[1360px] mx-auto grid grid-cols-3 items-center gap-2">
                 {/* تصویر پروفایل کاربر / سالن در سمت راست برای دسترسی مستقیم به پروفایل */}
                 <div className="justify-self-start">
@@ -496,7 +499,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                     data-testid="business-header-user-avatar-link"
                     aria-label="پروفایل و اطلاعات کسب‌وکار"
                     title={headerDisplayName}
-                    className="w-10 h-10 rounded-full overflow-hidden border-2 border-[#BFDBFE] hover:border-[#0057FF] bg-gradient-to-br from-[#061138] to-[#0057FF] text-white inline-flex items-center justify-center shadow-2xs transition-colors shrink-0"
+                    className="w-10 h-10 rounded-full overflow-hidden border-2 border-[#BFDBFE] dark:border-slate-700 hover:border-[#0057FF] bg-gradient-to-br from-[#061138] to-[#0057FF] text-white inline-flex items-center justify-center shadow-2xs transition-colors shrink-0"
                   >
                     {headerAvatarUrl ? (
                       <img
@@ -518,14 +521,14 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                   <Link
                     to="/app"
                     aria-label="صفحه پیشخوان timeto"
-                    className="inline-flex items-center justify-center px-3 py-1 rounded-full hover:bg-[#F8FAFC] transition-colors"
+                    className="inline-flex items-center justify-center px-3 py-1 rounded-full hover:bg-[#F8FAFC] dark:hover:bg-slate-800 transition-colors"
                   >
                     <span
                       dir="ltr"
                       style={{
                         fontFamily: "'Plus Jakarta Sans', 'Estedad', sans-serif",
                       }}
-                      className="text-[19px] sm:text-[21px] font-black tracking-tight text-[#061138] lowercase leading-none"
+                      className="text-[19px] sm:text-[21px] font-black tracking-tight text-[#061138] dark:text-white lowercase leading-none"
                     >
                       timeto
                     </span>
@@ -538,11 +541,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                     type="button"
                     onClick={() => setNotificationsOpen(true)}
                     aria-label="اعلان‌های پنل کسب‌وکار"
-                    className="relative w-10 h-10 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#334155] cursor-pointer inline-flex items-center justify-center transition-colors"
+                    className="relative w-10 h-10 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#F1F5F9] dark:hover:bg-slate-700 text-[#334155] dark:text-slate-200 cursor-pointer inline-flex items-center justify-center transition-colors"
                   >
                     <Bell className="w-4 h-4" />
                     {pendingCount > 0 ? (
-                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#EF4444] text-white text-[10px] font-black flex items-center justify-center tabular-nums border-2 border-white">
+                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#EF4444] text-white text-[10px] font-black flex items-center justify-center tabular-nums border-2 border-white dark:border-slate-900">
                         {toPersianDigits(pendingCount)}
                       </span>
                     ) : null}
@@ -715,12 +718,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         </>
       )}
 
-      {!isBusinessPanel &&
-      !isAdminPanel &&
+      {!isAdminPanel &&
       !isLandingPage &&
-      !isStandaloneMinimalShell &&
       !isBusinessOnboardingShell &&
-      !pathname.startsWith('/booking') ? (
+      pathname !== '/login' &&
+      !pathname.startsWith('/booking') &&
+      !pathname.startsWith('/me/book') ? (
         <PWAMobileInstallBanner />
       ) : null}
       {isAuthModalOpen ? (
@@ -775,9 +778,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           />
           {/* بخش ۱: پیام‌های خوانده‌نشده مدیریت و سیستم (بلافاصله پس از کلیک روی «خواندم» حذف می‌شوند) */}
           {unreadAdminNotices.length > 0 ? (
-            <div className="space-y-2.5 pb-3 border-b border-[#E2E8F0]">
+            <div className="space-y-2.5 pb-3 border-b border-[#E2E8F0] dark:border-slate-800">
               <div className="flex items-center justify-between gap-2">
-                <p className="font-extrabold text-[#0057FF]">
+                <p className="font-extrabold text-[#0057FF] dark:text-[#38BDF8]">
                   پیام‌های جدید ({toPersianDigits(unreadAdminNotices.length)})
                 </p>
                 {unreadAdminNotices.length > 1 ? (
@@ -788,7 +791,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                         markPlatformBusinessNoticeRead(n.id, currentBizId)
                       );
                     }}
-                    className="text-[11px] font-bold text-[#64748B] hover:text-[#0057FF] cursor-pointer"
+                    className="text-[11px] font-bold text-[#64748B] dark:text-slate-400 hover:text-[#0057FF] dark:hover:text-[#38BDF8] cursor-pointer"
                   >
                     علامت‌گذاری همه به‌عنوان خوانده‌شده
                   </button>
@@ -797,17 +800,17 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
               {unreadAdminNotices.map((notice) => (
                 <div
                   key={notice.id}
-                  className="p-3.5 rounded-2xl border bg-[#EFF6FF] border-[#93C5FD] space-y-2"
+                  className="p-3.5 rounded-2xl border bg-[#EFF6FF] dark:bg-blue-950/35 border-[#93C5FD] dark:border-blue-800/60 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-extrabold text-[#061138]">
+                    <span className="font-extrabold text-[#061138] dark:text-white">
                       {notice.title}
                     </span>
-                    <span className="text-[10px] text-[#64748B] shrink-0">
+                    <span className="text-[10px] text-[#64748B] dark:text-slate-400 shrink-0">
                       {notice.createdAtJalali}
                     </span>
                   </div>
-                  <p className="text-[#334155] leading-relaxed">
+                  <p className="text-[#334155] dark:text-slate-300 leading-relaxed">
                     {notice.message}
                   </p>
                   <div className="flex justify-end">
@@ -828,8 +831,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
           {/* بخش ۲: نوبت‌های در انتظار تایید و اخیر */}
           {pendingNotifAction ? (
-            <div className="p-3.5 rounded-2xl bg-[#FEF2F2] border border-[#FCA5A5] space-y-2.5">
-              <p className="font-extrabold text-[#991B1B]">
+            <div className="p-3.5 rounded-2xl bg-[#FEF2F2] dark:bg-red-950/40 border border-[#FCA5A5] dark:border-red-800/60 space-y-2.5">
+              <p className="font-extrabold text-[#991B1B] dark:text-red-300">
                 {pendingNotifAction.nextStatus === AppointmentStatus.Cancelled
                   ? `آیا از لغو نوبت «${pendingNotifAction.customerName}» و عودت کامل بیعانه به کیف پول مشتری مطمئن هستید؟`
                   : `آیا از تایید نهایی نوبت «${pendingNotifAction.customerName}» مطمئن هستید؟`}
@@ -858,7 +861,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                 <button
                   type="button"
                   onClick={() => setPendingNotifAction(null)}
-                  className="px-3 py-1.5 rounded-full bg-white border border-[#CBD5E1] text-[#334155] font-bold text-[11px] cursor-pointer"
+                  className="px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 text-[#334155] dark:text-slate-200 font-bold text-[11px] cursor-pointer"
                 >
                   انصراف
                 </button>
@@ -869,36 +872,36 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           {pendingBusinessAppointments.length === 0 &&
           unreadAdminNotices.length === 0 ? (
             <div className="py-6 text-center space-y-1">
-              <p className="font-extrabold text-[#061138]">
+              <p className="font-extrabold text-[#061138] dark:text-white">
                 همه اعلان‌ها بررسی شده‌اند ✓
               </p>
-              <p className="text-[11px] text-[#64748B]">
+              <p className="text-[11px] text-[#64748B] dark:text-slate-400">
                 در حال حاضر پیام خوانده‌نشده یا نوبت در انتظار تاییدی ندارید.
               </p>
             </div>
           ) : pendingBusinessAppointments.length > 0 ? (
             <div className="space-y-2">
-              <p className="font-extrabold text-[#061138]">
+              <p className="font-extrabold text-[#061138] dark:text-white">
                 نوبت‌های در انتظار تایید ({toPersianDigits(pendingBusinessAppointments.length)})
               </p>
               {pendingBusinessAppointments.slice(0, 6).map((apt) => (
                 <div
                   key={apt.id}
-                  className="p-3.5 rounded-2xl border bg-[#FFFBEB] border-[#F59E0B] space-y-2"
+                  className="p-3.5 rounded-2xl border bg-[#FFFBEB] dark:bg-amber-950/35 border-[#F59E0B] dark:border-amber-700/60 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <p className="font-extrabold text-[#061138]">
+                    <p className="font-extrabold text-[#061138] dark:text-white">
                       {apt.customerName} — {apt.serviceTitle}
                     </p>
                     <span
                       dir="ltr"
-                      className="text-[11px] font-mono font-bold text-[#0057FF]"
+                      className="text-[11px] font-mono font-bold text-[#0057FF] dark:text-[#38BDF8]"
                     >
                       {apt.customerPhone || apt.customerPhoneMasked}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[#334155] leading-relaxed">
+                    <p className="text-[#334155] dark:text-slate-300 leading-relaxed">
                       تاریخ {apt.dateJalali} ساعت {apt.timeSlot} · متخصص:{' '}
                       {apt.specialistName}
                     </p>
@@ -925,7 +928,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                             nextStatus: AppointmentStatus.Cancelled,
                           })
                         }
-                        className="px-2.5 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] cursor-pointer"
+                        className="px-2.5 py-1 rounded-full bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-bold text-[11px] cursor-pointer"
                       >
                         لغو
                       </button>

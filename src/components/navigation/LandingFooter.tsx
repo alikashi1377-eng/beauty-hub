@@ -65,7 +65,7 @@ export const LandingFooter: React.FC = () => {
                 showPersianSubtitle={false}
               />
             </Link>
-            <p className="text-xs leading-6 text-[#94A3B8]">
+            <p className="text-xs leading-6 text-[#CBD5E1]">
               پلتفرم هوشمند رزرو آنلاین نوبت و مدیریت سالن‌های زیبایی و
               متخصصان مستقل در سراسر ایران.
             </p>
@@ -83,7 +83,7 @@ export const LandingFooter: React.FC = () => {
             <h3 className="text-xs font-black text-white/95">
               دسته‌بندی خدمت‌دهنده‌ها
             </h3>
-            <ul className="space-y-2 text-xs text-[#94A3B8]">
+            <ul className="space-y-2 text-xs text-[#CBD5E1]">
               <li>
                 <Link
                   to="/me?cat=hair-beauty"
@@ -122,7 +122,7 @@ export const LandingFooter: React.FC = () => {
           {/* ستون تایم تو */}
           <div className="space-y-3">
             <h3 className="text-xs font-black text-white/95">تایم تو</h3>
-            <ul className="space-y-2 text-xs text-[#94A3B8]">
+            <ul className="space-y-2 text-xs text-[#CBD5E1]">
               <li>
                 <button
                   type="button"
@@ -167,7 +167,7 @@ export const LandingFooter: React.FC = () => {
             <h3 className="text-xs font-black text-white/95">
               پشتیبانی و قوانین
             </h3>
-            <ul className="space-y-2 text-xs text-[#94A3B8]">
+            <ul className="space-y-2 text-xs text-[#CBD5E1]">
               <li>
                 <Link
                   to="/help"
@@ -208,23 +208,23 @@ export const LandingFooter: React.FC = () => {
           </div>
         </div>
 
-        <div className="pt-6 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#64748B]">
+        <div className="pt-6 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#CBD5E1]">
           <p>© ۱۴۰۵ تایم تو (Timeto) — تمامی حقوق محفوظ است.</p>
           <div className="flex items-center gap-4">
             <a
               href="https://www.instagram.com/timeto24_app"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[#94A3B8] hover:text-white transition-colors"
+              className="inline-flex items-center gap-1 text-[#CBD5E1] hover:text-white transition-colors"
             >
-              <Instagram className="w-3.5 h-3.5" />
+              <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
               <span dir="ltr">@timeto.ir</span>
             </a>
             <Link
               to="/help"
-              className="inline-flex items-center gap-1 text-[#94A3B8] hover:text-white transition-colors"
+              className="inline-flex items-center gap-1 text-[#CBD5E1] hover:text-white transition-colors"
             >
-              <Headphones className="w-3.5 h-3.5" />
+              <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
               <span>پشتیبانی همه‌روزه</span>
             </Link>
           </div>

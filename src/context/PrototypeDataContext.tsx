@@ -58,6 +58,7 @@ import {
   reconcilePersistedServiceInList,
   sharedServiceCreateQueue,
 } from '../utils/serviceIntegrity';
+import { isLightweightMarketingRoute } from '../utils/landingRedirectLogic';
 import {
   AdPackageItem,
   AdminNotificationItem,
@@ -318,6 +319,7 @@ interface PrototypeDataContextValue {
   ) => boolean;
   deleteAdminUserRecord: (phone: string) => void;
   refreshRealData: () => Promise<void>;
+  ensureFullDataHydrated: () => Promise<void>;
   syncAdminLiveNow: () => Promise<void>;
   lastSyncedAtIso: string | null;
   selectedCity: string;
@@ -751,8 +753,31 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const [initialRealSnapshot] = useState(() => readRealBootstrapSnapshot());
   const [dataMode, setDataMode] = useState<'mock' | 'real'>('real');
   const [databaseError, setDatabaseError] = useState<string | null>(null);
-  const [isLoadingInitialData, setIsLoadingInitialData] =
-    useState<boolean>(true);
+  const shouldSkipInitialBootstrapAtBoot = (): boolean => {
+    if (typeof window === 'undefined') return false;
+    if (!isLightweightMarketingRoute(window.location.pathname)) {
+      return false;
+    }
+    if (window.location.search.includes('zibal_order=')) {
+      return false;
+    }
+    try {
+      const hasLocalSession = Boolean(
+        getSavedSessionToken() ||
+          window.localStorage.getItem(PERSISTED_SESSION_USER_KEY) ||
+          window.localStorage.getItem('timeto_owned_business_id_v1')
+      );
+      if (hasLocalSession) return false;
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  };
+  const [isLoadingInitialData, setIsLoadingInitialData] = useState<boolean>(
+    () => !shouldSkipInitialBootstrapAtBoot()
+  );
+  const hasHydratedFullDataRef = useRef<boolean>(false);
+  const isHydratingFullDataRef = useRef<boolean>(false);
   const [authUser, setAuthUserState] =
     useState<AuthenticatedSessionUser | null>(() => {
       try {
@@ -2538,6 +2563,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const refreshRealData = async () => {
+    hasHydratedFullDataRef.current = true;
+    isHydratingFullDataRef.current = true;
     setIsLoadingInitialData(true);
     const localPersistedUser = getPersistedSessionUser();
     const localOwnedBizId = (() => {
@@ -2547,10 +2574,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         return null;
       }
     })();
+    const hasSessionCredentials = Boolean(
+      getSavedSessionToken() || localPersistedUser?.phone
+    );
 
     try {
-      // موج اول: دریافت همزمان بوت‌استرپ و تنظیمات مشترک (و در صورت تایید پیشین حالت واقعی، همگام‌سازی همزمان)
-      const shouldSpeculativelySync = Boolean(initialRealSnapshot);
+      // موج اول: دریافت همزمان بوت‌استرپ و تنظیمات مشترک (و همگام‌سازی حساب فقط در صورت وجود نشست/کاربر ذخیره‌شده تا خطای 401 رخ ندهد)
+      const shouldSpeculativelySync = Boolean(
+        initialRealSnapshot && hasSessionCredentials
+      );
       const [response, sharedRes, speculativeSyncRes] = await Promise.all([
         realApiClient.fetchBootstrap(),
         realApiClient
@@ -2570,13 +2602,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       if (response.mode === 'real' && response.data) {
         const syncRes =
           speculativeSyncRes ??
-          (await realApiClient
-            .syncRegisteredAccounts({
-              accounts: [],
-              issueSessionForPhone: localPersistedUser?.phone || undefined,
-              appointments: [],
-            })
-            .catch(() => null));
+          (hasSessionCredentials
+            ? await realApiClient
+                .syncRegisteredAccounts({
+                  accounts: [],
+                  issueSessionForPhone: localPersistedUser?.phone || undefined,
+                  appointments: [],
+                })
+                .catch(() => null)
+            : null);
         setDataMode('real');
         setDatabaseError(null);
 
@@ -2974,40 +3008,48 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           lastReferenceCode: undefined,
         }));
 
-        // بررسی دائمی نشست فعال سرور (کوکی HttpOnly یا توکن ذخیره شده) تا کاربر ثبت‌نام‌کرده در مراجعات بعدی مستقیماً وارد پنل خودش شود
+        // بررسی دائمی نشست فعال سرور بدون خطای 401 کنسول برای کاربران مهمان
         try {
-          const sessionRes = await realApiClient.getCurrentUser();
-          const effectiveUser =
-            localPersistedUser &&
-            localPersistedUser.phone !== sessionRes.user.phone
-              ? sessionRes.user
-              : {
-                  ...sessionRes.user,
-                  fullName:
-                    localPersistedUser?.fullName &&
-                    localPersistedUser.fullName !== 'کاربر تایم تو'
-                      ? localPersistedUser.fullName
-                      : sessionRes.user.fullName,
-                  roles: localPersistedUser?.roles?.length
-                    ? Array.from(
-                        new Set([
-                          ...sessionRes.user.roles,
-                          ...localPersistedUser.roles,
-                        ])
-                      )
-                    : sessionRes.user.roles,
-                  isPlatformAdmin: Boolean(
-                    sessionRes.user.isPlatformAdmin ||
-                      localPersistedUser?.isPlatformAdmin
-                  ),
-                };
-          setAuthUser(effectiveUser);
-          setBookingDraft((prev) => ({
-            ...prev,
-            customerName: effectiveUser.fullName || prev.customerName,
-            customerPhone: effectiveUser.phone || prev.customerPhone,
-          }));
-          await loadAuthenticatedRoleData(effectiveUser, nextServices);
+          const sessionStatus = await realApiClient.getSessionStatus();
+          if (sessionStatus.authenticated && sessionStatus.user) {
+            const sessionUser = sessionStatus.user;
+            const effectiveUser =
+              localPersistedUser &&
+              localPersistedUser.phone !== sessionUser.phone
+                ? sessionUser
+                : {
+                    ...sessionUser,
+                    fullName:
+                      localPersistedUser?.fullName &&
+                      localPersistedUser.fullName !== 'کاربر تایم تو'
+                        ? localPersistedUser.fullName
+                        : sessionUser.fullName,
+                    roles: localPersistedUser?.roles?.length
+                      ? Array.from(
+                          new Set([
+                            ...sessionUser.roles,
+                            ...localPersistedUser.roles,
+                          ])
+                        )
+                      : sessionUser.roles,
+                    isPlatformAdmin: Boolean(
+                      sessionUser.isPlatformAdmin ||
+                        localPersistedUser?.isPlatformAdmin
+                    ),
+                  };
+            setAuthUser(effectiveUser);
+            setBookingDraft((prev) => ({
+              ...prev,
+              customerName: effectiveUser.fullName || prev.customerName,
+              customerPhone: effectiveUser.phone || prev.customerPhone,
+            }));
+            await loadAuthenticatedRoleData(effectiveUser, nextServices);
+          } else {
+            if (getSavedSessionToken()) {
+              saveSessionTokenToStorage(null);
+            }
+            setAuthUser(null);
+          }
         } catch (err) {
           if (isUnauthorizedSessionError(err) || !localPersistedUser) {
             if (isUnauthorizedSessionError(err)) {
@@ -3131,8 +3173,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       setDatabaseError(errorMessage);
       showToast(errorMessage, 'danger');
     } finally {
+      isHydratingFullDataRef.current = false;
       setIsLoadingInitialData(false);
     }
+  };
+
+  const ensureFullDataHydrated = async () => {
+    if (hasHydratedFullDataRef.current || isHydratingFullDataRef.current) {
+      return;
+    }
+    await refreshRealData();
   };
 
   const syncAdminLiveNow = async () => {
@@ -3291,7 +3341,42 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   useEffect(() => {
-    void refreshRealData();
+    if (!shouldSkipInitialBootstrapAtBoot()) {
+      void refreshRealData();
+      return;
+    }
+    // بارگذاری سبک برای صفحات معرفی و لندینگ: تنها بررسی بی‌خطای نشست (HTTP 200)؛ در صورت وجود نشست معتبر، داده‌ها کامل دریافت می‌شوند
+    let cancelled = false;
+    const probeSessionQuietly = async () => {
+      try {
+        const sessionStatus = await realApiClient.getSessionStatus();
+        if (cancelled) return;
+        if (sessionStatus.authenticated && sessionStatus.user) {
+          setAuthUser(sessionStatus.user);
+          void refreshRealData();
+        }
+      } catch {
+        // ignore network errors on passive landing probe
+      }
+    };
+    const winWithIdle = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof winWithIdle.requestIdleCallback === 'function') {
+      winWithIdle.requestIdleCallback(
+        () => {
+          void probeSessionQuietly();
+        },
+        { timeout: 1500 }
+      );
+    } else {
+      window.setTimeout(() => {
+        void probeSessionQuietly();
+      }, 200);
+    }
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // بروزرسانی مداوم اسنپ‌شات واقعی هنگام افزودن یا ویرایش خدمات و اطلاعات در حالت سرور واقعی
@@ -12871,6 +12956,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           updateAdminUserRecord,
           deleteAdminUserRecord,
           refreshRealData,
+          ensureFullDataHydrated,
           syncAdminLiveNow,
           lastSyncedAtIso,
           selectedCity,

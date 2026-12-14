@@ -29,6 +29,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Timeto" />
     <link rel="manifest" href="/manifest.webmanifest?v=6" />
+    <link rel="ard" href="/.well-known/ard.json" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=6" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=6" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png?v=6" />
@@ -42,11 +43,19 @@
         font-style: normal;
         font-display: swap;
       }
+      @font-face {
+        font-family: 'Estedad Fallback';
+        src: local('Tahoma'), local('Arial'), local('DejaVu Sans');
+        size-adjust: 100%;
+        ascent-override: 106%;
+        descent-override: 34%;
+        line-gap-override: 0%;
+      }
       html, body {
         margin: 0;
         padding: 0;
         direction: rtl;
-        font-family: 'Estedad', system-ui, -apple-system, sans-serif;
+        font-family: 'Estedad', 'Estedad Fallback', system-ui, -apple-system, sans-serif;
         background-color: #FFFFFF;
         color: #061138;
         -webkit-font-smoothing: antialiased;
@@ -114,17 +123,40 @@
       });
       if (typeof window.fetch === 'function') {
         try {
-          window.__timetoEarlyBootstrap = window.fetch('/api/v1/bootstrap', {
-            credentials: 'include',
-            headers: { Accept: 'application/json' },
-          });
+          var p = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+          var isPublicLanding =
+            p === '/' ||
+            p === '/intro' ||
+            p === '/pricing' ||
+            p === '/about' ||
+            p === '/help' ||
+            p === '/blog' ||
+            p.indexOf('/blog/') === 0 ||
+            p === '/guides' ||
+            p.indexOf('/guides/') === 0 ||
+            p === '/3d-icons';
+          var hasLocalSession = false;
+          try {
+            hasLocalSession = Boolean(
+              window.localStorage.getItem('timeto_session_token_v1') ||
+                window.localStorage.getItem('timeto_session_user_v1') ||
+                window.localStorage.getItem('timeto_owned_business_id_v1')
+            );
+          } catch (storageErr) {}
+          var hasZibalReturn = window.location.search.indexOf('zibal_order=') !== -1;
+          if (!isPublicLanding || hasLocalSession || hasZibalReturn) {
+            window.__timetoEarlyBootstrap = window.fetch('/api/v1/bootstrap', {
+              credentials: 'include',
+              headers: { Accept: 'application/json' },
+            });
+          }
         } catch (e) {}
       }
     </script>
   </head>
   <body class="bg-white text-[#061138] antialiased selection:bg-[#0057FF] selection:text-white">
     <div id="root">
-      <div id="timeto-initial-splash" aria-label="در حال بارگذاری تایم‌تو">
+      <div id="timeto-initial-splash" role="status" aria-label="در حال بارگذاری تایم‌تو">
         <div class="tt-splash-mark">
           <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
             <circle cx="16" cy="16" r="11" stroke="#FFFFFF" stroke-width="2.6" stroke-opacity="0.92" />

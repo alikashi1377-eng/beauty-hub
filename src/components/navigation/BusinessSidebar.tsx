@@ -183,10 +183,10 @@ export const BusinessSidebar: React.FC = () => {
   return (
     <aside
       aria-label="منوی پنل کسب‌وکار"
-      className="hidden lg:flex lg:flex-col w-[264px] shrink-0 bg-white border-l border-[#CBD5E1] min-h-screen"
+      className="hidden lg:flex lg:flex-col w-[264px] shrink-0 bg-white dark:bg-slate-900 border-l border-[#CBD5E1] dark:border-slate-800 min-h-screen transition-colors"
     >
       {/* هدر برند سایدبار */}
-      <div className="p-5 border-b border-[#CBD5E1] bg-[#061138] text-white">
+      <div className="p-5 border-b border-[#CBD5E1] dark:border-slate-800 bg-[#061138] text-white">
         <div className="flex items-center justify-between gap-2">
           <Link to="/intro" className="min-w-0">
             <TimetoLogo size="sm" theme="dark" subtitle="پنل مدیریت سالن" />
@@ -233,7 +233,7 @@ export const BusinessSidebar: React.FC = () => {
           );
           return (
             <div key={groupName} className="space-y-1">
-              <p className="px-3 text-[11px] font-extrabold text-[#334155]">
+              <p className="px-3 text-[11px] font-extrabold text-[#334155] dark:text-slate-400">
                 {groupName}
               </p>
               {groupItems.map((item) => (
@@ -244,8 +244,8 @@ export const BusinessSidebar: React.FC = () => {
                   className={({ isActive }) =>
                     `flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl text-xs transition-all ${
                       isActive
-                        ? 'bg-[#E0ECFF] text-[#0057FF] font-extrabold border-r-4 border-[#0057FF] shadow-2xs'
-                        : 'text-[#334155] font-semibold hover:bg-[#F3F6FC] hover:text-[#061138]'
+                        ? 'bg-[#E0ECFF] dark:bg-[#0057FF]/20 text-[#0057FF] dark:text-[#38BDF8] font-extrabold border-r-4 border-[#0057FF] dark:border-[#38BDF8] shadow-2xs'
+                        : 'text-[#334155] dark:text-slate-300 font-semibold hover:bg-[#F3F6FC] dark:hover:bg-slate-800 hover:text-[#061138] dark:hover:text-white'
                     }`
                   }
                 >
@@ -254,7 +254,7 @@ export const BusinessSidebar: React.FC = () => {
                     <span className="truncate">{item.label}</span>
                   </span>
                   {item.to === '/app/workshops' && !workshopsActive ? (
-                    <span className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
+                    <span className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-slate-500 dark:text-slate-400">
                       <Lock className="w-2.5 h-2.5" />
                       <span>افزونه</span>
                     </span>
@@ -267,7 +267,7 @@ export const BusinessSidebar: React.FC = () => {
       </nav>
 
       {/* دکمه‌های اقدام سریع و خروج از پیشخوان در پایین سایدبار */}
-      <div className="p-4 border-t border-[#CBD5E1] bg-[#F3F6FC] space-y-2">
+      <div className="p-4 border-t border-[#CBD5E1] dark:border-slate-800 bg-[#F3F6FC] dark:bg-slate-950/70 space-y-2 transition-colors">
         <Link
           to="/app/customers?add=1"
           className="w-full py-2 px-3.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
@@ -284,7 +284,7 @@ export const BusinessSidebar: React.FC = () => {
         </Link>
         <Link
           to="/intro"
-          className="w-full py-2 px-3.5 rounded-full bg-white hover:bg-[#E0ECFF] border border-[#CBD5E1] text-[#0057FF] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
+          className="w-full py-2 px-3.5 rounded-full bg-white dark:bg-slate-900 hover:bg-[#E0ECFF] dark:hover:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 text-[#0057FF] dark:text-[#38BDF8] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
         >
           <span>بازگشت به صفحه اصلی سایت</span>
         </Link>
@@ -294,7 +294,7 @@ export const BusinessSidebar: React.FC = () => {
             void logoutUser();
             navigate('/intro', { replace: true });
           }}
-          className="w-full py-2 px-3.5 rounded-full bg-white hover:bg-[#FEF2F2] border border-[#CBD5E1] hover:border-[#EF4444]/40 text-[#DC2626] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          className="w-full py-2 px-3.5 rounded-full bg-white dark:bg-slate-900 hover:bg-[#FEF2F2] dark:hover:bg-red-950/40 border border-[#CBD5E1] dark:border-slate-700 hover:border-[#EF4444]/40 dark:hover:border-red-800/70 text-[#DC2626] dark:text-red-400 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span>خروج از حساب کاربری</span>

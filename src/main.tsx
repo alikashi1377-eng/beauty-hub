@@ -80,9 +80,10 @@ if (typeof window !== 'undefined') {
         .catch(() => {});
     } else {
       let refreshing = false;
+      const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
 
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (refreshing) return;
+        if (!hadControllerAtBoot || refreshing) return;
         refreshing = true;
         window.location.reload();
       });
@@ -91,7 +92,7 @@ if (typeof window !== 'undefined') {
         navigator.serviceWorker
           .register('/sw.js', { updateViaCache: 'none' })
           .then((registration) => {
-            if (registration.waiting) {
+            if (registration.waiting && navigator.serviceWorker.controller) {
               dispatchTimetoUpdateAvailable({ reason: 'sw' });
             }
             registration.addEventListener('updatefound', () => {

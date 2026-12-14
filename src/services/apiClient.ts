@@ -194,6 +194,19 @@ export const realApiClient = {
     );
   },
 
+  async getSessionStatus(): Promise<{
+    mode: 'mock' | 'real';
+    authenticated: boolean;
+    user: AuthenticatedSessionUser | null;
+  }> {
+    return requestJson<{
+      ok: boolean;
+      mode: 'mock' | 'real';
+      authenticated: boolean;
+      user: AuthenticatedSessionUser | null;
+    }>('/api/v1/auth/session');
+  },
+
   async checkPhoneStatus(phone: string): Promise<{
     exists: boolean;
     hasCompletedProfile: boolean;

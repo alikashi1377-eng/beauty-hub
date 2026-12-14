@@ -89,18 +89,18 @@ export const Modal: React.FC<ModalProps> = ({
       <div
         className={`w-full ${
           size === 'lg' ? 'max-w-3xl' : 'max-w-lg'
-        } max-h-[90vh] flex flex-col rounded-3xl bg-white border border-[#E6E0F5] shadow-[0_24px_60px_-15px_rgba(30,27,46,0.28)] overflow-hidden my-auto`}
+        } max-h-[90vh] flex flex-col rounded-3xl bg-white dark:bg-slate-900 border border-[#E6E0F5] dark:border-slate-800 shadow-[0_24px_60px_-15px_rgba(30,27,46,0.28)] overflow-hidden my-auto`}
       >
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#E6E0F5] bg-[#FAF8FF] shrink-0">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#E6E0F5] dark:border-slate-800 bg-[#FAF8FF] dark:bg-slate-950/60 shrink-0">
           <div className="min-w-0">
             <h2
               id="modal-title"
-              className="text-sm sm:text-base font-bold text-[#1E1B2E] truncate"
+              className="text-sm sm:text-base font-bold text-[#1E1B2E] dark:text-white truncate"
             >
               {title}
             </h2>
             {description ? (
-              <p className="text-xs font-normal text-[#6B6480] mt-0.5 line-clamp-1">
+              <p className="text-xs font-normal text-[#6B6480] dark:text-slate-400 mt-0.5 line-clamp-1">
                 {description}
               </p>
             ) : null}
@@ -114,11 +114,11 @@ export const Modal: React.FC<ModalProps> = ({
             <X className="w-4 h-4" />
           </Button>
         </div>
-        <div className="p-4 sm:p-6 text-sm text-[#6B6480] overflow-y-auto flex-1">
+        <div className="p-4 sm:p-6 text-sm text-[#6B6480] dark:text-slate-300 overflow-y-auto flex-1">
           {children}
         </div>
         {footer ? (
-          <div className="flex items-center justify-end gap-2 px-4 sm:px-6 py-3.5 bg-[#FAF8FF] border-t border-[#E6E0F5] shrink-0">
+          <div className="flex items-center justify-end gap-2 px-4 sm:px-6 py-3.5 bg-[#FAF8FF] dark:bg-slate-950/60 border-t border-[#E6E0F5] dark:border-slate-800 shrink-0">
             {footer}
           </div>
         ) : null}

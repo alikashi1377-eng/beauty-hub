@@ -8,16 +8,23 @@ import {
 } from '../auth/middleware';
 import {
   clearSessionCookie,
+  extractSessionTokenFromRequest,
+  resolveAuthenticatedSessionFromDb,
   revokeAllUserSessionsInDb,
   revokeSessionInDb,
   setSessionCookie,
+  verifySignedSessionToken,
 } from '../auth/session';
 import {
   hashPasswordScrypt,
   isRealPasswordHash,
   verifyPasswordAgainstHash,
 } from '../auth/passwordHash';
-import { loadServerEnv, ServerEnvConfig } from '../config/env';
+import {
+  loadServerEnv,
+  resolveSessionSecret,
+  ServerEnvConfig,
+} from '../config/env';
 import {
   checkDatabaseHealth,
   getOrCreatePool,
@@ -3509,6 +3516,99 @@ export function createApiV1Router(
       }
     }
   );
+
+  /**
+   * بررسی وضعیت نشست بدون تولید خطای 401 در کنسول مرورگر برای بازدیدکنندگان مهمان
+   * GET /api/v1/auth/session
+   */
+  router.get('/auth/session', async (req: Request, res: Response) => {
+    const config = customEnv ?? loadServerEnv();
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, max-age=0'
+    );
+
+    if (config.dataMode === 'mock') {
+      res.status(200).json({
+        ok: true,
+        mode: 'mock',
+        authenticated: false,
+        user: null,
+      });
+      return;
+    }
+
+    const rawToken = extractSessionTokenFromRequest(req);
+    if (!rawToken) {
+      res.status(200).json({
+        ok: true,
+        mode: 'real',
+        authenticated: false,
+        user: null,
+      });
+      return;
+    }
+
+    let sessionSecret: string;
+    try {
+      sessionSecret = config.sessionSecret ?? resolveSessionSecret(process.env);
+    } catch {
+      res.status(200).json({
+        ok: true,
+        mode: 'real',
+        authenticated: false,
+        user: null,
+      });
+      return;
+    }
+
+    const verifiedToken = verifySignedSessionToken(rawToken, sessionSecret);
+    if (!verifiedToken) {
+      clearSessionCookie(res, isProdMode());
+      res.status(200).json({
+        ok: true,
+        mode: 'real',
+        authenticated: false,
+        user: null,
+      });
+      return;
+    }
+
+    const { pool } = await resolvePoolOrFail(res);
+    if (!pool) return;
+
+    try {
+      const lookup = await resolveAuthenticatedSessionFromDb(
+        pool,
+        verifiedToken.sessionId,
+        verifiedToken.tokenHash
+      );
+      if (lookup.status !== 'ACTIVE') {
+        clearSessionCookie(res, isProdMode());
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          authenticated: false,
+          user: null,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        mode: 'real',
+        authenticated: true,
+        user: lookup.user,
+      });
+    } catch {
+      res.status(200).json({
+        ok: true,
+        mode: 'real',
+        authenticated: false,
+        user: null,
+      });
+    }
+  });
 
   router.get('/auth/me', requireAuth, async (req: Request, res: Response) => {
     res.status(200).json({

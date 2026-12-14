@@ -138,6 +138,7 @@ import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { FormField } from '../../components/ui/FormField';
+import { ThemeToggleIconButton } from '../../components/ui/ThemeToggleIconButton';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
 import { Modal } from '../../components/ui/Modal';
@@ -13890,6 +13891,14 @@ export const BusinessSettingsPage: React.FC = () => {
           { label: 'پنل کسب‌وکار', href: '/app' },
           { label: 'تنظیمات و قوانین' },
         ]}
+        actions={
+          <div className="hidden lg:flex w-full items-center justify-between gap-3">
+            <h1 className="text-base font-black text-[#061138] dark:text-white">
+              تنظیمات و قوانین پنل کسب‌وکار
+            </h1>
+            <ThemeToggleIconButton testId="business-rules-theme-toggle" />
+          </div>
+        }
       />
 
       <div className="max-w-3xl space-y-5">

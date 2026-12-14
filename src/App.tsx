@@ -36,9 +36,13 @@ import {
   isBusinessOnboardingComplete,
 } from './utils/businessResolution';
 import { readOnboardingProgressFromStorage } from './utils/businessOnboardingCatalog';
-import { isAutoPreviewDemoUser } from './utils/landingRedirectLogic';
+import {
+  isAutoPreviewDemoUser,
+  isLightweightMarketingRoute,
+} from './utils/landingRedirectLogic';
 import { toEnglishDigitsClient } from './utils/formatters';
 import { isRegisteredCustomerUser } from './components/customer/GuestRegistrationGateModal';
+import { HomePage } from './pages/public/HomePage';
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -87,11 +91,6 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-const HomePage = lazyWithRetry(() =>
-  import('./pages/public/HomePage').then((m) => ({
-    default: m.HomePage,
-  }))
-);
 const PricingPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.PricingPage,
@@ -642,16 +641,34 @@ const RequirePlatformAdmin: React.FC<{ children: React.ReactNode }> = ({
   return <>{children}</>;
 };
 
+const RouteDataHydrator: React.FC = () => {
+  const location = useLocation();
+  const { ensureFullDataHydrated } = usePrototypeData();
+
+  React.useEffect(() => {
+    if (!isLightweightMarketingRoute(location.pathname)) {
+      void ensureFullDataHydrated();
+    }
+  }, [location.pathname, ensureFullDataHydrated]);
+
+  return null;
+};
+
 export default function App() {
   return (
     <AppErrorBoundary>
       <PrototypeDataProvider>
         <BrowserRouter>
+          <RouteDataHydrator />
           <RouteSeoManager />
           <AppLayout>
           <React.Suspense
             fallback={
-              <div className="py-12 text-center text-xs font-bold text-[#64748B]">
+              <div
+                role="status"
+                aria-label="در حال بارگذاری صفحه"
+                className="min-h-screen flex items-center justify-center bg-white text-xs font-bold text-[#475569]"
+              >
                 در حال بارگذاری...
               </div>
             }

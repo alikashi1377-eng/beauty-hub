@@ -43,7 +43,7 @@ import {
   BlogLoopGrid,
   BlogLoopLayoutMode,
 } from '../../components/public/BlogLoopGrid';
-import bookingCalendar3DIcon from '../../assets/images/timeto_booking_calendar_1796730691657.webp';
+import bookingCalendar3DIcon from '../../assets/images/timeto_booking_calendar_96.webp';
 
 interface CategoryTile {
   id: string;
@@ -79,25 +79,25 @@ const SERVICE_CATEGORIES: CategoryTile[] = [
   {
     id: 'salon',
     title: 'آرایشگر و سالن زیبایی',
-    image: '/assets/beauty/salon-women-1.webp',
+    image: '/assets/beauty/salon-women-1-thumb.webp',
     href: '/me?cat=hair-beauty',
   },
   {
     id: 'barber',
     title: 'آرایشگاه مردانه',
-    image: '/assets/beauty/barber-men-1.webp',
+    image: '/assets/beauty/barber-men-1-thumb.webp',
     href: '/me?cat=barber',
   },
   {
     id: 'nail',
     title: 'ناخن‌کارها',
-    image: '/assets/beauty/nail-art-1.webp',
+    image: '/assets/beauty/nail-art-1-thumb.webp',
     href: '/me?cat=nails',
   },
   {
     id: 'skin',
     title: 'پوست، فیشیال و لیزر',
-    image: '/assets/beauty/skin-facial-1.webp',
+    image: '/assets/beauty/skin-facial-1-thumb.webp',
     href: '/me?cat=laser-skin',
   },
 ];
@@ -460,7 +460,7 @@ export const HomePage: React.FC = () => {
                 <p className="text-[13px] font-extrabold text-[#061138] leading-snug">
                   می‌خوای نوبت بگیری؟
                 </p>
-                <p className="text-[11px] font-medium text-[#64748B] leading-5">
+                <p className="text-[11px] font-medium text-[#475569] leading-5">
                   خدمت‌دهنده‌ت رو پیدا کن و رزرو کن
                 </p>
               </div>
@@ -498,21 +498,21 @@ export const HomePage: React.FC = () => {
               <div className="bg-white rounded-[20px] overflow-hidden text-right">
                 <div className="relative h-24 overflow-hidden">
                   <img
-                    src="/assets/beauty/salon-women-1.webp"
+                    src="/assets/beauty/salon-women-1-hero.webp"
                     alt="صفحه رزرو اختصاصی سالن در تایم تو"
-                    width={320}
-                    height={96}
+                    width={480}
+                    height={200}
                     fetchPriority="high"
                     decoding="async"
                     className="w-full h-full object-cover"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/80 via-transparent to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/85 via-transparent to-transparent" />
                   <div className="absolute bottom-2 right-2.5 left-2.5 flex items-end justify-between text-white">
                     <div>
                       <p className="text-[11px] font-black leading-tight">
                         سالن زیبایی رُز طلایی
                       </p>
-                      <p className="text-[9px] text-white/80">تهران · الهیه</p>
+                      <p className="text-[9px] text-white/90">تهران · الهیه</p>
                     </div>
                     <span className="text-[10px] font-extrabold tabular-nums">
                       ۴.۹ ★
@@ -537,7 +537,7 @@ export const HomePage: React.FC = () => {
                           <p className="text-[10px] font-bold text-[#061138]">
                             {srv.name}
                           </p>
-                          <p className="text-[9px] text-[#64748B] tabular-nums">
+                          <p className="text-[9px] text-[#475569] tabular-nums">
                             {srv.time}
                           </p>
                         </div>
@@ -566,13 +566,13 @@ export const HomePage: React.FC = () => {
                   <p className="text-sm font-black mt-1">تایم تو · تقویم هوشمند</p>
                   <div className="mt-3 grid grid-cols-2 gap-2">
                     <div className="bg-white/10 rounded-xl p-2">
-                      <p className="text-[9px] text-white/70">نوبت‌های امروز</p>
+                      <p className="text-[9px] text-white/85">نوبت‌های امروز</p>
                       <p className="text-sm font-black tabular-nums mt-0.5">
                         ۱۲ نوبت
                       </p>
                     </div>
                     <div className="bg-white/10 rounded-xl p-2">
-                      <p className="text-[9px] text-white/70">وقت‌های خالی</p>
+                      <p className="text-[9px] text-white/85">وقت‌های خالی</p>
                       <p className="text-sm font-black text-[#4DF0FF] tabular-nums mt-0.5">
                         ۳ ساعت
                       </p>
@@ -609,7 +609,7 @@ export const HomePage: React.FC = () => {
                         <p className="text-[11px] font-extrabold text-[#061138] truncate">
                           {item.name}
                         </p>
-                        <p className="text-[9.5px] text-[#64748B] truncate">
+                        <p className="text-[9.5px] text-[#475569] truncate">
                           {item.service}
                         </p>
                       </div>
@@ -617,7 +617,7 @@ export const HomePage: React.FC = () => {
                         <p className="text-[11px] font-black text-[#0057FF] tabular-nums">
                           {item.time}
                         </p>
-                        <p className="text-[9px] font-bold text-[#059669]">
+                        <p className="text-[9px] font-bold text-[#047857]">
                           {item.status}
                         </p>
                       </div>
@@ -729,7 +729,10 @@ export const HomePage: React.FC = () => {
                 <img
                   src={cat.image}
                   alt={cat.title}
+                  width={420}
+                  height={420}
                   loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/85 via-[#061138]/20 to-transparent" />
@@ -815,7 +818,7 @@ export const HomePage: React.FC = () => {
               <div className="bg-white rounded-[22px] p-4 space-y-3.5 text-right">
                 <div className="flex items-center justify-between border-b border-[#F1F5F9] pb-2.5">
                   <div>
-                    <p className="text-[10px] font-bold text-[#64748B]">
+                    <p className="text-[10px] font-bold text-[#475569]">
                       مرحله ۲ از ۳
                     </p>
                     <p className="text-xs font-black text-[#061138]">
@@ -840,14 +843,14 @@ export const HomePage: React.FC = () => {
                           : 'bg-[#F3F6FC] text-[#334155]'
                       }`}
                     >
-                      <div className="text-[9px] opacity-80">{d.day}</div>
+                      <div className="text-[9px] opacity-90">{d.day}</div>
                       <div className="text-xs font-black mt-0.5">{d.num}</div>
                     </div>
                   ))}
                 </div>
 
                 <div>
-                  <p className="text-[10px] font-bold text-[#64748B] mb-2">
+                  <p className="text-[10px] font-bold text-[#475569] mb-2">
                     ساعت‌های آزاد متخصص
                   </p>
                   <div className="grid grid-cols-3 gap-1.5 tabular-nums">
@@ -886,7 +889,7 @@ export const HomePage: React.FC = () => {
                   <p className="text-xs font-black text-[#061138]">
                     نوبت شما ثبت شد
                   </p>
-                  <p className="text-[10px] text-[#64748B] mt-0.5 leading-5">
+                  <p className="text-[10px] text-[#475569] mt-0.5 leading-5">
                     دوشنبه ۱۸ آذر ساعت ۱۱:۳۰ · سالن زیبایی رُز طلایی
                   </p>
                 </div>
@@ -947,7 +950,10 @@ export const HomePage: React.FC = () => {
                   <img
                     src={item.featuredPhoto}
                     alt={item.authorName}
+                    width={280}
+                    height={300}
                     loading="lazy"
+                    decoding="async"
                     className="absolute inset-0 w-full h-full object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/92 via-[#061138]/35 to-transparent" />
@@ -957,7 +963,7 @@ export const HomePage: React.FC = () => {
                     </p>
                     <div className="pt-1">
                       <p className="text-sm font-black">{item.authorName}</p>
-                      <p className="text-[11px] text-white/75">
+                      <p className="text-[11px] text-white/90">
                         {item.businessTitle}
                       </p>
                     </div>
@@ -970,12 +976,14 @@ export const HomePage: React.FC = () => {
                 >
                   <div className="space-y-3">
                     <div
+                      role="img"
                       className="flex items-center gap-0.5 text-[#061138]"
                       aria-label="امتیاز ۵ از ۵"
                     >
                       {[0, 1, 2, 3, 4].map((starIdx) => (
                         <Star
                           key={starIdx}
+                          aria-hidden="true"
                           className="w-3.5 h-3.5 fill-[#061138] text-[#061138]"
                         />
                       ))}
@@ -993,7 +1001,10 @@ export const HomePage: React.FC = () => {
                       <img
                         src={item.avatar}
                         alt={item.authorName}
+                        width={36}
+                        height={36}
                         loading="lazy"
+                        decoding="async"
                         className="w-9 h-9 rounded-full object-cover shrink-0 border border-white"
                       />
                     ) : null}
@@ -1001,7 +1012,7 @@ export const HomePage: React.FC = () => {
                       <p className="text-xs font-extrabold text-[#061138]">
                         {item.authorName}
                       </p>
-                      <p className="text-[11px] text-[#64748B]">
+                      <p className="text-[11px] text-[#475569]">
                         {item.businessTitle}
                       </p>
                     </div>
@@ -1299,7 +1310,7 @@ export const HomePage: React.FC = () => {
             <h2 className="text-2xl sm:text-[30px] font-black text-[#061138] tracking-tight">
               اشتراک‌های تایم تو
             </h2>
-            <p className="text-[13.5px] text-[#64748B]">
+            <p className="text-[13.5px] text-[#475569]">
               مدیریت حرفه‌ای کسب‌وکار با تعرفه شفاف و منعطف
             </p>
           </div>
@@ -1332,7 +1343,7 @@ export const HomePage: React.FC = () => {
                 </div>
                 <div className="text-left shrink-0 tabular-nums">
                   <p className="text-sm font-black text-[#0057FF]">رایگان</p>
-                  <p className="text-[10px] font-bold text-[#64748B]">
+                  <p className="text-[10px] font-bold text-[#475569]">
                     کارمزد ۰٪
                   </p>
                 </div>
@@ -1390,13 +1401,13 @@ export const HomePage: React.FC = () => {
                         )}{' '}
                         تومان
                       </p>
-                      <p className="text-[10px] text-[#64748B]">ماهانه</p>
+                      <p className="text-[10px] text-[#475569]">ماهانه</p>
                     </div>
                   </div>
 
                   {isSelected ? (
                     <div className="mt-4 pt-4 border-t border-[#EEF2F7] space-y-2.5">
-                      <p className="text-[11.5px] leading-5 text-[#64748B]">
+                      <p className="text-[11.5px] leading-5 text-[#475569]">
                         {pkg.audience}
                       </p>
                       <ul className="space-y-2">
@@ -1425,7 +1436,7 @@ export const HomePage: React.FC = () => {
               شروع با {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت رایگان
             </button>
 
-            <p className="text-center text-[11.5px] font-medium text-[#64748B] pt-1">
+            <p className="text-center text-[11.5px] font-medium text-[#475569] pt-1">
               {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت رایگان هدیه در{' '}
               {toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز اول · کارمزد ۰٪ روی
               نوبت‌ها · بدون نیاز به کارت بانکی
@@ -1482,7 +1493,7 @@ export const HomePage: React.FC = () => {
                   <h3 className="text-lg font-black text-[#061138]">
                     درخواست مشاوره فوری
                   </h3>
-                  <p className="text-xs leading-6 text-[#64748B]">
+                  <p className="text-xs leading-6 text-[#475569]">
                     شماره‌ت رو وارد کن تا همکاران ما برای راه‌اندازی رایگان صفحه
                     رزروت راهنماییت کنن.
                   </p>

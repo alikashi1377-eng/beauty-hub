@@ -28,10 +28,11 @@ export const Card: React.FC<CardProps> = ({
 
   const variantMap = {
     default:
-      'bg-[#FFFFFF] border-[#CBD5E1] text-[#061138] shadow-[0_4px_20px_-4px_rgba(6,17,56,0.06)]',
-    muted: 'bg-[#E8EFFA] border-[#CBD5E1] text-[#061138]',
+      'bg-[#FFFFFF] dark:bg-slate-900 border-[#CBD5E1] dark:border-slate-800 text-[#061138] dark:text-slate-100 shadow-[0_4px_20px_-4px_rgba(6,17,56,0.06)]',
+    muted:
+      'bg-[#E8EFFA] dark:bg-slate-800/80 border-[#CBD5E1] dark:border-slate-700 text-[#061138] dark:text-slate-100',
     interactive:
-      'bg-[#FFFFFF] border-[#CBD5E1] text-[#061138] shadow-[0_6px_24px_-6px_rgba(6,17,56,0.08)] hover:border-[#0057FF] hover:shadow-[0_14px_34px_-8px_rgba(0,87,255,0.18)] hover:-translate-y-0.5 transition-all duration-200',
+      'bg-[#FFFFFF] dark:bg-slate-900 border-[#CBD5E1] dark:border-slate-800 text-[#061138] dark:text-slate-100 shadow-[0_6px_24px_-6px_rgba(6,17,56,0.08)] hover:border-[#0057FF] dark:hover:border-[#38BDF8] hover:shadow-[0_14px_34px_-8px_rgba(0,87,255,0.18)] hover:-translate-y-0.5 transition-all duration-200',
     dark: 'bg-[#061138] border-[#1E293B] text-white shadow-[0_12px_32px_-8px_rgba(6,17,56,0.35)]',
   };
 

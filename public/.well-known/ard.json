@@ -1,0 +1,68 @@
+{
+  "schema_version": "1.0",
+  "name": "تایم تو (Timeto)",
+  "description": "پلتفرم رزرو آنلاین نوبت و مدیریت هوشمند سالن‌های زیبایی، مراکز لیزر، آرایشگاه‌های مردانه و متخصصان مستقل در ایران.",
+  "url": "https://timeto24.ir",
+  "language": "fa-IR",
+  "sitemap": "https://timeto24.ir/sitemap.xml",
+  "resources": [
+    {
+      "id": "home",
+      "title": "صفحه اصلی تایم تو",
+      "url": "https://timeto24.ir/",
+      "type": "text/html",
+      "description": "معرفی پلتفرم رزرو آنلاین نوبت تایم تو، تعرفه پلن‌ها و سوالات متداول."
+    },
+    {
+      "id": "discover",
+      "title": "جست‌وجو و رزرو آنلاین سالن‌ها و متخصصان",
+      "url": "https://timeto24.ir/me",
+      "type": "text/html",
+      "description": "مشاهده و مقایسه سالن‌های زیبایی، آرایشگاه‌های مردانه، ناخن‌کارها و مراکز پوست و لیزر با رزرو آنلاین."
+    },
+    {
+      "id": "blog",
+      "title": "وبلاگ و مجله زیبایی تایم تو",
+      "url": "https://timeto24.ir/blog",
+      "type": "text/html",
+      "description": "مقالات آموزشی مدیریت سالن، افزایش رزرو آنلاین و راهنمای خدمات زیبایی."
+    },
+    {
+      "id": "guides",
+      "title": "راهنمای هزینه خدمات زیبایی",
+      "url": "https://timeto24.ir/guides",
+      "type": "text/html",
+      "description": "برآورد شفاف هزینه خدمات زیبایی، مو، ناخن، پوست و لیزر."
+    },
+    {
+      "id": "pricing",
+      "title": "تعرفه و ثبت‌نام کسب‌وکارها",
+      "url": "https://timeto24.ir/pricing",
+      "type": "text/html",
+      "description": "پلن‌های اشتراک تایم تو با ۱۰ نوبت رایگان شروع و کارمزد صفر."
+    },
+    {
+      "id": "help",
+      "title": "پشتیبانی و راهنما",
+      "url": "https://timeto24.ir/help",
+      "type": "text/html",
+      "description": "مرکز راهنما، سوالات متداول و پشتیبانی ۲۴ ساعته تایم تو."
+    },
+    {
+      "id": "about",
+      "title": "درباره تایم تو",
+      "url": "https://timeto24.ir/about",
+      "type": "text/html",
+      "description": "آشنایی با ماموریت و خدمات سامانه نوبت‌دهی آنلاین تایم تو."
+    }
+  ],
+  "endpoints": {
+    "health": "https://timeto24.ir/api/v1/health",
+    "bootstrap": "https://timeto24.ir/api/v1/bootstrap",
+    "sitemap": "https://timeto24.ir/sitemap.xml"
+  },
+  "contact": {
+    "website": "https://timeto24.ir/help",
+    "instagram": "https://www.instagram.com/timeto24_app"
+  }
+}

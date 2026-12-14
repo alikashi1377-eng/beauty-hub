@@ -15,9 +15,6 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const COMPRESSIBLE_CONTENT_TYPE_RE =
-  /^(text\/|application\/(javascript|json|manifest\+json|xml|xhtml\+xml)|image\/svg\+xml)/i;
-
 interface CachedCompressedAsset {
   raw: Buffer;
   gzip: Buffer;
@@ -56,73 +53,9 @@ function getCompressedAsset(fullFilePath: string): CachedCompressedAsset {
   return entry;
 }
 
-function attachHttpCompression(app: express.Express) {
-  app.use((req, res, next) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      next();
-      return;
-    }
-    const acceptEncoding = String(req.headers['accept-encoding'] || '');
-    const supportsBrotli = /\bbr\b/i.test(acceptEncoding);
-    const supportsGzip = /\bgzip\b/i.test(acceptEncoding);
-    if (!supportsBrotli && !supportsGzip) {
-      next();
-      return;
-    }
-
-    const origSend = res.send.bind(res);
-    res.send = ((body?: unknown) => {
-      if (res.headersSent || res.getHeader('Content-Encoding')) {
-        return origSend(body);
-      }
-      const contentType = String(res.getHeader('Content-Type') || '');
-      if (
-        contentType &&
-        !COMPRESSIBLE_CONTENT_TYPE_RE.test(contentType)
-      ) {
-        return origSend(body);
-      }
-      const rawBuffer = Buffer.isBuffer(body)
-        ? body
-        : typeof body === 'string'
-          ? Buffer.from(body, 'utf8')
-          : null;
-      if (!rawBuffer || rawBuffer.byteLength < 150) {
-        return origSend(body);
-      }
-      try {
-        if (supportsBrotli) {
-          const compressed = zlib.brotliCompressSync(rawBuffer, {
-            params: {
-              [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
-            },
-          });
-          res.setHeader('Content-Encoding', 'br');
-          res.setHeader('Vary', 'Accept-Encoding');
-          res.setHeader('Content-Length', String(compressed.byteLength));
-          return origSend(compressed);
-        }
-        const compressed = zlib.gzipSync(rawBuffer, {
-          level: zlib.constants.Z_BEST_SPEED,
-        });
-        res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Vary', 'Accept-Encoding');
-        res.setHeader('Content-Length', String(compressed.byteLength));
-        return origSend(compressed);
-      } catch {
-        return origSend(body);
-      }
-    }) as typeof res.send;
-
-    next();
-  });
-}
-
 async function startServer() {
   const config = loadServerEnv();
   const app = createApiApp(config);
-
-  attachHttpCompression(app);
 
   // هدرهای سبک امنیتی و کارایی برای تمام پاسخ‌ها
   app.use((_req, res, next) => {
@@ -185,7 +118,7 @@ async function startServer() {
 
     if (fs.existsSync(distPath) && fs.existsSync(indexHtmlPath)) {
       // ۱. فشرده‌سازی فوق‌سریع Brotli / Gzip با کش حافظه برای تمام فایل‌های متنی (قبل از express.static تا /assets/*.css و /assets/*.js حتماً فشرده شوند)
-      app.get(/\.(js|css|svg|json|webmanifest|txt)$/i, (req, res, next) => {
+      app.get(/\.(js|css|svg|json|map|webmanifest|txt)$/i, (req, res, next) => {
         let decodedPath: string;
         try {
           decodedPath = decodeURIComponent(req.path);
@@ -213,6 +146,7 @@ async function startServer() {
           '.css': 'text/css; charset=utf-8',
           '.svg': 'image/svg+xml',
           '.json': 'application/json; charset=utf-8',
+          '.map': 'application/json; charset=utf-8',
           '.webmanifest': 'application/manifest+json; charset=utf-8',
           '.txt': 'text/plain; charset=utf-8',
         };

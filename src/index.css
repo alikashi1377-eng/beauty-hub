@@ -1,21 +1,10 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* ۱. بارگذاری محلی فونت رسمی Estedad (نسخه Variable یکپارچه بدون دانلود فایل‌های تکراری) */
-@font-face {
-  font-family: 'Estedad';
-  src:
-    url('/fonts/Estedad-Variable.woff2') format('woff2-variations'),
-    url('/fonts/Estedad-Variable.woff2') format('woff2');
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-/* ۲. تنظیم متغیرهای مرکزی Tailwind CSS v4 برای فونت و مقیاس وزن‌ها (بدون دانلود فونت ثانویه در زنجیره بحرانی) */
+/* ۱. تنظیم متغیرهای مرکزی Tailwind CSS v4 (تعریف واحد @font-face در index.html جهت جلوگیری از دانلود تکراری و پرش فونت) */
 @theme {
-  --font-sans: 'Estedad', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-latin: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Estedad', sans-serif;
+  --font-sans: 'Estedad', 'Estedad Fallback', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-latin: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Estedad', 'Estedad Fallback', sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --font-weight-normal: 400;
@@ -27,9 +16,9 @@
 
 @layer base {
   :root {
-    --font-sans: 'Estedad', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    --font-latin: 'Plus Jakarta Sans', 'Estedad', system-ui, -apple-system, sans-serif;
-    --font-mono: 'Plus Jakarta Sans', 'Estedad', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-sans: 'Estedad', 'Estedad Fallback', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-latin: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Estedad', 'Estedad Fallback', sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
     /* مقیاس منظم وزن‌های تایپوگرافی پروژه */
     --font-weight-regular: 400;
@@ -617,5 +606,136 @@ textarea {
     scroll-behavior: auto !important;
   }
 }
+
+/* تم تیره یکپارچه برای کل پنل کسب‌وکار (ایزوله‌شده فقط به [data-timeto-business-panel="true"]) */
+html.dark body {
+  background-color: #070d1f;
+  color: #f1f5f9;
+}
+
+html.dark [data-timeto-business-panel="true"] .bg-white:not([class*="dark:bg-"]),
+html.dark [data-timeto-business-panel="true"] .bg-\[\#FFFFFF\]:not([class*="dark:bg-"]) {
+  background-color: #0f172a;
+}
+
+html.dark [data-timeto-business-panel="true"] .bg-white\/95:not([class*="dark:bg-"]),
+html.dark [data-timeto-business-panel="true"] .bg-white\/90:not([class*="dark:bg-"]),
+html.dark [data-timeto-business-panel="true"] .bg-white\/85:not([class*="dark:bg-"]) {
+  background-color: rgba(15, 23, 42, 0.94);
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .bg-\[\#F3F6FC\],
+  .bg-\[\#F8FAFC\],
+  .bg-\[\#F8FAFF\],
+  .bg-\[\#F4F7FB\],
+  .bg-\[\#F6F8FC\],
+  .bg-\[\#F1F5F9\],
+  .bg-\[\#E8EFFA\],
+  .bg-\[\#EEF3FA\],
+  .bg-\[\#FAF8FF\],
+  .bg-slate-50,
+  .bg-slate-100
+):not([class*="dark:bg-"]) {
+  background-color: #162238;
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .bg-\[\#EFF6FF\],
+  .bg-\[\#E0ECFF\],
+  .bg-blue-50
+):not([class*="dark:bg-"]) {
+  background-color: rgba(0, 87, 255, 0.16);
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .bg-\[\#ECFDF5\],
+  .bg-\[\#F0FDF4\],
+  .bg-emerald-50
+):not([class*="dark:bg-"]) {
+  background-color: rgba(16, 185, 129, 0.14);
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .bg-\[\#FFFBEB\],
+  .bg-amber-50
+):not([class*="dark:bg-"]) {
+  background-color: rgba(245, 158, 11, 0.14);
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .bg-\[\#FEF2F2\],
+  .bg-rose-50,
+  .bg-red-50
+):not([class*="dark:bg-"]) {
+  background-color: rgba(239, 68, 68, 0.14);
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .border-\[\#E2E8F0\],
+  .border-\[\#CBD5E1\],
+  .border-\[\#F1F5F9\],
+  .border-\[\#E8EEF6\],
+  .border-\[\#E6E0F5\],
+  .border-slate-200,
+  .border-slate-100
+):not([class*="dark:border-"]) {
+  border-color: #1e293b;
+}
+
+html.dark [data-timeto-business-panel="true"] .divide-\[\#F1F5F9\] > :not(:last-child),
+html.dark [data-timeto-business-panel="true"] .divide-\[\#E2E8F0\] > :not(:last-child) {
+  border-color: #1e293b;
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .text-\[\#061138\],
+  .text-\[\#0B132B\],
+  .text-\[\#1E1B2E\],
+  .text-\[\#0F172A\],
+  .text-slate-900
+):not([class*="dark:text-"]):not(.bg-\[\#00E5FF\]):not(.bg-\[\#00E5FF\] *):not(.bg-amber-300):not(.bg-emerald-300) {
+  color: #f1f5f9;
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .text-\[\#334155\],
+  .text-\[\#475569\],
+  .text-slate-700,
+  .text-slate-600
+):not([class*="dark:text-"]):not(.bg-\[\#00E5FF\]):not(.bg-\[\#00E5FF\] *) {
+  color: #cbd5e1;
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  .text-\[\#64748B\],
+  .text-\[\#6B6480\],
+  .text-slate-500
+):not([class*="dark:text-"]):not(.bg-\[\#00E5FF\]):not(.bg-\[\#00E5FF\] *) {
+  color: #94a3b8;
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea
+) {
+  background-color: #0b132b;
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
+html.dark [data-timeto-business-panel="true"] :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea
+)::placeholder {
+  color: #64748b;
+}
+
+html.dark [data-timeto-business-panel="true"] select option {
+  background-color: #0f172a;
+  color: #f1f5f9;
+}
+
 
 

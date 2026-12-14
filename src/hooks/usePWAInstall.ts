@@ -7,6 +7,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 const REAL_INSTALLED_STORAGE_KEY = 'timeto_pwa_real_appinstalled_v4';
 const BANNER_DISMISS_STORAGE_KEY = 'timeto_pwa_banner_dismissed_v4';
+const CARD_DISMISS_STORAGE_KEY = 'timeto_pwa_profile_card_dismissed_v1';
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] =
@@ -16,6 +17,7 @@ export function usePWAInstall() {
   const [isInAppBrowser, setIsInAppBrowser] = useState(false);
   const [isMobileDevice, setIsMobileDevice] = useState(false);
   const [isBannerDismissed, setIsBannerDismissed] = useState(false);
+  const [isCardDismissed, setIsCardDismissed] = useState(false);
   const [justInstalled, setJustInstalled] = useState(false);
 
   useEffect(() => {
@@ -44,20 +46,23 @@ export function usePWAInstall() {
 
     let realAppInstalled = false;
     let bannerDismissed = false;
+    let cardDismissed = false;
     try {
       // پاک کردن کلید قدیمی که باعث مخفی شدن کاذب دکمه نصب در آیفون می‌شد
       window.localStorage.removeItem('timeto_pwa_confirmed_installed_v3');
-      // در iOS تنها ملاک نصب واقعی، باز شدن اپ در حالت Standalone است
       realAppInstalled =
-        !ios && window.localStorage.getItem(REAL_INSTALLED_STORAGE_KEY) === '1';
+        window.localStorage.getItem(REAL_INSTALLED_STORAGE_KEY) === '1';
       bannerDismissed =
         window.sessionStorage.getItem(BANNER_DISMISS_STORAGE_KEY) === '1';
+      cardDismissed =
+        window.localStorage.getItem(CARD_DISMISS_STORAGE_KEY) === '1';
     } catch {
       // ignore storage errors
     }
 
     setIsInstalled(isStandalone || realAppInstalled);
     setIsBannerDismissed(bannerDismissed);
+    setIsCardDismissed(cardDismissed);
 
     const existingGlobalPrompt = (
       window as unknown as {
@@ -98,7 +103,13 @@ export function usePWAInstall() {
     };
 
     const handleCustomSuccess = () => {
+      setIsInstalled(true);
+      setIsBannerDismissed(true);
       setJustInstalled(true);
+    };
+
+    const handleCardDismissedSync = () => {
+      setIsCardDismissed(true);
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
@@ -106,6 +117,10 @@ export function usePWAInstall() {
     window.addEventListener(
       'timeto-pwa-installed-success',
       handleCustomSuccess
+    );
+    window.addEventListener(
+      'timeto-pwa-card-dismissed',
+      handleCardDismissedSync
     );
 
     return () => {
@@ -118,6 +133,10 @@ export function usePWAInstall() {
         'timeto-pwa-installed-success',
         handleCustomSuccess
       );
+      window.removeEventListener(
+        'timeto-pwa-card-dismissed',
+        handleCardDismissedSync
+      );
     };
   }, []);
 
@@ -128,6 +147,16 @@ export function usePWAInstall() {
     } catch {
       // ignore
     }
+  };
+
+  const dismissCard = () => {
+    setIsCardDismissed(true);
+    try {
+      window.localStorage.setItem(CARD_DISMISS_STORAGE_KEY, '1');
+    } catch {
+      // ignore
+    }
+    window.dispatchEvent(new Event('timeto-pwa-card-dismissed'));
   };
 
   const confirmInstalled = () => {
@@ -202,8 +231,10 @@ export function usePWAInstall() {
     isInAppBrowser,
     isMobileDevice,
     isBannerDismissed,
+    isCardDismissed,
     install,
     dismissBanner,
+    dismissCard,
     confirmInstalled,
     dismissJustInstalled,
   };
