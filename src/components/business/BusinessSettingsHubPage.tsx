@@ -24,6 +24,7 @@ import {
   Sparkles,
   Tag,
   Users,
+  Wand2,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { formatPriceToman, toPersianDigits } from '../../utils/formatters';
@@ -39,6 +40,8 @@ interface HubMenuRow {
   icon: React.ReactNode;
   metric?: string;
   attentionDot?: boolean;
+  disabled?: boolean;
+  disabledBadge?: string;
 }
 
 interface HubCategorySection {
@@ -58,6 +61,7 @@ export const BusinessSettingsHubPage: React.FC = () => {
     plans,
     appointments,
     discountCodes,
+    campaigns,
     activePlanId,
     logoutUser,
     showToast,
@@ -198,8 +202,16 @@ export const BusinessSettingsHubPage: React.FC = () => {
           attentionDot: metrics.incompleteStepIds.has('media_bio'),
         },
         {
+          id: 'brand-stories',
+          to: '/app/story-maker',
+          label: 'استوری‌های پروفایل و استوری‌ساز',
+          icon: <Wand2 className="w-[18px] h-[18px] text-[#94A3B8]" />,
+          disabled: true,
+          disabledBadge: 'به زودی',
+        },
+        {
           id: 'discounts',
-          to: '/app/marketing?tab=discounts',
+          to: '/app/discounts',
           label: 'کدهای تخفیف خدمات',
           icon: <Tag className="w-[18px] h-[18px] text-[#0057FF]" />,
           metric:
@@ -209,9 +221,19 @@ export const BusinessSettingsHubPage: React.FC = () => {
         },
         {
           id: 'sms-club',
-          to: '/app/marketing',
-          label: 'پیامک و باشگاه مشتریان',
+          to: '/app/sms',
+          label: 'ارسال پیامک مشتریان',
           icon: <Megaphone className="w-[18px] h-[18px] text-[#0057FF]" />,
+        },
+        {
+          id: 'campaigns',
+          to: '/app/campaigns',
+          label: 'کمپین‌های تخفیف',
+          icon: <Sparkles className="w-[18px] h-[18px] text-[#0057FF]" />,
+          metric:
+            campaigns.length > 0
+              ? `${toPersianDigits(campaigns.length)} کمپین`
+              : undefined,
         },
       ],
     },
@@ -310,8 +332,8 @@ export const BusinessSettingsHubPage: React.FC = () => {
         },
         {
           id: 'sponsored',
-          to: '/app/marketing?tab=sponsored',
-          label: 'صدرنشینی و جایگاه ویژه',
+          to: '/app/sponsored',
+          label: 'تبلیغات و جایگاه ویژه',
           icon: <Sparkles className="w-[18px] h-[18px] text-[#0057FF]" />,
           metric: biz?.isSponsored ? 'فعال' : undefined,
         },
@@ -427,37 +449,66 @@ export const BusinessSettingsHubPage: React.FC = () => {
             </h2>
 
             <div className="bg-white rounded-2xl border border-[#E2E8F0] divide-y divide-[#F1F5F9] overflow-hidden shadow-2xs">
-              {section.rows.map((row) => (
-                <Link
-                  key={row.id}
-                  to={row.to}
-                  className="flex items-center justify-between gap-3 px-4 min-h-[52px] hover:bg-[#F8FAFF] active:bg-[#EFF6FF] transition-colors group"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="relative flex items-center justify-center shrink-0">
-                      {row.icon}
-                      {row.attentionDot ? (
-                        <span
-                          aria-label="نیازمند تکمیل"
-                          className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-[#F59E0B] border border-white"
-                        />
-                      ) : null}
-                    </span>
-                    <span className="text-[13px] font-bold text-[#061138] group-hover:text-[#0057FF] transition-colors truncate">
-                      {row.label}
-                    </span>
-                  </div>
+              {section.rows.map((row) => {
+                if (row.disabled) {
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      disabled
+                      aria-disabled="true"
+                      data-testid={`settings-hub-row-${row.id}`}
+                      className="w-full flex items-center justify-between gap-3 px-4 min-h-[52px] bg-[#F8FAFC] text-[#64748B] cursor-not-allowed opacity-80 select-none text-right"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="relative flex items-center justify-center shrink-0">
+                          {row.icon}
+                        </span>
+                        <span className="text-[13px] font-bold text-[#64748B] truncate">
+                          {row.label}
+                        </span>
+                      </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {row.metric ? (
-                      <span className="text-[11px] font-bold text-[#64748B] tabular-nums whitespace-nowrap">
-                        {row.metric}
+                      <span className="px-2 py-0.5 rounded-md bg-[#E2E8F0]/80 text-[#64748B] text-[11px] font-bold whitespace-nowrap shrink-0">
+                        {row.disabledBadge || 'به زودی'}
                       </span>
-                    ) : null}
-                    <ChevronLeft className="w-4 h-4 text-[#94A3B8] group-hover:text-[#0057FF] group-hover:-translate-x-0.5 transition-all shrink-0" />
-                  </div>
-                </Link>
-              ))}
+                    </button>
+                  );
+                }
+
+                return (
+                  <Link
+                    key={row.id}
+                    to={row.to}
+                    data-testid={`settings-hub-row-${row.id}`}
+                    className="flex items-center justify-between gap-3 px-4 min-h-[52px] hover:bg-[#F8FAFF] active:bg-[#EFF6FF] transition-colors group"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="relative flex items-center justify-center shrink-0">
+                        {row.icon}
+                        {row.attentionDot ? (
+                          <span
+                            aria-label="نیازمند تکمیل"
+                            className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-[#F59E0B] border border-white"
+                          />
+                        ) : null}
+                      </span>
+                      <span className="text-[13px] font-bold text-[#061138] group-hover:text-[#0057FF] transition-colors truncate">
+                        {row.label}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {row.metric ? (
+                        <span className="text-[11px] font-bold text-[#64748B] tabular-nums whitespace-nowrap">
+                          {row.metric}
+                        </span>
+                      ) : null}
+                      <ChevronLeft className="w-4 h-4 text-[#94A3B8] group-hover:text-[#0057FF] group-hover:-translate-x-0.5 transition-all shrink-0" />
+                    </div>
+                  </Link>
+                );
+              })}
             </div>
           </section>
         ))}

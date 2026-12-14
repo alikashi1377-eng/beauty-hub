@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  BarChart3,
   Building2,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Loader2,
   MessageSquare,
@@ -16,7 +18,6 @@ import {
   Unlink,
   UserCheck,
   UserPlus,
-  Users,
   X,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
@@ -301,6 +302,8 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
     }
   };
 
+  const [showTeamMetrics, setShowTeamMetrics] = useState(false);
+  const [expandedAffId, setExpandedAffId] = useState<string | null>(null);
   const [editingAffId, setEditingAffId] = useState<string | null>(null);
   const [editSettlementMode, setEditSettlementMode] =
     useState<AffiliationSettlementMode>('INDEPENDENT_PAYOUT');
@@ -432,59 +435,15 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
       : ALL_SERVICE_LINE_OPTIONS;
 
   return (
-    <div className="space-y-5">
-      {/* نوار شاخص‌های کلیدی تیم متخصصان متصل */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <p className="text-[11px] font-bold text-slate-500">
-            متخصصان متصل فعال
-          </p>
-          <p className="text-xl font-black text-[#061138] tabular-nums mt-1">
-            {toPersianDigits(teamMetrics.activeSpecialistsCount)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <p className="text-[11px] font-bold text-slate-500">
-            درخواست‌های عضویت جدید
-          </p>
-          <p className="text-xl font-black text-[#0057FF] tabular-nums mt-1">
-            {toPersianDigits(incomingRequests.length)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <p className="text-[11px] font-bold text-slate-500">
-            کل نوبت‌های ثبت‌شده تیم
-          </p>
-          <p className="text-xl font-black text-[#061138] tabular-nums mt-1">
-            {toPersianDigits(teamMetrics.totalTeamBookingsCount)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <p className="text-[11px] font-bold text-slate-500">
-            بیعانه‌های مسیر حساب مجموعه
-          </p>
-          <p className="text-base font-black text-emerald-700 tabular-nums mt-1">
-            {formatPriceToman(teamMetrics.totalHostSettledDepositsToman)}
-          </p>
-        </div>
-      </div>
-
-      {/* توضیح کوتاه مرز مدیریت */}
-      <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 leading-6">
-        <strong className="font-extrabold text-[#061138]">
-          مدیریت مستقل متخصصان همکار:
-        </strong>{' '}
-        متخصصان متصل در صفحه مجموعه شما نمایش داده می‌شوند، اما پیام‌ها، تایید نوبت‌ها و تقویم شخصی آن‌ها مستقیماً در پنل خودشان مدیریت می‌شود و صندوق پیام شما را شلوغ نمی‌کند.
-      </div>
-
-      {/* درخواست‌های عضویت ورودی از سمت متخصصان */}
+    <div className="space-y-4">
+      {/* درخواست‌های عضویت ورودی از سمت متخصصان (فقط هنگام وجود درخواست نمایش داده می‌شود) */}
       {incomingRequests.length > 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-            <h3 className="text-sm font-extrabold text-[#061138] flex items-center gap-2">
+        <div className="rounded-2xl border border-[#BFDBFE] bg-white overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#061138] flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-[#0057FF]" />
               <span>
-                درخواست‌های عضویت در انتظار تایید ({toPersianDigits(incomingRequests.length)})
+                درخواست‌های عضویت ({toPersianDigits(incomingRequests.length)})
               </span>
             </h3>
           </div>
@@ -492,22 +451,22 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
             {incomingRequests.map((req) => (
               <div
                 key={req.id}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div className="space-y-1 min-w-0">
-                  <p className="text-sm font-extrabold text-[#061138] truncate">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
                     {req.specialistName}
                     {req.roleTitle ? (
-                      <span className="text-xs font-semibold text-slate-500 mr-2">
+                      <span className="text-xs font-medium text-slate-500 mr-1.5">
                         · {req.roleTitle}
                       </span>
                     ) : null}
                   </p>
-                  <p className="text-xs text-slate-500 tabular-nums">
-                    موبایل: {toPersianDigits(req.specialistPhone)} · تسویه پیشنهادی:{' '}
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    {toPersianDigits(req.specialistPhone)} ·{' '}
                     {req.settlementMode === 'HOST_SALON_PAYOUT'
                       ? `حساب مجموعه (${toPersianDigits(req.commissionPercent)}٪)`
-                      : 'مستقل به حساب متخصص'}
+                      : 'تسویه مستقل متخصص'}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -520,10 +479,10 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
                         action: 'ACCEPT',
                       })
                     }
-                    className="px-3.5 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-3 py-1.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>تایید عضویت</span>
+                    <span>تایید</span>
                   </button>
                   <button
                     type="button"
@@ -534,7 +493,7 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
                         action: 'DECLINE',
                       })
                     }
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 text-slate-600 text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 text-slate-600 text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <X className="w-3.5 h-3.5" />
                     <span>رد</span>
@@ -550,7 +509,7 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
       <Modal
         isOpen={inviteModalOpen}
         onClose={closeInviteModal}
-        title="دعوت متخصص مستقل با نام یا شماره موبایل"
+        title="دعوت همکار مستقل"
         size="lg"
       >
         <form
@@ -558,14 +517,10 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
           data-testid="invite-specialist-modal-form"
           className="space-y-4"
         >
-          <p className="text-xs text-slate-500 leading-relaxed">
-            نام متخصص (مثلاً «سارا») یا شماره موبایل او را وارد کنید تا متخصصان ثبت‌نام‌شده در تایم‌تو پیشنهاد شوند. اگر هنوز عضو نیست، شماره موبایلش را بزنید تا پیامک دعوت‌نامه برایش ارسال شود.
-          </p>
-
           {/* جست‌وجوی هوشمند بر اساس نام یا شماره موبایل */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <label className="block text-xs font-bold text-slate-700">
-              جست‌وجوی متخصصان عضو تایم‌تو (بر اساس نام یا شماره موبایل)
+              جست‌وجوی متخصص در تایم‌تو (نام یا شماره موبایل)
             </label>
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -932,36 +887,33 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
         </form>
       </Modal>
 
-      {/* فهرست متخصصان متصل (فعال و متوقف‌شده) + گزارش عملکرد فقط-خواندنی */}
-      <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
-          <h3 className="text-sm font-extrabold text-[#061138] flex items-center gap-2">
-            <Users className="w-4 h-4 text-[#0057FF]" />
-            <span>
-              تیم متخصصان متصل ({toPersianDigits(activeOrPausedAffiliations.length)})
-            </span>
-          </h3>
-          <div className="flex items-center gap-2">
+      {/* فهرست همکاران مستقل با ردیف‌های خلوت و تنظیمات جمع‌شونده */}
+      <div className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
+              همکاران مستقل ({toPersianDigits(activeOrPausedAffiliations.length)})
+            </h3>
             {outgoingInvites.length > 0 ? (
-              <span className="text-xs font-bold text-slate-500 tabular-nums">
-                {toPersianDigits(outgoingInvites.length)} دعوت در انتظار پذیرش
+              <span className="text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                · {toPersianDigits(outgoingInvites.length)} دعوت در انتظار
               </span>
             ) : null}
-            <button
-              type="button"
-              onClick={openInviteModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] text-xs font-extrabold transition cursor-pointer whitespace-nowrap"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>دعوت متخصص</span>
-            </button>
           </div>
+          <button
+            type="button"
+            onClick={openInviteModal}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>دعوت همکار</span>
+          </button>
         </div>
 
         {activeOrPausedAffiliations.length === 0 && outgoingInvites.length === 0 ? (
-          <div className="p-8 text-center space-y-3">
-            <p className="text-xs text-slate-500">
-              هنوز متخصص مستقلی به این مجموعه متصل نشده است. با دکمه زیر یا آیکون کنار «متخصصان مستقل» دعوت‌نامه بفرستید.
+          <div className="p-6 text-center space-y-3">
+            <p className="text-xs font-medium text-slate-500">
+              هنوز همکار مستقلی به مجموعه متصل نشده است.
             </p>
             <button
               type="button"
@@ -969,7 +921,7 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold cursor-pointer transition"
             >
               <UserPlus className="w-4 h-4" />
-              <span>دعوت اولین متخصص مستقل</span>
+              <span>دعوت اولین همکار مستقل</span>
             </button>
           </div>
         ) : (
@@ -979,202 +931,253 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
                 ? businesses.find((b) => b.id === aff.specialistBusinessId)
                 : undefined;
               const rowMetrics = metricsByAffId.get(aff.id);
+              const isRowExpanded = expandedAffId === aff.id;
               const isEditing = editingAffId === aff.id;
-              return (
-                <div key={aff.id} className="p-4 space-y-3">
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-extrabold text-[#061138]">
-                          {linkedBiz?.ownerName || aff.specialistName}
-                        </span>
-                        <span className="text-slate-300">·</span>
-                        <span className="text-xs font-bold text-[#0057FF]">
-                          {aff.roleTitle ||
-                            linkedBiz?.typeLabel ||
-                            'متخصص همکار'}
-                        </span>
-                        <span className="text-slate-300">·</span>
-                        <span
-                          className={`text-xs font-extrabold ${
-                            aff.status === 'ACTIVE'
-                              ? 'text-emerald-700'
-                              : 'text-amber-700'
-                          }`}
-                        >
-                          {aff.status === 'ACTIVE' ? 'فعال' : 'توقف موقت'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        تسویه:{' '}
-                        <strong className="text-[#061138]">
-                          {aff.settlementMode === 'HOST_SALON_PAYOUT'
-                            ? `حساب مجموعه (${toPersianDigits(aff.commissionPercent)}٪ سهم مجموعه)`
-                            : 'مستقل به حساب متخصص'}
-                        </strong>
-                        {aff.allowedCategorySlugs.length > 0 ? (
-                          <>
-                            {' · '}لاین‌ها:{' '}
-                            {aff.allowedCategorySlugs
-                              .map((s) => getServiceLineLabel(s))
-                              .join('، ')}
-                          </>
-                        ) : null}
-                      </p>
-                      <p className="text-xs text-slate-600 tabular-nums">
-                        نوبت‌های انجام/ثبت‌شده از این مجموعه:{' '}
-                        <strong>
-                          {toPersianDigits(rowMetrics?.activeBookingsCount || 0)}
-                        </strong>
-                        {' · '}حجم کل خدمات:{' '}
-                        <strong>
-                          {formatPriceToman(
-                            rowMetrics?.totalServiceVolumeToman || 0
-                          )}
-                        </strong>
-                        {aff.settlementMode === 'HOST_SALON_PAYOUT' ? (
-                          <>
-                            {' · '}سهم برآوردی مجموعه:{' '}
-                            <strong className="text-emerald-700">
-                              {formatPriceToman(
-                                rowMetrics?.estimatedHostCommissionToman || 0
-                              )}
-                            </strong>
-                          </>
-                        ) : null}
-                      </p>
-                    </div>
+              const displayName = linkedBiz?.ownerName || aff.specialistName;
+              const roleLabel =
+                aff.roleTitle || linkedBiz?.typeLabel || 'همکار مستقل';
+              const lineLabels = aff.allowedCategorySlugs.map((s) =>
+                getServiceLineLabel(s)
+              );
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          isEditing
-                            ? setEditingAffId(null)
-                            : startEditingAffiliation(aff)
-                        }
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-[#061138] cursor-pointer whitespace-nowrap"
-                      >
-                        {isEditing ? 'بستن ویرایش' : 'تنظیم تسویه'}
-                      </button>
-                      {aff.status === 'ACTIVE' ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void respondToAffiliation({
-                              affiliationId: aff.id,
-                              actorBusinessId: hostBusiness.id,
-                              action: 'PAUSE',
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-amber-50 text-xs font-bold text-amber-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          <Pause className="w-3.5 h-3.5" />
-                          <span>توقف موقت</span>
-                        </button>
+              return (
+                <div key={aff.id} className="px-4 py-3 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedAffId((prev) =>
+                          prev === aff.id ? null : aff.id
+                        );
+                        if (isRowExpanded) setEditingAffId(null);
+                      }}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-right cursor-pointer group"
+                    >
+                      {linkedBiz?.avatarUrl ? (
+                        <img
+                          src={linkedBiz.avatarUrl}
+                          alt={displayName}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                        />
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void respondToAffiliation({
-                              affiliationId: aff.id,
-                              actorBusinessId: hostBusiness.id,
-                              action: 'RESUME',
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                          <span>فعال‌سازی مجدد</span>
-                        </button>
+                        <div className="w-10 h-10 rounded-full bg-[#F3F6FC] text-[#0057FF] font-black text-sm flex items-center justify-center shrink-0">
+                          {displayName.slice(0, 1) || 'م'}
+                        </div>
                       )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void respondToAffiliation({
-                            affiliationId: aff.id,
-                            actorBusinessId: hostBusiness.id,
-                            action: 'REMOVE',
-                          })
-                        }
-                        className="px-3 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-xs font-bold text-rose-600 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <Unlink className="w-3.5 h-3.5" />
-                        <span>قطع اتصال</span>
-                      </button>
-                    </div>
+
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs sm:text-sm font-extrabold text-[#061138] group-hover:text-[#0057FF] transition-colors truncate">
+                            {displayName}
+                          </span>
+                          <span className="text-slate-300" aria-hidden="true">
+                            ·
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold ${
+                              aff.status === 'ACTIVE'
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {aff.status === 'ACTIVE' ? 'فعال' : 'توقف موقت'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                          {roleLabel} ·{' '}
+                          {aff.settlementMode === 'HOST_SALON_PAYOUT'
+                            ? `تسویه مجموعه (${toPersianDigits(aff.commissionPercent)}٪)`
+                            : 'تسویه مستقل'}
+                          {lineLabels.length > 0
+                            ? ` · ${lineLabels.slice(0, 2).join('، ')}${
+                                lineLabels.length > 2
+                                  ? ` (+${toPersianDigits(lineLabels.length - 2)})`
+                                  : ''
+                              }`
+                            : ''}
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedAffId((prev) =>
+                          prev === aff.id ? null : aff.id
+                        );
+                        if (isRowExpanded) setEditingAffId(null);
+                      }}
+                      aria-expanded={isRowExpanded}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-[#EFF6FF] hover:border-[#0057FF]/30 text-[11px] font-bold text-[#061138] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <span>{isRowExpanded ? 'بستن' : 'تنظیمات'}</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 text-slate-500 transition-transform ${
+                          isRowExpanded ? 'rotate-180 text-[#0057FF]' : ''
+                        }`}
+                      />
+                    </button>
                   </div>
 
                   {aff.pendingSettlementProposal ? (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 font-bold tabular-nums">
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 font-bold tabular-nums">
                       پیشنهاد تغییر تسویه به{' '}
                       {aff.pendingSettlementProposal.settlementMode ===
                       'HOST_SALON_PAYOUT'
                         ? `حساب مجموعه (${toPersianDigits(aff.pendingSettlementProposal.commissionPercent)}٪)`
                         : 'حساب مستقل متخصص'}{' '}
-                      ارسال شده و در انتظار تایید خود متخصص در پنل او است.
+                      در انتظار تایید متخصص است.
                     </div>
                   ) : null}
 
-                  {isEditing ? (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditSettlementMode('INDEPENDENT_PAYOUT')
-                            }
-                            className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
-                              editSettlementMode === 'INDEPENDENT_PAYOUT'
-                                ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                                : 'border-slate-200 bg-white text-slate-600'
-                            }`}
-                          >
-                            مستقل به حساب متخصص
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditSettlementMode('HOST_SALON_PAYOUT')
-                            }
-                            className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
-                              editSettlementMode === 'HOST_SALON_PAYOUT'
-                                ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                                : 'border-slate-200 bg-white text-slate-600'
-                            }`}
-                          >
-                            حساب مجموعه (درصدی)
-                          </button>
-                          {editSettlementMode === 'HOST_SALON_PAYOUT' ? (
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-bold text-slate-600">
-                                درصد مجموعه:
-                              </span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={100}
-                                value={editCommissionPercent}
-                                onChange={(e) =>
-                                  setEditCommissionPercent(e.target.value)
-                                }
-                                className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-extrabold tabular-nums"
-                              />
-                            </div>
-                          ) : null}
-                        </div>
+                  {/* جزئیات، آمار و دکمه‌های کنترلی همکار در حالت بازشده */}
+                  {isRowExpanded ? (
+                    <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-3">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 tabular-nums">
+                        <span>
+                          نوبت‌ها:{' '}
+                          <strong className="text-[#061138]">
+                            {toPersianDigits(rowMetrics?.activeBookingsCount || 0)}
+                          </strong>
+                        </span>
+                        <span>
+                          حجم خدمات:{' '}
+                          <strong className="text-[#061138]">
+                            {formatPriceToman(
+                              rowMetrics?.totalServiceVolumeToman || 0
+                            )}
+                          </strong>
+                        </span>
+                        {aff.settlementMode === 'HOST_SALON_PAYOUT' ? (
+                          <span>
+                            سهم مجموعه:{' '}
+                            <strong className="text-emerald-700">
+                              {formatPriceToman(
+                                rowMetrics?.estimatedHostCommissionToman || 0
+                              )}
+                            </strong>
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => void handleSaveEdit(aff.id)}
-                          className="px-3.5 py-1.5 rounded-lg bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                          onClick={() =>
+                            isEditing
+                              ? setEditingAffId(null)
+                              : startEditingAffiliation(aff)
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0057FF]/40 text-xs font-bold text-[#061138] cursor-pointer whitespace-nowrap"
                         >
-                          ثبت تنظیمات مالی
+                          {isEditing ? 'بستن تسویه' : 'تنظیم تسویه'}
+                        </button>
+                        {aff.status === 'ACTIVE' ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void respondToAffiliation({
+                                affiliationId: aff.id,
+                                actorBusinessId: hostBusiness.id,
+                                action: 'PAUSE',
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-amber-50 text-xs font-bold text-amber-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Pause className="w-3.5 h-3.5" />
+                            <span>توقف موقت</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void respondToAffiliation({
+                                affiliationId: aff.id,
+                                actorBusinessId: hostBusiness.id,
+                                action: 'RESUME',
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            <span>فعال‌سازی مجدد</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void respondToAffiliation({
+                              affiliationId: aff.id,
+                              actorBusinessId: hostBusiness.id,
+                              action: 'REMOVE',
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-xs font-bold text-rose-600 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                          <span>قطع اتصال</span>
                         </button>
                       </div>
-                      <p className="text-[11px] text-slate-500">
-                        توجه: برای حفظ شفافیت، تغییر به تسویه حساب مجموعه یا افزایش درصد کمیسیون روی همکاری فعال تنها پس از تایید خود متخصص اعمال می‌شود.
-                      </p>
+
+                      {isEditing ? (
+                        <div className="pt-2.5 border-t border-slate-200 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditSettlementMode('INDEPENDENT_PAYOUT')
+                                }
+                                className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                                  editSettlementMode === 'INDEPENDENT_PAYOUT'
+                                    ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                                    : 'border-slate-200 bg-white text-slate-600'
+                                }`}
+                              >
+                                مستقل به حساب متخصص
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditSettlementMode('HOST_SALON_PAYOUT')
+                                }
+                                className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                                  editSettlementMode === 'HOST_SALON_PAYOUT'
+                                    ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                                    : 'border-slate-200 bg-white text-slate-600'
+                                }`}
+                              >
+                                حساب مجموعه (درصدی)
+                              </button>
+                              {editSettlementMode === 'HOST_SALON_PAYOUT' ? (
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-xs font-bold text-slate-600">
+                                    درصد مجموعه:
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    value={editCommissionPercent}
+                                    onChange={(e) =>
+                                      setEditCommissionPercent(e.target.value)
+                                    }
+                                    className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-extrabold tabular-nums"
+                                  />
+                                </div>
+                              ) : null}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveEdit(aff.id)}
+                              className="px-3.5 py-1.5 rounded-lg bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                            >
+                              ثبت تغییر تسویه
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -1199,41 +1202,39 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
               return (
                 <div
                   key={inv.id}
-                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/60"
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50/70"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <p className="text-xs font-extrabold text-[#061138]">
-                      {inv.specialistName} · در انتظار پذیرش دعوت توسط متخصص
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-xs font-extrabold text-[#061138] truncate">
+                      {inv.specialistName}{' '}
+                      <span className="font-semibold text-slate-500">
+                        · در انتظار پذیرش
+                      </span>
                     </p>
                     <p className="text-[11px] text-slate-500 tabular-nums">
-                      شماره دعوت‌شده: {toPersianDigits(inv.specialistPhone)} ·{' '}
+                      {toPersianDigits(inv.specialistPhone)} ·{' '}
                       {inv.settlementMode === 'HOST_SALON_PAYOUT'
                         ? `حساب مجموعه (${toPersianDigits(inv.commissionPercent)}٪)`
-                        : 'تسویه مستقل متخصص'}
-                      {inv.inviteSmsDispatched
-                        ? ' · پیامک دعوت ارسال شد'
-                        : ' · آماده ارسال لینک دعوت'}
+                        : 'تسویه مستقل'}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => void handleCopyInviteLink(inv)}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0057FF]/40 hover:text-[#0057FF] text-xs font-bold text-[#061138] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0057FF]/40 hover:text-[#0057FF] text-[11px] font-bold text-[#061138] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
-                      <Copy className="w-3.5 h-3.5" />
+                      <Copy className="w-3 h-3" />
                       <span>
-                        {copiedInviteId === inv.id
-                          ? 'کپی شد'
-                          : 'کپی متن و لینک دعوت'}
+                        {copiedInviteId === inv.id ? 'کپی شد' : 'کپی لینک'}
                       </span>
                     </button>
                     <a
                       href={smsHref}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0057FF]/40 hover:text-[#0057FF] text-xs font-bold text-slate-700 inline-flex items-center gap-1 whitespace-nowrap"
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0057FF]/40 hover:text-[#0057FF] text-[11px] font-bold text-slate-700 inline-flex items-center gap-1 whitespace-nowrap"
                     >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>پیامک مستقیم</span>
+                      <MessageSquare className="w-3 h-3" />
+                      <span>پیامک</span>
                     </a>
                     <button
                       type="button"
@@ -1244,9 +1245,9 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
                           action: 'REMOVE',
                         })
                       }
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 text-xs font-bold text-slate-600 cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 text-[11px] font-bold text-slate-600 cursor-pointer whitespace-nowrap"
                     >
-                      لغو دعوت
+                      لغو
                     </button>
                   </div>
                 </div>
@@ -1255,6 +1256,76 @@ export const HostAffiliatedTeamHub: React.FC<HostAffiliatedTeamHubProps> = ({
           </div>
         )}
       </div>
+
+      {/* بخش جمع‌شونده آمار و گزارش عملکرد همکاران (پیش‌فرض بسته) */}
+      {(activeOrPausedAffiliations.length > 0 ||
+        teamMetrics.totalTeamBookingsCount > 0) && (
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowTeamMetrics((prev) => !prev)}
+            aria-expanded={showTeamMetrics}
+            className="w-full flex items-center justify-between gap-3 text-right cursor-pointer group"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-[#F3F6FC] text-[#0057FF] flex items-center justify-center shrink-0">
+                <BarChart3 className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#061138] group-hover:text-[#0057FF] transition-colors">
+                  گزارش عملکرد همکاران مستقل
+                </p>
+                <p className="text-[11px] text-slate-500 tabular-nums truncate">
+                  {toPersianDigits(teamMetrics.activeSpecialistsCount)} فعال ·{' '}
+                  {toPersianDigits(teamMetrics.totalTeamBookingsCount)} نوبت
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 transition-transform shrink-0 ${
+                showTeamMetrics ? 'rotate-180 text-[#0057FF]' : ''
+              }`}
+            />
+          </button>
+
+          {showTeamMetrics ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2.5 border-t border-slate-100">
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                <p className="text-[11px] font-bold text-slate-500">
+                  همکاران فعال
+                </p>
+                <p className="text-lg font-black text-[#061138] tabular-nums mt-0.5">
+                  {toPersianDigits(teamMetrics.activeSpecialistsCount)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                <p className="text-[11px] font-bold text-slate-500">
+                  درخواست‌های جدید
+                </p>
+                <p className="text-lg font-black text-[#0057FF] tabular-nums mt-0.5">
+                  {toPersianDigits(incomingRequests.length)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                <p className="text-[11px] font-bold text-slate-500">
+                  نوبت‌های ثبت‌شده
+                </p>
+                <p className="text-lg font-black text-[#061138] tabular-nums mt-0.5">
+                  {toPersianDigits(teamMetrics.totalTeamBookingsCount)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                <p className="text-[11px] font-bold text-slate-500">
+                  بیعانه سهم مجموعه
+                </p>
+                <p className="text-sm font-black text-emerald-700 tabular-nums mt-1">
+                  {formatPriceToman(teamMetrics.totalHostSettledDepositsToman)}
+                </p>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 };

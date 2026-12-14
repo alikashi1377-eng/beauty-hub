@@ -38,7 +38,24 @@ if (typeof window !== 'undefined') {
     }
   };
 
-  void checkServerAppVersion();
+  const scheduleInitialVersionCheck = () => {
+    const winWithIdle = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof winWithIdle.requestIdleCallback === 'function') {
+      winWithIdle.requestIdleCallback(
+        () => {
+          void checkServerAppVersion();
+        },
+        { timeout: 3500 }
+      );
+    } else {
+      window.setTimeout(() => {
+        void checkServerAppVersion();
+      }, 2500);
+    }
+  };
+  scheduleInitialVersionCheck();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       void checkServerAppVersion();

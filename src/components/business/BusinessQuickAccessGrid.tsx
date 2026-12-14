@@ -29,6 +29,7 @@ type TileVisualKey =
   | 'staff'
   | 'storyMaker'
   | 'discounts'
+  | 'campaigns'
   | 'workshops'
   | 'finance'
   | 'customers'
@@ -194,6 +195,25 @@ const QuickTile3DSvgIcon: React.FC<{
         </svg>
       );
 
+    case 'campaigns':
+      return (
+        <svg viewBox="0 0 48 48" className="w-11 h-11" aria-hidden="true">
+          <defs>
+            <linearGradient id="tt-cp-bg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#0057FF" />
+              <stop offset="100%" stopColor="#061138" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M12 20L34 11v26L12 28V20Z"
+            fill="url(#tt-cp-bg)"
+          />
+          <rect x="7" y="19" width="6" height="10" rx="3" fill="#00C6FF" />
+          <path d="M16 30l2.5 8h4.5l-2-8" fill="#0057FF" />
+          <circle cx="37" cy="24" r="4" fill="#00E5FF" />
+        </svg>
+      );
+
     case 'workshops':
       return (
         <svg viewBox="0 0 48 48" className="w-11 h-11" aria-hidden="true">
@@ -354,9 +374,13 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
     },
     {
       id: 'discounts',
-      label: 'تخفیفات',
-      to: '/app/marketing?tab=discounts',
-      highlightTag: 'جدید',
+      label: 'کد تخفیف',
+      to: '/app/discounts',
+    },
+    {
+      id: 'campaigns',
+      label: 'کمپین تخفیف',
+      to: '/app/campaigns',
     },
     {
       id: 'workshops',
@@ -376,8 +400,8 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
     },
     {
       id: 'smsContacts',
-      label: 'پیامک و مخاطب',
-      to: '/app/marketing?tab=sms',
+      label: 'ارسال پیامک',
+      to: '/app/sms',
     },
     {
       id: 'brandLink',

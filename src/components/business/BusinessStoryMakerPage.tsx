@@ -25,6 +25,13 @@ import {
 import { PageHeader } from '../ui/PageHeader';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
+import {
+  AddStoryCircleButton,
+  DEFAULT_STORY_COVER_URL,
+  InstagramStoryCircle,
+  InstagramStoryViewerModal,
+  QuickStoryComposerModal,
+} from './StorySystem';
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -54,9 +61,16 @@ export const BusinessStoryMakerPage: React.FC = () => {
     services,
     appointments,
     discountCodes,
+    businessStories,
     addBusinessStory,
+    deleteBusinessStory,
     showToast,
   } = usePrototypeData();
+  const [profileStoryViewerIdx, setProfileStoryViewerIdx] = useState<
+    number | null
+  >(null);
+  const [showProfileStoryComposer, setShowProfileStoryComposer] =
+    useState(false);
 
   const initialTemplate: StoryTemplateType = (() => {
     const t = String(searchParams.get('template') || '').toUpperCase();
@@ -434,12 +448,12 @@ export const BusinessStoryMakerPage: React.FC = () => {
         routePattern="/app/story-maker"
         breadcrumbs={[
           { label: 'پنل کسب‌وکار', href: '/app' },
-          { label: 'کمپین و بازاریابی', href: '/app/marketing' },
+          { label: 'کمپین‌های تخفیف', href: '/app/campaigns' },
           { label: 'استوری‌ساز' },
         ]}
         actions={
           <Link
-            to="/app/marketing?tab=discounts"
+            to="/app/discounts"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0057FF] text-xs font-extrabold text-[#061138] transition-colors"
           >
             <Tag className="w-4 h-4 text-[#0057FF]" />
@@ -447,6 +461,73 @@ export const BusinessStoryMakerPage: React.FC = () => {
           </Link>
         }
       />
+
+      {biz ? (() => {
+        const profileStories = businessStories.filter(
+          (st) => st.businessId === biz.id
+        );
+        return (
+          <Card
+            className="!p-4 space-y-2.5"
+            data-testid="profile-edit-stories-card"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xs sm:text-sm font-black text-[#061138]">
+                  استوری‌های بالای پروفایل
+                </h2>
+                <p className="text-[11px] text-[#64748B] mt-0.5">
+                  به صورت دایره اینستاگرامی در پروفایل شما نمایش داده می‌شوند
+                </p>
+              </div>
+              <span className="text-[11px] font-bold text-[#64748B] tabular-nums">
+                {profileStories.length > 0
+                  ? `${toPersianDigits(profileStories.length)} استوری فعال`
+                  : 'بدون استوری'}
+              </span>
+            </div>
+
+            <div className="flex items-start gap-3.5 overflow-x-auto pb-1 no-scrollbar">
+              <AddStoryCircleButton
+                size="sm"
+                label="استوری جدید"
+                testId="profile-edit-add-story-btn"
+                onClick={() => setShowProfileStoryComposer(true)}
+              />
+              {profileStories.map((st, idx) => (
+                <InstagramStoryCircle
+                  key={st.id}
+                  size="sm"
+                  title={st.title}
+                  imageUrl={st.imageUrl}
+                  fallbackAvatar={biz.avatarUrl || DEFAULT_STORY_COVER_URL}
+                  onClick={() => setProfileStoryViewerIdx(idx)}
+                />
+              ))}
+            </div>
+
+            <InstagramStoryViewerModal
+              stories={profileStories}
+              activeIndex={profileStoryViewerIdx}
+              onChangeIndex={setProfileStoryViewerIdx}
+              displayName={biz.name}
+              avatarUrl={biz.avatarUrl || DEFAULT_STORY_COVER_URL}
+              businessSlug={biz.slug}
+              canDelete
+              onDeleteStory={deleteBusinessStory}
+            />
+
+            <QuickStoryComposerModal
+              open={showProfileStoryComposer}
+              onClose={() => setShowProfileStoryComposer(false)}
+              business={biz}
+              services={bizServices}
+              onPublish={(input) => addBusinessStory(input)}
+              onShowToast={showToast}
+            />
+          </Card>
+        );
+      })() : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* تنظیمات و محتوای استوری */}

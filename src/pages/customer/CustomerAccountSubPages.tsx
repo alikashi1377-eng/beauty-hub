@@ -2079,9 +2079,11 @@ export const CustomerMinimalFavoritesPage: React.FC = () => {
                         src={
                           biz.coverUrl ||
                           biz.avatarUrl ||
-                          '/assets/beauty/salon-women-1.jpg'
+                          '/assets/beauty/salon-women-1.webp'
                         }
                         alt={biz.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-20 h-20 rounded-2xl object-cover bg-[#EEF3FA] shrink-0"
                       />
                       <div className="flex-1 min-w-0 text-right flex flex-col justify-between">

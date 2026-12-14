@@ -87,9 +87,15 @@ export function computeNextBusinessMetaForOrder(
           : planId === 'pro'
             ? 50
             : 0;
+    const parsedNowMs = Date.parse(nowIso);
+    const baseNowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
+    const prevExpiryMs = Number(currentExtra.planExpiresAtMs) || 0;
+    const planStartBaseMs = Math.max(baseNowMs, prevExpiryMs);
     nextExtra.subscriptionPlan = planId;
     nextExtra.subscriptionStatus = 'ACTIVE';
     nextExtra.subscriptionStartedAt = nowIso;
+    nextExtra.planExpiresAtMs = planStartBaseMs + 30 * 24 * 60 * 60 * 1000;
+    nextExtra.trialDaysRemaining = 30;
     if (includedSms > 0) {
       nextExtra.extraSmsBalance = currentSms + includedSms;
     }

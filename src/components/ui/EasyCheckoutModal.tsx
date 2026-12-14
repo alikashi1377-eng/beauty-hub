@@ -60,6 +60,7 @@ export const EasyCheckoutModal: React.FC<{
   businessName,
 }) => {
   const {
+    authUser,
     currentBusiness,
     businesses,
     customers,
@@ -67,7 +68,7 @@ export const EasyCheckoutModal: React.FC<{
     appointments,
     activePlanId,
     updateBusinessProfile,
-    applyBusinessReferralCode,
+    verifyAndApplyBusinessReferralCode,
     clearBusinessReferralCode,
   } = usePrototypeData();
   const targetBiz =
@@ -92,6 +93,8 @@ export const EasyCheckoutModal: React.FC<{
   const [contractError, setContractError] = useState<string>('');
   const [modalReferralInput, setModalReferralInput] = useState<string>('');
   const [modalReferralError, setModalReferralError] = useState<string>('');
+  const [isCheckingModalReferral, setIsCheckingModalReferral] =
+    useState<boolean>(false);
   const [isConnectingZibal, setIsConnectingZibal] = useState<boolean>(false);
   const [zibalPaymentUrl, setZibalPaymentUrl] = useState<string | null>(null);
   const [zibalError, setZibalError] = useState<string>('');
@@ -189,14 +192,22 @@ export const EasyCheckoutModal: React.FC<{
     ? dynamicAdCalc.title
     : item.itemTitle;
 
-  const handleApplyModalReferral = () => {
-    if (!targetBiz) return;
+  const handleApplyModalReferral = async () => {
+    if (!targetBiz || isCheckingModalReferral) return;
     setModalReferralError('');
-    const result = applyBusinessReferralCode(targetBiz.id, modalReferralInput);
-    if (!result.ok) {
-      setModalReferralError(result.error || 'کد معرف واردشده معتبر نیست.');
-    } else {
-      setModalReferralInput('');
+    setIsCheckingModalReferral(true);
+    try {
+      const result = await verifyAndApplyBusinessReferralCode(
+        targetBiz.id,
+        modalReferralInput
+      );
+      if (!result.ok) {
+        setModalReferralError(result.error || 'کد معرف واردشده معتبر نیست.');
+      } else {
+        setModalReferralInput('');
+      }
+    } finally {
+      setIsCheckingModalReferral(false);
     }
   };
 
@@ -284,7 +295,9 @@ export const EasyCheckoutModal: React.FC<{
     };
 
     try {
-      const callbackUrl = `${window.location.origin}${window.location.pathname}?zibal_order=${encodeURIComponent(orderId)}`;
+      const callbackUrlObj = new URL(window.location.href);
+      callbackUrlObj.searchParams.set('zibal_order', orderId);
+      const callbackUrl = callbackUrlObj.toString();
       const res = await fetch('/api/v1/payments/zibal/request', {
         method: 'POST',
         credentials: 'include',
@@ -296,6 +309,7 @@ export const EasyCheckoutModal: React.FC<{
           businessId,
           businessSlug: targetBiz?.slug || '',
           businessName,
+          mobile: targetBiz?.ownerPhone || authUser?.phone || undefined,
           amountToman: computedAmount,
           description: `${resolvedItemTitle} — ${businessName}`,
           orderId,
@@ -403,7 +417,7 @@ export const EasyCheckoutModal: React.FC<{
               </strong>{' '}
               بابت «{resolvedItemTitle}»، روی دکمه زیر کلیک کنید. پس از پرداخت موفق در شاپرک،{' '}
               {isWorkshopsAddonCheckout
-                ? 'پرداخت شما به مدیر کل اعلام شده و پس از تایید قفل افزونه باز می‌شود.'
+                ? 'بخش دوره‌ها و ورکشاپ‌های آموزشی بلافاصله فعال شده و گزارش خرید به مدیر کل ارسال می‌شود.'
                 : 'سرویس شما به‌صورت خودکار فعال خواهد شد.'}
             </p>
             {pendingZibalTrackId ? (
@@ -496,7 +510,11 @@ export const EasyCheckoutModal: React.FC<{
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#065F46]">
                     <Gift className="w-3.5 h-3.5 text-[#059669] shrink-0" />
                     <span>
-                      معرف: {activeReferralOwner.referrerName} · کد{' '}
+                      از طرف «{activeReferralOwner.referrerName}» (
+                      {activeReferralOwner.referrerType === 'BUSINESS'
+                        ? 'کسب‌وکار همکار'
+                        : 'کاربر تایم‌تو'}
+                      ) · کد{' '}
                       <span dir="ltr" className="font-mono">
                         {activeReferralOwner.code}
                       </span>
@@ -528,6 +546,7 @@ export const EasyCheckoutModal: React.FC<{
                     type="text"
                     dir="ltr"
                     value={modalReferralInput}
+                    disabled={isCheckingModalReferral}
                     onChange={(e) => {
                       setModalReferralInput(
                         normalizeReferralCodeInput(e.target.value)
@@ -535,15 +554,15 @@ export const EasyCheckoutModal: React.FC<{
                       if (modalReferralError) setModalReferralError('');
                     }}
                     placeholder="TM-482190 یا کد ۶ رقمی"
-                    className="flex-1 min-w-0 rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono font-bold text-[#061138] outline-none focus:border-[#0057FF]"
+                    className="flex-1 min-w-0 rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono font-bold text-[#061138] outline-none focus:border-[#0057FF] disabled:opacity-60"
                   />
                   <button
                     type="button"
-                    onClick={handleApplyModalReferral}
-                    disabled={!modalReferralInput.trim()}
+                    onClick={() => void handleApplyModalReferral()}
+                    disabled={isCheckingModalReferral || !modalReferralInput.trim()}
                     className="px-3.5 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer shrink-0 transition-colors"
                   >
-                    اعمال
+                    {isCheckingModalReferral ? 'بررسی...' : 'اعمال'}
                   </button>
                 </div>
                 {modalReferralError ? (
@@ -704,7 +723,7 @@ export const EasyCheckoutModal: React.FC<{
               <ShieldCheck className="w-3.5 h-3.5 text-[#059669] shrink-0" />
               <span>
                 {isWorkshopsAddonCheckout
-                  ? 'درگاه امن زیبال (شاپرک) · پس از پرداخت و تایید مدیر کل قفل افزونه باز می‌شود'
+                  ? 'درگاه امن زیبال (شاپرک) · فعال‌سازی آنی افزونه پس از پرداخت و گزارش به مدیر کل'
                   : 'درگاه امن زیبال (شاپرک) · فعال‌سازی آنی پس از پرداخت'}
               </span>
             </div>

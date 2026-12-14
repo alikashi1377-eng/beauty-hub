@@ -1,37 +1,37 @@
-import avatarF1 from '../assets/images/timeto_avatar_f1_1796738948788.jpg';
-import avatarF2 from '../assets/images/timeto_avatar_f2_1796738945196.jpg';
-import avatarF3 from '../assets/images/timeto_avatar_f3_1796738950008.jpg';
-import avatarF4 from '../assets/images/timeto_avatar_f4_1796738947004.jpg';
+import avatarF1 from '../assets/images/timeto_avatar_f1_1796738948788.webp';
+import avatarF2 from '../assets/images/timeto_avatar_f2_1796738945196.webp';
+import avatarF3 from '../assets/images/timeto_avatar_f3_1796738950008.webp';
+import avatarF4 from '../assets/images/timeto_avatar_f4_1796738947004.webp';
 
-import avatarM1 from '../assets/images/timeto_avatar_m1_1796739143985.jpg';
-import avatarM2 from '../assets/images/timeto_avatar_m2_1796739147142.jpg';
-import avatarM3 from '../assets/images/timeto_avatar_m3_1796739158681.jpg';
-import avatarM4 from '../assets/images/timeto_avatar_m4_1796739146509.jpg';
+import avatarM1 from '../assets/images/timeto_avatar_m1_1796739143985.webp';
+import avatarM2 from '../assets/images/timeto_avatar_m2_1796739147142.webp';
+import avatarM3 from '../assets/images/timeto_avatar_m3_1796739158681.webp';
+import avatarM4 from '../assets/images/timeto_avatar_m4_1796739146509.webp';
 
-import customerHeroBanner from '../assets/images/timeto_customer_banner_1796738948484.jpg';
-import customerSloganBanner from '../assets/images/timeto_slogan_banner_1797072636086.jpg';
-import customerExperienceBanner from '../assets/images/timeto_booking_experience_banner_1797072634771.jpg';
+import customerHeroBanner from '../assets/images/timeto_customer_banner_1796738948484.webp';
+import customerSloganBanner from '../assets/images/timeto_slogan_banner_1797072636086.webp';
+import customerExperienceBanner from '../assets/images/timeto_booking_experience_banner_1797072634771.webp';
 
-import iconHairBeauty from '../assets/images/timeto_hair_beauty_1796730695403.jpg';
-import iconNailsGlam from '../assets/images/timeto_nails_glam_1796730692983.jpg';
-import iconLaserSkincare from '../assets/images/timeto_laser_skincare_1796730689784.jpg';
-import iconBookingCalendar from '../assets/images/timeto_booking_calendar_1796730691657.jpg';
-import iconWalletPayment from '../assets/images/timeto_wallet_payment_1796730693886.jpg';
-import iconStoryStudio from '../assets/images/timeto_story_studio_1796730696504.jpg';
-import iconBarberGrooming from '../assets/images/timeto_barber_grooming_1796758640694.jpg';
-import iconBrowsLashes from '../assets/images/timeto_brows_lashes_1796758639302.jpg';
-import iconMakeupBeauty from '../assets/images/timeto_makeup_beauty_1796758639775.jpg';
-import iconMassageSpa from '../assets/images/timeto_massage_spa_1796758641651.jpg';
-import iconBridalVip from '../assets/images/timeto_bridal_vip_1796758641764.jpg';
-import iconAestheticClinic from '../assets/images/timeto_aesthetic_clinic_1796758646505.jpg';
-import iconWorkshopsAcademy from '../assets/images/timeto_workshops_academy_1796987894585.jpg';
+import iconHairBeauty from '../assets/images/timeto_hair_beauty_1796730695403.webp';
+import iconNailsGlam from '../assets/images/timeto_nails_glam_1796730692983.webp';
+import iconLaserSkincare from '../assets/images/timeto_laser_skincare_1796730689784.webp';
+import iconBookingCalendar from '../assets/images/timeto_booking_calendar_1796730691657.webp';
+import iconWalletPayment from '../assets/images/timeto_wallet_payment_1796730693886.webp';
+import iconStoryStudio from '../assets/images/timeto_story_studio_1796730696504.webp';
+import iconBarberGrooming from '../assets/images/timeto_barber_grooming_1796758640694.webp';
+import iconBrowsLashes from '../assets/images/timeto_brows_lashes_1796758639302.webp';
+import iconMakeupBeauty from '../assets/images/timeto_makeup_beauty_1796758639775.webp';
+import iconMassageSpa from '../assets/images/timeto_massage_spa_1796758641651.webp';
+import iconBridalVip from '../assets/images/timeto_bridal_vip_1796758641764.webp';
+import iconAestheticClinic from '../assets/images/timeto_aesthetic_clinic_1796758646505.webp';
+import iconWorkshopsAcademy from '../assets/images/timeto_workshops_academy_1796987894585.webp';
 
-import onb3dStep1 from '../assets/images/onb_3d_step1_1796889765076.jpg';
-import onb3dStep2 from '../assets/images/onb_3d_step2_1796889763966.jpg';
-import onb3dTeam from '../assets/images/onb_3d_team_1796889765828.jpg';
-import onb3dStep4 from '../assets/images/onb_3d_step4_1796889765562.jpg';
-import onb3dStep5 from '../assets/images/onb_3d_step5_1796889766733.jpg';
-import onb3dStep6 from '../assets/images/onb_3d_step6_1796889770666.jpg';
+import onb3dStep1 from '../assets/images/onb_3d_step1_1796889765076.webp';
+import onb3dStep2 from '../assets/images/onb_3d_step2_1796889763966.webp';
+import onb3dTeam from '../assets/images/onb_3d_team_1796889765828.webp';
+import onb3dStep4 from '../assets/images/onb_3d_step4_1796889765562.webp';
+import onb3dStep5 from '../assets/images/onb_3d_step5_1796889766733.webp';
+import onb3dStep6 from '../assets/images/onb_3d_step6_1796889770666.webp';
 
 export interface TimetoCustomerAvatar {
   id: string;

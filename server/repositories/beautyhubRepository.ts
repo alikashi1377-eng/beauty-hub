@@ -60,6 +60,16 @@ import {
   validateAndCalculateDiscount,
 } from '../../src/utils/discountCodeLogic';
 import { validateReviewContent } from '../../src/utils/reviewModeration';
+import { TIMETO_MONTHLY_PACKAGES } from '../../src/utils/financialEngine';
+import {
+  isBusinessEligibleForReferralDiscount,
+  normalizeReferralCodeInput,
+  REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT,
+  REFERRER_REWARD_TOMAN,
+  resolveReferralCodeOwner,
+  type ReferralResolutionResult,
+  type ResolvedReferralOwner,
+} from '../../src/utils/referralEngine';
 import {
   MAX_SERVICE_CATEGORY_LABEL_LEN,
   MAX_SERVICE_TITLE_LEN,
@@ -1691,6 +1701,7 @@ const SHARED_PLATFORM_STATE_KEYS = {
   paymentConfig: 'platform_commission_config_v1',
   platformBusinessNotices: 'platform_business_notices_v1',
   paymentOrders: 'platform_payment_orders_v1',
+  referralRedemptions: 'platform_referral_redemptions_v1',
   zibalOrders: 'zibal_gateway_orders_v1',
   appointmentPaymentMeta: 'appointment_payment_meta_v1',
 } as const;
@@ -1910,6 +1921,7 @@ export async function getSharedPlatformState(
   paymentConfig?: Record<string, unknown>;
   platformBusinessNotices?: Array<Record<string, unknown>>;
   paymentOrders?: Array<Record<string, unknown>>;
+  referralRedemptions?: Array<Record<string, unknown>>;
 }> {
   try {
     const res = await client.query(
@@ -1925,6 +1937,7 @@ export async function getSharedPlatformState(
       paymentConfig?: Record<string, unknown>;
       platformBusinessNotices?: Array<Record<string, unknown>>;
       paymentOrders?: Array<Record<string, unknown>>;
+      referralRedemptions?: Array<Record<string, unknown>>;
     } = {};
     for (const row of res.rows) {
       if (
@@ -1949,6 +1962,11 @@ export async function getSharedPlatformState(
         Array.isArray(row.value_json)
       ) {
         out.paymentOrders = row.value_json as Array<Record<string, unknown>>;
+      } else if (
+        row.key === SHARED_PLATFORM_STATE_KEYS.referralRedemptions &&
+        Array.isArray(row.value_json)
+      ) {
+        out.referralRedemptions = row.value_json as Array<Record<string, unknown>>;
       }
     }
     return out;
@@ -1964,6 +1982,7 @@ export async function saveSharedPlatformStateInDb(
     paymentConfig?: Record<string, unknown>;
     platformBusinessNotices?: Array<Record<string, unknown>>;
     paymentOrders?: Array<Record<string, unknown>>;
+    referralRedemptions?: Array<Record<string, unknown>>;
   }
 ): Promise<void> {
   const client = await pool.connect();
@@ -2021,6 +2040,338 @@ export async function saveSharedPlatformStateInDb(
         ]
       );
     }
+    if (Array.isArray(patch.referralRedemptions)) {
+      await client.query(
+        `
+        INSERT INTO platform_kv_store (key, value_json, updated_at)
+        VALUES ($1, $2::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+        `,
+        [
+          SHARED_PLATFORM_STATE_KEYS.referralRedemptions,
+          JSON.stringify(patch.referralRedemptions),
+        ]
+      );
+    }
+  } finally {
+    client.release();
+  }
+}
+
+export async function resolveReferralCodeInDb(
+  poolOrClient: Pool | PoolClient,
+  params: {
+    code: string;
+    currentBusinessId?: string;
+    currentUserPhone?: string;
+    currentUserName?: string;
+    includePhone?: boolean;
+  }
+): Promise<ReferralResolutionResult> {
+  const normalizedCode = normalizeReferralCodeInput(params.code);
+  if (!normalizedCode || normalizedCode.length > 32) {
+    return {
+      valid: false,
+      normalizedCode,
+      error: 'لطفاً کد معرف معتبر وارد کنید.',
+    };
+  }
+
+  const isPoolClient =
+    'release' in poolOrClient && typeof poolOrClient.release === 'function';
+  const client: PoolClient = isPoolClient
+    ? (poolOrClient as PoolClient)
+    : await (poolOrClient as Pool).connect();
+
+  try {
+    await ensureExtendedMetaTables(client);
+
+    const [bizRes, usersRes, customersRes] = await Promise.all([
+      client
+        .query(
+          `
+          SELECT
+            b.id::text AS id,
+            COALESCE(b.legacy_demo_id, b.id::text) AS ext_id,
+            b.name,
+            b.phone_display,
+            b.approval_status,
+            u.full_name AS owner_user_name,
+            u.phone AS owner_user_phone,
+            m.extra_json
+          FROM businesses b
+          LEFT JOIN business_meta_ext m ON m.business_id = b.id
+          LEFT JOIN users u ON u.id = b.owner_user_id
+          WHERE COALESCE(b.approval_status::text, 'APPROVED') <> 'REJECTED'
+          `
+        )
+        .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      client
+        .query(
+          `
+          SELECT id::text AS id, COALESCE(full_name, '') AS full_name, COALESCE(phone, '') AS phone
+          FROM users
+          WHERE phone IS NOT NULL AND phone <> ''
+          `
+        )
+        .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      client
+        .query(
+          `
+          SELECT id::text AS id, COALESCE(full_name, '') AS full_name, COALESCE(phone, '') AS phone
+          FROM customers
+          WHERE phone IS NOT NULL AND phone <> ''
+          `
+        )
+        .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+    ]);
+
+    const currentBizToken = String(params.currentBusinessId || '').trim();
+    let currentBusiness:
+      | Pick<
+          BusinessItem,
+          'id' | 'name' | 'ownerPhone' | 'phoneDisplay' | 'businessReferralCode'
+        >
+      | null = null;
+
+    const businessesList: Array<
+      Pick<
+        BusinessItem,
+        | 'id'
+        | 'name'
+        | 'ownerName'
+        | 'ownerPhone'
+        | 'phoneDisplay'
+        | 'businessReferralCode'
+      >
+    > = bizRes.rows.map((row) => {
+      const extra =
+        row.extra_json &&
+        typeof row.extra_json === 'object' &&
+        !Array.isArray(row.extra_json)
+          ? (row.extra_json as Record<string, unknown>)
+          : {};
+      const extId = String(row.ext_id || row.id || '').trim();
+      const rawId = String(row.id || '').trim();
+      const ownerPhone =
+        (typeof extra.ownerPhone === 'string' && extra.ownerPhone.trim()) ||
+        (typeof row.owner_user_phone === 'string' && row.owner_user_phone.trim()) ||
+        undefined;
+      const ownerName =
+        (typeof extra.ownerName === 'string' && extra.ownerName.trim()) ||
+        (typeof row.owner_user_name === 'string' && row.owner_user_name.trim()) ||
+        undefined;
+      const businessReferralCode =
+        typeof extra.businessReferralCode === 'string' &&
+        extra.businessReferralCode.trim()
+          ? extra.businessReferralCode.trim()
+          : undefined;
+      const item = {
+        id: extId || rawId,
+        name: String(row.name || 'کسب‌وکار تایم‌تو').trim(),
+        ownerName,
+        ownerPhone,
+        phoneDisplay:
+          typeof row.phone_display === 'string' ? row.phone_display : '',
+        businessReferralCode,
+      };
+      if (
+        currentBizToken &&
+        (currentBizToken === extId || currentBizToken === rawId)
+      ) {
+        currentBusiness = item;
+      }
+      return item;
+    });
+
+    const customersList: Array<
+      Pick<CustomerRecord, 'id' | 'fullName' | 'phone' | 'phoneMasked'>
+    > = customersRes.rows.map((row) => ({
+      id: String(row.id || ''),
+      fullName: String(row.full_name || 'کاربر تایم‌تو').trim(),
+      phone: String(row.phone || '').trim(),
+      phoneMasked: '',
+    }));
+
+    const adminUsersList: Array<
+      Pick<AdminUserRecord, 'id' | 'fullName' | 'phone' | 'roleLabel'>
+    > = usersRes.rows.map((row) => ({
+      id: String(row.id || ''),
+      fullName: String(row.full_name || 'کاربر تایم‌تو').trim(),
+      phone: String(row.phone || '').trim(),
+      roleLabel: 'کاربر تایم‌تو',
+    }));
+
+    const resolution = resolveReferralCodeOwner({
+      code: normalizedCode,
+      businesses: businessesList,
+      customers: customersList,
+      adminUsers: adminUsersList,
+      currentBusiness,
+      currentUserPhone: params.currentUserPhone,
+      currentUserName: params.currentUserName,
+    });
+
+    if (resolution.valid && resolution.owner && !params.includePhone) {
+      return {
+        ...resolution,
+        owner: {
+          code: resolution.owner.code,
+          referrerType: resolution.owner.referrerType,
+          referrerEntityId: resolution.owner.referrerEntityId,
+          referrerName: resolution.owner.referrerName,
+        },
+      };
+    }
+
+    return resolution;
+  } finally {
+    if (!isPoolClient) {
+      client.release();
+    }
+  }
+}
+
+function resolveCanonicalMonthlyPackageSpec(
+  targetPlanId?: string,
+  itemId?: string
+): {
+  spec: (typeof TIMETO_MONTHLY_PACKAGES)[number];
+  shortCode: 'basic' | 'pro' | 'vip';
+} {
+  const token = `${targetPlanId || ''} ${itemId || ''}`.toLowerCase();
+  if (token.includes('vip')) {
+    return { spec: TIMETO_MONTHLY_PACKAGES[2], shortCode: 'vip' };
+  }
+  if (token.includes('pro') || token.includes('professional')) {
+    return { spec: TIMETO_MONTHLY_PACKAGES[1], shortCode: 'pro' };
+  }
+  return { spec: TIMETO_MONTHLY_PACKAGES[0], shortCode: 'basic' };
+}
+
+export async function resolveSubscriptionCheckoutPricingInDb(
+  pool: Pool,
+  params: {
+    businessId?: string;
+    businessSlug?: string;
+    targetPlanId?: string;
+    itemId?: string;
+    requestedReferralCode?: string;
+    currentUserPhone?: string;
+  }
+): Promise<{
+  canonicalAmountToman: number;
+  originalAmountToman: number;
+  hasDiscount: boolean;
+  discountAmountToman: number;
+  canonicalPlanTitle: string;
+  targetPlanId: 'basic' | 'pro' | 'vip';
+  planIncludedSms: number;
+  verifiedOwner: ResolvedReferralOwner | null;
+}> {
+  const { spec, shortCode } = resolveCanonicalMonthlyPackageSpec(
+    params.targetPlanId,
+    params.itemId
+  );
+  const originalAmountToman = spec.monthlyPriceToman;
+  const canonicalPlanTitle = `${spec.name} (اشتراک ۱ ماهه)`;
+
+  const client = await pool.connect();
+  try {
+    await ensureExtendedMetaTables(client);
+    const bizRes = await client.query(
+      `
+      SELECT
+        b.id::text AS id,
+        COALESCE(b.legacy_demo_id, b.id::text) AS ext_id,
+        b.subscription_plan,
+        b.subscription_status,
+        u.phone AS owner_user_phone,
+        m.extra_json
+      FROM businesses b
+      LEFT JOIN business_meta_ext m ON m.business_id = b.id
+      LEFT JOIN users u ON u.id = b.owner_user_id
+      WHERE ($1 <> '' AND (b.id::text = $1 OR b.legacy_demo_id = $1))
+         OR ($2 <> '' AND b.slug = $2)
+      LIMIT 1
+      `,
+      [String(params.businessId || '').trim(), String(params.businessSlug || '').trim()]
+    );
+
+    const row = bizRes.rows[0];
+    const extra =
+      row?.extra_json &&
+      typeof row.extra_json === 'object' &&
+      !Array.isArray(row.extra_json)
+        ? (row.extra_json as Record<string, unknown>)
+        : {};
+
+    const effectiveSubStatusRaw = String(
+      extra.subscriptionStatus || row?.subscription_status || 'TRIAL'
+    ).toUpperCase();
+    const effectiveSubStatus =
+      effectiveSubStatusRaw === 'ACTIVE'
+        ? SubscriptionStatus.Active
+        : effectiveSubStatusRaw === 'EXPIRED'
+          ? SubscriptionStatus.Expired
+          : SubscriptionStatus.Trial;
+    const effectiveSubPlan = String(
+      (typeof extra.subscriptionPlan === 'string' && extra.subscriptionPlan) ||
+        row?.subscription_plan ||
+        'شروع رایگان'
+    );
+
+    const isEligible = isBusinessEligibleForReferralDiscount({
+      referralDiscountRedeemed: Boolean(extra.referralDiscountRedeemed),
+      subscriptionPlan: effectiveSubPlan,
+      subscriptionStatus: effectiveSubStatus,
+    });
+
+    const candidateCode = normalizeReferralCodeInput(
+      params.requestedReferralCode ||
+        (typeof extra.referredByCode === 'string' ? extra.referredByCode : '') ||
+        (typeof extra.referralCode === 'string' ? extra.referralCode : '')
+    );
+
+    const authoritativeOwnerPhone =
+      (typeof extra.ownerPhone === 'string' && extra.ownerPhone.trim()) ||
+      (typeof row?.owner_user_phone === 'string' && row.owner_user_phone.trim()) ||
+      params.currentUserPhone;
+
+    let verifiedOwner: ResolvedReferralOwner | null = null;
+    if (isEligible && candidateCode) {
+      const resolution = await resolveReferralCodeInDb(client, {
+        code: candidateCode,
+        currentBusinessId: row ? String(row.ext_id || row.id) : params.businessId,
+        currentUserPhone: authoritativeOwnerPhone,
+        includePhone: true,
+      });
+      if (resolution.valid && resolution.owner) {
+        verifiedOwner = resolution.owner;
+      }
+    }
+
+    const hasDiscount = Boolean(isEligible && verifiedOwner);
+    const discountAmountToman = hasDiscount
+      ? Math.round(
+          (originalAmountToman * REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT) / 100
+        )
+      : 0;
+    const canonicalAmountToman = Math.max(
+      1000,
+      originalAmountToman - discountAmountToman
+    );
+
+    return {
+      canonicalAmountToman,
+      originalAmountToman,
+      hasDiscount,
+      discountAmountToman,
+      canonicalPlanTitle,
+      targetPlanId: shortCode,
+      planIncludedSms: spec.freeMarketingSmsMonthly,
+      verifiedOwner,
+    };
   } finally {
     client.release();
   }
@@ -2181,111 +2532,6 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
 
     const payload = params.orderPayload || {};
 
-    if (params.purpose === 'workshops_addon') {
-      const shared = await getSharedPlatformState(client);
-      const existingOrders = Array.isArray(shared.paymentOrders)
-        ? shared.paymentOrders
-        : [];
-      const existingNotices = Array.isArray(shared.platformBusinessNotices)
-        ? shared.platformBusinessNotices
-        : [];
-      const trackingCode = params.refNumber || params.trackId;
-      const alreadyRecorded = existingOrders.some(
-        (o) =>
-          String(o?.id || '') === params.orderId ||
-          (trackingCode && String(o?.trackingCode || '') === trackingCode)
-      );
-      if (alreadyRecorded) {
-        return {
-          fulfilled: true,
-          alreadyFulfilled: true,
-          businessId: extBizId,
-          notice: null,
-        };
-      }
-
-      const durationDays = Math.max(1, Math.round(Number(payload.durationDays) || 30));
-      const itemTitle =
-        (typeof payload.packageTitle === 'string' && payload.packageTitle) ||
-        (typeof payload.title === 'string' && payload.title) ||
-        'افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی (ماهانه)';
-      const createdAtJalali =
-        (typeof payload.createdAtJalali === 'string' && payload.createdAtJalali) ||
-        'امروز';
-
-      const pendingOrderRecord = {
-        id: params.orderId,
-        businessId: extBizId,
-        businessName: resolvedBizName,
-        itemType: 'WORKSHOPS_ADDON',
-        itemId: 'workshops-addon-monthly',
-        itemTitle,
-        amountToman: params.amountToman,
-        paymentMethod: 'ZIBAL',
-        trackingCode,
-        status: 'PENDING',
-        createdAtJalali,
-        requestedDurationDays: durationDays,
-      };
-
-      const pendingNotice = {
-        id: `ntc-ord-pending-${params.orderId}`,
-        targetBusinessId: extBizId,
-        targetBusinessName: resolvedBizName,
-        title: 'پرداخت افزونه دوره‌ها ثبت شد (در انتظار تایید مدیر کل)',
-        message: `پرداخت مبلغ ${params.amountToman.toLocaleString('fa-IR')} تومان ثبت و به مدیر کل اعلام شد. پس از تایید مدیر کل، قفل بخش دوره‌ها و ورکشاپ‌ها باز می‌شود.`,
-        createdAtJalali,
-        readByBusinessIds: [],
-      };
-
-      const adminNotif = {
-        id: `notif-ord-${params.orderId}`,
-        type: 'NEW_PAYMENT_ORDER',
-        title: `پرداخت افزونه دوره‌ها و ورکشاپ‌ها: ${resolvedBizName}`,
-        message: `کسب‌وکار «${resolvedBizName}» مبلغ ${params.amountToman.toLocaleString('fa-IR')} تومان برای فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها پرداخت کرد (رهگیری: ${trackingCode}) و منتظر تایید شما برای باز شدن قفل است.`,
-        businessId: extBizId,
-        businessName: resolvedBizName,
-        ownerName: resolvedBizName,
-        ownerPhone: '',
-        city: '',
-        amountToman: params.amountToman,
-        orderId: params.orderId,
-        createdAtJalali,
-        isRead: false,
-      };
-
-      await saveSharedPlatformStateInDb(pool, {
-        paymentOrders: [pendingOrderRecord, ...existingOrders].slice(0, 500),
-        platformBusinessNotices: [pendingNotice, ...existingNotices].slice(0, 300),
-      });
-
-      await client
-        .query(
-          `
-          INSERT INTO platform_kv_store (key, value_json, updated_at)
-          VALUES ('admin_notifications', jsonb_build_array($1::jsonb), NOW())
-          ON CONFLICT (key) DO UPDATE
-          SET value_json = CASE
-            WHEN EXISTS (
-              SELECT 1 FROM jsonb_array_elements(COALESCE(platform_kv_store.value_json, '[]'::jsonb)) elem
-              WHERE elem->>'orderId' = $2 OR elem->>'id' = $3
-            ) THEN platform_kv_store.value_json
-            ELSE jsonb_build_array($1::jsonb) || COALESCE(platform_kv_store.value_json, '[]'::jsonb)
-          END,
-          updated_at = NOW()
-          `,
-          [JSON.stringify(adminNotif), params.orderId, adminNotif.id]
-        )
-        .catch(() => {});
-
-      return {
-        fulfilled: true,
-        alreadyFulfilled: false,
-        businessId: extBizId,
-        notice: pendingNotice,
-      };
-    }
-
     const computed = computeNextBusinessMetaForOrder(currentExtra, {
       orderId: params.orderId,
       businessId: extBizId,
@@ -2334,6 +2580,71 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
       };
     }
 
+    // بررسی و ثبت نهایی تخفیف کد معرف برای اولین خرید پکیج اشتراک
+    let verifiedReferralOwner: ResolvedReferralOwner | null = null;
+    const candidateRefCode = normalizeReferralCodeInput(
+      (typeof payload.referralCode === 'string' ? payload.referralCode : '') ||
+        (typeof currentExtra.referredByCode === 'string'
+          ? currentExtra.referredByCode
+          : '') ||
+        (typeof currentExtra.referralCode === 'string'
+          ? currentExtra.referralCode
+          : '')
+    );
+    if (
+      params.purpose === 'subscription_plan' &&
+      candidateRefCode &&
+      !currentExtra.referralDiscountRedeemed
+    ) {
+      if (
+        typeof payload.referrerName === 'string' &&
+        payload.referrerName.trim()
+      ) {
+        verifiedReferralOwner = {
+          code: candidateRefCode,
+          referrerType:
+            payload.referrerType === 'BUSINESS' ? 'BUSINESS' : 'CUSTOMER',
+          referrerEntityId:
+            typeof payload.referrerEntityId === 'string'
+              ? payload.referrerEntityId
+              : '',
+          referrerName: payload.referrerName.trim(),
+          referrerPhone:
+            typeof payload.referrerPhone === 'string'
+              ? payload.referrerPhone
+              : undefined,
+        };
+      } else {
+        const resolvedRef = await resolveReferralCodeInDb(client, {
+          code: candidateRefCode,
+          currentBusinessId: extBizId,
+          currentUserPhone:
+            typeof currentExtra.ownerPhone === 'string'
+              ? currentExtra.ownerPhone
+              : undefined,
+          includePhone: true,
+        });
+        if (resolvedRef.valid && resolvedRef.owner) {
+          verifiedReferralOwner = resolvedRef.owner;
+        }
+      }
+    }
+
+    const nextExtraToPersist: Record<string, unknown> = {
+      ...computed.nextExtraJson,
+      ...(verifiedReferralOwner
+        ? {
+            referralCode: verifiedReferralOwner.code,
+            referredByCode: verifiedReferralOwner.code,
+            referredByName: verifiedReferralOwner.referrerName,
+            referredByType: verifiedReferralOwner.referrerType,
+            referredByEntityId: verifiedReferralOwner.referrerEntityId,
+            referredByPhone: verifiedReferralOwner.referrerPhone,
+            referralDiscountRedeemed: true,
+          }
+        : {}),
+    };
+
     // ۱. ذخیره دائمی اعتبار پیامک / اشتراک / تبلیغات در business_meta_ext
     await client.query(
       `
@@ -2343,8 +2654,25 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
       SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
           updated_at = NOW()
       `,
-      [dbBizId, JSON.stringify(computed.nextExtraJson)]
+      [dbBizId, JSON.stringify(nextExtraToPersist)]
     );
+
+    if (params.purpose === 'subscription_plan') {
+      const { spec: canonicalPkg } = resolveCanonicalMonthlyPackageSpec(
+        typeof payload.targetPlanId === 'string' ? payload.targetPlanId : undefined,
+        typeof payload.itemId === 'string' ? payload.itemId : undefined
+      );
+      await client.query(
+        `
+        UPDATE businesses
+        SET subscription_plan = $2,
+            subscription_status = 'ACTIVE',
+            updated_at = NOW()
+        WHERE id = $1
+        `,
+        [dbBizId, canonicalPkg.name]
+      );
+    }
 
     if (params.purpose === 'ad_package') {
       await client.query(
@@ -2361,40 +2689,97 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
     const existingNotices = Array.isArray(shared.platformBusinessNotices)
       ? shared.platformBusinessNotices
       : [];
+    const existingRedemptions = Array.isArray(shared.referralRedemptions)
+      ? shared.referralRedemptions
+      : [];
 
     const orderTypeMap: Record<BusinessOrderPurpose, string> = {
       sms_pack: 'SMS_PACK',
-      subscription_plan: 'SUBSCRIPTION',
+      subscription_plan: 'PLAN',
       ad_package: 'AD_PACKAGE',
       workshops_addon: 'WORKSHOPS_ADDON',
     };
+    const resolvedTitle =
+      (typeof payload.packageTitle === 'string' && payload.packageTitle) ||
+      (typeof payload.title === 'string' && payload.title) ||
+      (params.purpose === 'workshops_addon'
+        ? 'افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی (ماهانه)'
+        : 'سفارش سرویس تایم تو');
+    const resolvedTrackingCode = params.refNumber || params.trackId;
+    const resolvedCreatedAt =
+      (typeof payload.createdAtJalali === 'string' && payload.createdAtJalali) ||
+      'امروز';
+    const resolvedDurationDays =
+      params.purpose === 'ad_package'
+        ? Math.max(1, Number(payload.durationDays) || 7)
+        : params.purpose === 'workshops_addon'
+          ? Math.max(1, Number(payload.durationDays) || 30)
+          : undefined;
+    const resolvedSmsCount =
+      params.purpose === 'sms_pack'
+        ? Math.max(1, Number(payload.smsCount) || 50)
+        : undefined;
+    const resolvedOriginalAmount =
+      typeof payload.originalAmountToman === 'number' &&
+      payload.originalAmountToman > 0
+        ? payload.originalAmountToman
+        : verifiedReferralOwner
+          ? resolveCanonicalMonthlyPackageSpec(
+              typeof payload.targetPlanId === 'string'
+                ? payload.targetPlanId
+                : undefined,
+              typeof payload.itemId === 'string' ? payload.itemId : undefined
+            ).spec.monthlyPriceToman
+          : undefined;
+    const resolvedReferralDiscount =
+      typeof payload.referralDiscountToman === 'number' &&
+      payload.referralDiscountToman > 0
+        ? payload.referralDiscountToman
+        : verifiedReferralOwner && resolvedOriginalAmount
+          ? Math.max(0, resolvedOriginalAmount - params.amountToman)
+          : undefined;
+
     const nextOrderRecord = {
       id: params.orderId,
       businessId: extBizId,
       businessName: resolvedBizName,
-      orderType: orderTypeMap[params.purpose],
-      title:
-        (typeof payload.packageTitle === 'string' && payload.packageTitle) ||
-        (typeof payload.title === 'string' && payload.title) ||
-        'سفارش سرویس تایم تو',
+      itemType: orderTypeMap[params.purpose],
+      itemId:
+        (typeof payload.itemId === 'string' && payload.itemId) ||
+        (params.purpose === 'workshops_addon'
+          ? 'workshops-addon-monthly'
+          : params.purpose),
+      itemTitle: resolvedTitle,
+      orderType:
+        params.purpose === 'subscription_plan'
+          ? 'SUBSCRIPTION'
+          : orderTypeMap[params.purpose],
+      title: resolvedTitle,
       amountToman: params.amountToman,
-      paymentMethod: 'GATEWAY',
-      trackingCode: params.refNumber || params.trackId,
+      originalAmountToman: resolvedOriginalAmount,
+      referralCode: verifiedReferralOwner?.code,
+      referralDiscountToman: resolvedReferralDiscount,
+      referrerName: verifiedReferralOwner?.referrerName,
+      referrerType: verifiedReferralOwner?.referrerType,
+      referrerEntityId: verifiedReferralOwner?.referrerEntityId,
+      referrerPhone: verifiedReferralOwner?.referrerPhone,
+      paymentMethod: 'ZIBAL',
+      trackingCode: resolvedTrackingCode,
       status: 'APPROVED',
-      createdAtJalali:
-        (typeof payload.createdAtJalali === 'string' && payload.createdAtJalali) ||
-        'هم‌اکنون',
-      smsCount:
-        params.purpose === 'sms_pack'
-          ? Math.max(1, Number(payload.smsCount) || 50)
-          : undefined,
+      createdAtJalali: resolvedCreatedAt,
+      requestedSmsCount: resolvedSmsCount,
+      smsCount: resolvedSmsCount,
       targetPlanId:
         params.purpose === 'subscription_plan' ? payload.targetPlanId : undefined,
+      requestedPlacement:
+        params.purpose === 'ad_package' ? payload.adPlacement : undefined,
       adPlacement:
         params.purpose === 'ad_package' ? payload.adPlacement : undefined,
-      durationDays:
-        params.purpose === 'ad_package'
-          ? Math.max(1, Number(payload.durationDays) || 7)
+      requestedDurationDays: resolvedDurationDays,
+      durationDays: resolvedDurationDays,
+      requestedLabel:
+        typeof payload.requestedLabel === 'string'
+          ? payload.requestedLabel
           : undefined,
     };
 
@@ -2403,7 +2788,7 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
       ...existingOrders.filter(
         (o) =>
           String(o?.id || '') !== params.orderId &&
-          String(o?.trackingCode || '') !== (params.refNumber || params.trackId)
+          String(o?.trackingCode || '') !== resolvedTrackingCode
       ),
     ].slice(0, 500);
 
@@ -2414,10 +2799,117 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
         ].slice(0, 300)
       : existingNotices;
 
+    let nextRedemptions: Array<Record<string, unknown>> | undefined;
+    if (verifiedReferralOwner) {
+      const alreadyRecorded = existingRedemptions.some(
+        (r) =>
+          String(r?.paymentOrderId || '') === params.orderId ||
+          String(r?.referredBusinessId || '') === extBizId
+      );
+      if (!alreadyRecorded) {
+        const canonicalSpec = resolveCanonicalMonthlyPackageSpec(
+          typeof payload.targetPlanId === 'string' ? payload.targetPlanId : undefined,
+          typeof payload.itemId === 'string' ? payload.itemId : undefined
+        ).spec;
+        const basePrice = resolvedOriginalAmount || canonicalSpec.monthlyPriceToman;
+        const discountAmt =
+          resolvedReferralDiscount ??
+          Math.max(0, basePrice - params.amountToman);
+        nextRedemptions = [
+          {
+            id: `ref-${params.orderId}`,
+            referralCode: verifiedReferralOwner.code,
+            referrerType: verifiedReferralOwner.referrerType,
+            referrerEntityId: verifiedReferralOwner.referrerEntityId,
+            referrerName: verifiedReferralOwner.referrerName,
+            referrerPhone: verifiedReferralOwner.referrerPhone,
+            referredBusinessId: extBizId,
+            referredBusinessName: resolvedBizName,
+            paymentOrderId: params.orderId,
+            planId: canonicalSpec.id,
+            planTitle: canonicalSpec.name,
+            originalAmountToman: basePrice,
+            discountAmountToman: discountAmt,
+            finalAmountToman: params.amountToman,
+            rewardAmountToman: REFERRER_REWARD_TOMAN,
+            redeemedAtJalali: resolvedCreatedAt,
+            redeemedAtMs: Date.now(),
+          },
+          ...existingRedemptions,
+        ].slice(0, 500);
+
+        // پاداش ۱۰۰ هزار تومانی کیف پول معرف (در صورت کسب‌وکار بودن معرف)
+        if (
+          verifiedReferralOwner.referrerType === 'BUSINESS' &&
+          verifiedReferralOwner.referrerEntityId
+        ) {
+          await client
+            .query(
+              `
+              UPDATE business_meta_ext m
+              SET extra_json = jsonb_set(
+                    COALESCE(m.extra_json, '{}'::jsonb),
+                    '{walletBalanceToman}',
+                    to_jsonb(COALESCE((m.extra_json->>'walletBalanceToman')::numeric, 0) + $2::numeric),
+                    true
+                  ),
+                  updated_at = NOW()
+              FROM businesses b
+              WHERE m.business_id = b.id
+                AND (b.id::text = $1 OR b.legacy_demo_id = $1)
+              `,
+              [verifiedReferralOwner.referrerEntityId, REFERRER_REWARD_TOMAN]
+            )
+            .catch(() => {});
+        }
+      }
+    }
+
     await saveSharedPlatformStateInDb(pool, {
       paymentOrders: dedupedOrders,
       platformBusinessNotices: nextNotices,
+      ...(nextRedemptions ? { referralRedemptions: nextRedemptions } : {}),
     });
+
+    const isWorkshopsAddon = params.purpose === 'workshops_addon';
+    const adminNotif = {
+      id: `notif-ord-${params.orderId}`,
+      type: 'NEW_PAYMENT_ORDER',
+      title: isWorkshopsAddon
+        ? `خرید و فعال‌سازی افزونه دوره‌ها: ${resolvedBizName}`
+        : `پرداخت موفق سرویس: ${resolvedTitle}`,
+      message: isWorkshopsAddon
+        ? `کسب‌وکار «${resolvedBizName}» افزونه دوره‌ها و ورکشاپ‌ها را به مبلغ ${params.amountToman.toLocaleString('fa-IR')} تومان از درگاه زیبال خریداری کرد (کد رهگیری: ${resolvedTrackingCode}) و افزونه به‌صورت آنی فعال شد.`
+        : `کسب‌وکار «${resolvedBizName}» بابت «${resolvedTitle}» مبلغ ${params.amountToman.toLocaleString('fa-IR')} تومان پرداخت کرد (کد رهگیری: ${resolvedTrackingCode}) و سرویس فوراً فعال شد.`,
+      businessId: extBizId,
+      businessName: resolvedBizName,
+      ownerName: resolvedBizName,
+      ownerPhone: '',
+      city: '',
+      amountToman: params.amountToman,
+      orderId: params.orderId,
+      createdAtJalali: resolvedCreatedAt,
+      isRead: false,
+    };
+
+    await client
+      .query(
+        `
+        INSERT INTO platform_kv_store (key, value_json, updated_at)
+        VALUES ('admin_notifications', jsonb_build_array($1::jsonb), NOW())
+        ON CONFLICT (key) DO UPDATE
+        SET value_json = CASE
+          WHEN EXISTS (
+            SELECT 1 FROM jsonb_array_elements(COALESCE(platform_kv_store.value_json, '[]'::jsonb)) elem
+            WHERE elem->>'orderId' = $2 OR elem->>'id' = $3
+          ) THEN platform_kv_store.value_json
+          ELSE jsonb_build_array($1::jsonb) || COALESCE(platform_kv_store.value_json, '[]'::jsonb)
+        END,
+        updated_at = NOW()
+        `,
+        [JSON.stringify(adminNotif), params.orderId, adminNotif.id]
+      )
+      .catch(() => {});
 
     return {
       fulfilled: true,
@@ -3033,10 +3525,47 @@ function mergeBusinessRowWithExtra(
       typeof extra.sponsoredExpiresJalali === 'string'
         ? extra.sponsoredExpiresJalali
         : base.sponsoredExpiresJalali,
+    subscriptionPlan: (() => {
+      const basePlan = String(base.subscriptionPlan || '').trim();
+      const extraPlanRaw =
+        typeof extra.subscriptionPlan === 'string'
+          ? extra.subscriptionPlan.trim()
+          : '';
+      const isBaseFreeOrEmpty =
+        !basePlan || basePlan === 'شروع رایگان' || basePlan.toLowerCase() === 'free';
+      const candidate =
+        isBaseFreeOrEmpty && extraPlanRaw ? extraPlanRaw : basePlan || extraPlanRaw;
+      const lower = candidate.toLowerCase();
+      if (lower === 'vip') return TIMETO_MONTHLY_PACKAGES[2].name;
+      if (lower === 'pro') return TIMETO_MONTHLY_PACKAGES[1].name;
+      if (lower === 'basic') return TIMETO_MONTHLY_PACKAGES[0].name;
+      return candidate || base.subscriptionPlan;
+    })(),
+    subscriptionStatus: (() => {
+      const extraStatus =
+        typeof extra.subscriptionStatus === 'string'
+          ? extra.subscriptionStatus.toUpperCase()
+          : '';
+      if (
+        base.subscriptionStatus !== SubscriptionStatus.Active &&
+        extraStatus === 'ACTIVE'
+      ) {
+        return SubscriptionStatus.Active;
+      }
+      if (extraStatus === 'EXPIRED') {
+        return SubscriptionStatus.Expired;
+      }
+      return base.subscriptionStatus;
+    })(),
     trialDaysRemaining:
       typeof extra.trialDaysRemaining === 'number'
         ? extra.trialDaysRemaining
         : base.trialDaysRemaining,
+    planExpiresAtMs:
+      typeof extra.planExpiresAtMs === 'number' &&
+      Number.isFinite(extra.planExpiresAtMs)
+        ? extra.planExpiresAtMs
+        : base.planExpiresAtMs,
     freeTrialStartedAtMs:
       typeof extra.freeTrialStartedAtMs === 'number'
         ? extra.freeTrialStartedAtMs
@@ -3050,30 +3579,34 @@ function mergeBusinessRowWithExtra(
         ? extra.createdAtMs
         : base.createdAtMs,
     businessReferralCode:
-      typeof extra.businessReferralCode === 'string'
-        ? extra.businessReferralCode
+      typeof extra.businessReferralCode === 'string' &&
+      extra.businessReferralCode.trim()
+        ? extra.businessReferralCode.trim()
         : undefined,
     referralCode:
-      typeof extra.referralCode === 'string' ? extra.referralCode : undefined,
+      typeof extra.referralCode === 'string' && extra.referralCode.trim()
+        ? extra.referralCode.trim()
+        : undefined,
     referredByCode:
-      typeof extra.referredByCode === 'string'
-        ? extra.referredByCode
+      typeof extra.referredByCode === 'string' && extra.referredByCode.trim()
+        ? extra.referredByCode.trim()
         : undefined,
     referredByName:
-      typeof extra.referredByName === 'string'
-        ? extra.referredByName
+      typeof extra.referredByName === 'string' && extra.referredByName.trim()
+        ? extra.referredByName.trim()
         : undefined,
     referredByType:
       extra.referredByType === 'CUSTOMER' || extra.referredByType === 'BUSINESS'
         ? extra.referredByType
         : undefined,
     referredByEntityId:
-      typeof extra.referredByEntityId === 'string'
-        ? extra.referredByEntityId
+      typeof extra.referredByEntityId === 'string' &&
+      extra.referredByEntityId.trim()
+        ? extra.referredByEntityId.trim()
         : undefined,
     referredByPhone:
-      typeof extra.referredByPhone === 'string'
-        ? extra.referredByPhone
+      typeof extra.referredByPhone === 'string' && extra.referredByPhone.trim()
+        ? extra.referredByPhone.trim()
         : undefined,
     referralDiscountRedeemed:
       extra.referralDiscountRedeemed !== undefined

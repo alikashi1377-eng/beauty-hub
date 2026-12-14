@@ -317,6 +317,26 @@ function buildWebSiteSchema(baseUrl: string): Record<string, unknown> {
   };
 }
 
+function buildWebApplicationSchema(baseUrl: string): Record<string, unknown> {
+  const cleanBase = normalizeBaseUrl(baseUrl);
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'WebApplication',
+    name: SEO_BRAND_TITLE,
+    url: cleanBase,
+    applicationCategory: 'LifestyleApplication',
+    operatingSystem: 'Any',
+    inLanguage: 'fa-IR',
+    description:
+      'سامانه هوشمند رزرو آنلاین سالن‌های زیبایی، مراکز لیزر، آرایشگاه‌های مردانه و متخصصان مستقل با تعرفه شفاف و پیامک یادآوری خودکار.',
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'IRR',
+    },
+  };
+}
+
 function buildFaqSchema(faqs: SeoFaqEntry[]): Record<string, unknown> {
   return {
     '@context': 'https://schema.org',
@@ -532,6 +552,7 @@ export function buildPageSeoMetadata(input: ResolveSeoInput): PageSeoMetadata {
       jsonLd: [
         buildOrganizationSchema(baseUrl),
         buildWebSiteSchema(baseUrl),
+        buildWebApplicationSchema(baseUrl),
         buildFaqSchema(HOME_SEO_FAQS),
       ],
     };
@@ -691,7 +712,7 @@ export function buildPageSeoMetadata(input: ResolveSeoInput): PageSeoMetadata {
       canonicalPath: '/blog',
       robots: 'index, follow',
       ogType: 'website',
-      ogImage: resolveAbsoluteUrl(baseUrl, '/assets/beauty/salon-women-1.jpg'),
+      ogImage: resolveAbsoluteUrl(baseUrl, '/assets/beauty/salon-women-1.webp'),
       jsonLd: [
         {
           '@context': 'https://schema.org',
@@ -1064,10 +1085,59 @@ export function buildSitemapXml(input: BuildSitemapInput = {}): string {
   );
 }
 
+export interface SeoNoscriptLink {
+  label: string;
+  href: string;
+}
+
+const DEFAULT_SEO_NOSCRIPT_LINKS: SeoNoscriptLink[] = [
+  { label: 'جست‌وجوی سالن‌ها و متخصصان', href: '/search' },
+  { label: 'دسته‌بندی خدمات زیبایی', href: '/categories' },
+  { label: 'راهنمای هزینه خدمات', href: '/guides' },
+  { label: 'وبلاگ و مجله زیبایی', href: '/blog' },
+  { label: 'ثبت سالن و تعرفه‌ها', href: '/pricing' },
+  { label: 'راهنما و پشتیبانی', href: '/help' },
+  { label: 'درباره تایم تو', href: '/about' },
+];
+
+function buildCrawlableNoscriptBlock(
+  meta: PageSeoMetadata,
+  extraLinks: SeoNoscriptLink[] = []
+): string {
+  const safeTitle = escapeHtmlAttr(meta.title);
+  const safeDesc = escapeHtmlAttr(meta.description);
+  const mergedLinks: SeoNoscriptLink[] = [];
+  const seenHrefs = new Set<string>();
+  for (const item of [...DEFAULT_SEO_NOSCRIPT_LINKS, ...extraLinks]) {
+    const href = (item.href || '').trim();
+    const label = (item.label || '').trim();
+    if (!href || !label || seenHrefs.has(href)) continue;
+    seenHrefs.add(href);
+    mergedLinks.push({ label, href });
+  }
+  const navHtml = mergedLinks
+    .map(
+      (link) =>
+        `<a href="${escapeHtmlAttr(link.href)}">${escapeHtmlAttr(link.label)}</a>`
+    )
+    .join(' · ');
+
+  return (
+    `<noscript id="timeto-seo-noscript">` +
+    `<main dir="rtl" style="max-width:720px;margin:24px auto;padding:16px;font-family:Estedad,sans-serif;color:#061138;line-height:1.8;">` +
+    `<h1>${safeTitle}</h1>` +
+    `<p>${safeDesc}</p>` +
+    `<nav aria-label="لینک‌های اصلی تایم تو">${navHtml}</nav>` +
+    `</main>` +
+    `</noscript>`
+  );
+}
+
 export function injectSeoIntoHtml(
   html: string,
   meta: PageSeoMetadata,
-  baseUrl?: string
+  baseUrl?: string,
+  extraNoscriptLinks: SeoNoscriptLink[] = []
 ): string {
   const cleanBase = normalizeBaseUrl(baseUrl);
   const canonicalUrl = resolveAbsoluteUrl(cleanBase, meta.canonicalPath);
@@ -1128,6 +1198,18 @@ export function injectSeoIntoHtml(
     `<meta property="og:image" content="${safeOgImage}" />`
   );
   upsertMeta(
+    /<meta\s+property="og:image:width"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:image:width" content="512" />`
+  );
+  upsertMeta(
+    /<meta\s+property="og:image:height"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:image:height" content="512" />`
+  );
+  upsertMeta(
+    /<meta\s+property="og:image:alt"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:image:alt" content="${safeTitle}" />`
+  );
+  upsertMeta(
     /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
     `<meta name="twitter:title" content="${safeTitle}" />`
   );
@@ -1138,6 +1220,10 @@ export function injectSeoIntoHtml(
   upsertMeta(
     /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
     `<meta name="twitter:image" content="${safeOgImage}" />`
+  );
+  upsertMeta(
+    /<meta\s+name="twitter:image:alt"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="twitter:image:alt" content="${safeTitle}" />`
   );
 
   // حذف اسکریپت قبلی سرور (در صورت وجود) و تزریق JSON-LD تازه
@@ -1153,6 +1239,20 @@ export function injectSeoIntoHtml(
       /<\/head>/i,
       `    <script type="application/ld+json" id="timeto-server-jsonld">${serialized}</script>\n  </head>`
     );
+  }
+
+  // بروزرسانی یا حذف محتوای قابل خزش <noscript> بر اساس مسیر فعلی
+  const noscriptPattern =
+    /<noscript[^>]*id="timeto-seo-noscript"[^>]*>[\s\S]*?<\/noscript>/i;
+  if (meta.robots === 'index, follow') {
+    const noscriptBlock = buildCrawlableNoscriptBlock(meta, extraNoscriptLinks);
+    if (noscriptPattern.test(nextHtml)) {
+      nextHtml = nextHtml.replace(noscriptPattern, noscriptBlock);
+    } else if (/<\/body>/i.test(nextHtml)) {
+      nextHtml = nextHtml.replace(/<\/body>/i, `    ${noscriptBlock}\n  </body>`);
+    }
+  } else if (noscriptPattern.test(nextHtml)) {
+    nextHtml = nextHtml.replace(noscriptPattern, '');
   }
 
   return nextHtml;

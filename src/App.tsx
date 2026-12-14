@@ -19,7 +19,6 @@ import {
   usePrototypeData,
 } from './context/PrototypeDataContext';
 import { AppLayout } from './layouts/AppLayout';
-import { HomePage } from './pages/public/HomePage';
 import { NotFoundState } from './components/ui/StateViews';
 import { AppUpdateBanner } from './components/ui/AppUpdateBanner';
 import { RouteSeoManager } from './components/seo/RouteSeoManager';
@@ -88,6 +87,11 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+const HomePage = lazyWithRetry(() =>
+  import('./pages/public/HomePage').then((m) => ({
+    default: m.HomePage,
+  }))
+);
 const PricingPage = lazyWithRetry(() =>
   import('./pages/public/PublicPages').then((m) => ({
     default: m.PricingPage,
@@ -766,6 +770,38 @@ export default function App() {
               element={
                 <RequireBusinessOwner>
                   <BusinessMarketingPage />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/discounts"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessMarketingPage forcedSection="DISCOUNTS" />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/sms"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessMarketingPage forcedSection="SMS" />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/campaigns"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessMarketingPage forcedSection="CAMPAIGNS" />
+                </RequireBusinessOwner>
+              }
+            />
+            <Route
+              path="/app/sponsored"
+              element={
+                <RequireBusinessOwner>
+                  <BusinessMarketingPage forcedSection="SPONSORED" />
                 </RequireBusinessOwner>
               }
             />

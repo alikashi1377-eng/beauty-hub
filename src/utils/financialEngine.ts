@@ -265,6 +265,7 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
     matchedPackage = TIMETO_MONTHLY_PACKAGES[2];
   } else if (
     normalized.includes('plan-professional') ||
+    /\bpro\b/.test(normalized) ||
     rawPlanText.includes('حرفه‌ای') ||
     rawPlanText.includes('حرفه ای') ||
     rawPlanText.includes('پرفروش')
@@ -272,6 +273,7 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
     matchedPackage = TIMETO_MONTHLY_PACKAGES[1];
   } else if (
     normalized.includes('plan-independent') ||
+    /\bbasic\b/.test(normalized) ||
     rawPlanText.includes('متخصص مستقل') ||
     rawPlanText.includes('پکیج پایه')
   ) {

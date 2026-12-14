@@ -8,16 +8,6 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
-      {
-        name: 'non-blocking-css',
-        enforce: 'post',
-        transformIndexHtml(html: string) {
-          return html.replace(
-            /<link rel="stylesheet" crossorigin href="(\/assets\/[^"]+\.css)">/g,
-            '<link rel="preload" as="style" crossorigin href="$1" /><link rel="stylesheet" crossorigin href="$1" media="print" onload="this.media=\'all\'" /><noscript><link rel="stylesheet" crossorigin href="$1" /></noscript>'
-          );
-        },
-      },
     ],
     resolve: {
       dedupe: ['react', 'react-dom'],
@@ -37,7 +27,39 @@ export default defineConfig(() => {
       ],
     },
     build: {
+      target: 'es2020',
       sourcemap: false,
+      cssCodeSplit: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            if (
+              id.includes('/react-router') ||
+              id.includes('/@remix-run/')
+            ) {
+              return 'vendor-router';
+            }
+            if (id.includes('/motion/') || id.includes('/framer-motion/')) {
+              return 'vendor-motion';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('/qrcode/')) {
+              return 'vendor-qrcode';
+            }
+            return 'vendor-misc';
+          },
+        },
+      },
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

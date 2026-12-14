@@ -1156,7 +1156,7 @@ export const PricingPage: React.FC = () => {
                 </h2>
               </div>
               <Link
-                to="/app/marketing"
+                to="/app/sponsored"
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0057FF] hover:bg-[#1D6BFF] text-white text-xs font-extrabold transition-colors whitespace-nowrap shrink-0"
               >
                 <span>پنل تبلیغات سالن</span>
@@ -1308,9 +1308,10 @@ export const AboutPage: React.FC = () => {
             <div className="lg:col-span-5 rounded-3xl overflow-hidden border border-[#E2E8F0] bg-[#061138] relative min-h-[260px]">
               {!heroImgError ? (
                 <img
-                  src="/assets/beauty/salon-women-2.jpg"
+                  src="/assets/beauty/salon-women-2.webp"
                   alt="فضای مدرن سالن زیبایی و تجربه رزرو آنلاین تایم‌تو"
                   loading="lazy"
+                  decoding="async"
                   onError={() => setHeroImgError(true)}
                   className="w-full h-full object-cover"
                 />

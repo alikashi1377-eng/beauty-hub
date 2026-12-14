@@ -166,7 +166,7 @@ export const BusinessDashboardOverview: React.FC<
             </span>
           </div>
           <Link
-            to="/app/marketing"
+            to="/app/sponsored"
             className="text-xs font-extrabold text-[#00E5FF] hover:underline whitespace-nowrap"
           >
             مدیریت تبلیغات ←

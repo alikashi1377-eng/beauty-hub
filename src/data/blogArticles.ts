@@ -70,7 +70,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     publishedJalali: '۱۸ آذر ۱۴۰۵',
     publishedIso: '2026-12-09',
     updatedIso: '2026-12-12',
-    coverImage: '/assets/beauty/salon-women-1.jpg',
+    coverImage: '/assets/beauty/salon-women-1.webp',
     coverAlt: 'مدیریت حرفه‌ای سالن زیبایی و کاهش کنسلی نوبت‌ها در تایم‌تو',
     featured: true,
     keywords: [
@@ -154,7 +154,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     publishedJalali: '۱۵ آذر ۱۴۰۵',
     publishedIso: '2026-12-06',
     updatedIso: '2026-12-11',
-    coverImage: '/assets/beauty/specialist-w-1.jpg',
+    coverImage: '/assets/beauty/specialist-w-1.webp',
     coverAlt: 'افزایش رزرو آنلاین از طریق بیو و استوری اینستاگرام برای متخصصان زیبایی',
     featured: true,
     keywords: [
@@ -235,7 +235,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     publishedJalali: '۱۲ آذر ۱۴۰۵',
     publishedIso: '2026-12-03',
     updatedIso: '2026-12-10',
-    coverImage: '/assets/beauty/skin-facial-1.jpg',
+    coverImage: '/assets/beauty/skin-facial-1.webp',
     coverAlt: 'فیشیال تخصصی پوست و انتخاب مرکز لیزر معتبر برای رزرو آنلاین',
     featured: true,
     keywords: [
@@ -317,7 +317,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     publishedJalali: '۹ آذر ۱۴۰۵',
     publishedIso: '2026-11-30',
     updatedIso: '2026-12-08',
-    coverImage: '/assets/beauty/barber-men-1.jpg',
+    coverImage: '/assets/beauty/barber-men-1.webp',
     coverAlt: 'مدیریت نوبت‌دهی تیمی در آرایشگاه مردانه و سالن زیبایی با تایم‌تو',
     keywords: [
       'مدیریت پرسنل سالن زیبایی',
@@ -384,7 +384,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     publishedJalali: '۶ آذر ۱۴۰۵',
     publishedIso: '2026-11-27',
     updatedIso: '2026-12-06',
-    coverImage: '/assets/beauty/nail-art-1.jpg',
+    coverImage: '/assets/beauty/nail-art-1.webp',
     coverAlt: 'کاشت و لمینت ناخن حرفه‌ای و مراقبت‌های پس از انجام خدمت',
     keywords: [
       'مراقبت بعد از کاشت ناخن',
@@ -452,7 +452,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     publishedJalali: '۳ آذر ۱۴۰۵',
     publishedIso: '2026-11-24',
     updatedIso: '2026-12-12',
-    coverImage: '/assets/beauty/hair-color-1.jpg',
+    coverImage: '/assets/beauty/hair-color-1.webp',
     coverAlt: 'آموزش راه‌اندازی پنل و صفحه رزرو آنلاین تایم‌تو',
     keywords: [
       'آموزش تایم تو',

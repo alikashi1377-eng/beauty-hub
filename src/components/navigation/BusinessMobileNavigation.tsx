@@ -83,7 +83,23 @@ export const SETTINGS_HUB_SUBPAGE_META: Record<
   },
   '/app/marketing': {
     category: 'بازاریابی و مشتریان',
-    title: 'تخفیف‌ها و پیامک مشتریان',
+    title: 'ارسال پیامک مشتریان',
+  },
+  '/app/discounts': {
+    category: 'بازاریابی و مشتریان',
+    title: 'کدهای تخفیف خدمات',
+  },
+  '/app/sms': {
+    category: 'بازاریابی و مشتریان',
+    title: 'ارسال پیامک مشتریان',
+  },
+  '/app/campaigns': {
+    category: 'بازاریابی و مشتریان',
+    title: 'کمپین‌های تخفیف',
+  },
+  '/app/sponsored': {
+    category: 'تبلیغات و رشد',
+    title: 'تبلیغات و جایگاه ویژه',
   },
   '/app/story-maker': {
     category: 'بازاریابی و مشتریان',
@@ -157,6 +173,10 @@ export const BUSINESS_PRIMARY_NAV_GROUPS: BusinessPrimaryNavGroup[] = [
       '/app/gallery',
       '/app/profile',
       '/app/marketing',
+      '/app/discounts',
+      '/app/sms',
+      '/app/campaigns',
+      '/app/sponsored',
       '/app/story-maker',
       '/app/workshops',
       '/app/settings',
@@ -586,7 +606,19 @@ export const BusinessCategorySubTabs: React.FC = () => {
 
   // نوار بازگشت مینیمال برای زیرصفحه‌های داخل بخش «تنظیمات و مدیریت» در موبایل
   if (activeGroup.id === 'more' && normalizedPath !== '/app/more') {
-    const meta = SETTINGS_HUB_SUBPAGE_META[normalizedPath];
+    let meta = SETTINGS_HUB_SUBPAGE_META[normalizedPath];
+    if (normalizedPath === '/app/marketing') {
+      const tab = new URLSearchParams(location.search).get('tab')?.toLowerCase();
+      if (tab === 'discounts') {
+        meta = SETTINGS_HUB_SUBPAGE_META['/app/discounts'];
+      } else if (tab === 'campaigns') {
+        meta = SETTINGS_HUB_SUBPAGE_META['/app/campaigns'];
+      } else if (tab === 'sponsored') {
+        meta = SETTINGS_HUB_SUBPAGE_META['/app/sponsored'];
+      } else {
+        meta = SETTINGS_HUB_SUBPAGE_META['/app/sms'];
+      }
+    }
     return (
       <div
         data-testid="mobile-settings-subpage-backbar"

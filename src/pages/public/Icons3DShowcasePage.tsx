@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Maximize2, X, Layers, LayoutGrid, Sparkles } from 'lucide-react';
-import bookingCalendarIcon from '../../assets/images/timeto_booking_calendar_1796730691657.jpg';
-import laserSkincareIcon from '../../assets/images/timeto_laser_skincare_1796730689784.jpg';
-import hairBeautyIcon from '../../assets/images/timeto_hair_beauty_1796730695403.jpg';
-import nailsGlamIcon from '../../assets/images/timeto_nails_glam_1796730692983.jpg';
-import walletPaymentIcon from '../../assets/images/timeto_wallet_payment_1796730693886.jpg';
-import storyStudioIcon from '../../assets/images/timeto_story_studio_1796730696504.jpg';
+import bookingCalendarIcon from '../../assets/images/timeto_booking_calendar_1796730691657.webp';
+import laserSkincareIcon from '../../assets/images/timeto_laser_skincare_1796730689784.webp';
+import hairBeautyIcon from '../../assets/images/timeto_hair_beauty_1796730695403.webp';
+import nailsGlamIcon from '../../assets/images/timeto_nails_glam_1796730692983.webp';
+import walletPaymentIcon from '../../assets/images/timeto_wallet_payment_1796730693886.webp';
+import storyStudioIcon from '../../assets/images/timeto_story_studio_1796730696504.webp';
 
 interface Icon3DItem {
   id: string;

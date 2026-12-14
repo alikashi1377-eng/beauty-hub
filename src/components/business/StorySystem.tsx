@@ -14,7 +14,7 @@ import { buildSalonBookingTargetUrl } from '../../utils/panelBusinessLogic';
 import { Button } from '../ui/Button';
 import { ProfilePhotoUploader } from '../ui/ProfilePhotoUploader';
 
-export const DEFAULT_STORY_COVER_URL = '/assets/beauty/story-cover-default.jpg';
+export const DEFAULT_STORY_COVER_URL = '/assets/beauty/salon-women-1.webp';
 
 export const STORY_COVER_PRESETS: ReadonlyArray<{
   id: string;
@@ -29,27 +29,27 @@ export const STORY_COVER_PRESETS: ReadonlyArray<{
   {
     id: 'skin-facial',
     label: 'پوست و فیشیال',
-    url: '/assets/beauty/skin-facial-1.jpg',
+    url: '/assets/beauty/skin-facial-1.webp',
   },
   {
     id: 'hair-color',
     label: 'مو و رنگ',
-    url: '/assets/beauty/hair-color-1.jpg',
+    url: '/assets/beauty/hair-color-1.webp',
   },
   {
     id: 'makeup-bridal',
     label: 'میکاپ و عروس',
-    url: '/assets/beauty/makeup-bridal-1.jpg',
+    url: '/assets/beauty/makeup-bridal-1.webp',
   },
   {
     id: 'nail-art',
     label: 'ناخن و دیزاین',
-    url: '/assets/beauty/nail-art-1.jpg',
+    url: '/assets/beauty/nail-art-1.webp',
   },
   {
     id: 'salon-space',
     label: 'فضای سالن',
-    url: '/assets/beauty/salon-women-1.jpg',
+    url: '/assets/beauty/salon-women-2.webp',
   },
 ];
 

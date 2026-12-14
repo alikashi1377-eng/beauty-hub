@@ -12,7 +12,9 @@ import {
   buildPageSeoMetadata,
   buildSitemapXml,
   injectSeoIntoHtml,
+  isIndexablePublicBusiness,
   normalizeBaseUrl,
+  resolvePublicBusinessCanonicalPath,
   SEO_DEFAULT_ORIGIN,
 } from '../../src/utils/seoEngine';
 
@@ -25,6 +27,10 @@ interface CachedSeoSnapshot {
 
 const SEO_CACHE_TTL_MS = 60_000;
 let cachedSnapshot: CachedSeoSnapshot | null = null;
+
+export function invalidateSeoSnapshotCache(): void {
+  cachedSnapshot = null;
+}
 
 export function resolveServerSiteBaseUrl(req?: Request): string {
   const envUrl = (process.env.APP_URL || '').trim();
@@ -139,5 +145,16 @@ export async function renderSeoInjectedHtml(
     categories: snapshot.categories,
   });
 
-  return injectSeoIntoHtml(rawHtml, meta, baseUrl);
+  const extraNoscriptLinks =
+    meta.robots === 'index, follow'
+      ? snapshot.businesses
+          .filter((b) => isIndexablePublicBusiness(b))
+          .slice(0, 8)
+          .map((b) => ({
+            label: b.name,
+            href: resolvePublicBusinessCanonicalPath(b),
+          }))
+      : [];
+
+  return injectSeoIntoHtml(rawHtml, meta, baseUrl, extraNoscriptLinks);
 }

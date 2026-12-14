@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
   Calendar,
@@ -60,14 +60,13 @@ import {
   createCustomServiceLineSlug,
   getBusinessAllCategorySlugs,
   getBusinessTypeDisplayLabel,
+  getProfileServiceLineOptions,
   getServiceLineLabel,
   hasValidIranianSheba,
   isCustomServiceLineSlug,
   isHostCenterBusiness,
   normalizeBusinessCategorySlugs,
   resolveBusinessDomainKitCategories,
-  SPECIALIST_SERVICE_LINE_OPTIONS,
-  WOMEN_SALON_SERVICE_LINE_OPTIONS,
 } from '../../utils/clinicAffiliationLogic';
 import {
   buildSafeServiceCategorySlug,
@@ -162,11 +161,9 @@ import {
 import { computeBusinessProfileCompletion } from '../../components/business/BusinessProfileCompletionWidget';
 import { BusinessStoriesBar } from '../../components/business/BusinessStoriesBar';
 import {
-  AddStoryCircleButton,
   DEFAULT_STORY_COVER_URL,
   InstagramStoryCircle,
   InstagramStoryViewerModal,
-  QuickStoryComposerModal,
   STORY_COVER_PRESETS,
 } from '../../components/business/StorySystem';
 import { BusinessQrCodeCard } from '../../components/business/BusinessQrCodeCard';
@@ -3274,7 +3271,7 @@ export const BusinessServicesPage: React.FC = () => {
                   <span className="hidden sm:inline">ساخت پکیج چندمرحله‌ای</span>
                 </Button>
                 <Link
-                  to="/app/marketing?tab=discounts"
+                  to="/app/discounts"
                   className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] sm:text-xs font-extrabold text-rose-700 hover:bg-rose-100 transition-colors"
                 >
                   <Tag className="w-3.5 h-3.5" />
@@ -4891,6 +4888,7 @@ export const BusinessStaffPage: React.FC = () => {
   const [customStaffHours, setCustomStaffHours] = useState<WorkingHourItem[]>(
     () => buildDefaultStaffWorkingHours(currentBiz?.workingHours)
   );
+  const [showAdvancedStaffFields, setShowAdvancedStaffFields] = useState(false);
   const [upgradeModalPlan, setUpgradeModalPlan] =
     useState<CheckoutItemPayload | null>(null);
 
@@ -4945,6 +4943,7 @@ export const BusinessStaffPage: React.FC = () => {
     setStaffExperienceYears('');
     setUseCustomStaffSchedule(false);
     setCustomStaffHours(buildDefaultStaffWorkingHours(currentBiz?.workingHours));
+    setShowAdvancedStaffFields(false);
     setModalOpen(true);
   };
 
@@ -4990,6 +4989,7 @@ export const BusinessStaffPage: React.FC = () => {
         ? buildDefaultStaffWorkingHours(sp.customWorkingHours)
         : buildDefaultStaffWorkingHours(currentBiz?.workingHours)
     );
+    setShowAdvancedStaffFields(hasCustom);
     setModalOpen(true);
   };
 
@@ -5096,135 +5096,89 @@ export const BusinessStaffPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        title={
-          isCurrentHostCenter
-            ? 'تیم متخصصان و همکاران مجموعه'
-            : 'متخصصان و پرسنل'
-        }
-        subtitle={`پرسنل داخلی: ${toPersianDigits(
-          effectiveStaffList.length
-        )} نفر${
-          isCurrentHostCenter
-            ? ` · متخصصان مستقل متصل: ${toPersianDigits(hostAffiliatedActiveCount)} نفر`
-            : ''
-        }`}
-        actions={
-          !isCurrentHostCenter ? (
-            <Button variant="primary" size="sm" onClick={() => openAdd()}>
-              <Plus className="w-4 h-4" />
-              <span>افزودن پرسنل داخلی</span>
-            </Button>
-          ) : undefined
-        }
-      />
-
-      {isCurrentHostCenter && currentBiz ? (
-        <div
-          data-testid="staff-mode-selector"
-          className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
-        >
+    <div className="max-w-[920px] mx-auto space-y-4">
+      {/* نوار بالای صفحه: سوییچ ساده تب‌ها + یک دکمه اقدام اصلی */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {isCurrentHostCenter && currentBiz ? (
           <div
-            data-testid="staff-tab-internal"
-            className={`rounded-2xl border p-3.5 transition-all flex items-start justify-between gap-2.5 ${
-              staffHubTab === 'internal'
-                ? 'border-[#0057FF] bg-[#EFF6FF]/75 ring-1 ring-[#0057FF]/25'
-                : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
-            }`}
+            data-testid="staff-mode-selector"
+            role="tablist"
+            aria-label="بخش‌های مدیریت تیم"
+            className="inline-flex items-center p-1 rounded-2xl bg-[#EEF3FA] border border-[#E2E8F0] gap-1 max-w-full"
           >
             <button
               type="button"
+              role="tab"
+              aria-selected={staffHubTab === 'internal'}
+              data-testid="staff-tab-internal"
               onClick={() => setStaffHubTab('internal')}
-              className="space-y-1 min-w-0 flex-1 text-right cursor-pointer"
-            >
-              <div className="flex items-center gap-2">
-                <span className="text-xs sm:text-sm font-black text-[#061138]">
-                  پرسنل داخلی سالن ({toPersianDigits(effectiveStaffList.length)})
-                </span>
-                {staffHubTab === 'internal' ? (
-                  <span className="w-2 h-2 rounded-full bg-[#0057FF] shrink-0" />
-                ) : null}
-              </div>
-              <p className="text-[11px] font-medium text-[#475569] leading-relaxed">
-                پنل جدا ندارد؛ نوبت‌ها، پیامک‌ها و تعرفه خدمات از همین پنل مدیریت می‌شود (با امکان تعیین روزهای حضور اختصاصی).
-              </p>
-            </button>
-
-            <button
-              type="button"
-              data-testid="open-add-internal-staff-icon-btn"
-              title="افزودن پرسنل داخلی جدید"
-              aria-label="افزودن پرسنل داخلی جدید"
-              onClick={() => {
-                setStaffHubTab('internal');
-                openAdd();
-              }}
-              className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer tabular-nums ${
                 staffHubTab === 'internal'
-                  ? 'border-[#0057FF] bg-[#0057FF] text-white hover:bg-[#0044CC]'
-                  : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#0057FF] hover:bg-[#0057FF] hover:text-white hover:border-[#0057FF]'
+                  ? 'bg-white text-[#061138] shadow-xs'
+                  : 'text-[#475569] hover:text-[#061138]'
               }`}
             >
-              <UserPlus className="w-4 h-4" />
-              <span>افزودن</span>
+              پرسنل داخلی ({toPersianDigits(effectiveStaffList.length)})
             </button>
-          </div>
 
-          <div
-            data-testid="staff-tab-affiliated"
-            className={`rounded-2xl border p-3.5 transition-all flex items-start justify-between gap-2.5 ${
-              staffHubTab === 'affiliated'
-                ? 'border-[#0057FF] bg-[#EFF6FF]/75 ring-1 ring-[#0057FF]/25'
-                : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
-            }`}
-          >
             <button
               type="button"
+              role="tab"
+              aria-selected={staffHubTab === 'affiliated'}
+              data-testid="staff-tab-affiliated"
               onClick={() => setStaffHubTab('affiliated')}
-              className="space-y-1 min-w-0 flex-1 text-right cursor-pointer"
-            >
-              <div className="flex items-center gap-2">
-                <span className="text-xs sm:text-sm font-black text-[#061138]">
-                  متخصصان مستقل (پنل و تقویم جدا)
-                </span>
-                {incomingAffRequestsCount > 0 ? (
-                  <span className="px-1.5 py-0.5 rounded-full bg-[#0057FF] text-white text-[10px] font-black tabular-nums">
-                    {toPersianDigits(incomingAffRequestsCount)} درخواست
-                  </span>
-                ) : staffHubTab === 'affiliated' ? (
-                  <span className="w-2 h-2 rounded-full bg-[#0057FF] shrink-0" />
-                ) : null}
-              </div>
-              <p className="text-[11px] font-medium text-[#475569] leading-relaxed">
-                همکارانی که خودشان پروفایل، تقویم و قیمت مستقل در تایم‌تو دارند و با دعوت شما به صفحه سالن متصل می‌شوند.
-              </p>
-            </button>
-
-            <button
-              type="button"
-              data-testid="open-invite-specialist-icon-btn"
-              title="دعوت متخصص مستقل با شماره موبایل"
-              aria-label="دعوت متخصص مستقل با شماره موبایل"
-              onClick={() => {
-                setStaffHubTab('affiliated');
-                setInviteSpecialistModalOpen(true);
-              }}
-              className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer inline-flex items-center gap-1.5 tabular-nums ${
                 staffHubTab === 'affiliated'
-                  ? 'border-[#0057FF] bg-[#0057FF] text-white hover:bg-[#0044CC]'
-                  : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#0057FF] hover:bg-[#0057FF] hover:text-white hover:border-[#0057FF]'
+                  ? 'bg-white text-[#061138] shadow-xs'
+                  : 'text-[#475569] hover:text-[#061138]'
               }`}
             >
-              <UserPlus className="w-4 h-4" />
-              <span>دعوت</span>
+              <span>
+                همکاران مستقل ({toPersianDigits(hostAffiliatedActiveCount)})
+              </span>
+              {incomingAffRequestsCount > 0 ? (
+                <span className="px-1.5 py-0.5 rounded-md bg-[#0057FF] text-white text-[10px] font-black leading-none">
+                  +{toPersianDigits(incomingAffRequestsCount)}
+                </span>
+              ) : null}
             </button>
           </div>
-        </div>
-      ) : null}
+        ) : (
+          <h1 className="text-sm sm:text-base font-black text-[#061138] tabular-nums">
+            متخصصان و پرسنل ({toPersianDigits(effectiveStaffList.length)} نفر)
+          </h1>
+        )}
+
+        {isCurrentHostCenter && staffHubTab === 'affiliated' ? (
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            data-testid="open-invite-specialist-icon-btn"
+            onClick={() => setInviteSpecialistModalOpen(true)}
+            className="whitespace-nowrap shrink-0"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>دعوت همکار</span>
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            data-testid="open-add-internal-staff-icon-btn"
+            onClick={() => openAdd()}
+            className="whitespace-nowrap shrink-0"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>افزودن پرسنل</span>
+          </Button>
+        )}
+      </div>
 
       {isCurrentHostCenter && currentBiz ? (
         <ServiceLineAssignmentCard
+          defaultCollapsed
           business={currentBiz}
           services={services.filter((s) => s.businessId === currentBiz.id)}
           internalSpecialists={specialists}
@@ -5331,172 +5285,183 @@ export const BusinessStaffPage: React.FC = () => {
       ) : (
         <>
           {isFreePlan ? (
-            <PlanUpgradeLockBanner
-              featureTitle="افزودن چندین متخصص و مدیریت تقویم مجزا برای هر پرسنل"
-              description="در پلن شروع رایگان حداکثر ۱ متخصص قابل ثبت است. برای افزودن تا ۱۰ متخصص (پلن حرفه‌ای) یا نامحدود (پلن VIP)، اشتراک سالن خود را ارتقا دهید."
-            />
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs">
+              <span className="font-semibold text-[#475569] tabular-nums">
+                {isLimitReached
+                  ? `ظرفیت پلن رایگان (${toPersianDigits(staffLimitCount)} متخصص) تکمیل است`
+                  : `سهمیه پلن رایگان: تا ${toPersianDigits(staffLimitCount)} متخصص`}
+              </span>
+              <Link
+                to="/app/subscription"
+                className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap"
+              >
+                ارتقا پلن ←
+              </Link>
+            </div>
           ) : null}
 
           {effectiveStaffList.length === 0 ? (
-        <div className="space-y-3">
-          <div className="rounded-3xl border-2 border-[#0057FF] bg-[#EFF6FF] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <p className="text-sm font-black text-[#061138]">
-                آیا خودتان به عنوان متخصص اصلی خدمات را انجام می‌دهید؟
-              </p>
-              <p className="text-xs text-[#334155] leading-relaxed">
-                با یک کلیک، نام و تصویر پروفایل شما به عنوان متخصص اصلی ثبت شده و مستقیم به مرحله بعد می‌روید.
-              </p>
-            </div>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                if (!currentBiz) return;
-                const ownerSpec: SpecialistItem = {
-                  id: `temp-owner-${Date.now()}`,
-                  businessId: currentBiz.id,
-                  slug: `staff-owner-${Date.now()}`,
-                  fullName:
-                    currentBiz.ownerName?.trim() ||
-                    currentBiz.name?.trim() ||
-                    'متخصص اصلی سالن',
-                  roleTitle: 'متخصص و مدیر مجموعه',
-                  avatarUrl: currentBiz.avatarUrl || undefined,
-                  experienceYears: 5,
-                  rating: 5,
-                  reviewCount: 1,
-                  specialties: ['خدمات تخصصی زیبایی'],
-                  bio:
-                    currentBiz.shortDescription ||
-                    'ارائه خدمات تخصصی با وقت قبلی.',
-                  isIndependent: false,
-                  isActive: true,
-                };
-                addSpecialist(ownerSpec);
-                const updatedCompletion = computeBusinessProfileCompletion({
-                  business: currentBiz,
-                  services,
-                  specialists: [...specialists, ownerSpec],
-                  affiliations,
-                });
-                if (updatedCompletion.isReadyForPublicShowcase) {
-                  try {
-                    window.localStorage.setItem(
-                      `timeto_biz_ready_v1_${currentBiz.id}`,
-                      '1'
-                    );
-                  } catch {
-                    // ignore
-                  }
-                  showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
-                  setTimeout(() => navigate('/app'), 250);
-                } else {
-                  showToast('شما به عنوان متخصص ثبت شدید ✓');
-                }
-              }}
-            >
-              <Check className="w-4 h-4" />
-              <span>ثبت سریع خودم به عنوان متخصص ✓</span>
-            </Button>
-          </div>
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#F1F5F9]">
+                <p className="text-xs sm:text-sm font-extrabold text-[#061138]">
+                  خودتان خدمات را انجام می‌دهید؟
+                </p>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    if (!currentBiz) return;
+                    const ownerSpec: SpecialistItem = {
+                      id: `temp-owner-${Date.now()}`,
+                      businessId: currentBiz.id,
+                      slug: `staff-owner-${Date.now()}`,
+                      fullName:
+                        currentBiz.ownerName?.trim() ||
+                        currentBiz.name?.trim() ||
+                        'متخصص اصلی سالن',
+                      roleTitle: 'متخصص و مدیر مجموعه',
+                      avatarUrl: currentBiz.avatarUrl || undefined,
+                      experienceYears: 5,
+                      rating: 5,
+                      reviewCount: 1,
+                      specialties: ['خدمات تخصصی زیبایی'],
+                      bio:
+                        currentBiz.shortDescription ||
+                        'ارائه خدمات تخصصی با وقت قبلی.',
+                      isIndependent: false,
+                      isActive: true,
+                    };
+                    addSpecialist(ownerSpec);
+                    const updatedCompletion = computeBusinessProfileCompletion({
+                      business: currentBiz,
+                      services,
+                      specialists: [...specialists, ownerSpec],
+                      affiliations,
+                    });
+                    if (updatedCompletion.isReadyForPublicShowcase) {
+                      try {
+                        window.localStorage.setItem(
+                          `timeto_biz_ready_v1_${currentBiz.id}`,
+                          '1'
+                        );
+                      } catch {
+                        // ignore
+                      }
+                      showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
+                      setTimeout(() => navigate('/app'), 250);
+                    } else {
+                      showToast('شما به عنوان متخصص ثبت شدید ✓');
+                    }
+                  }}
+                >
+                  <Check className="w-4 h-4" />
+                  <span>ثبت خودم به‌عنوان متخصص</span>
+                </Button>
+              </div>
 
-          <EmptyState
-            title="یا متخصص جدیدی به تیم سالن اضافه کنید"
-            description="اولین متخصص یا عضو تیم سالن خود را اضافه کنید تا مشتریان بتوانند هنگام رزرو آنلاین، متخصص دلخواهشان را انتخاب نمایند."
-            actionLabel="افزودن متخصص با فرم کامل"
-            onAction={() => openAdd()}
-          />
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {effectiveStaffList.map((sp) => {
-            const effectiveAvatar =
-              sp.avatarUrl?.trim() || currentBiz?.avatarUrl?.trim() || undefined;
-            return (
-              <Card key={sp.id} className="space-y-4 flex flex-col justify-between">
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs font-medium text-[#64748B]">
+                  هنوز پرسنل داخلی ثبت نشده است.
+                </p>
+                <Button variant="outline" size="sm" onClick={() => openAdd()}>
+                  <Plus className="w-4 h-4" />
+                  <span>افزودن با فرم</span>
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white divide-y divide-[#F1F5F9] overflow-hidden">
+              {effectiveStaffList.map((sp) => {
+                const effectiveAvatar =
+                  sp.avatarUrl?.trim() || currentBiz?.avatarUrl?.trim() || undefined;
+                const schedSummary = getStaffScheduleSummaryLabel(sp);
+                const isActive = sp.isActive !== false;
+                const shownSpecs = sp.specialties.slice(0, 3);
+                const extraSpecsCount = sp.specialties.length - shownSpecs.length;
+
+                return (
+                  <div
+                    key={sp.id}
+                    className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F8FAFF]/60 transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
                       <Avatar
                         name={sp.fullName}
                         imageUrl={effectiveAvatar}
                         showPhoto
-                        size="lg"
+                        size="md"
                         tone="violet"
                       />
-                      <div>
-                        <h2 className="text-base font-extrabold text-[#1E1B2E]">
-                          {sp.fullName}
-                        </h2>
-                        <p className="text-xs text-[#0057FF] font-bold mt-0.5">
-                          {sp.roleTitle}
-                        </p>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h2 className="text-sm font-extrabold text-[#061138] truncate">
+                            {sp.fullName}
+                          </h2>
+                          <span className="text-[#CBD5E1]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-xs font-bold text-[#0057FF] truncate">
+                            {sp.roleTitle}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-medium text-[#64748B] tabular-nums">
+                          <span>{schedSummary.label}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{toPersianDigits(sp.experienceYears)} سال سابقه</span>
+                          {shownSpecs.length > 0 ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate max-w-[260px] sm:max-w-[340px]">
+                                {shownSpecs.join('، ')}
+                                {extraSpecsCount > 0
+                                  ? ` (+${toPersianDigits(extraSpecsCount)})`
+                                  : ''}
+                              </span>
+                            </>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateSpecialist(sp.id, {
-                          isActive: !(sp.isActive ?? true),
-                        })
-                      }
-                      className="cursor-pointer"
-                    >
-                      <StatusBadge
-                        label={sp.isActive !== false ? 'تقویم فعال' : 'غیرفعال'}
-                        tone={sp.isActive !== false ? 'success' : 'neutral'}
-                      />
-                    </button>
-                  </div>
-                  <p className="text-xs text-[#6B6480] leading-relaxed">{sp.bio}</p>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {sp.specialties.map((skill) => (
-                      <span
-                        key={skill}
-                        className="px-2.5 py-1 rounded-lg bg-[#FAF8FF] border border-[#E6E0F5] text-[11px] font-semibold text-[#6B6480]"
-                      >
-                        {skill}
-                      </span>
-                    ))}
-                  </div>
-                  {(() => {
-                    const schedSummary = getStaffScheduleSummaryLabel(sp);
-                    return (
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#475569] pt-0.5">
-                        <Clock className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
-                        <span>{schedSummary.label}</span>
-                      </div>
-                    );
-                  })()}
-                </div>
 
-                <div className="pt-3.5 border-t border-[#E6E0F5] flex items-center justify-between text-xs">
-                  <span className="text-[#6B6480] font-semibold tabular-nums">
-                    سابقه: {toPersianDigits(sp.experienceYears)} سال · امتیاز: ★{' '}
-                    {toPersianDigits(sp.rating)}
-                  </span>
-                  <Button variant="outline" size="sm" onClick={() => openEdit(sp)}>
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>ویرایش مشخصات و ساعات حضور</span>
-                  </Button>
-                </div>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateSpecialist(sp.id, {
+                            isActive: !isActive,
+                          })
+                        }
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                          isActive
+                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70'
+                            : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isActive ? 'فعال' : 'غیرفعال'}
+                      </button>
+
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => openEdit(sp)}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>ویرایش</span>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </>
       )}
 
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={
-          editingStaff
-            ? 'ویرایش مشخصات و عکس پروفایل متخصص'
-            : 'افزودن متخصص جدید'
-        }
+        title={editingStaff ? 'ویرایش مشخصات متخصص' : 'افزودن پرسنل جدید'}
       >
         <form onSubmit={handleSaveStaff} className="space-y-4">
           <div className="space-y-2">
@@ -5504,7 +5469,7 @@ export const BusinessStaffPage: React.FC = () => {
               value={staffAvatarUrl}
               businessName={fullName || currentBiz?.name}
               shape="round"
-              label="عکس پروفایل متخصص (نمایش در مرحله انتخاب متخصص رزرو آنلاین)"
+              label="عکس پروفایل متخصص"
               onChange={(url) => setStaffAvatarUrl(url)}
             />
             {currentBiz?.avatarUrl &&
@@ -5515,20 +5480,20 @@ export const BusinessStaffPage: React.FC = () => {
                 className="text-xs font-extrabold text-[#0057FF] hover:underline cursor-pointer inline-flex items-center gap-1"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>استفاده از همان عکس پروفایل اصلی سالن</span>
+                <span>استفاده از عکس سالن</span>
               </button>
             ) : null}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <FormField id="stf-name" label="نام و نام خانوادگی متخصص" required>
+            <FormField id="stf-name" label="نام و نام خانوادگی" required>
               <Input
                 id="stf-name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
               />
             </FormField>
-            <FormField id="stf-role" label="عنوان تخصصی / سمت" required>
+            <FormField id="stf-role" label="سمت / تخصص" required>
               <Input
                 id="stf-role"
                 value={roleTitle}
@@ -5540,12 +5505,9 @@ export const BusinessStaffPage: React.FC = () => {
           {isCurrentHostCenter && hostLineOptionsForInternal.length > 0 ? (
             <div className="space-y-1.5">
               <label className="block text-xs font-extrabold text-[#061138]">
-                لاین‌های خدماتی این پرسنل در مجموعه
+                لاین‌های خدماتی
               </label>
-              <p className="text-[11px] text-slate-500">
-                مشتری وقتی یک لاین خدماتی را انتخاب می‌کند، فقط پرسنل و متخصصان همان لاین نمایش داده می‌شوند.
-              </p>
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <div className="flex flex-wrap gap-1.5">
                 {hostLineOptionsForInternal.map((opt) => {
                   const active = selectedInternalLineSlugs.includes(
                     opt.categorySlug
@@ -5575,158 +5537,184 @@ export const BusinessStaffPage: React.FC = () => {
             </div>
           ) : null}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField id="stf-exp" label="سابقه کار (سال)">
-              <Input
-                id="stf-exp"
-                type="number"
-                min={1}
-                max={60}
-                value={staffExperienceYears}
-                onChange={(e) => setStaffExperienceYears(e.target.value)}
-              />
-            </FormField>
-            <div className="sm:col-span-2">
-              <FormField
-                id="stf-specs"
-                label="سایر مهارت‌ها (اختیاری - با ویرگول جدا کنید)"
-              >
-                <Input
-                  id="stf-specs"
-                  value={specialtiesText}
-                  onChange={(e) => setSpecialtiesText(e.target.value)}
-                />
-              </FormField>
-            </div>
-          </div>
-
-          <FormField id="stf-bio" label="معرفی کوتاه متخصص (اختیاری)">
-            <Textarea
-              id="stf-bio"
-              rows={2}
-              value={staffBio}
-              onChange={(e) => setStaffBio(e.target.value)}
-              placeholder="توضیح کوتاه درباره تخصص و تجربه کاری..."
-            />
-          </FormField>
-
-          {/* برنامه حضور اختصاصی پرسنل داخلی */}
-          <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-3">
-            <div className="space-y-1">
-              <p className="text-xs font-extrabold text-[#061138] flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
-                <span>روزها و ساعات حضور این پرسنل</span>
-              </p>
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setUseCustomStaffSchedule(false)}
-                  className={`rounded-xl border px-3 py-2 text-[11px] font-extrabold transition cursor-pointer ${
-                    !useCustomStaffSchedule
-                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                      : 'border-[#CBD5E1] bg-white text-[#475569]'
-                  }`}
-                >
-                  هم‌زمان با ساعات سالن
-                </button>
-                <button
-                  type="button"
-                  data-testid="staff-custom-schedule-toggle"
-                  onClick={() => setUseCustomStaffSchedule(true)}
-                  className={`rounded-xl border px-3 py-2 text-[11px] font-extrabold transition cursor-pointer ${
-                    useCustomStaffSchedule
-                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                      : 'border-[#CBD5E1] bg-white text-[#475569]'
-                  }`}
-                >
-                  تعیین برنامه اختصاصی
-                </button>
+          {/* بخش جمع‌شونده تنظیمات فرعی و ساعات حضور اختصاصی */}
+          <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedStaffFields((prev) => !prev)}
+              aria-expanded={showAdvancedStaffFields}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right cursor-pointer hover:bg-[#EFF6FF]/50 transition-colors"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#061138]">
+                  تنظیمات تکمیلی و ساعات حضور
+                </p>
+                <p className="text-[11px] text-[#64748B] truncate">
+                  سابقه، مهارت‌های بیشتر، معرفی کوتاه و برنامه اختصاصی
+                </p>
               </div>
-            </div>
+              <ChevronDown
+                className={`w-4 h-4 text-[#64748B] shrink-0 transition-transform ${
+                  showAdvancedStaffFields ? 'rotate-180 text-[#0057FF]' : ''
+                }`}
+              />
+            </button>
 
-            {useCustomStaffSchedule ? (
-              <div className="space-y-1.5 pt-1">
-                {customStaffHours.map((day, idx) => (
-                  <div
-                    key={day.dayName}
-                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs ${
-                      day.isOpen
-                        ? 'border-[#CBD5E1] bg-white'
-                        : 'border-[#E2E8F0] bg-[#F1F5F9]/70 opacity-75'
-                    }`}
-                  >
-                    <label className="inline-flex items-center gap-2 font-extrabold text-[#061138] cursor-pointer min-w-[82px]">
-                      <input
-                        type="checkbox"
-                        checked={day.isOpen}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setCustomStaffHours((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, isOpen: checked } : item
-                            )
-                          );
-                        }}
-                        className="rounded border-slate-300 text-[#0057FF] focus:ring-[#0057FF]"
+            {showAdvancedStaffFields ? (
+              <div className="px-3.5 pb-3.5 pt-2 border-t border-[#E2E8F0] space-y-3 bg-white">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <FormField id="stf-exp" label="سابقه کار (سال)">
+                    <Input
+                      id="stf-exp"
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={staffExperienceYears}
+                      onChange={(e) => setStaffExperienceYears(e.target.value)}
+                    />
+                  </FormField>
+                  <div className="sm:col-span-2">
+                    <FormField
+                      id="stf-specs"
+                      label="مهارت‌های بیشتر (با ویرگول جدا کنید)"
+                    >
+                      <Input
+                        id="stf-specs"
+                        value={specialtiesText}
+                        onChange={(e) => setSpecialtiesText(e.target.value)}
                       />
-                      <span>{day.dayName}</span>
-                    </label>
-
-                    {day.isOpen ? (
-                      <div className="flex items-center gap-1.5 tabular-nums">
-                        <select
-                          aria-label={`ساعت شروع ${day.dayName}`}
-                          value={day.openTime}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setCustomStaffHours((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, openTime: val } : item
-                              )
-                            );
-                          }}
-                          className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 text-[11px] font-extrabold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none cursor-pointer"
-                        >
-                          {!STANDARD_WORKING_TIME_OPTIONS.includes(day.openTime) ? (
-                            <option value={day.openTime}>{day.openTime}</option>
-                          ) : null}
-                          {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
-                            <option key={`staff-open-${day.dayName}-${t}`} value={t}>
-                              {t}
-                            </option>
-                          ))}
-                        </select>
-                        <span className="text-[11px] font-bold text-[#64748B]">تا</span>
-                        <select
-                          aria-label={`ساعت پایان ${day.dayName}`}
-                          value={day.closeTime}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setCustomStaffHours((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, closeTime: val } : item
-                              )
-                            );
-                          }}
-                          className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 text-[11px] font-extrabold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none cursor-pointer"
-                        >
-                          {!STANDARD_WORKING_TIME_OPTIONS.includes(day.closeTime) ? (
-                            <option value={day.closeTime}>{day.closeTime}</option>
-                          ) : null}
-                          {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
-                            <option key={`staff-close-${day.dayName}-${t}`} value={t}>
-                              {t}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ) : (
-                      <span className="text-[11px] font-bold text-[#94A3B8]">
-                        عدم حضور
-                      </span>
-                    )}
+                    </FormField>
                   </div>
-                ))}
+                </div>
+
+                <FormField id="stf-bio" label="معرفی کوتاه (اختیاری)">
+                  <Textarea
+                    id="stf-bio"
+                    rows={2}
+                    value={staffBio}
+                    onChange={(e) => setStaffBio(e.target.value)}
+                    placeholder="توضیح کوتاه درباره تخصص..."
+                  />
+                </FormField>
+
+                {/* برنامه حضور اختصاصی پرسنل داخلی */}
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2.5">
+                  <p className="text-xs font-extrabold text-[#061138] flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
+                    <span>ساعات حضور پرسنل</span>
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setUseCustomStaffSchedule(false)}
+                      className={`rounded-xl border px-3 py-2 text-[11px] font-extrabold transition cursor-pointer ${
+                        !useCustomStaffSchedule
+                          ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                          : 'border-[#CBD5E1] bg-white text-[#475569]'
+                      }`}
+                    >
+                      هم‌زمان با سالن
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="staff-custom-schedule-toggle"
+                      onClick={() => setUseCustomStaffSchedule(true)}
+                      className={`rounded-xl border px-3 py-2 text-[11px] font-extrabold transition cursor-pointer ${
+                        useCustomStaffSchedule
+                          ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                          : 'border-[#CBD5E1] bg-white text-[#475569]'
+                      }`}
+                    >
+                      برنامه اختصاصی
+                    </button>
+                  </div>
+
+                  {useCustomStaffSchedule ? (
+                    <div className="space-y-1.5 pt-1">
+                      {customStaffHours.map((day, idx) => (
+                        <div
+                          key={day.dayName}
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs ${
+                            day.isOpen
+                              ? 'border-[#CBD5E1] bg-white'
+                              : 'border-[#E2E8F0] bg-[#F1F5F9]/70 opacity-75'
+                          }`}
+                        >
+                          <label className="inline-flex items-center gap-2 font-extrabold text-[#061138] cursor-pointer min-w-[82px]">
+                            <input
+                              type="checkbox"
+                              checked={day.isOpen}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setCustomStaffHours((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, isOpen: checked } : item
+                                  )
+                                );
+                              }}
+                              className="rounded border-slate-300 text-[#0057FF] focus:ring-[#0057FF]"
+                            />
+                            <span>{day.dayName}</span>
+                          </label>
+
+                          {day.isOpen ? (
+                            <div className="flex items-center gap-1.5 tabular-nums">
+                              <select
+                                aria-label={`ساعت شروع ${day.dayName}`}
+                                value={day.openTime}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomStaffHours((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, openTime: val } : item
+                                    )
+                                  );
+                                }}
+                                className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 text-[11px] font-extrabold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none cursor-pointer"
+                              >
+                                {!STANDARD_WORKING_TIME_OPTIONS.includes(day.openTime) ? (
+                                  <option value={day.openTime}>{day.openTime}</option>
+                                ) : null}
+                                {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
+                                  <option key={`staff-open-${day.dayName}-${t}`} value={t}>
+                                    {t}
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="text-[11px] font-bold text-[#64748B]">تا</span>
+                              <select
+                                aria-label={`ساعت پایان ${day.dayName}`}
+                                value={day.closeTime}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomStaffHours((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, closeTime: val } : item
+                                    )
+                                  );
+                                }}
+                                className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-1 text-[11px] font-extrabold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none cursor-pointer"
+                              >
+                                {!STANDARD_WORKING_TIME_OPTIONS.includes(day.closeTime) ? (
+                                  <option value={day.closeTime}>{day.closeTime}</option>
+                                ) : null}
+                                {STANDARD_WORKING_TIME_OPTIONS.map((t) => (
+                                  <option key={`staff-close-${day.dayName}-${t}`} value={t}>
+                                    {t}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] font-bold text-[#94A3B8]">
+                              عدم حضور
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             ) : null}
           </div>
@@ -5740,7 +5728,7 @@ export const BusinessStaffPage: React.FC = () => {
               انصراف
             </Button>
             <Button type="submit" variant="primary" size="sm">
-              ذخیره اطلاعات متخصص
+              ذخیره اطلاعات
             </Button>
           </div>
         </form>
@@ -6409,7 +6397,7 @@ export const BusinessCustomersPage: React.FC = () => {
             </span>
           </div>
           <Link
-            to="/app/marketing"
+            to="/app/sms"
             className="text-[10px] font-extrabold text-[#0057FF] bg-white border border-[#BFDBFE] px-2 py-1 rounded-lg hover:bg-[#EFF6FF] shrink-0"
           >
             پیامک ←
@@ -6488,7 +6476,7 @@ export const BusinessCustomersPage: React.FC = () => {
                   </div>
                 </ClickPopover>
               </div>
-              <Link to="/app/marketing" className="shrink-0">
+              <Link to="/app/discounts" className="shrink-0">
                 <Button variant="primary" size="sm" className="!px-2.5 !py-1 !text-[11px]">
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>ارسال کد تخفیف ←</span>
@@ -7633,7 +7621,7 @@ export const BusinessCustomersPage: React.FC = () => {
                       شارژ پیامک تبلیغاتی کافی نیست.
                     </span>
                     <Link
-                      to="/app/marketing"
+                      to="/app/sms"
                       onClick={() => setIsTierSmsModalOpen(false)}
                       className="text-[11px] font-extrabold text-[#0057FF] hover:underline shrink-0"
                     >
@@ -7868,24 +7856,6 @@ export const BusinessGalleryPage: React.FC = () => {
           { label: 'پنل کسب‌وکار', href: '/app' },
           { label: 'گالری نمونه‌کارها' },
         ]}
-        actions={
-          <div className="flex items-center gap-2">
-            <ClickPopover
-              iconOnly
-              title="راهنمای گالری نمونه‌کارها (کاروسل ۱۶:۹)"
-            >
-              تصاویر گالری شما به صورت اسلایدر عریض (۱۶:۹) در بالای بخش تعرفه‌های پروفایل عمومی نمایش داده می‌شوند. پس از انتخاب عکس می‌توانید آن را دقیقاً مثل اینستاگرام برش بزنید، بچرخانید، زوم کنید و با حجم سبک WebP منتشر نمایید.
-            </ClickPopover>
-            {currentBiz ? (
-              <Link to={`/me/book/${currentBiz.slug}`}>
-                <Button variant="outline" size="sm">
-                  <span>مشاهده در پروفایل</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </Button>
-              </Link>
-            ) : null}
-          </div>
-        }
       />
 
       {/* بخش ۱: آپلود عکس واقعی در گالری نمونه‌کارهای پروفایل (کادر افقی ۱۶:۹ هماهنگ با اسلایدر) */}
@@ -7944,17 +7914,27 @@ export const BusinessGalleryPage: React.FC = () => {
                   value={categoryLabel}
                   onChange={(e) => setCategoryLabel(e.target.value)}
                   options={[
+                    { value: 'محیط سالن و دکوراسیون', label: 'محیط سالن و دکوراسیون' },
                     { value: 'پوست و فیشیال', label: 'پوست و فیشیال' },
-                    { value: 'مو و رنگ', label: 'مو و رنگ' },
-                    { value: 'کاشت و طراحی ناخن', label: 'کاشت و طراحی ناخن' },
-                    { value: 'میکاپ و عروس', label: 'میکاپ و عروس' },
-                    { value: 'مژه و ابرو', label: 'مژه و ابرو' },
-                    { value: 'ماساژ و مراقبت بدن', label: 'ماساژ و مراقبت بدن' },
+                    { value: 'تزریق ژل، فیلر و بوتاکس', label: 'تزریق ژل، فیلر و بوتاکس' },
+                    { value: 'جوانسازی، هایفو و مزوتراپی', label: 'جوانسازی، هایفو و مزوتراپی' },
                     { value: 'لیزر موهای زائد', label: 'لیزر موهای زائد' },
-                    {
-                      value: 'پیرایش و استایل مردانه',
-                      label: 'پیرایش و استایل مردانه',
-                    },
+                    { value: 'کاشت مو و ابرو', label: 'کاشت مو و ابرو' },
+                    { value: 'کوتاهی و استایل مو', label: 'کوتاهی و استایل مو' },
+                    { value: 'مو و رنگ', label: 'مو، رنگ و بالیاژ' },
+                    { value: 'کراتین، پروتئین و احیای مو', label: 'کراتین، پروتئین و احیای مو' },
+                    { value: 'شینیون و بافت مو', label: 'شینیون و بافت مو' },
+                    { value: 'اکستنشن مو', label: 'اکستنشن مو' },
+                    { value: 'کاشت و طراحی ناخن', label: 'کاشت و طراحی ناخن' },
+                    { value: 'مانیکور و پدیکور VIP', label: 'مانیکور و پدیکور VIP' },
+                    { value: 'میکاپ و عروس', label: 'میکاپ و گریم عروس' },
+                    { value: 'مژه و ابرو', label: 'مژه، ابرو و لیفت' },
+                    { value: 'آرایش دائم و پیگمنتیشن', label: 'آرایش دائم، فیبروز و شیدینگ' },
+                    { value: 'اصلاح صورت و وکس', label: 'اصلاح صورت و وکس' },
+                    { value: 'ماساژ و مراقبت بدن', label: 'ماساژ، اسپا و مراقبت بدن' },
+                    { value: 'پیرایش و استایل مردانه', label: 'پیرایش و استایل مردانه' },
+                    { value: 'آنکادر ریش و گریم داماد', label: 'آنکادر ریش و گریم داماد' },
+                    { value: 'سایر نمونه‌کارها', label: 'سایر نمونه‌کارها' },
                   ]}
                 />
               </FormField>
@@ -8245,24 +8225,15 @@ export const BusinessProfileEditPage: React.FC = () => {
     searchParams.get('from') === 'setup' || searchParams.get('setup') === '1';
   const {
     currentBusiness,
-    businesses,
     specialists,
     services,
     affiliations,
-    businessStories,
-    addBusinessStory,
-    deleteBusinessStory,
     updateBusinessProfile,
     updateSpecialist,
     updateOnboardingDraft,
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
-  const [profileStoryViewerIdx, setProfileStoryViewerIdx] = useState<
-    number | null
-  >(null);
-  const [showProfileStoryComposer, setShowProfileStoryComposer] =
-    useState(false);
 
   const [name, setName] = useState(currentBiz?.name ?? '');
   const [businessType, setBusinessType] = useState<BusinessType>(
@@ -8297,21 +8268,22 @@ export const BusinessProfileEditPage: React.FC = () => {
   const [savedNotice, setSavedNotice] = useState(false);
   const [stepValidationError, setStepValidationError] = useState('');
   const [customLineInput, setCustomLineInput] = useState('');
-  // جلوگیری از انتخاب تکراری لاین‌ها در مرحله تکمیل پروفایل وقتی قبلاً در ثبت‌نام انتخاب شده‌اند
-  const [showLineEditor, setShowLineEditor] = useState<boolean>(
-    () =>
-      !currentBiz ||
-      getBusinessAllCategorySlugs(currentBiz).length === 0
-  );
 
   const toggleProfileServiceLine = (slug: string) => {
-    setSelectedCategorySlugs((prev) => {
-      if (prev.includes(slug)) {
-        if (prev.length <= 1) return prev;
-        return prev.filter((item) => item !== slug);
+    const isSelected = selectedCategorySlugs.some((item) =>
+      areServiceLineSlugsEquivalent(item, slug)
+    );
+    if (isSelected) {
+      if (selectedCategorySlugs.length <= 1) {
+        showToast('حداقل یک لاین خدماتی باید فعال بماند.', 'warning');
+        return;
       }
-      return [...prev, slug];
-    });
+      setSelectedCategorySlugs((prev) =>
+        prev.filter((item) => !areServiceLineSlugsEquivalent(item, slug))
+      );
+      return;
+    }
+    setSelectedCategorySlugs((prev) => [...prev, slug]);
   };
 
   const handleAddProfileCustomLine = () => {
@@ -8321,7 +8293,9 @@ export const BusinessProfileEditPage: React.FC = () => {
       return;
     }
     setSelectedCategorySlugs((prev) =>
-      prev.includes(slug) ? prev : [...prev, slug]
+      prev.some((item) => areServiceLineSlugsEquivalent(item, slug))
+        ? prev
+        : [...prev, slug]
     );
     setCustomLineInput('');
   };
@@ -8517,88 +8491,7 @@ export const BusinessProfileEditPage: React.FC = () => {
 
   return (
     <div className="space-y-4 max-w-3xl">
-      <PageHeader
-        title="مشخصات و نشانی سالن"
-        actions={
-          <Link to={`/me/book/${currentBiz.slug}`}>
-            <Button variant="outline" size="sm">
-              <span>مشاهده ویترین</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </Button>
-          </Link>
-        }
-      />
-
-      {/* مدیریت مستقیم استوری‌های دایره‌ای پروفایل (مشابه اینستاگرام) از همین صفحه */}
-      {(() => {
-        const profileStories = businessStories.filter(
-          (st) => st.businessId === currentBiz.id
-        );
-        const profileBizServices = services.filter(
-          (s) => s.businessId === currentBiz.id
-        );
-        return (
-          <Card
-            className="!p-4 space-y-2.5"
-            data-testid="profile-edit-stories-card"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-xs sm:text-sm font-black text-[#061138]">
-                  استوری‌های بالای پروفایل
-                </h2>
-                <p className="text-[11px] text-[#64748B] mt-0.5">
-                  به صورت دایره اینستاگرامی در پروفایل شما نمایش داده می‌شوند
-                </p>
-              </div>
-              <span className="text-[11px] font-bold text-[#64748B] tabular-nums">
-                {profileStories.length > 0
-                  ? `${toPersianDigits(profileStories.length)} استوری فعال`
-                  : 'بدون استوری'}
-              </span>
-            </div>
-
-            <div className="flex items-start gap-3.5 overflow-x-auto pb-1 no-scrollbar">
-              <AddStoryCircleButton
-                size="sm"
-                label="استوری جدید"
-                testId="profile-edit-add-story-btn"
-                onClick={() => setShowProfileStoryComposer(true)}
-              />
-              {profileStories.map((st, idx) => (
-                <InstagramStoryCircle
-                  key={st.id}
-                  size="sm"
-                  title={st.title}
-                  imageUrl={st.imageUrl}
-                  fallbackAvatar={currentBiz.avatarUrl || DEFAULT_STORY_COVER_URL}
-                  onClick={() => setProfileStoryViewerIdx(idx)}
-                />
-              ))}
-            </div>
-
-            <InstagramStoryViewerModal
-              stories={profileStories}
-              activeIndex={profileStoryViewerIdx}
-              onChangeIndex={setProfileStoryViewerIdx}
-              displayName={currentBiz.name}
-              avatarUrl={currentBiz.avatarUrl || DEFAULT_STORY_COVER_URL}
-              businessSlug={currentBiz.slug}
-              canDelete
-              onDeleteStory={deleteBusinessStory}
-            />
-
-            <QuickStoryComposerModal
-              open={showProfileStoryComposer}
-              onClose={() => setShowProfileStoryComposer(false)}
-              business={currentBiz}
-              services={profileBizServices}
-              onPublish={(input) => addBusinessStory(input)}
-              onShowToast={showToast}
-            />
-          </Card>
-        );
-      })()}
+      <PageHeader title="مشخصات و نشانی سالن" />
 
       <Card padding="lg">
         <form onSubmit={handleSave} className="space-y-4">
@@ -8665,7 +8558,7 @@ export const BusinessProfileEditPage: React.FC = () => {
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-extrabold text-[#1E1B2E] block">
+            <label className="text-xs font-extrabold text-[#061138] block">
               مخاطب خدمات:
             </label>
             <div className="grid grid-cols-3 gap-2">
@@ -8678,10 +8571,10 @@ export const BusinessProfileEditPage: React.FC = () => {
                   key={opt.value}
                   type="button"
                   onClick={() => setTargetGender(opt.value)}
-                  className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                  className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer whitespace-nowrap ${
                     targetGender === opt.value
-                      ? 'bg-[#1E1B2E] text-white border-[#1E1B2E]'
-                      : 'bg-[#FAF9FE] text-[#6B6480] border-[#E6E0F5] hover:border-[#8B5CF6]'
+                      ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-xs'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-[#0057FF]/45 hover:text-[#061138]'
                   }`}
                 >
                   {opt.label}
@@ -8731,191 +8624,181 @@ export const BusinessProfileEditPage: React.FC = () => {
             />
           </FormField>
 
-          {/* نوع مجموعه و لاین‌های فعال (نمایش خلاصه و بدون تکرار اگر در ثبت‌نام انتخاب شده باشد) */}
-          <div className="pt-3 border-t border-slate-200 space-y-3">
-            <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* نوع مجموعه و لاین‌های خدماتی فعال (طراحی یکپارچه با انتخاب مستقیم و گزینه‌های متنوع) */}
+          <div className="pt-3 border-t border-slate-200">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
                 <div className="space-y-0.5">
-                  <span className="text-xs font-extrabold text-[#061138] block">
-                    نوع مجموعه و لاین‌های انتخاب‌شده در ثبت‌نام
+                  <span className="text-xs sm:text-sm font-extrabold text-[#061138] block">
+                    نوع مجموعه و لاین‌های خدماتی
                   </span>
-                  <span className="text-[11px] text-slate-500">
-                    {getBusinessTypeDisplayLabel(businessType)} ·{' '}
-                    {toPersianDigits(selectedCategorySlugs.length)} لاین فعال (نیازی به انتخاب مجدد نیست)
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowLineEditor((prev) => !prev)}
-                  className="px-3 py-1.5 rounded-xl border border-[#CBD5E1] bg-white hover:border-[#0057FF] text-xs font-extrabold text-[#0057FF] transition cursor-pointer whitespace-nowrap"
-                >
-                  {showLineEditor ? 'بستن ویرایش لاین‌ها' : 'ویرایش یا افزودن لاین'}
-                </button>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {selectedCategorySlugs.map((slug) => (
-                  <span
-                    key={slug}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#BFDBFE] text-[11px] font-extrabold text-[#061138]"
-                  >
-                    <span>{getServiceLineLabel(slug)}</span>
-                    {isCustomServiceLineSlug(slug) ? (
-                      <span className="text-[10px] text-violet-700 font-bold">
-                        (دلخواه)
-                      </span>
-                    ) : null}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {showLineEditor ? (
-              <div className="space-y-3 rounded-2xl border border-[#BFDBFE] bg-white p-3.5">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-extrabold text-[#061138]">
-                    نوع مجموعه زیبایی
-                  </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {[
-                      { val: BusinessType.WomenSalon, label: 'سالن بانوان' },
-                      { val: BusinessType.BeautyClinic, label: 'کلینیک زیبایی' },
-                      { val: BusinessType.MenBarbershop, label: 'پیرایش آقایان' },
-                      {
-                        val: BusinessType.IndependentSpecialist,
-                        label: 'متخصص زیبایی',
-                      },
-                    ].map((opt) => (
-                      <button
-                        key={opt.val}
-                        type="button"
-                        onClick={() => setBusinessType(opt.val)}
-                        className={`rounded-xl border py-2 px-2.5 text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
-                          businessType === opt.val
-                            ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
+                    <span>{getBusinessTypeDisplayLabel(businessType)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-bold text-[#0057FF]">
+                      {toPersianDigits(selectedCategorySlugs.length)} لاین فعال
+                    </span>
                   </div>
                 </div>
+              </div>
 
-                {businessType !== BusinessType.MenBarbershop ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="block text-xs font-extrabold text-[#061138]">
-                        لاین‌های خدماتی فعال (امکان انتخاب چندگانه)
-                      </label>
-                      <span className="text-xs font-bold text-[#0057FF] tabular-nums">
-                        {toPersianDigits(selectedCategorySlugs.length)} لاین فعال
-                      </span>
-                    </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-extrabold text-[#061138]">
+                  نوع مجموعه زیبایی
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[
+                    { val: BusinessType.WomenSalon, label: 'سالن بانوان' },
+                    { val: BusinessType.BeautyClinic, label: 'کلینیک زیبایی' },
+                    { val: BusinessType.MenBarbershop, label: 'پیرایش آقایان' },
+                    {
+                      val: BusinessType.IndependentSpecialist,
+                      label: 'متخصص زیبایی',
+                    },
+                  ].map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      onClick={() => setBusinessType(opt.val)}
+                      className={`min-h-[38px] rounded-xl border py-2 px-2.5 text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                        businessType === opt.val
+                          ? 'border-[#0057FF] bg-[#0057FF] text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-[#0057FF]/45'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-extrabold text-[#061138]">
+                    انتخاب لاین‌های خدماتی مجموعه (چندگزینه‌ای)
+                  </label>
+                  <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                    برای انتخاب یا حذف روی هر مورد بزنید
+                  </span>
+                </div>
+
+                {(() => {
+                  const availableOptions =
+                    getProfileServiceLineOptions(businessType);
+                  const presetMatchesCustom = new Set(
+                    availableOptions.map((o) => o.categorySlug)
+                  );
+                  const extraSelectedSlugs = selectedCategorySlugs.filter(
+                    (slug) =>
+                      !presetMatchesCustom.has(slug) &&
+                      !availableOptions.some((o) =>
+                        areServiceLineSlugsEquivalent(o.categorySlug, slug)
+                      )
+                  );
+                  return (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {(businessType === BusinessType.BeautyClinic
-                        ? CLINIC_SERVICE_LINE_OPTIONS
-                        : businessType === BusinessType.IndependentSpecialist
-                          ? SPECIALIST_SERVICE_LINE_OPTIONS
-                          : WOMEN_SALON_SERVICE_LINE_OPTIONS
-                      ).map((lineOpt) => {
-                        const active = selectedCategorySlugs.includes(
-                          lineOpt.categorySlug
+                      {availableOptions.map((lineOpt) => {
+                        const active = selectedCategorySlugs.some((slug) =>
+                          areServiceLineSlugsEquivalent(
+                            slug,
+                            lineOpt.categorySlug
+                          )
                         );
                         return (
                           <button
                             key={lineOpt.categorySlug}
                             type="button"
+                            aria-pressed={active}
                             onClick={() =>
                               toggleProfileServiceLine(lineOpt.categorySlug)
                             }
-                            className={`flex items-center justify-between gap-1.5 rounded-xl border py-2 px-3 text-xs font-bold transition cursor-pointer text-right ${
+                            className={`min-h-[42px] flex items-center justify-between gap-2 rounded-xl border py-2 px-3 text-xs font-bold transition-colors cursor-pointer text-right ${
                               active
                                 ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                                : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0057FF]/45 hover:text-[#061138]'
                             }`}
                           >
                             <span className="truncate">{lineOpt.label}</span>
-                            {active ? (
-                              <Check className="w-3.5 h-3.5 shrink-0 text-[#0057FF]" />
-                            ) : null}
+                            <span
+                              aria-hidden="true"
+                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                                active
+                                  ? 'bg-[#0057FF] border-[#0057FF] text-white'
+                                  : 'bg-slate-50 border-slate-300 text-transparent'
+                              }`}
+                            >
+                              <Check className="w-3 h-3" />
+                            </span>
                           </button>
                         );
                       })}
-                    </div>
-                  </div>
-                ) : null}
 
-                {/* افزودن دستی لاین دلخواه در ویرایش پروفایل */}
-                <div className="space-y-1.5 pt-1">
-                  <label className="block text-xs font-extrabold text-[#061138]">
-                    افزودن لاین دلخواه به صورت دستی
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      value={customLineInput}
-                      onChange={(e) => setCustomLineInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddProfileCustomLine();
-                        }
-                      }}
-                      placeholder="نام لاین جدید (مثلاً: بافت مو، تتو، اسکالپ...)"
-                    />
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      onClick={handleAddProfileCustomLine}
-                      className="shrink-0 whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>افزودن</span>
-                    </Button>
-                  </div>
-                  {selectedCategorySlugs.some((s) => isCustomServiceLineSlug(s)) ? (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {selectedCategorySlugs
-                        .filter((s) => isCustomServiceLineSlug(s))
-                        .map((cSlug) => (
-                          <span
-                            key={cSlug}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#0057FF]/40 bg-[#EFF6FF] px-2.5 py-1 text-xs font-extrabold text-[#0057FF]"
-                          >
-                            <span>{getServiceLineLabel(cSlug)}</span>
-                            <button
-                              type="button"
-                              onClick={() => toggleProfileServiceLine(cSlug)}
-                              aria-label={`حذف لاین ${getServiceLineLabel(cSlug)}`}
-                              className="hover:text-rose-600 cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
+                      {extraSelectedSlugs.map((extraSlug) => (
+                        <button
+                          key={extraSlug}
+                          type="button"
+                          aria-pressed="true"
+                          onClick={() => toggleProfileServiceLine(extraSlug)}
+                          className="min-h-[42px] flex items-center justify-between gap-2 rounded-xl border border-[#0057FF] bg-[#EFF6FF] py-2 px-3 text-xs font-bold text-[#0057FF] transition-colors cursor-pointer text-right"
+                        >
+                          <span className="truncate">
+                            {getServiceLineLabel(extraSlug)}
                           </span>
-                        ))}
+                          <X className="w-3.5 h-3.5 shrink-0 text-[#0057FF]" />
+                        </button>
+                      ))}
                     </div>
-                  ) : null}
-                </div>
-
-                {businessType === BusinessType.BeautyClinic ? (
-                  <FormField
-                    id="prof-medical-license"
-                    label="شماره پروانه بهره‌برداری یا کد نظام پزشکی (اختیاری)"
-                  >
-                    <Input
-                      id="prof-medical-license"
-                      value={medicalLicenseNumber}
-                      onChange={(e) => setMedicalLicenseNumber(e.target.value)}
-                      placeholder="در صورت تمایل شماره پروانه یا کد نظام پزشکی را وارد کنید"
-                    />
-                  </FormField>
-                ) : null}
+                  );
+                })()}
               </div>
-            ) : null}
+
+              {/* افزودن دستی لاین دلخواه */}
+              <div className="space-y-1.5 pt-2 border-t border-slate-200/80">
+                <label className="block text-xs font-extrabold text-[#061138]">
+                  افزودن لاین دلخواه دیگر
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={customLineInput}
+                    onChange={(e) => setCustomLineInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddProfileCustomLine();
+                      }
+                    }}
+                    placeholder="مثلاً: بافت مو، تتو، اسکالپ سر..."
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleAddProfileCustomLine}
+                    className="shrink-0 whitespace-nowrap !border-[#0057FF]/40 !text-[#0057FF] hover:!bg-[#EFF6FF]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>افزودن</span>
+                  </Button>
+                </div>
+              </div>
+
+              {businessType === BusinessType.BeautyClinic ? (
+                <FormField
+                  id="prof-medical-license"
+                  label="شماره پروانه بهره‌برداری یا کد نظام پزشکی (اختیاری)"
+                >
+                  <Input
+                    id="prof-medical-license"
+                    value={medicalLicenseNumber}
+                    onChange={(e) => setMedicalLicenseNumber(e.target.value)}
+                    placeholder="در صورت تمایل شماره پروانه یا کد نظام پزشکی را وارد کنید"
+                  />
+                </FormField>
+              ) : null}
+            </div>
           </div>
 
-          <div className="pt-3 border-t border-[#E6E0F5] flex items-center justify-end gap-2">
+          <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
             <Button type="submit" variant="primary">
               <span>ذخیره مشخصات و نشانی سالن ✓</span>
             </Button>
@@ -9333,17 +9216,31 @@ export const BusinessWorkingHoursPage: React.FC = () => {
   );
 };
 
-/** ۱۰. تبلیغات، ارتقای جایگاه، پنل ارسال پیامک مشتریان و کمپین‌ها (/app/marketing) */
-export const BusinessMarketingPage: React.FC = () => {
-  const [searchParams, setSearchParams] = useSearchParams();
+/** ۱۰. بخش‌های مجزای کد تخفیف، ارسال پیامک، کمپین تخفیف و تبلیغات ویژه */
+export type BusinessMarketingSection =
+  | 'DISCOUNTS'
+  | 'SMS'
+  | 'CAMPAIGNS'
+  | 'SPONSORED';
+
+interface MarketingSmsPrefillState {
+  prefillTitle?: string;
+  prefillMessage?: string;
+  targetCustomerIds?: string[];
+}
+
+export const BusinessMarketingPage: React.FC<{
+  forcedSection?: BusinessMarketingSection;
+}> = ({ forcedSection }) => {
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
   const {
     currentBusiness,
-    businesses,
     services,
     appointments,
     customers,
     categories,
-    plans,
     activePlanId,
     campaigns,
     addCampaign,
@@ -9361,9 +9258,20 @@ export const BusinessMarketingPage: React.FC = () => {
   } = usePrototypeData();
   const currentBiz = currentBusiness;
 
+  const activeSection: BusinessMarketingSection = useMemo(() => {
+    if (forcedSection) return forcedSection;
+    const t = String(searchParams.get('tab') || '').toLowerCase();
+    if (t === 'discounts') return 'DISCOUNTS';
+    if (t === 'campaigns') return 'CAMPAIGNS';
+    if (t === 'sponsored') return 'SPONSORED';
+    return 'SMS';
+  }, [forcedSection, searchParams]);
+
   const [title, setTitle] = useState('');
   const [discount, setDiscount] = useState('15');
   const [segment, setSegment] = useState('مشتریان وفادار');
+  const [showCampaignIdeas, setShowCampaignIdeas] = useState(false);
+
   const [sponsoredLabelInput, setSponsoredLabelInput] = useState(
     currentBiz?.sponsoredLabel || 'پیشنهاد ویژه · ۲۰٪ تخفیف'
   );
@@ -9376,28 +9284,14 @@ export const BusinessMarketingPage: React.FC = () => {
     null
   );
   const [expandedPromoId, setExpandedPromoId] = useState<
-    'SEARCH_TOP' | 'HOME_BANNER' | 'SMS_ADDON' | null
-  >(() =>
-    String(searchParams.get('tab') || '').toLowerCase() === 'sponsored'
-      ? 'SEARCH_TOP'
-      : null
-  );
-  useEffect(() => {
-    if (String(searchParams.get('tab') || '').toLowerCase() === 'sponsored') {
-      setExpandedPromoId('SEARCH_TOP');
-      window.setTimeout(() => {
-        const el = document.getElementById('sponsored-placement-section');
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 150);
-    }
-  }, [searchParams]);
+    'SEARCH_TOP' | 'HOME_BANNER' | null
+  >(() => (activeSection === 'SPONSORED' ? 'SEARCH_TOP' : null));
+  const [showAdOrders, setShowAdOrders] = useState(false);
+
+  const [showSmsPresets, setShowSmsPresets] = useState(false);
+  const [showSmsQuota, setShowSmsQuota] = useState(false);
   const [showSmsHistory, setShowSmsHistory] = useState(false);
-  const initialMarketingTab = (() => {
-    const t = String(searchParams.get('tab') || '').toLowerCase();
-    if (t === 'sms') return 'SMS' as const;
-    if (t === 'campaigns') return 'CAMPAIGNS' as const;
-    return 'DISCOUNTS' as const;
-  })();
+
   const initialDiscountPreset = (() => {
     const p = String(searchParams.get('preset') || '').toLowerCase();
     if (
@@ -9410,9 +9304,6 @@ export const BusinessMarketingPage: React.FC = () => {
     }
     return null;
   })();
-  const [smsPanelTab, setSmsPanelTab] = useState<'DISCOUNTS' | 'SMS' | 'CAMPAIGNS'>(
-    initialMarketingTab
-  );
   const bizServicesForDiscounts = React.useMemo(
     () =>
       currentBiz
@@ -9479,6 +9370,16 @@ export const BusinessMarketingPage: React.FC = () => {
   );
   const [isSendingSms, setIsSendingSms] = useState(false);
 
+  useEffect(() => {
+    const st = location.state as MarketingSmsPrefillState | null;
+    if (!st) return;
+    if (st.prefillTitle) setSmsTemplateTitle(st.prefillTitle);
+    if (st.prefillMessage) setSmsMessageText(st.prefillMessage);
+    if (Array.isArray(st.targetCustomerIds) && st.targetCustomerIds.length > 0) {
+      setSelectedCustomerIds(st.targetCustomerIds);
+    }
+  }, [location.state]);
+
   const isSponsoredActive = Boolean(currentBiz?.isSponsored);
   const extraSms = currentBiz?.extraSmsBalance ?? 0;
   const marketingQuotaStatus = resolveBusinessSubscriptionQuotaStatus({
@@ -9488,7 +9389,6 @@ export const BusinessMarketingPage: React.FC = () => {
   });
   const planSmsQuota = marketingQuotaStatus.freeMarketingSmsMonthly ?? 0;
   const smsSentSoFar = currentBiz?.smsSentCount ?? 0;
-  const totalSmsQuota = Math.max(extraSms, planSmsQuota + extraSms);
   const remainingSms = Math.max(
     0,
     extraSms > 0 ? extraSms : Math.max(0, planSmsQuota - smsSentSoFar)
@@ -9663,328 +9563,169 @@ export const BusinessMarketingPage: React.FC = () => {
     HERO_SPOTLIGHT: 'ویترین طلایی بالای صفحه اصلی',
   };
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        kicker="جذب مشتری جدید · جایگاه‌های تبلیغاتی و کمپین‌ها"
-        title="تبلیغات ویژه، صدرنشینی در جست‌وجو و کمپین‌ها"
-        subtitle="جدا از پلن اشتراک ماهانه، می‌توانید با رزرو جایگاه تبلیغاتی در صدر نتایج جست‌وجو یا بنر صفحه اول (با پرداخت آسان بله‌پی یا کارت‌به‌کارت)، بازدید و رزرو سالن خود را تا ۳ برابر افزایش دهید"
-        routePattern="/app/marketing"
-        breadcrumbs={[
-          { label: 'پنل کسب‌وکار', href: '/app' },
-          { label: 'تبلیغات و ارتقای جایگاه' },
-        ]}
-      />
+  const totalSelectedRecipients =
+    selectedCustomerIds.length + customRecipients.length;
+  const bizSmsLogs = smsLogs.filter(
+    (l) => !currentBiz || l.businessId === currentBiz.id
+  );
+  const isSmsLocked =
+    isFreeSubscriptionPlan(activePlanId, currentBiz?.subscriptionPlan) &&
+    extraSms <= 0;
 
-      {/* نوار وضعیت جایگاه تبلیغاتی فعلی سالن + آمار بازدهی و چرخش منصفانه */}
-      {isSponsoredActive && currentBiz ? (
-        <Card className="border-2 border-[#10B981] bg-[#ECFDF5]/60 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge label="★ جایگاه تبلیغاتی فعال" tone="success" />
-                <span className="text-xs font-extrabold text-[#065F46] tabular-nums">
-                  رتبه نمایش: جایگاه شماره{' '}
-                  {toPersianDigits(currentBiz.sponsoredOrder ?? 1)} ·{' '}
-                  {toPersianDigits(currentBiz.sponsoredDaysRemaining ?? 30)} روز
-                  باقی‌مانده
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#10B981]/40 text-[11px] font-extrabold text-[#047857] tabular-nums">
-                  نمایش در صدر:{' '}
-                  {toPersianDigits(currentBiz.sponsoredImpressions ?? 165)} بار ·
-                  کلیک پروفایل:{' '}
-                  {toPersianDigits(currentBiz.sponsoredClicks ?? 24)} کلیک
-                </span>
-              </div>
-              <p className="text-xs text-[#064E3B]">
-                محل نمایش فعلی:{' '}
-                <strong>
-                  {placementNameMap[
-                    currentBiz.sponsoredPlacement || 'SEARCH_TOP'
-                  ] || 'صدر نتایج جست‌وجو'}
-                </strong>{' '}
-                · برچسب فعلی: «{currentBiz.sponsoredLabel || 'پیشنهاد ویژه'}» ·
-                الگوریتم چرخش منصفانه (Fair Rotation) فعال است تا بین تمامی سالن‌های ویژه، نمایش ردیف اول به صورت عادلانه توزیع شود.
-              </p>
+  return (
+    <div className="space-y-4">
+      {/* ۱. بخش مستقل کدهای تخفیف */}
+      {activeSection === 'DISCOUNTS' && currentBiz ? (
+        <div className="space-y-4" data-testid="marketing-section-discounts">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <h1 className="text-base sm:text-lg font-black text-[#061138] truncate">
+                کدهای تخفیف خدمات
+              </h1>
+              <span className="text-xs font-bold text-[#64748B] tabular-nums whitespace-nowrap">
+                · {toPersianDigits(activeDiscountCodesCount)} فعال
+              </span>
             </div>
-            <div className="flex items-center gap-2">
-              <Link to="/me?cat=all">
-                <Button variant="outline" size="sm">
-                  <span>مشاهده در ویترین جست‌وجو ←</span>
-                </Button>
-              </Link>
+            <Link
+              to="/app/analytics"
+              className="text-xs font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
+            >
+              گزارش فروش ←
+            </Link>
+          </div>
+
+          <DiscountCodesManager
+            businessId={currentBiz.id}
+            businessName={currentBiz.name}
+            services={bizServicesForDiscounts}
+            discountCodes={discountCodes}
+            appointments={bizAppointmentsForDiscounts}
+            initialPresetId={initialDiscountPreset}
+            onCreateCode={addDiscountCode}
+            onUpdateCode={updateDiscountCode}
+            onDeleteCode={deleteDiscountCode}
+            onSendCodeViaSms={(codeItem, opts) => {
+              const valueLabel =
+                codeItem.discountType === 'PERCENT'
+                  ? `${toPersianDigits(codeItem.discountValue)}٪`
+                  : formatPriceToman(codeItem.discountValue);
+              let targetIds: string[] | undefined;
+              let nextTitle = `ارسال کد تخفیف ${codeItem.code}`;
+              let nextMsg = `مشتری عزیز ${currentBiz.name}، کد تخفیف ${codeItem.code} با ${valueLabel} تخفیف برای رزرو آنلاین خدمات شما در تایم‌تو فعال شد.`;
+              if (opts?.targetInactive) {
+                const dormantIds = bizCustomers
+                  .slice()
+                  .sort((a, b) => (a.totalVisits || 0) - (b.totalVisits || 0))
+                  .slice(0, Math.max(2, Math.min(8, bizCustomers.length)))
+                  .map((c) => c.id);
+                if (dormantIds.length > 0) targetIds = dormantIds;
+                nextTitle = `دعوت بازگشت با کد ${codeItem.code}`;
+                nextMsg = `مشتری گرامی ${currentBiz.name}، دلتنگ دیدار شما هستیم! هدیه ویژه ${valueLabel} تخفیف با کد ${codeItem.code} تا ۴۸ ساعت آینده برای رزرو آنلاین شما در تایم‌تو فعال شد.`;
+              }
+              navigate('/app/sms', {
+                state: {
+                  prefillTitle: nextTitle,
+                  prefillMessage: nextMsg,
+                  targetCustomerIds: targetIds,
+                } satisfies MarketingSmsPrefillState,
+              });
+              showToast(
+                opts?.targetInactive
+                  ? `پیامک بازگشت با کد ${codeItem.code} آماده شد ✓`
+                  : `متن پیامک با کد ${codeItem.code} آماده شد ✓`
+              );
+            }}
+          />
+        </div>
+      ) : null}
+
+      {/* ۲. بخش مستقل ارسال پیامک مشتریان */}
+      {activeSection === 'SMS' ? (
+        <div className="space-y-4" data-testid="marketing-section-sms">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-base sm:text-lg font-black text-[#061138] truncate">
+                ارسال پیامک مشتریان
+              </h1>
+              <span className="text-xs font-bold text-[#0057FF] tabular-nums whitespace-nowrap">
+                · {toPersianDigits(remainingSms)} پیامک باقی‌مانده
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void sendAppointmentReminders(currentBiz?.id)}
+              >
+                <Send className="w-3.5 h-3.5 text-[#0057FF]" />
+                <span>یادآور نوبت‌ها</span>
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  setCheckoutItem({
+                    itemType: 'SMS_PACK',
+                    itemId: smsAddonPkg.id,
+                    itemTitle: smsAddonPkg.title,
+                    baseAmountToman: smsAddonPkg.priceToman,
+                    smsCount: smsAddonPkg.smsCount ?? 200,
+                  })
+                }
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>شارژ پیامک</span>
+              </Button>
             </div>
           </div>
-        </Card>
-      ) : null}
 
-      {/* بنر قفل امکانات باشگاه پیامکی و کمپین تخفیف در پلن رایگان */}
-      {isFreeSubscriptionPlan(activePlanId, currentBiz?.subscriptionPlan) &&
-      extraSms <= 0 ? (
-        <PlanUpgradeLockBanner
-          featureTitle="ارسال پیامک گروهی باشگاه مشتریان و کمپین‌های تخفیف خودکار"
-          description="در پلن شروع رایگان سهمیه پیامک ماهانه ۰ است. برای فعال‌سازی سهمیه پیامک ماهانه و باشگاه مشتریان، پلن حرفه‌ای تهیه کنید یا بسته پیامک اضافه بخرید."
-        />
-      ) : null}
+          {isSmsLocked ? (
+            <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+              <span className="font-bold text-[#92400E] truncate">
+                سهمیه پیامک پلن رایگان صفر است؛ برای ارسال گروهی اشتراک تهیه یا بسته پیامک شارژ کنید.
+              </span>
+              <Link
+                to="/app/subscription?tab=plans"
+                className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
+              >
+                ارتقای پلن ←
+              </Link>
+            </div>
+          ) : null}
 
-      {/* پنل اختصاصی ارسال پیامک به مشتریان سالن + گزارش دقیق مصرف و سهمیه باقی‌مانده */}
-      {(() => {
-        const totalSelectedRecipients =
-          selectedCustomerIds.length + customRecipients.length;
-        const bizSmsLogs = smsLogs.filter(
-          (l) => !currentBiz || l.businessId === currentBiz.id
-        );
-        const isSmsLocked =
-          isFreeSubscriptionPlan(activePlanId, currentBiz?.subscriptionPlan) &&
-          extraSms <= 0;
-
-        return (
           <div
-            className={`rounded-3xl border border-[#E6E0F5] bg-white shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)] ${
-              isSmsLocked ? 'opacity-75' : ''
+            className={`rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden ${
+              isSmsLocked ? 'opacity-85' : ''
             }`}
           >
-            {/* هدر خلوت پنل پیامک و کمپین مشتریان */}
-            <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#EEF2F7] space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-[#0057FF] shrink-0" />
-                  <h2 className="text-sm sm:text-base font-extrabold text-[#1E1B2E] whitespace-nowrap">
-                    پنل پیامک مشتریان
-                  </h2>
-                  <ClickPopover
-                    iconOnly
-                    tone="blue"
-                    title="پنل پیامک گروهی و کمپین‌های تخفیف"
-                  >
-                    <p>
-                      از تب «ارسال پیامک» برای پیامک گروهی به مشتریان استفاده کنید و در تب «کمپین تخفیف» پیشنهادهای مناسبتی و تخفیف اختصاصی تعریف نمایید.
-                    </p>
-                  </ClickPopover>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void sendAppointmentReminders(currentBiz?.id)}
-                  >
-                    <Send className="w-3.5 h-3.5 text-[#0057FF]" />
-                    <span>یادآور نوبت‌ها</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    onClick={() =>
-                      setCheckoutItem({
-                        itemType: 'SMS_PACK',
-                        itemId: smsAddonPkg.id,
-                        itemTitle: smsAddonPkg.title,
-                        baseAmountToman: smsAddonPkg.priceToman,
-                        smsCount: smsAddonPkg.smsCount ?? 200,
-                      })
-                    }
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>شارژ پیامک</span>
-                  </Button>
-                </div>
-              </div>
-
-              {/* سوئیچ ۳ تب منظم: کدهای تخفیف خدمات | ارسال پیامک | کمپین */}
-              <div
-                className="grid grid-cols-3 gap-1 rounded-2xl bg-[#F4F0FC] border border-[#E6E0F5] p-1"
-                role="tablist"
-                aria-label="بخش‌های پنل تخفیف، پیامک و کمپین مشتریان"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={smsPanelTab === 'DISCOUNTS'}
-                  data-marketing-tab="DISCOUNTS"
-                  onClick={() => {
-                    setSmsPanelTab('DISCOUNTS');
-                    setSearchParams({ tab: 'discounts' }, { replace: true });
-                  }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer ${
-                    smsPanelTab === 'DISCOUNTS'
-                      ? 'bg-white text-[#1E1433] shadow-xs'
-                      : 'text-[#6E5C8A] hover:text-[#1E1433]'
-                  }`}
-                >
-                  <Tag className="w-3.5 h-3.5 shrink-0 text-rose-600" />
-                  <span className="truncate">کد تخفیف خدمات</span>
-                  {activeDiscountCodesCount > 0 ? (
-                    <span className="rounded-md bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-black text-rose-700 tabular-nums leading-none">
-                      {toPersianDigits(activeDiscountCodesCount)}
-                    </span>
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={smsPanelTab === 'SMS'}
-                  data-marketing-tab="SMS"
-                  onClick={() => {
-                    setSmsPanelTab('SMS');
-                    setSearchParams({ tab: 'sms' }, { replace: true });
-                  }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer ${
-                    smsPanelTab === 'SMS'
-                      ? 'bg-white text-[#1E1433] shadow-xs'
-                      : 'text-[#6E5C8A] hover:text-[#1E1433]'
-                  }`}
-                >
-                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">ارسال پیامک</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={smsPanelTab === 'CAMPAIGNS'}
-                  data-marketing-tab="CAMPAIGNS"
-                  onClick={() => {
-                    setSmsPanelTab('CAMPAIGNS');
-                    setSearchParams({ tab: 'campaigns' }, { replace: true });
-                  }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 sm:px-3 text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer ${
-                    smsPanelTab === 'CAMPAIGNS'
-                      ? 'bg-white text-[#1E1433] shadow-xs'
-                      : 'text-[#6E5C8A] hover:text-[#1E1433]'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">کمپین تخفیف</span>
-                  {campaigns.length > 0 ? (
-                    <span className="rounded-md bg-[#EFF6FF] border border-[#BFDBFE] px-1.5 py-0.5 text-[10px] font-black text-[#0057FF] tabular-nums leading-none">
-                      {toPersianDigits(campaigns.length)}
-                    </span>
-                  ) : null}
-                </button>
-              </div>
-            </div>
-
-            {smsPanelTab === 'DISCOUNTS' && currentBiz ? (
-              <div className="p-4 sm:p-5">
-                <DiscountCodesManager
-                  businessId={currentBiz.id}
-                  businessName={currentBiz.name}
-                  services={bizServicesForDiscounts}
-                  discountCodes={discountCodes}
-                  appointments={bizAppointmentsForDiscounts}
-                  initialPresetId={initialDiscountPreset}
-                  onCreateCode={addDiscountCode}
-                  onUpdateCode={updateDiscountCode}
-                  onDeleteCode={deleteDiscountCode}
-                  onSendCodeViaSms={(codeItem, opts) => {
-                    const valueLabel =
-                      codeItem.discountType === 'PERCENT'
-                        ? `${toPersianDigits(codeItem.discountValue)}٪`
-                        : formatPriceToman(codeItem.discountValue);
-                    if (opts?.targetInactive) {
-                      const dormantIds = bizCustomers
-                        .slice()
-                        .sort((a, b) => (a.totalVisits || 0) - (b.totalVisits || 0))
-                        .slice(0, Math.max(2, Math.min(8, bizCustomers.length)))
-                        .map((c) => c.id);
-                      if (dormantIds.length > 0) {
-                        setSelectedCustomerIds(dormantIds);
-                      }
-                      setSmsTemplateTitle(`دعوت بازگشت با کد ${codeItem.code}`);
-                      setSmsMessageText(
-                        `مشتری گرامی ${currentBiz.name}، دلتنگ دیدار شما هستیم! هدیه ویژه ${valueLabel} تخفیف با کد ${codeItem.code} تا ۴۸ ساعت آینده برای رزرو آنلاین شما در تایم‌تو فعال شد.`
-                      );
-                    } else {
-                      setSmsTemplateTitle(`ارسال کد تخفیف ${codeItem.code}`);
-                      setSmsMessageText(
-                        `مشتری عزیز ${currentBiz.name}، کد تخفیف ${codeItem.code} با ${valueLabel} تخفیف برای رزرو آنلاین خدمات شما در تایم‌تو فعال شد.`
-                      );
-                    }
-                    setSmsPanelTab('SMS');
-                    setSearchParams({ tab: 'sms' }, { replace: true });
-                    showToast(
-                      opts?.targetInactive
-                        ? `پیامک بازگشت ۴۸ ساعته با کد ${codeItem.code} برای مشتریان قدیمی آماده شد ✓`
-                        : `متن پیامک با کد تخفیف ${codeItem.code} آماده شد؛ گیرندگان را انتخاب و ارسال کنید ✓`
-                    );
-                  }}
-                />
-              </div>
-            ) : smsPanelTab === 'SMS' ? (
-              <>
-            {/* نوار خلاصه سهمیه پیامک — یکدست و خلوت */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3.5 sm:px-5 sm:py-4 bg-[#FAFBFD] border-b border-[#EEF2F7] text-center">
-              <div className="rounded-2xl bg-white border border-[#BFDBFE] px-2.5 py-2.5">
-                <span className="text-[11px] font-bold text-[#64748B] block">
-                  باقی‌مانده قابل ارسال
-                </span>
-                <p className="text-base sm:text-lg font-extrabold text-[#0057FF] tabular-nums mt-0.5">
-                  {toPersianDigits(remainingSms)}
-                  <span className="text-[10px] font-bold text-[#64748B] mr-1">
-                    پیامک
-                  </span>
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-white border border-[#E2E8F0] px-2.5 py-2.5">
-                <span className="text-[11px] font-bold text-[#64748B] block">
-                  شارژ اضافه
-                </span>
-                <p className="text-base sm:text-lg font-extrabold text-[#059669] tabular-nums mt-0.5">
-                  +{toPersianDigits(extraSms)}
-                  <span className="text-[10px] font-bold text-[#64748B] mr-1">
-                    پیامک
-                  </span>
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-white border border-[#E2E8F0] px-2.5 py-2.5">
-                <span className="text-[11px] font-bold text-[#64748B] block">
-                  ارسال‌شده
-                </span>
-                <p className="text-base sm:text-lg font-extrabold text-[#1E1B2E] tabular-nums mt-0.5">
-                  {toPersianDigits(smsSentSoFar)}
-                  <span className="text-[10px] font-bold text-[#64748B] mr-1">
-                    پیامک
-                  </span>
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-white border border-[#E2E8F0] px-2.5 py-2.5">
-                <span className="text-[11px] font-bold text-[#64748B] block">
-                  تایید نوبت (خدماتی)
-                </span>
-                <p className="text-xs sm:text-sm font-extrabold text-[#059669] mt-1.5">
-                  رایگان و خودکار
-                </p>
-              </div>
-            </div>
-
-            {/* فرم ارسال پیامک گروهی */}
+            {/* فرم اصلی ارسال پیامک */}
             <form
               onSubmit={handleSendCustomerSmsBatch}
               className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
             >
-              {/* گام ۱: انتخاب گیرندگان */}
+              {/* انتخاب گیرندگان */}
               <div className="lg:col-span-5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-[#1E1B2E] tabular-nums">
-                    ۱. گیرندگان ({toPersianDigits(totalSelectedRecipients)} نفر)
+                  <span className="text-xs font-extrabold text-[#061138] tabular-nums">
+                    گیرندگان ({toPersianDigits(totalSelectedRecipients)} نفر)
                   </span>
-                  <button
-                    type="button"
-                    onClick={handleSelectAllCustomers}
-                    className="text-[11px] font-extrabold text-[#0057FF] hover:text-[#0044CC] cursor-pointer whitespace-nowrap"
-                  >
-                    {selectedCustomerIds.length === bizCustomers.length
-                      ? 'لغو انتخاب همه'
-                      : 'انتخاب همه'}
-                  </button>
+                  {bizCustomers.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={handleSelectAllCustomers}
+                      className="text-[11px] font-extrabold text-[#0057FF] hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      {selectedCustomerIds.length === bizCustomers.length
+                        ? 'لغو انتخاب همه'
+                        : 'انتخاب همه'}
+                    </button>
+                  ) : null}
                 </div>
 
-                <div className="max-h-44 overflow-y-auto divide-y divide-[#F1F5F9] rounded-2xl border border-[#E2E8F0] bg-white">
+                <div className="max-h-44 overflow-y-auto divide-y divide-[#F1F5F9] rounded-xl border border-[#E2E8F0] bg-white">
                   {bizCustomers.length === 0 ? (
                     <p className="px-3 py-4 text-center text-xs text-[#64748B]">
                       هنوز مشتری ثبت‌شده‌ای وجود ندارد.
@@ -9997,8 +9738,8 @@ export const BusinessMarketingPage: React.FC = () => {
                           key={c.id}
                           className={`flex items-center justify-between gap-2 px-3 py-2.5 text-xs cursor-pointer transition-colors ${
                             checked
-                              ? 'bg-[#EFF6FF] text-[#1E1B2E]'
-                              : 'bg-white hover:bg-[#FAFBFD] text-[#334155]'
+                              ? 'bg-[#EFF6FF]/70 text-[#061138]'
+                              : 'bg-white hover:bg-[#F8FAFC] text-[#334155]'
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
@@ -10016,7 +9757,7 @@ export const BusinessMarketingPage: React.FC = () => {
                           </div>
                           <span
                             dir="ltr"
-                            className="font-mono text-[11px] text-[#64748B] font-bold tabular-nums shrink-0"
+                            className="font-mono text-[11px] text-[#64748B] tabular-nums shrink-0"
                           >
                             {toPersianDigits(c.phone || c.phoneMasked)}
                           </span>
@@ -10026,14 +9767,13 @@ export const BusinessMarketingPage: React.FC = () => {
                   )}
                 </div>
 
-                {/* افزودن شماره موبایل خارج از لیست */}
-                <div className="grid grid-cols-[1fr_auto] gap-2 pt-0.5">
+                <div className="grid grid-cols-[1fr_auto] gap-2">
                   <Input
                     id="sms-custom-phone"
                     dir="ltr"
                     maxLength={11}
                     placeholder="شماره جدید: 09131234567"
-                    aria-label="افزودن شماره موبایل جدید خارج از لیست"
+                    aria-label="افزودن شماره موبایل جدید"
                     value={customPhoneInput}
                     onChange={(e) =>
                       setCustomPhoneInput(
@@ -10052,11 +9792,11 @@ export const BusinessMarketingPage: React.FC = () => {
                 </div>
 
                 {customRecipients.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#475569]">
                     {customRecipients.map((r) => (
                       <span
                         key={r.phone}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#0057FF] text-[11px] font-bold"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#F1F5F9] px-2 py-1 text-[11px] font-bold text-[#061138]"
                       >
                         <span dir="ltr" className="tabular-nums">
                           {toPersianDigits(r.phone)}
@@ -10069,7 +9809,7 @@ export const BusinessMarketingPage: React.FC = () => {
                               prev.filter((item) => item.phone !== r.phone)
                             )
                           }
-                          className="text-[#EF4444] hover:text-[#991B1B] cursor-pointer leading-none"
+                          className="text-[#DC2626] hover:text-[#991B1B] cursor-pointer leading-none"
                         >
                           ×
                         </button>
@@ -10079,53 +9819,21 @@ export const BusinessMarketingPage: React.FC = () => {
                 ) : null}
               </div>
 
-              {/* گام ۲: الگوی آماده و متن پیامک */}
+              {/* متن پیامک و ارسال */}
               <div className="lg:col-span-7 space-y-3">
-                <div className="space-y-1.5">
-                  <span className="text-xs font-extrabold text-[#1E1B2E] block">
-                    ۲. الگوی آماده و متن پیامک
-                  </span>
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5">
-                    {smsPresets.map((preset) => {
-                      const active = smsTemplateTitle === preset.label;
-                      return (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          onClick={() => {
-                            setSmsTemplateTitle(preset.label);
-                            setSmsMessageText(preset.text);
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition-colors border whitespace-nowrap shrink-0 ${
-                            active
-                              ? 'bg-[#0057FF] text-white border-[#0057FF]'
-                              : 'bg-[#FAFBFD] text-[#475569] border-[#E2E8F0] hover:border-[#0057FF] hover:text-[#1E1B2E]'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <FormField
-                  id="sms-msg-body"
-                  label="متن پیامک ارسالی"
-                  required
-                >
+                <FormField id="sms-msg-body" label="متن پیامک ارسالی" required>
                   <Textarea
                     id="sms-msg-body"
-                    rows={3}
+                    rows={4}
                     value={smsMessageText}
                     onChange={(e) => setSmsMessageText(e.target.value)}
                   />
                 </FormField>
 
-                <div className="pt-2 border-t border-[#EEF2F7] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <div className="pt-2 border-t border-[#F1F5F9] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                   <span className="text-xs text-[#64748B] tabular-nums">
-                    کسر از سهمیه:{' '}
-                    <strong className="text-[#1E1B2E]">
+                    مصرف از سهمیه:{' '}
+                    <strong className="text-[#061138]">
                       {toPersianDigits(totalSelectedRecipients)} پیامک
                     </strong>
                   </span>
@@ -10146,785 +9854,739 @@ export const BusinessMarketingPage: React.FC = () => {
               </div>
             </form>
 
-            {/* تاریخچه پیامک‌های ارسال‌شده به صورت آکاردئونی خلوت */}
-            {bizSmsLogs.length > 0 ? (
-              <div className="border-t border-[#EEF2F7] rounded-b-3xl overflow-hidden">
+            {/* بخش‌های فرعی جمع‌شونده */}
+            <div className="divide-y divide-[#EEF2F7] border-t border-[#EEF2F7]">
+              {/* الگوهای آماده متن */}
+              <div>
                 <button
                   type="button"
-                  aria-expanded={showSmsHistory}
-                  onClick={() => setShowSmsHistory((prev) => !prev)}
+                  aria-expanded={showSmsPresets}
+                  onClick={() => setShowSmsPresets((v) => !v)}
                   className="w-full px-4 py-3 sm:px-5 flex items-center justify-between gap-2 text-right bg-[#FAFBFD] hover:bg-[#F3F6FC] transition-colors cursor-pointer"
                 >
-                  <span className="text-xs font-extrabold text-[#334155] tabular-nums">
-                    تاریخچه ارسال‌های اخیر ({toPersianDigits(bizSmsLogs.length)})
+                  <span className="text-xs font-extrabold text-[#334155]">
+                    الگوهای آماده پیامک ({toPersianDigits(smsPresets.length)})
                   </span>
                   <ChevronDown
                     className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
-                      showSmsHistory ? 'rotate-180 text-[#0057FF]' : ''
+                      showSmsPresets ? 'rotate-180 text-[#0057FF]' : ''
                     }`}
                   />
                 </button>
-
-                {showSmsHistory ? (
-                  <div className="divide-y divide-[#F1F5F9] max-h-52 overflow-y-auto bg-white border-t border-[#EEF2F7]">
-                    {bizSmsLogs.slice(0, 6).map((log) => (
-                      <div
-                        key={log.id}
-                        className="px-4 py-2.5 sm:px-5 flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-extrabold text-[#1E1B2E] truncate">
-                              {log.templateTitle}
-                            </span>
-                            <span className="text-[11px] text-[#64748B] tabular-nums whitespace-nowrap shrink-0">
-                              · {toPersianDigits(log.recipientsCount)} گیرنده
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-[#64748B] truncate mt-0.5">
-                            {log.messageText}
-                          </p>
-                        </div>
-                        <span className="text-[11px] font-bold text-[#059669] tabular-nums whitespace-nowrap shrink-0">
-                          {log.createdAtJalali}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-              </>
-            ) : (
-              /* تب ۲: ساخت و مدیریت کمپین‌های تخفیف مشتریان (خلوت، منظم و متصل به ارسال پیامک) */
-              <div className="p-4 sm:p-5 space-y-5">
-                <form
-                  onSubmit={handleCreateCampaign}
-                  className="space-y-3.5 rounded-2xl border border-[#EEF2F7] bg-[#FAFBFD] p-3.5 sm:p-4"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Sparkles className="w-4 h-4 text-[#7C3AED] shrink-0" />
-                      <h3 className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] truncate">
-                        تعریف کمپین تخفیف جدید
-                      </h3>
-                    </div>
-                    <span className="text-[11px] font-bold text-[#64748B] hidden sm:inline">
-                      پیشنهاد مناسبتی برای بازگشت مشتریان
-                    </span>
-                  </div>
-
-                  {/* عنوان کمپین + ایده‌های سریع */}
-                  <div className="space-y-1.5">
-                    <FormField id="cmp-title" label="عنوان کمپین" required>
-                      <Input
-                        id="cmp-title"
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        placeholder="مثلاً تخفیف ویژه خدمات وسط هفته..."
-                      />
-                    </FormField>
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                      {[
-                        'تخفیف ویژه وسط هفته',
-                        'هدیه بازگشت مشتریان',
-                        'پیشنهاد اختصاصی VIP',
-                      ].map((idea) => (
+                {showSmsPresets ? (
+                  <div className="p-4 sm:px-5 bg-white border-t border-[#F1F5F9] flex flex-wrap gap-2">
+                    {smsPresets.map((preset) => {
+                      const active = smsTemplateTitle === preset.label;
+                      return (
                         <button
-                          key={idea}
+                          key={preset.label}
                           type="button"
-                          onClick={() => setTitle(idea)}
-                          className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                            title === idea
-                              ? 'border-[#7C3AED] bg-[#F5F3FF] text-[#6D28D9]'
-                              : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#7C3AED]/60 hover:text-[#1E1B2E]'
+                          onClick={() => {
+                            setSmsTemplateTitle(preset.label);
+                            setSmsMessageText(preset.text);
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors border whitespace-nowrap ${
+                            active
+                              ? 'bg-[#0057FF] text-white border-[#0057FF]'
+                              : 'bg-white text-[#334155] border-[#E2E8F0] hover:border-[#0057FF]'
                           }`}
                         >
-                          {idea}
+                          {preset.label}
                         </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* جزئیات سهمیه و مصرف */}
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={showSmsQuota}
+                  onClick={() => setShowSmsQuota((v) => !v)}
+                  className="w-full px-4 py-3 sm:px-5 flex items-center justify-between gap-2 text-right bg-[#FAFBFD] hover:bg-[#F3F6FC] transition-colors cursor-pointer"
+                >
+                  <span className="text-xs font-extrabold text-[#334155]">
+                    جزئیات سهمیه و مصرف پیامک
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                      showSmsQuota ? 'rotate-180 text-[#0057FF]' : ''
+                    }`}
+                  />
+                </button>
+                {showSmsQuota ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse divide-[#F1F5F9] bg-white border-t border-[#F1F5F9] text-center">
+                    <div className="px-3 py-3">
+                      <span className="text-[11px] text-[#64748B] block">
+                        باقی‌مانده
+                      </span>
+                      <span className="text-sm font-black text-[#0057FF] tabular-nums">
+                        {toPersianDigits(remainingSms)} پیامک
+                      </span>
+                    </div>
+                    <div className="px-3 py-3">
+                      <span className="text-[11px] text-[#64748B] block">
+                        شارژ اضافه
+                      </span>
+                      <span className="text-sm font-black text-[#059669] tabular-nums">
+                        +{toPersianDigits(extraSms)} پیامک
+                      </span>
+                    </div>
+                    <div className="px-3 py-3">
+                      <span className="text-[11px] text-[#64748B] block">
+                        ارسال‌شده
+                      </span>
+                      <span className="text-sm font-black text-[#061138] tabular-nums">
+                        {toPersianDigits(smsSentSoFar)} پیامک
+                      </span>
+                    </div>
+                    <div className="px-3 py-3">
+                      <span className="text-[11px] text-[#64748B] block">
+                        پیامک تایید نوبت
+                      </span>
+                      <span className="text-xs font-extrabold text-[#059669]">
+                        رایگان و خودکار
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* تاریخچه ارسال‌های اخیر */}
+              {bizSmsLogs.length > 0 ? (
+                <div>
+                  <button
+                    type="button"
+                    aria-expanded={showSmsHistory}
+                    onClick={() => setShowSmsHistory((prev) => !prev)}
+                    className="w-full px-4 py-3 sm:px-5 flex items-center justify-between gap-2 text-right bg-[#FAFBFD] hover:bg-[#F3F6FC] transition-colors cursor-pointer"
+                  >
+                    <span className="text-xs font-extrabold text-[#334155] tabular-nums">
+                      تاریخچه ارسال‌های اخیر ({toPersianDigits(bizSmsLogs.length)})
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                        showSmsHistory ? 'rotate-180 text-[#0057FF]' : ''
+                      }`}
+                    />
+                  </button>
+                  {showSmsHistory ? (
+                    <div className="divide-y divide-[#F1F5F9] max-h-56 overflow-y-auto bg-white border-t border-[#F1F5F9]">
+                      {bizSmsLogs.slice(0, 8).map((log) => (
+                        <div
+                          key={log.id}
+                          className="px-4 py-2.5 sm:px-5 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-extrabold text-[#061138] truncate">
+                                {log.templateTitle}
+                              </span>
+                              <span className="text-[11px] text-[#64748B] tabular-nums whitespace-nowrap shrink-0">
+                                · {toPersianDigits(log.recipientsCount)} گیرنده
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#64748B] truncate mt-0.5">
+                              {log.messageText}
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-bold text-[#059669] tabular-nums whitespace-nowrap shrink-0">
+                            {log.createdAtJalali}
+                          </span>
+                        </div>
                       ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ۳. بخش مستقل کمپین‌های تخفیف */}
+      {activeSection === 'CAMPAIGNS' ? (
+        <div className="space-y-4" data-testid="marketing-section-campaigns">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-base sm:text-lg font-black text-[#061138] truncate">
+                کمپین‌های تخفیف
+              </h1>
+              <span className="text-xs font-bold text-[#64748B] tabular-nums whitespace-nowrap">
+                · {toPersianDigits(campaigns.length)} کمپین
+              </span>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleCreateCampaign}
+            className="rounded-2xl border border-[#E2E8F0] bg-white p-4 sm:p-5 space-y-3.5"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+              <div className="sm:col-span-5">
+                <FormField id="cmp-title" label="عنوان کمپین" required>
+                  <Input
+                    id="cmp-title"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="مثلاً تخفیف ویژه وسط هفته..."
+                  />
+                </FormField>
+              </div>
+
+              <div className="sm:col-span-3">
+                <FormField id="cmp-segment" label="جامعه هدف">
+                  <Select
+                    id="cmp-segment"
+                    value={segment}
+                    onChange={(e) => setSegment(e.target.value)}
+                    options={[
+                      { value: 'مشتریان وفادار', label: 'مشتریان وفادار' },
+                      {
+                        value: 'مشتریان طلایی VIP',
+                        label: 'مشتریان طلایی VIP',
+                      },
+                      {
+                        value: 'مشتریان غیرفعال',
+                        label: 'مشتریان غیرفعال (۲ ماه)',
+                      },
+                      {
+                        value: 'همه مشتریان',
+                        label: 'همه مشتریان پرونده‌دار',
+                      },
+                    ]}
+                  />
+                </FormField>
+              </div>
+
+              <div className="sm:col-span-2">
+                <FormField id="cmp-disc" label="درصد تخفیف">
+                  <Input
+                    id="cmp-disc"
+                    dir="ltr"
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={discount}
+                    onChange={(e) => setDiscount(e.target.value)}
+                  />
+                </FormField>
+              </div>
+
+              <div className="sm:col-span-2">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  className="w-full h-10"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>ایجاد کمپین</span>
+                </Button>
+              </div>
+            </div>
+
+            {/* ایده‌های آماده جمع‌شونده */}
+            <div className="border-t border-[#F1F5F9] pt-2.5">
+              <button
+                type="button"
+                aria-expanded={showCampaignIdeas}
+                onClick={() => setShowCampaignIdeas((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#64748B] hover:text-[#061138] cursor-pointer"
+              >
+                <span>ایده‌های سریع عنوان و درصد تخفیف</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                    showCampaignIdeas ? 'rotate-180 text-[#0057FF]' : ''
+                  }`}
+                />
+              </button>
+
+              {showCampaignIdeas ? (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {[
+                    'تخفیف ویژه وسط هفته',
+                    'هدیه بازگشت مشتریان',
+                    'پیشنهاد اختصاصی VIP',
+                  ].map((idea) => (
+                    <button
+                      key={idea}
+                      type="button"
+                      onClick={() => setTitle(idea)}
+                      className={`rounded-xl border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        title === idea
+                          ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                          : 'border-[#E2E8F0] bg-[#FAFBFD] text-[#475569] hover:border-[#0057FF]'
+                      }`}
+                    >
+                      {idea}
+                    </button>
+                  ))}
+                  <span aria-hidden="true" className="text-[#CBD5E1]">
+                    |
+                  </span>
+                  {['10', '15', '20', '25'].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => setDiscount(pct)}
+                      className={`rounded-lg px-2 py-1 text-[11px] font-extrabold tabular-nums transition-colors cursor-pointer border ${
+                        discount === pct
+                          ? 'bg-[#0057FF] text-white border-[#0057FF]'
+                          : 'bg-white border-[#E2E8F0] text-[#475569] hover:border-[#0057FF]'
+                      }`}
+                    >
+                      {toPersianDigits(pct)}٪
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          </form>
+
+          {campaigns.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white px-4 py-8 text-center text-xs text-[#64748B]">
+              هنوز کمپین تخفیفی ثبت نشده است.
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white divide-y divide-[#F1F5F9] overflow-hidden">
+              {campaigns.map((cmp) => (
+                <div
+                  key={cmp.id}
+                  className="px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
+                        {cmp.title}
+                      </h3>
+                      <span className="text-[11px] font-bold text-[#059669] whitespace-nowrap shrink-0">
+                        · {cmp.statusLabel}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#64748B] mt-1 tabular-nums">
+                      <span>{cmp.targetSegment}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-bold text-[#0057FF]">
+                        {toPersianDigits(cmp.discountPercent)}٪ تخفیف
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{cmp.createdAtJalali}</span>
                     </div>
                   </div>
 
-                  {/* جامعه هدف + درصد تخفیف + دکمه ثبت */}
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                    <div className="sm:col-span-5">
-                      <FormField id="cmp-segment" label="جامعه هدف">
-                        <Select
-                          id="cmp-segment"
-                          value={segment}
-                          onChange={(e) => setSegment(e.target.value)}
-                          options={[
-                            { value: 'مشتریان وفادار', label: 'مشتریان وفادار' },
-                            {
-                              value: 'مشتریان طلایی VIP',
-                              label: 'مشتریان طلایی VIP',
-                            },
-                            {
-                              value: 'مشتریان غیرفعال',
-                              label: 'مشتریان غیرفعال (۲ ماه)',
-                            },
-                            {
-                              value: 'همه مشتریان',
-                              label: 'همه مشتریان پرونده‌دار',
-                            },
-                          ]}
-                        />
-                      </FormField>
+                  <button
+                    type="button"
+                    data-campaign-send-sms
+                    onClick={() => {
+                      const nextMsg = `پیشنهاد ویژه «${cmp.title}» با ${toPersianDigits(
+                        cmp.discountPercent
+                      )}٪ تخفیف ویژه ${cmp.targetSegment} در ${
+                        currentBiz?.name || 'سالن ما'
+                      } فعال شد. منتظر حضور شما هستیم.`;
+                      navigate('/app/sms', {
+                        state: {
+                          prefillTitle: cmp.title,
+                          prefillMessage: nextMsg,
+                        } satisfies MarketingSmsPrefillState,
+                      });
+                      showToast('متن کمپین در بخش پیامک آماده شد ✓');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] px-3 py-1.5 text-[11px] font-extrabold text-[#0057FF] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>ارسال پیامک</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* ۴. بخش مستقل تبلیغات و جایگاه ویژه (فقط از تنظیمات) */}
+      {activeSection === 'SPONSORED' ? (
+        <div
+          id="sponsored-placement-section"
+          className="space-y-4"
+          data-testid="marketing-section-sponsored"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="text-base sm:text-lg font-black text-[#061138] truncate">
+              تبلیغات و جایگاه ویژه
+            </h1>
+            <Link
+              to="/me?cat=all"
+              className="text-xs font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
+            >
+              ویترین جست‌وجو ←
+            </Link>
+          </div>
+
+          {isSponsoredActive && currentBiz ? (
+            <div className="rounded-2xl border border-[#10B981]/50 bg-[#ECFDF5]/60 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-[#065F46] tabular-nums">
+                <span className="font-extrabold">★ جایگاه فعال</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {placementNameMap[
+                    currentBiz.sponsoredPlacement || 'SEARCH_TOP'
+                  ] || 'صدر جست‌وجو'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-bold">
+                  {toPersianDigits(currentBiz.sponsoredDaysRemaining ?? 30)} روز باقی‌مانده
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {toPersianDigits(currentBiz.sponsoredImpressions ?? 165)} نمایش /{' '}
+                  {toPersianDigits(currentBiz.sponsoredClicks ?? 24)} کلیک
+                </span>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white divide-y divide-[#EEF2F7] overflow-hidden">
+            {/* صدرنشینی نتایج جست‌وجو */}
+            {(() => {
+              const isExpanded = expandedPromoId === 'SEARCH_TOP';
+              const weeklyPrice = searchBoostPkg.weeklyPriceToman ?? 590000;
+              return (
+                <div className={isExpanded ? 'bg-[#F8FAFF]' : 'bg-white'}>
+                  <button
+                    type="button"
+                    data-promo-row="SEARCH_TOP"
+                    aria-expanded={isExpanded}
+                    onClick={() =>
+                      setExpandedPromoId((prev) =>
+                        prev === 'SEARCH_TOP' ? null : 'SEARCH_TOP'
+                      )
+                    }
+                    className="w-full px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3 text-right cursor-pointer hover:bg-[#FAFBFD]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="text-xs sm:text-sm font-extrabold text-[#061138] block truncate">
+                        صدرنشینی نتایج جست‌وجو
+                      </span>
+                      <span className="text-[11px] text-[#64748B] block mt-0.5">
+                        ۷ یا ۱۴ روزه{isSponsoredActive ? ' · فعال روی سالن' : ''}
+                      </span>
                     </div>
 
-                    <div className="sm:col-span-4 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <label
-                          htmlFor="cmp-disc"
-                          className="text-xs font-extrabold text-[#1E1B2E]"
-                        >
-                          درصد تخفیف
-                        </label>
-                        <div className="flex items-center gap-1">
-                          {['10', '15', '20', '25'].map((pct) => (
-                            <button
-                              key={pct}
-                              type="button"
-                              onClick={() => setDiscount(pct)}
-                              className={`rounded-lg px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums transition-colors cursor-pointer ${
-                                discount === pct
-                                  ? 'bg-[#0057FF] text-white'
-                                  : 'bg-white border border-[#E2E8F0] text-[#475569] hover:border-[#0057FF]'
-                              }`}
-                            >
-                              {toPersianDigits(pct)}٪
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <Input
-                        id="cmp-disc"
-                        dir="ltr"
-                        type="number"
-                        min={1}
-                        max={90}
-                        value={discount}
-                        onChange={(e) => setDiscount(e.target.value)}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs sm:text-sm font-extrabold text-[#0057FF] tabular-nums whitespace-nowrap">
+                        {formatPriceToman(weeklyPrice)}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                          isExpanded ? 'rotate-180 text-[#0057FF]' : ''
+                        }`}
                       />
                     </div>
+                  </button>
 
-                    <div className="sm:col-span-3">
+                  {isExpanded ? (
+                    <div className="px-4 pb-4 sm:px-5 sm:pb-5 pt-3 border-t border-[#E2E8F0] space-y-3 bg-white">
+                      <div className="grid grid-cols-2 gap-2.5 text-center">
+                        <div className="rounded-xl border border-[#E2E8F0] px-3 py-2">
+                          <span className="text-[11px] text-[#64748B] block">
+                            ۷ روزه
+                          </span>
+                          <span className="text-xs sm:text-sm font-extrabold text-[#061138] tabular-nums">
+                            {formatPriceToman(weeklyPrice)}
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-[#BFDBFE] bg-[#F8FAFF] px-3 py-2">
+                          <span className="text-[11px] font-bold text-[#0057FF] block">
+                            ۱۴ روزه
+                          </span>
+                          <span className="text-xs sm:text-sm font-extrabold text-[#0057FF] tabular-nums">
+                            {formatPriceToman(searchBoostPkg.priceToman)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5 pt-1">
+                        <div>
+                          <label
+                            htmlFor="boost-badge-label"
+                            className="block text-[11px] font-bold text-[#334155] mb-1"
+                          >
+                            متن برچسب روی کارت سالن
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              id="boost-badge-label"
+                              value={sponsoredLabelInput}
+                              onChange={(e) =>
+                                setSponsoredLabelInput(e.target.value)
+                              }
+                              placeholder="مثلاً پیشنهاد ویژه · ۲۰٪ تخفیف"
+                            />
+                            {isSponsoredActive ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={handleUpdateActiveLabel}
+                              >
+                                ثبت
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label
+                              htmlFor="boost-target-cat"
+                              className="block text-[11px] font-bold text-[#475569] mb-1"
+                            >
+                              اولویت دسته‌بندی
+                            </label>
+                            <select
+                              id="boost-target-cat"
+                              value={sponsoredTargetCategory}
+                              onChange={(e) =>
+                                setSponsoredTargetCategory(e.target.value)
+                              }
+                              className="w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2 text-xs font-bold text-[#061138]"
+                            >
+                              <option value="ALL">همه دسته‌بندی‌ها</option>
+                              {categories.map((cat) => (
+                                <option key={cat.id} value={cat.slug}>
+                                  {cat.title}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="boost-target-nb"
+                              className="block text-[11px] font-bold text-[#475569] mb-1"
+                            >
+                              اولویت محله
+                            </label>
+                            <select
+                              id="boost-target-nb"
+                              value={sponsoredTargetNeighborhood}
+                              onChange={(e) =>
+                                setSponsoredTargetNeighborhood(e.target.value)
+                              }
+                              className="w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2 text-xs font-bold text-[#061138]"
+                            >
+                              <option value="ALL">کل شهر</option>
+                              {ISFAHAN_NEIGHBORHOODS.map((nb) => (
+                                <option key={nb} value={nb}>
+                                  {nb}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      </div>
+
                       <Button
-                        type="submit"
+                        type="button"
                         variant="primary"
                         size="sm"
-                        className="w-full h-10"
+                        fullWidth
+                        onClick={() =>
+                          setCheckoutItem({
+                            itemType: 'AD_PACKAGE',
+                            itemId: searchBoostPkg.id,
+                            itemTitle: searchBoostPkg.title,
+                            baseAmountToman: searchBoostPkg.priceToman,
+                            weeklyAmountToman: weeklyPrice,
+                            defaultPlacement: 'SEARCH_TOP',
+                            defaultDurationDays: 14,
+                            defaultLabel: sponsoredLabelInput,
+                          })
+                        }
                       >
-                        <Plus className="w-4 h-4" />
-                        <span>ایجاد کمپین</span>
+                        <CreditCard className="w-4 h-4" />
+                        <span>
+                          {isSponsoredActive
+                            ? 'تمدید جایگاه صدر جست‌وجو'
+                            : 'رزرو جایگاه صدر جست‌وجو'}
+                        </span>
                       </Button>
                     </div>
-                  </div>
-                </form>
-
-                {/* لیست کمپین‌های فعال سالن */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-extrabold text-[#334155]">
-                      کمپین‌های فعال ({toPersianDigits(campaigns.length)})
-                    </h3>
-                    <span className="text-[11px] text-[#64748B]">
-                      با یک کلیک متن کمپین را به پنل پیامک ببرید
-                    </span>
-                  </div>
-
-                  {campaigns.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-[#FAFBFD] px-4 py-6 text-center text-xs text-[#64748B]">
-                      هنوز کمپین تخفیفی ثبت نشده است. اولین کمپین را از فرم بالا بسازید.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {campaigns.map((cmp) => (
-                        <div
-                          key={cmp.id}
-                          className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 space-y-2.5 hover:border-[#BFDBFE] transition-colors"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-7 h-7 rounded-xl bg-[#EFF6FF] text-[#0057FF] inline-flex items-center justify-center shrink-0">
-                                <Megaphone className="w-3.5 h-3.5" />
-                              </span>
-                              <div className="min-w-0">
-                                <h4 className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
-                                  {cmp.title}
-                                </h4>
-                                <p className="text-[11px] text-[#64748B] truncate mt-0.5">
-                                  مخاطب: <strong className="text-[#334155]">{cmp.targetSegment}</strong>
-                                </p>
-                              </div>
-                            </div>
-                            <StatusBadge label={cmp.statusLabel} tone="success" />
-                          </div>
-
-                          <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 font-extrabold text-[#0057FF] whitespace-nowrap">
-                                {toPersianDigits(cmp.discountPercent)}٪ تخفیف
-                              </span>
-                              <span className="text-[#64748B] truncate">
-                                {cmp.createdAtJalali}
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              data-campaign-send-sms
-                              onClick={() => {
-                                setSmsTemplateTitle(cmp.title);
-                                setSmsMessageText(
-                                  `پیشنهاد ویژه «${cmp.title}» با ${toPersianDigits(
-                                    cmp.discountPercent
-                                  )}٪ تخفیف ویژه ${cmp.targetSegment} در ${
-                                    currentBiz?.name || 'سالن ما'
-                                  } فعال شد. منتظر حضور شما هستیم.`
-                                );
-                                setSmsPanelTab('SMS');
-                                showToast(
-                                  'متن کمپین در پنل پیامک آماده شد؛ گیرندگان را انتخاب و ارسال کنید.'
-                                );
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-extrabold text-[#0057FF] hover:bg-[#EFF6FF] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-                            >
-                              <Send className="w-3 h-3" />
-                              <span>ارسال پیامک</span>
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  ) : null}
                 </div>
-              </div>
-            )}
-          </div>
-        );
-      })()}
+              );
+            })()}
 
-      {/* بخش ۱: بسته‌های تبلیغاتی و بسته پیامک — طراحی آکاردئونی خلوت و بهینه برای موبایل و دسکتاپ */}
-      <div className="rounded-3xl border border-[#E6E0F5] bg-white shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)]">
-        <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#EEF2F7] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Megaphone className="w-4 h-4 text-[#0057FF] shrink-0" />
-            <h2
-              id="sponsored-placement-section"
-              className="text-sm sm:text-base font-extrabold text-[#1E1B2E] whitespace-nowrap scroll-mt-20"
-            >
-              تبلیغات و بسته پیامک
-            </h2>
-            <ClickPopover title="راهنمای جایگاه‌های تبلیغاتی و تخفیف اشتراک">
-              <p className="text-xs leading-relaxed text-[#334155]">
-                جایگاه‌های صدر جست‌وجو و بنر صفحه اول به صورت ۷ روزه یا ۱۴ روزه
-                (حداکثر ۲ هفته جهت گردش عادلانه ویترین) رزرو می‌شوند. مشترکین
-                پلن حرفه‌ای و VIP از ۱۵٪ تا ۳۰٪ تخفیف روی این جایگاه‌ها برخوردار
-                هستند.
-              </p>
-            </ClickPopover>
-          </div>
-          <Link
-            to="/me?cat=all"
-            className="text-xs font-extrabold text-[#0057FF] hover:text-[#0044CC] whitespace-nowrap shrink-0 transition-colors"
-          >
-            ویترین جست‌وجو ←
-          </Link>
-        </div>
-
-        <div className="divide-y divide-[#EEF2F7] rounded-b-3xl overflow-hidden">
-          {/* ردیف ۱: صدرنشینی در نتایج جست‌وجو */}
-          {(() => {
-            const isExpanded = expandedPromoId === 'SEARCH_TOP';
-            const weeklyPrice = searchBoostPkg.weeklyPriceToman ?? 590000;
-            return (
-              <div
-                className={`transition-colors ${
-                  isExpanded ? 'bg-[#F8FAFF]' : 'bg-white hover:bg-[#FAF8FF]'
-                }`}
-              >
-                <button
-                  type="button"
-                  data-promo-row="SEARCH_TOP"
-                  aria-expanded={isExpanded}
-                  onClick={() =>
-                    setExpandedPromoId((prev) =>
-                      prev === 'SEARCH_TOP' ? null : 'SEARCH_TOP'
-                    )
-                  }
-                  className="w-full px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3 text-right cursor-pointer"
-                >
-                  <div className="min-w-0 flex-1">
-                    <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] block truncate">
-                      صدرنشینی نتایج جست‌وجو
-                    </span>
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] mt-1 whitespace-nowrap">
-                      <span>۷ یا ۱۴ روزه</span>
-                      {isSponsoredActive ? (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-extrabold text-[#059669]">
-                            فعال روی سالن
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span aria-hidden="true" className="hidden sm:inline">
-                            ·
-                          </span>
-                          <span className="hidden sm:inline truncate">
-                            {searchBoostPkg.badge}
-                          </span>
-                        </>
-                      )}
+            {/* بنر ویژه صفحه اول */}
+            {(() => {
+              const isExpanded = expandedPromoId === 'HOME_BANNER';
+              const weeklyPrice = homeBannerPkg.weeklyPriceToman ?? 890000;
+              return (
+                <div className={isExpanded ? 'bg-[#F8FAFF]' : 'bg-white'}>
+                  <button
+                    type="button"
+                    data-promo-row="HOME_BANNER"
+                    aria-expanded={isExpanded}
+                    onClick={() =>
+                      setExpandedPromoId((prev) =>
+                        prev === 'HOME_BANNER' ? null : 'HOME_BANNER'
+                      )
+                    }
+                    className="w-full px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3 text-right cursor-pointer hover:bg-[#FAFBFD]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="text-xs sm:text-sm font-extrabold text-[#061138] block truncate">
+                        بنر ویژه صفحه اول
+                      </span>
+                      <span className="text-[11px] text-[#64748B] block mt-0.5">
+                        ۷ یا ۱۴ روزه · ویترین صفحه اصلی
+                      </span>
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-left">
-                      <span className="text-xs sm:text-sm font-extrabold text-[#0057FF] tabular-nums block whitespace-nowrap">
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs sm:text-sm font-extrabold text-[#0057FF] tabular-nums whitespace-nowrap">
                         {formatPriceToman(weeklyPrice)}
                       </span>
-                      <span className="text-[10px] font-bold text-[#64748B] block">
-                        ۷ روزه
-                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                          isExpanded ? 'rotate-180 text-[#0057FF]' : ''
+                        }`}
+                      />
                     </div>
-                    <ChevronDown
-                      className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
-                        isExpanded ? 'rotate-180 text-[#0057FF]' : ''
-                      }`}
-                    />
-                  </div>
-                </button>
+                  </button>
 
-                {isExpanded ? (
-                  <div className="px-4 pb-4 sm:px-5 sm:pb-5 pt-2.5 border-t border-[#E6E0F5]/80 space-y-3">
-                    <p className="text-xs text-[#475569] leading-relaxed">
-                      {searchBoostPkg.description}
-                    </p>
+                  {isExpanded ? (
+                    <div className="px-4 pb-4 sm:px-5 sm:pb-5 pt-3 border-t border-[#E2E8F0] space-y-3 bg-white">
+                      <div className="grid grid-cols-2 gap-2.5 text-center">
+                        <div className="rounded-xl border border-[#E2E8F0] px-3 py-2">
+                          <span className="text-[11px] text-[#64748B] block">
+                            ۷ روزه
+                          </span>
+                          <span className="text-xs sm:text-sm font-extrabold text-[#061138] tabular-nums">
+                            {formatPriceToman(weeklyPrice)}
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-[#BFDBFE] bg-[#F8FAFF] px-3 py-2">
+                          <span className="text-[11px] font-bold text-[#0057FF] block">
+                            ۱۴ روزه
+                          </span>
+                          <span className="text-xs sm:text-sm font-extrabold text-[#0057FF] tabular-nums">
+                            {formatPriceToman(homeBannerPkg.priceToman)}
+                          </span>
+                        </div>
+                      </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div className="rounded-2xl bg-white border border-[#E2E8F0] px-3 py-2 text-center">
-                        <span className="text-[11px] font-bold text-[#64748B] block">
-                          ۷ روزه (۱ هفته)
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] tabular-nums block mt-0.5">
-                          {formatPriceToman(weeklyPrice)}
-                        </span>
-                      </div>
-                      <div className="rounded-2xl bg-white border border-[#BFDBFE] px-3 py-2 text-center">
-                        <span className="text-[11px] font-bold text-[#0057FF] block">
-                          ۱۴ روزه (۲ هفته)
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-[#0057FF] tabular-nums block mt-0.5">
-                          {formatPriceToman(searchBoostPkg.priceToman)}
-                        </span>
-                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        fullWidth
+                        onClick={() =>
+                          setCheckoutItem({
+                            itemType: 'AD_PACKAGE',
+                            itemId: homeBannerPkg.id,
+                            itemTitle: homeBannerPkg.title,
+                            baseAmountToman: homeBannerPkg.priceToman,
+                            weeklyAmountToman: weeklyPrice,
+                            defaultPlacement: 'HOME_BANNER',
+                            defaultDurationDays: 14,
+                            defaultLabel:
+                              sponsoredLabelInput.trim() || 'بنر ویژه صفحه اول',
+                          })
+                        }
+                      >
+                        <CreditCard className="w-4 h-4" />
+                        <span>رزرو بنر ویژه صفحه اول</span>
+                      </Button>
                     </div>
+                  ) : null}
+                </div>
+              );
+            })()}
+          </div>
 
-                    <div className="pt-2.5 border-t border-[#E2E8F0] space-y-2.5">
-                      <div>
-                        <label
-                          htmlFor="boost-badge-label"
-                          className="block text-[11px] font-bold text-[#334155] mb-1"
-                        >
-                          متن برچسب ویژه روی کارت سالن
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <Input
-                            id="boost-badge-label"
-                            value={sponsoredLabelInput}
-                            onChange={(e) =>
-                              setSponsoredLabelInput(e.target.value)
+          {bizOrders.length > 0 ? (
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={showAdOrders}
+                onClick={() => setShowAdOrders((v) => !v)}
+                className="w-full px-4 py-3 sm:px-5 flex items-center justify-between gap-2 text-right bg-[#FAFBFD] hover:bg-[#F3F6FC] transition-colors cursor-pointer"
+              >
+                <span className="text-xs font-extrabold text-[#334155] tabular-nums">
+                  تاریخچه سفارش‌های تبلیغات و پیامک ({toPersianDigits(bizOrders.length)})
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                    showAdOrders ? 'rotate-180 text-[#0057FF]' : ''
+                  }`}
+                />
+              </button>
+
+              {showAdOrders ? (
+                <div className="p-3 sm:p-4 border-t border-[#EEF2F7]">
+                  <ResponsiveTable
+                    keyExtractor={(o) => o.id}
+                    data={bizOrders}
+                    columns={[
+                      {
+                        key: 'id',
+                        header: 'کد سفارش',
+                        render: (o) => (
+                          <span className="font-mono text-xs font-bold text-[#0057FF]">
+                            {o.id}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: 'title',
+                        header: 'بسته / جایگاه',
+                        render: (o) => (
+                          <span className="font-bold text-[#061138]">
+                            {o.itemTitle}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: 'amount',
+                        header: 'مبلغ',
+                        render: (o) => (
+                          <span className="font-extrabold text-[#0057FF] tabular-nums">
+                            {formatPriceToman(o.amountToman)}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: 'status',
+                        header: 'وضعیت',
+                        render: (o) => (
+                          <StatusBadge
+                            label={
+                              o.status === 'APPROVED'
+                                ? 'تایید و فعال شد'
+                                : o.status === 'REJECTED'
+                                  ? 'رد شده'
+                                  : 'در انتظار تایید'
                             }
-                            placeholder="مثلاً پیشنهاد ویژه · ۲۰٪ تخفیف"
+                            tone={
+                              o.status === 'APPROVED'
+                                ? 'success'
+                                : o.status === 'REJECTED'
+                                  ? 'danger'
+                                  : 'warning'
+                            }
                           />
-                          {isSponsoredActive ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={handleUpdateActiveLabel}
-                            >
-                              ثبت
-                            </Button>
-                          ) : null}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label
-                            htmlFor="boost-target-cat"
-                            className="block text-[11px] font-bold text-[#475569] mb-1"
-                          >
-                            اولویت دسته‌بندی
-                          </label>
-                          <select
-                            id="boost-target-cat"
-                            value={sponsoredTargetCategory}
-                            onChange={(e) =>
-                              setSponsoredTargetCategory(e.target.value)
-                            }
-                            className="w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2 text-xs font-bold text-[#061138]"
-                          >
-                            <option value="ALL">همه دسته‌بندی‌ها</option>
-                            {categories.map((cat) => (
-                              <option key={cat.id} value={cat.slug}>
-                                {cat.title}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="boost-target-nb"
-                            className="block text-[11px] font-bold text-[#475569] mb-1"
-                          >
-                            اولویت محله
-                          </label>
-                          <select
-                            id="boost-target-nb"
-                            value={sponsoredTargetNeighborhood}
-                            onChange={(e) =>
-                              setSponsoredTargetNeighborhood(e.target.value)
-                            }
-                            className="w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2 text-xs font-bold text-[#061138]"
-                          >
-                            <option value="ALL">کل شهر</option>
-                            {ISFAHAN_NEIGHBORHOODS.map((nb) => (
-                              <option key={nb} value={nb}>
-                                {nb}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                    </div>
-
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      fullWidth
-                      onClick={() =>
-                        setCheckoutItem({
-                          itemType: 'AD_PACKAGE',
-                          itemId: searchBoostPkg.id,
-                          itemTitle: searchBoostPkg.title,
-                          baseAmountToman: searchBoostPkg.priceToman,
-                          weeklyAmountToman: weeklyPrice,
-                          defaultPlacement: 'SEARCH_TOP',
-                          defaultDurationDays: 14,
-                          defaultLabel: sponsoredLabelInput,
-                        })
-                      }
-                    >
-                      <CreditCard className="w-4 h-4" />
-                      <span>
-                        {isSponsoredActive
-                          ? 'تمدید جایگاه صدر جست‌وجو'
-                          : 'رزرو جایگاه صدر جست‌وجو'}
-                      </span>
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            );
-          })()}
-
-          {/* ردیف ۲: بنر ویژه در صفحه اول */}
-          {(() => {
-            const isExpanded = expandedPromoId === 'HOME_BANNER';
-            const weeklyPrice = homeBannerPkg.weeklyPriceToman ?? 890000;
-            return (
-              <div
-                className={`transition-colors ${
-                  isExpanded ? 'bg-[#F8FAFF]' : 'bg-white hover:bg-[#FAF8FF]'
-                }`}
-              >
-                <button
-                  type="button"
-                  data-promo-row="HOME_BANNER"
-                  aria-expanded={isExpanded}
-                  onClick={() =>
-                    setExpandedPromoId((prev) =>
-                      prev === 'HOME_BANNER' ? null : 'HOME_BANNER'
-                    )
-                  }
-                  className="w-full px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3 text-right cursor-pointer"
-                >
-                  <div className="min-w-0 flex-1">
-                    <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] block truncate">
-                      بنر ویژه صفحه اول
-                    </span>
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] mt-1 whitespace-nowrap">
-                      <span>۷ یا ۱۴ روزه</span>
-                      <span aria-hidden="true">·</span>
-                      <span>ویترین صفحه اصلی</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-left">
-                      <span className="text-xs sm:text-sm font-extrabold text-[#7C3AED] tabular-nums block whitespace-nowrap">
-                        {formatPriceToman(weeklyPrice)}
-                      </span>
-                      <span className="text-[10px] font-bold text-[#64748B] block">
-                        ۷ روزه
-                      </span>
-                    </div>
-                    <ChevronDown
-                      className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
-                        isExpanded ? 'rotate-180 text-[#7C3AED]' : ''
-                      }`}
-                    />
-                  </div>
-                </button>
-
-                {isExpanded ? (
-                  <div className="px-4 pb-4 sm:px-5 sm:pb-5 pt-2.5 border-t border-[#E6E0F5]/80 space-y-3">
-                    <p className="text-xs text-[#475569] leading-relaxed">
-                      {homeBannerPkg.description}
-                    </p>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div className="rounded-2xl bg-white border border-[#E2E8F0] px-3 py-2 text-center">
-                        <span className="text-[11px] font-bold text-[#64748B] block">
-                          ۷ روزه (۱ هفته)
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] tabular-nums block mt-0.5">
-                          {formatPriceToman(weeklyPrice)}
-                        </span>
-                      </div>
-                      <div className="rounded-2xl bg-white border border-[#DDD6FE] px-3 py-2 text-center">
-                        <span className="text-[11px] font-bold text-[#7C3AED] block">
-                          ۱۴ روزه (۲ هفته)
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-[#7C3AED] tabular-nums block mt-0.5">
-                          {formatPriceToman(homeBannerPkg.priceToman)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      fullWidth
-                      onClick={() =>
-                        setCheckoutItem({
-                          itemType: 'AD_PACKAGE',
-                          itemId: homeBannerPkg.id,
-                          itemTitle: homeBannerPkg.title,
-                          baseAmountToman: homeBannerPkg.priceToman,
-                          weeklyAmountToman: weeklyPrice,
-                          defaultPlacement: 'HOME_BANNER',
-                          defaultDurationDays: 14,
-                          defaultLabel:
-                            sponsoredLabelInput.trim() || 'بنر ویژه صفحه اول',
-                        })
-                      }
-                    >
-                      <CreditCard className="w-4 h-4" />
-                      <span>رزرو بنر ویژه صفحه اول</span>
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            );
-          })()}
-
-          {/* ردیف ۳: بسته افزونه پیامک خدماتی */}
-          {(() => {
-            const isExpanded = expandedPromoId === 'SMS_ADDON';
-            const packSmsCount = smsAddonPkg.smsCount ?? 200;
-            return (
-              <div
-                className={`transition-colors ${
-                  isExpanded ? 'bg-[#F8FAFF]' : 'bg-white hover:bg-[#FAF8FF]'
-                }`}
-              >
-                <button
-                  type="button"
-                  data-promo-row="SMS_ADDON"
-                  aria-expanded={isExpanded}
-                  onClick={() =>
-                    setExpandedPromoId((prev) =>
-                      prev === 'SMS_ADDON' ? null : 'SMS_ADDON'
-                    )
-                  }
-                  className="w-full px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3 text-right cursor-pointer"
-                >
-                  <div className="min-w-0 flex-1">
-                    <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] block truncate">
-                      بسته {toPersianDigits(packSmsCount)} پیامک خدماتی
-                    </span>
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] mt-1 tabular-nums whitespace-nowrap">
-                      <span>شارژ فعلی: {toPersianDigits(extraSms)} پیامک</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-left">
-                      <span className="text-xs sm:text-sm font-extrabold text-[#059669] tabular-nums block whitespace-nowrap">
-                        {formatPriceToman(smsAddonPkg.priceToman)}
-                      </span>
-                      <span className="text-[10px] font-bold text-[#64748B] block tabular-nums">
-                        {toPersianDigits(packSmsCount)} پیامک
-                      </span>
-                    </div>
-                    <ChevronDown
-                      className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
-                        isExpanded ? 'rotate-180 text-[#059669]' : ''
-                      }`}
-                    />
-                  </div>
-                </button>
-
-                {isExpanded ? (
-                  <div className="px-4 pb-4 sm:px-5 sm:pb-5 pt-2.5 border-t border-[#E6E0F5]/80 space-y-3">
-                    <p className="text-xs text-[#475569] leading-relaxed">
-                      {smsAddonPkg.description}
-                    </p>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div className="rounded-2xl bg-white border border-[#E2E8F0] px-3 py-2 text-center">
-                        <span className="text-[11px] font-bold text-[#64748B] block">
-                          شارژ اضافه فعلی شما
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] tabular-nums block mt-0.5">
-                          {toPersianDigits(extraSms)} پیامک
-                        </span>
-                      </div>
-                      <div className="rounded-2xl bg-white border border-[#A7F3D0] px-3 py-2 text-center">
-                        <span className="text-[11px] font-bold text-[#059669] block">
-                          بسته {toPersianDigits(packSmsCount)} پیامک
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-[#059669] tabular-nums block mt-0.5">
-                          {formatPriceToman(smsAddonPkg.priceToman)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      fullWidth
-                      onClick={() =>
-                        setCheckoutItem({
-                          itemType: 'SMS_PACK',
-                          itemId: smsAddonPkg.id,
-                          itemTitle: smsAddonPkg.title,
-                          baseAmountToman: smsAddonPkg.priceToman,
-                          smsCount: packSmsCount,
-                        })
-                      }
-                    >
-                      <CreditCard className="w-4 h-4" />
-                      <span>
-                        خرید بسته {toPersianDigits(packSmsCount)} پیامک
-                      </span>
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            );
-          })()}
-        </div>
-      </div>
-
-      {/* پیگیری سفارش‌های تبلیغات و پیامک ثبت‌شده توسط این سالن */}
-      {bizOrders.length > 0 ? (
-        <Card className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-extrabold text-[#061138]">
-              سفارش‌های تبلیغات و بسته‌های پیامک شما
-            </h3>
-            <span className="text-xs text-[#64748B] tabular-nums">
-              {toPersianDigits(bizOrders.length)} سفارش ثبت‌شده
-            </span>
-          </div>
-          <ResponsiveTable
-            keyExtractor={(o) => o.id}
-            data={bizOrders}
-            columns={[
-              {
-                key: 'id',
-                header: 'کد سفارش',
-                render: (o) => (
-                  <span className="font-mono text-xs font-bold text-[#0057FF]">
-                    {o.id}
-                  </span>
-                ),
-              },
-              {
-                key: 'title',
-                header: 'بسته / جایگاه انتخابی',
-                render: (o) => (
-                  <div className="space-y-0.5">
-                    <span className="font-extrabold text-[#061138] block">
-                      {o.itemTitle}
-                    </span>
-                    {o.requestedDurationDays ? (
-                      <span className="text-[11px] text-[#64748B] tabular-nums">
-                        مدت: {toPersianDigits(o.requestedDurationDays)} روز
-                      </span>
-                    ) : null}
-                  </div>
-                ),
-              },
-              {
-                key: 'method',
-                header: 'روش پرداخت / کد رهگیری',
-                render: (o) => (
-                  <div className="text-xs">
-                    <span className="font-bold text-[#061138]">
-                      درگاه آنلاین زیبال (Zibal)
-                    </span>
-                    <span className="block text-[11px] text-[#64748B] font-mono">
-                      Ref: {o.trackingCode}
-                    </span>
-                  </div>
-                ),
-              },
-              {
-                key: 'amount',
-                header: 'مبلغ',
-                render: (o) => (
-                  <span className="font-extrabold text-[#0057FF] tabular-nums">
-                    {formatPriceToman(o.amountToman)}
-                  </span>
-                ),
-              },
-              {
-                key: 'status',
-                header: 'وضعیت تایید مدیریت',
-                render: (o) => (
-                  <StatusBadge
-                    label={
-                      o.status === 'APPROVED'
-                        ? 'تایید و فعال شد'
-                        : o.status === 'REJECTED'
-                          ? 'رد شده'
-                          : 'در انتظار تایید مدیر'
-                    }
-                    tone={
-                      o.status === 'APPROVED'
-                        ? 'success'
-                        : o.status === 'REJECTED'
-                          ? 'danger'
-                          : 'warning'
-                    }
+                        ),
+                      },
+                    ]}
                   />
-                ),
-              },
-            ]}
-          />
-        </Card>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       <EasyCheckoutModal
@@ -11580,7 +11242,7 @@ export const BusinessAnalyticsPage: React.FC = () => {
             </p>
           </div>
           <Link
-            to="/app/marketing?tab=discounts"
+            to="/app/discounts"
             className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100 transition-colors"
           >
             مدیریت کدهای تخفیف ←
@@ -12776,6 +12438,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
 
   const {
     currentBusiness,
+    activePlanId,
     businesses,
     customers,
     adminUsers,
@@ -12784,7 +12447,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
     affiliations,
     appointments,
     referralRedemptions,
-    applyBusinessReferralCode,
+    verifyAndApplyBusinessReferralCode,
     clearBusinessReferralCode,
     updateBusinessProfile,
     showToast,
@@ -12817,6 +12480,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
   const [savedNotice, setSavedNotice] = useState(false);
   const [referralInput, setReferralInput] = useState('');
   const [referralApplyError, setReferralApplyError] = useState('');
+  const [isCheckingReferral, setIsCheckingReferral] = useState(false);
   const [copiedBizReferral, setCopiedBizReferral] = useState(false);
   const [planCheckoutItem, setPlanCheckoutItem] = useState<{
     planId: string;
@@ -12875,6 +12539,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
   const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
     business: currentBiz,
     appointments: bizNonCancelledApts,
+    activePlanId,
   });
 
   const handleSaveFinancialSettings = async (e: React.FormEvent) => {
@@ -13042,15 +12707,24 @@ export const BusinessSubscriptionPage: React.FC = () => {
     0
   );
 
-  const handleApplySubscriptionReferral = (e: React.FormEvent) => {
+  const handleApplySubscriptionReferral = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCheckingReferral) return;
     setReferralApplyError('');
-    const result = applyBusinessReferralCode(currentBiz.id, referralInput);
-    if (!result.ok) {
-      setReferralApplyError(result.error || 'کد معرف معتبر نیست.');
-      return;
+    setIsCheckingReferral(true);
+    try {
+      const result = await verifyAndApplyBusinessReferralCode(
+        currentBiz.id,
+        referralInput
+      );
+      if (!result.ok) {
+        setReferralApplyError(result.error || 'کد معرف واردشده معتبر نیست.');
+        return;
+      }
+      setReferralInput('');
+    } finally {
+      setIsCheckingReferral(false);
     }
-    setReferralInput('');
   };
 
   const handleCopyOwnReferralInvite = async () => {
@@ -13154,27 +12828,42 @@ export const BusinessSubscriptionPage: React.FC = () => {
             activeReferralOwner ? (
               <div
                 data-testid="subscription-referral-active-banner"
-                className="rounded-3xl border border-[#BBF7D0] bg-[#ECFDF5] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+                className="rounded-3xl border border-[#A7F3D0] bg-[#ECFDF5] px-4 sm:px-5 py-4 flex flex-wrap items-center justify-between gap-3"
               >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <Gift className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
-                  <div className="space-y-0.5 text-xs">
-                    <p className="font-black text-[#065F46]">
-                      تخفیف ۵۰٪ (نیم‌بها) برای خرید اولین پلن شما فعال است
-                    </p>
-                    <p className="text-[11px] font-bold text-[#047857] tabular-nums">
-                      معرف شما: <strong>{activeReferralOwner.referrerName}</strong> · کد{' '}
-                      <span dir="ltr" className="font-mono">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-2xl bg-[#059669] text-white flex items-center justify-center shrink-0">
+                    <Check className="w-4 h-4 stroke-[2.75]" />
+                  </div>
+                  <div className="space-y-1 text-xs min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-black text-[#065F46]">
+                        کد معرف تایید شد · ۵۰٪ تخفیف نیم‌بها روی همه پکیج‌ها اعمال گردید
+                      </p>
+                      <span
+                        dir="ltr"
+                        className="font-mono text-[11px] font-black text-[#047857] bg-white border border-[#A7F3D0] rounded-lg px-2 py-0.5"
+                      >
                         {activeReferralOwner.code}
-                      </span>{' '}
-                      · پس از خرید، {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار برای معرف ثبت می‌شود.
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-bold text-[#047857] leading-5 tabular-nums">
+                      این کد معرف از طرف{' '}
+                      <strong className="text-[#064E3B] underline decoration-[#6EE7B7] underline-offset-4">
+                        «{activeReferralOwner.referrerName}»
+                      </strong>{' '}
+                      (
+                      {activeReferralOwner.referrerType === 'BUSINESS'
+                        ? 'کسب‌وکار همکار تایم‌تو'
+                        : 'کاربر تایم‌تو'}
+                      ) است · با خرید اولین پکیج اشتراک،{' '}
+                      {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار هدیه برای معرف ثبت می‌شود.
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => clearBusinessReferralCode(currentBiz.id)}
-                  className="text-[11px] font-extrabold text-[#64748B] hover:text-[#DC2626] underline cursor-pointer shrink-0"
+                  className="text-[11px] font-extrabold text-[#475569] hover:text-[#DC2626] underline cursor-pointer shrink-0"
                 >
                   تغییر / حذف کد
                 </button>
@@ -13193,19 +12882,28 @@ export const BusinessSubscriptionPage: React.FC = () => {
                     type="text"
                     dir="ltr"
                     value={referralInput}
+                    disabled={isCheckingReferral}
                     onChange={(e) => {
                       setReferralInput(normalizeReferralCodeInput(e.target.value));
                       if (referralApplyError) setReferralApplyError('');
                     }}
                     placeholder="TM-482190 یا کد ۶ رقمی"
-                    className="flex-1 sm:w-44 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs font-mono font-bold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF]"
+                    className="flex-1 sm:w-44 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs font-mono font-bold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF] disabled:opacity-60"
                   />
-                  <Button type="submit" variant="primary" size="sm">
-                    اعمال کد
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={isCheckingReferral || !referralInput.trim()}
+                  >
+                    {isCheckingReferral ? 'در حال بررسی...' : 'بررسی و اعمال کد'}
                   </Button>
                 </div>
                 {referralApplyError ? (
-                  <p className="w-full text-[11px] font-bold text-[#DC2626]">
+                  <p
+                    role="alert"
+                    className="w-full text-[11px] font-bold text-[#DC2626]"
+                  >
                     {referralApplyError}
                   </p>
                 ) : null}
@@ -14239,7 +13937,7 @@ export const BusinessSettingsPage: React.FC = () => {
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <Link
-                    to="/app/marketing"
+                    to="/app/sms"
                     className="px-3.5 py-2 rounded-xl bg-[#00E5FF] hover:bg-white text-[#061138] font-extrabold text-xs transition-colors"
                   >
                     پنل پیامک و شارژ بسته ←

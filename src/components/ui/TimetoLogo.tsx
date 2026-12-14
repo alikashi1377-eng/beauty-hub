@@ -1,7 +1,6 @@
 import React from 'react';
 
-export const TIMETO_LOGO_IMAGE_PATH =
-  '/assets/aistudio/photo_2026-10-26_09-25-182_bded1c84.jpg';
+export const TIMETO_LOGO_IMAGE_PATH = '/assets/beauty/timeto-logo.webp';
 export const TIMETO_BRAND_LOGO_URL = TIMETO_LOGO_IMAGE_PATH;
 export const TIMETO_SHOWCASE_IMAGE_PATH = TIMETO_LOGO_IMAGE_PATH;
 
@@ -17,6 +16,7 @@ export const TimetoIconMark: React.FC<{
         : size === 'xl'
           ? 'w-24 h-24 rounded-3xl'
           : 'w-10 h-10 rounded-2xl';
+  const pxDim = size === 'sm' ? 36 : size === 'lg' ? 48 : size === 'xl' ? 96 : 40;
 
   return (
     <div
@@ -25,6 +25,9 @@ export const TimetoIconMark: React.FC<{
       <img
         src={TIMETO_LOGO_IMAGE_PATH}
         alt="لوگوی تایم تو (Timeto)"
+        width={pxDim}
+        height={pxDim}
+        decoding="async"
         className="w-full h-full object-cover"
       />
     </div>

@@ -65,6 +65,8 @@ import {
   replyToReviewInDb,
   reportReviewInDb,
   requestOtpInDb,
+  resolveReferralCodeInDb,
+  resolveSubscriptionCheckoutPricingInDb,
   saveAppointmentPaymentMetaInDb,
   saveServiceExtendedMetaEntry,
   saveSharedPlatformStateInDb,
@@ -103,6 +105,7 @@ import {
 } from '../services/appointmentReminderScheduler';
 import { AppointmentStatus, ApprovalStatus } from '../../src/types';
 import { doesBusinessMatchCategorySlug } from '../../src/utils/clinicAffiliationLogic';
+import { invalidateSeoSnapshotCache } from '../services/seoServerService';
 
 function handleRealModeRouteError(res: Response, err: unknown): void {
   const pgCode =
@@ -382,6 +385,50 @@ export function createApiV1Router(
 ): Router {
   const router = Router();
 
+  interface CachedBootstrapEntry {
+    bodyJson: string;
+    etag: string;
+    fetchedAtMs: number;
+  }
+
+  const BOOTSTRAP_CACHE_TTL_MS = 15_000;
+  let cachedBootstrapEntry: CachedBootstrapEntry | null = null;
+  let inflightBootstrapLoad: Promise<CachedBootstrapEntry> | null = null;
+
+  const invalidateBootstrapCache = () => {
+    cachedBootstrapEntry = null;
+    inflightBootstrapLoad = null;
+  };
+
+  // پاکسازی آنی کش عمومی (bootstrap و سئو) پس از هر درخواست نوشتاری موفق
+  const READ_ONLY_POST_PATHS = new Set([
+    '/auth/phone-status',
+    '/auth/otp/request',
+    '/auth/otp/verify',
+    '/auth/password/login',
+    '/auth/logout',
+    '/discount-codes/validate',
+    '/referrals/resolve',
+  ]);
+  router.use((req, res, next) => {
+    if (
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE'
+    ) {
+      if (!(req.method === 'POST' && READ_ONLY_POST_PATHS.has(req.path))) {
+        res.on('finish', () => {
+          if (res.statusCode >= 200 && res.statusCode < 400) {
+            invalidateBootstrapCache();
+            invalidateSeoSnapshotCache();
+          }
+        });
+      }
+    }
+    next();
+  });
+
   const resolvePoolOrFail = async (res: Response) => {
     const config = customEnv ?? loadServerEnv();
     if (config.dataMode === 'mock') {
@@ -446,9 +493,10 @@ export function createApiV1Router(
    * ۱. دریافت داده‌های عمومی بازارچه (بدون اطلاعات خصوصی مشتریان و نوبت‌ها)
    * GET /api/v1/bootstrap
    */
-  router.get('/bootstrap', async (_req: Request, res: Response) => {
-    const { mode, pool } = await resolvePoolOrFail(res);
-    if (mode === 'mock') {
+  router.get('/bootstrap', async (req: Request, res: Response) => {
+    const config = customEnv ?? loadServerEnv();
+    if (config.dataMode === 'mock') {
+      res.setHeader('Cache-Control', 'public, max-age=5, must-revalidate');
       res.status(200).json({
         ok: true,
         mode: 'mock',
@@ -457,15 +505,62 @@ export function createApiV1Router(
       });
       return;
     }
+
+    const sendCachedBootstrap = (entry: CachedBootstrapEntry) => {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      res.setHeader('ETag', entry.etag);
+      res.setHeader('Vary', 'Accept-Encoding');
+
+      const clientTag = String(req.headers['if-none-match'] || '').trim();
+      if (clientTag && clientTag === entry.etag) {
+        res.status(304).end();
+        return;
+      }
+      res.status(200).send(entry.bodyJson);
+    };
+
+    const now = Date.now();
+    if (
+      cachedBootstrapEntry &&
+      now - cachedBootstrapEntry.fetchedAtMs < BOOTSTRAP_CACHE_TTL_MS
+    ) {
+      sendCachedBootstrap(cachedBootstrapEntry);
+      return;
+    }
+
+    const { pool } = await resolvePoolOrFail(res);
     if (!pool) return;
 
     try {
-      const data = await getBootstrapPayload(pool);
-      res.status(200).json({
-        ok: true,
-        mode: 'real',
-        data,
-      });
+      if (!inflightBootstrapLoad) {
+        inflightBootstrapLoad = getBootstrapPayload(pool)
+          .then((data) => {
+            const bodyJson = JSON.stringify({
+              ok: true,
+              mode: 'real',
+              data,
+            });
+            const etag = `W/"${crypto
+              .createHash('sha1')
+              .update(bodyJson)
+              .digest('hex')
+              .slice(0, 16)}"`;
+            const entry: CachedBootstrapEntry = {
+              bodyJson,
+              etag,
+              fetchedAtMs: Date.now(),
+            };
+            cachedBootstrapEntry = entry;
+            return entry;
+          })
+          .finally(() => {
+            inflightBootstrapLoad = null;
+          });
+      }
+
+      const entry = await inflightBootstrapLoad;
+      sendCachedBootstrap(entry);
     } catch (err) {
       handleRealModeRouteError(res, err);
     }
@@ -3843,6 +3938,12 @@ export function createApiV1Router(
           paymentOrders: (data.paymentOrders || []).filter((po) =>
             userOwnsBusiness(authUser, [String(po.businessId || '')])
           ),
+          referralRedemptions: (data.referralRedemptions || []).filter((rr) =>
+            userOwnsBusiness(authUser, [
+              String(rr.referredBusinessId || ''),
+              String(rr.referrerEntityId || ''),
+            ])
+          ),
         },
       });
     } catch (err) {
@@ -3863,6 +3964,7 @@ export function createApiV1Router(
         paymentConfig?: Record<string, unknown>;
         platformBusinessNotices?: Array<Record<string, unknown>>;
         paymentOrders?: Array<Record<string, unknown>>;
+        referralRedemptions?: Array<Record<string, unknown>>;
       };
 
       if (
@@ -3918,22 +4020,28 @@ export function createApiV1Router(
                 userOwnsBusiness(authUser, [String(po.businessId || '')])
               )
           : undefined,
+        referralRedemptions:
+          authUser.isPlatformAdmin && Array.isArray(body.referralRedemptions)
+            ? body.referralRedemptions
+            : undefined,
       });
 
-      // همگام‌سازی خودکار اعلان سفارش معلق (به‌خصوص افزونه دوره‌ها) برای مدیر کل در دیتابیس
+      // همگام‌سازی خودکار اعلان سفارش معلق یا خرید افزونه دوره‌ها برای مدیر کل در دیتابیس
       if (Array.isArray(body.paymentOrders)) {
-        const submittedPendingOrders = body.paymentOrders.filter(
+        const submittedNotifiableOrders = body.paymentOrders.filter(
           (po) =>
             po &&
             typeof po === 'object' &&
-            String(po.status || '').toUpperCase() === 'PENDING' &&
+            (String(po.status || '').toUpperCase() === 'PENDING' ||
+              String(po.itemType || '') === 'WORKSHOPS_ADDON') &&
             (authUser.isPlatformAdmin ||
               userOwnsBusiness(authUser, [String(po.businessId || '')]))
         );
-        for (const po of submittedPendingOrders) {
+        for (const po of submittedNotifiableOrders) {
           const orderId = String(po.id || '').trim();
           if (!orderId) continue;
           const isWorkshops = String(po.itemType || '') === 'WORKSHOPS_ADDON';
+          const isApproved = String(po.status || '').toUpperCase() === 'APPROVED';
           const bizName = String(po.businessName || 'کسب‌وکار تایم تو');
           const itemTitle = String(po.itemTitle || 'سفارش سرویس تایم تو');
           const amountToman = Math.max(0, Number(po.amountToman) || 0);
@@ -3942,10 +4050,14 @@ export function createApiV1Router(
             id: `notif-ord-${orderId}`,
             type: 'NEW_PAYMENT_ORDER',
             title: isWorkshops
-              ? `پرداخت افزونه دوره‌ها و ورکشاپ‌ها: ${bizName}`
+              ? isApproved
+                ? `خرید و فعال‌سازی افزونه دوره‌ها: ${bizName}`
+                : `پرداخت افزونه دوره‌ها و ورکشاپ‌ها: ${bizName}`
               : `سفارش مالی جدید: ${itemTitle}`,
             message: isWorkshops
-              ? `کسب‌وکار «${bizName}» مبلغ ${amountToman.toLocaleString('fa-IR')} تومان برای فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها پرداخت کرد (رهگیری: ${trackingCode}) و منتظر تایید شما برای باز شدن قفل است.`
+              ? isApproved
+                ? `کسب‌وکار «${bizName}» افزونه دوره‌ها و ورکشاپ‌ها را به مبلغ ${amountToman.toLocaleString('fa-IR')} تومان خریداری کرد (کد رهگیری: ${trackingCode}) و افزونه به‌صورت آنی فعال شد.`
+                : `کسب‌وکار «${bizName}» مبلغ ${amountToman.toLocaleString('fa-IR')} تومان برای فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها پرداخت کرد (رهگیری: ${trackingCode}).`
               : `کسب‌وکار «${bizName}» سفارش «${itemTitle}» به مبلغ ${amountToman.toLocaleString('fa-IR')} تومان ثبت کرد.`,
             businessId: String(po.businessId || ''),
             businessName: bizName,
@@ -4376,14 +4488,88 @@ export function createApiV1Router(
         return;
       }
 
-      const amountToman = Math.max(1000, Number(req.body?.amountToman) || 0);
+      const requestedPurpose = String(req.body?.purpose || '').trim();
+      const resolvedPurpose: ZibalStoredOrder['purpose'] =
+        requestedPurpose === 'wallet_topup' ||
+        requestedPurpose === 'sms_pack' ||
+        requestedPurpose === 'subscription_plan' ||
+        requestedPurpose === 'ad_package' ||
+        requestedPurpose === 'workshops_addon' ||
+        requestedPurpose === 'workshop_registration'
+          ? requestedPurpose
+          : 'booking';
+
+      let effectiveAmountToman = Math.max(1000, Number(req.body?.amountToman) || 0);
+      let effectiveOrderPayload: Record<string, unknown> | undefined =
+        req.body?.orderPayload && typeof req.body.orderPayload === 'object'
+          ? { ...(req.body.orderPayload as Record<string, unknown>) }
+          : undefined;
+
+      const requestedBusinessId = String(req.body?.businessId || '').trim();
+      const requestedBusinessSlug = String(req.body?.businessSlug || '').trim();
+      const dbPoolForPricing = resolveActivePoolForZibal();
+
+      if (resolvedPurpose === 'subscription_plan' && dbPoolForPricing) {
+        const verifiedPricing = await resolveSubscriptionCheckoutPricingInDb(
+          dbPoolForPricing,
+          {
+            businessId: requestedBusinessId,
+            businessSlug: requestedBusinessSlug,
+            targetPlanId:
+              typeof effectiveOrderPayload?.targetPlanId === 'string'
+                ? effectiveOrderPayload.targetPlanId
+                : undefined,
+            itemId:
+              typeof effectiveOrderPayload?.itemId === 'string'
+                ? effectiveOrderPayload.itemId
+                : undefined,
+            requestedReferralCode:
+              typeof effectiveOrderPayload?.referralCode === 'string'
+                ? effectiveOrderPayload.referralCode
+                : undefined,
+            currentUserPhone:
+              req.authUser?.phone ||
+              (typeof req.body?.mobile === 'string' ? req.body.mobile : undefined),
+          }
+        );
+        effectiveAmountToman = verifiedPricing.canonicalAmountToman;
+        effectiveOrderPayload = {
+          ...(effectiveOrderPayload || {}),
+          itemType: 'PLAN',
+          targetPlanId: verifiedPricing.targetPlanId,
+          planIncludedSms: verifiedPricing.planIncludedSms,
+          packageTitle: verifiedPricing.canonicalPlanTitle,
+          originalAmountToman: verifiedPricing.hasDiscount
+            ? verifiedPricing.originalAmountToman
+            : undefined,
+          referralCode: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.code
+            : undefined,
+          referralDiscountToman: verifiedPricing.hasDiscount
+            ? verifiedPricing.discountAmountToman
+            : undefined,
+          referrerName: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.referrerName
+            : undefined,
+          referrerType: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.referrerType
+            : undefined,
+          referrerEntityId: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.referrerEntityId
+            : undefined,
+          referrerPhone: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.referrerPhone
+            : undefined,
+        };
+      }
+
+      const amountToman = effectiveAmountToman;
       const amountRial = amountToman * 10; // زیبال مبلغ را به ریال دریافت می‌کند
       const description =
         String(req.body?.description || 'پرداخت در پلتفرم تایم تو').trim();
       const orderId = String(
         req.body?.orderId || `ZBL-${Date.now()}`
       ).trim();
-      const requestedBusinessSlug = String(req.body?.businessSlug || '').trim();
       const fallbackPath = requestedBusinessSlug
         ? `/me/book/${encodeURIComponent(requestedBusinessSlug)}?zibal_booking=1&orderId=${encodeURIComponent(orderId)}`
         : `/booking/confirm?zibal_booking=1&orderId=${encodeURIComponent(orderId)}`;
@@ -4448,21 +4634,11 @@ export function createApiV1Router(
 
       if (data?.result === 100 && data?.trackId) {
         const trackIdStr = String(data.trackId);
-        const requestedPurpose = String(req.body?.purpose || '').trim();
-        const resolvedPurpose: ZibalStoredOrder['purpose'] =
-          requestedPurpose === 'wallet_topup' ||
-          requestedPurpose === 'sms_pack' ||
-          requestedPurpose === 'subscription_plan' ||
-          requestedPurpose === 'ad_package' ||
-          requestedPurpose === 'workshops_addon' ||
-          requestedPurpose === 'workshop_registration'
-            ? requestedPurpose
-            : 'booking';
         const orderMeta: ZibalStoredOrder = {
           orderId,
           trackId: trackIdStr,
           purpose: resolvedPurpose,
-          businessId: String(req.body?.businessId || '').trim(),
+          businessId: requestedBusinessId,
           businessSlug: requestedBusinessSlug,
           businessName: String(req.body?.businessName || '').trim(),
           amountToman,
@@ -4472,10 +4648,7 @@ export function createApiV1Router(
             req.body?.bookingDraft && typeof req.body.bookingDraft === 'object'
               ? (req.body.bookingDraft as Record<string, unknown>)
               : undefined,
-          orderPayload:
-            req.body?.orderPayload && typeof req.body.orderPayload === 'object'
-              ? (req.body.orderPayload as Record<string, unknown>)
-              : undefined,
+          orderPayload: effectiveOrderPayload,
           createdAt: new Date().toISOString(),
         };
         zibalOrdersMap.set(`track:${trackIdStr}`, orderMeta);
@@ -5320,6 +5493,51 @@ export function createApiV1Router(
           typeof req.body?.appointmentTimeSlot === 'string'
             ? req.body.appointmentTimeSlot
             : undefined,
+      });
+      res.status(200).json({ ok: true, mode: 'real', result });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  router.post('/referrals/resolve', async (req: Request, res: Response) => {
+    const { mode, pool } = await resolvePoolOrFail(res);
+    if (mode === 'mock') {
+      res.status(200).json({ ok: true, mode: 'mock', result: null });
+      return;
+    }
+    if (!pool) return;
+    try {
+      const code = String(req.body?.code || '').trim();
+      if (!code || code.length > 32) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_INPUT_PAYLOAD',
+          message: 'لطفاً کد معرف معتبر وارد کنید.',
+        });
+        return;
+      }
+      const currentBusinessId =
+        typeof req.body?.currentBusinessId === 'string'
+          ? req.body.currentBusinessId.trim()
+          : undefined;
+      const currentUserPhone =
+        req.authUser?.phone ||
+        (typeof req.body?.currentUserPhone === 'string'
+          ? req.body.currentUserPhone.trim()
+          : undefined);
+      const currentUserName =
+        req.authUser?.fullName ||
+        (typeof req.body?.currentUserName === 'string'
+          ? req.body.currentUserName.trim()
+          : undefined);
+
+      const result = await resolveReferralCodeInDb(pool, {
+        code,
+        currentBusinessId,
+        currentUserPhone,
+        currentUserName,
+        includePhone: false,
       });
       res.status(200).json({ ok: true, mode: 'real', result });
     } catch (err) {

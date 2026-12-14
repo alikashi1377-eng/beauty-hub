@@ -86,10 +86,10 @@ test('home page emits indexable metadata with Organization, WebSite SearchAction
   assert.equal(meta.robots, 'index, follow');
   assert.equal(meta.canonicalPath, '/');
   assert.ok(meta.title.includes('اصفهان'));
-  assert.equal(meta.jsonLd.length, 3);
+  assert.equal(meta.jsonLd.length, 4);
   const types = meta.jsonLd.map((n) => n['@type']);
-  assert.deepEqual(types, ['Organization', 'WebSite', 'FAQPage']);
-  const faqNode = meta.jsonLd[2] as { mainEntity: unknown[] };
+  assert.deepEqual(types, ['Organization', 'WebSite', 'WebApplication', 'FAQPage']);
+  const faqNode = meta.jsonLd[3] as { mainEntity: unknown[] };
   assert.equal(faqNode.mainEntity.length, HOME_SEO_FAQS.length);
 });
 
@@ -174,7 +174,9 @@ test('injectSeoIntoHtml updates title, canonical, robots, OpenGraph, and JSON-LD
     services: sampleServices,
   });
 
-  const rendered = injectSeoIntoHtml(baseHtml, meta, 'https://timeto24.ir');
+  const rendered = injectSeoIntoHtml(baseHtml, meta, 'https://timeto24.ir', [
+    { label: 'مرکز لیزر و زیبایی آیرا', href: '/salon/ayra-laser-isfahan' },
+  ]);
   assert.ok(rendered.includes('<title>مرکز لیزر و زیبایی آیرا (اصفهان)'));
   assert.ok(
     rendered.includes(
@@ -182,8 +184,13 @@ test('injectSeoIntoHtml updates title, canonical, robots, OpenGraph, and JSON-LD
     )
   );
   assert.ok(rendered.includes('<meta name="robots" content="index, follow" />'));
+  assert.ok(rendered.includes('<meta property="og:image:width" content="512" />'));
+  assert.ok(rendered.includes('<meta property="og:image:height" content="512" />'));
+  assert.ok(rendered.includes('property="og:image:alt"'));
   assert.ok(rendered.includes('id="timeto-server-jsonld"'));
   assert.ok(rendered.includes('"@type":"BeautySalon"'));
+  assert.ok(rendered.includes('id="timeto-seo-noscript"'));
+  assert.ok(rendered.includes('href="/salon/ayra-laser-isfahan"'));
 });
 
 test('local booking guide routes emit Article JSON-LD and appear in sitemap.xml', () => {

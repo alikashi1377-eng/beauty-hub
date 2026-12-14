@@ -46,6 +46,12 @@ function getCompressedAsset(fullFilePath: string): CachedCompressedAsset {
     br,
     mtimeMs: stat.mtimeMs,
   };
+  if (staticCompressionCache.size >= 250) {
+    const oldestKey = staticCompressionCache.keys().next().value;
+    if (oldestKey) {
+      staticCompressionCache.delete(oldestKey);
+    }
+  }
   staticCompressionCache.set(fullFilePath, entry);
   return entry;
 }
@@ -118,12 +124,20 @@ async function startServer() {
 
   attachHttpCompression(app);
 
+  // هدرهای سبک امنیتی و کارایی برای تمام پاسخ‌ها
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
   // نقشه سایت پویا (Sitemap XML) شامل صفحات عمومی، دسته‌بندی‌ها و سالن‌های تاییدشده
   app.get('/sitemap.xml', async (req, res) => {
     try {
       const xml = await generateDynamicSitemapXml(config, req);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Vary', 'Accept-Encoding');
       res.status(200).send(xml);
     } catch {
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');

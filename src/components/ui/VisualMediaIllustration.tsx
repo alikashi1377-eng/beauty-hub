@@ -14,40 +14,40 @@ export interface VisualMediaIllustrationProps {
 }
 
 const SALON_WOMEN_PHOTOS = [
-  '/assets/beauty/salon-women-1.jpg',
-  '/assets/beauty/salon-women-2.jpg',
-  '/assets/beauty/hair-color-1.jpg',
+  '/assets/beauty/salon-women-1.webp',
+  '/assets/beauty/salon-women-2.webp',
+  '/assets/beauty/hair-color-1.webp',
 ];
 
 const BARBER_MEN_PHOTOS = [
-  '/assets/beauty/barber-men-1.jpg',
-  '/assets/beauty/barber-men-2.jpg',
+  '/assets/beauty/barber-men-1.webp',
+  '/assets/beauty/barber-men-2.webp',
 ];
 
 const SKIN_FACIAL_PHOTOS = [
-  '/assets/beauty/skin-facial-1.jpg',
-  '/assets/beauty/salon-women-2.jpg',
+  '/assets/beauty/skin-facial-1.webp',
+  '/assets/beauty/salon-women-2.webp',
 ];
 
 const NAIL_ART_PHOTOS = [
-  '/assets/beauty/nail-art-1.jpg',
-  '/assets/beauty/salon-women-1.jpg',
+  '/assets/beauty/nail-art-1.webp',
+  '/assets/beauty/salon-women-1.webp',
 ];
 
 const MAKEUP_BRIDAL_PHOTOS = [
-  '/assets/beauty/makeup-bridal-1.jpg',
-  '/assets/beauty/hair-color-1.jpg',
+  '/assets/beauty/makeup-bridal-1.webp',
+  '/assets/beauty/hair-color-1.webp',
 ];
 
 const SPECIALIST_PORTRAITS_WOMEN = [
-  '/assets/beauty/specialist-w-1.jpg',
-  '/assets/beauty/specialist-w-2.jpg',
-  '/assets/beauty/specialist-w-3.jpg',
+  '/assets/beauty/specialist-w-1.webp',
+  '/assets/beauty/specialist-w-2.webp',
+  '/assets/beauty/specialist-w-3.webp',
 ];
 
 const SPECIALIST_PORTRAITS_MEN = [
-  '/assets/beauty/specialist-m-1.jpg',
-  '/assets/beauty/specialist-m-2.jpg',
+  '/assets/beauty/specialist-m-1.webp',
+  '/assets/beauty/specialist-m-2.webp',
 ];
 
 function hashSeed(input: string): number {
@@ -171,6 +171,7 @@ export const VisualMediaIllustration: React.FC<VisualMediaIllustrationProps> = (
           src={resolvedUrl}
           alt={`${title} - ${categoryLabel}`}
           loading="lazy"
+          decoding="async"
           onError={() => setImgError(true)}
           className="absolute inset-0 w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-105"
         />

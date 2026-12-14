@@ -24,6 +24,7 @@ import {
   PaymentGatewayConfig,
   PaymentOrderItem,
   PlatformBusinessNoticeItem,
+  ReferralRedemptionItem,
   ReviewItem,
   ServiceItem,
   SettlementRequestItem,
@@ -154,13 +155,27 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const realApiClient = {
   async fetchBootstrap(): Promise<ApiBootstrapResponse> {
     const savedToken = getSavedSessionToken();
-    const res = await fetch('/api/v1/bootstrap', {
-      credentials: 'include',
-      headers: {
-        Accept: 'application/json',
-        ...(savedToken ? { Authorization: `Bearer ${savedToken}` } : {}),
-      },
-    });
+    const doFetch = () =>
+      fetch('/api/v1/bootstrap', {
+        credentials: 'include',
+        headers: {
+          Accept: 'application/json',
+          ...(savedToken ? { Authorization: `Bearer ${savedToken}` } : {}),
+        },
+      });
+    const win =
+      typeof window !== 'undefined'
+        ? (window as Window & {
+            __timetoEarlyBootstrap?: Promise<Response> | null;
+          })
+        : null;
+    const earlyPromise = win?.__timetoEarlyBootstrap ?? null;
+    if (win && earlyPromise) {
+      win.__timetoEarlyBootstrap = null;
+    }
+    const res = earlyPromise
+      ? await earlyPromise.catch(() => doFetch())
+      : await doFetch();
     const body = (await res.json().catch(() => ({}))) as ApiBootstrapResponse;
     if (!res.ok || body.ok === false) {
       throw new ApiClientError(
@@ -893,6 +908,7 @@ export const realApiClient = {
       paymentConfig?: Partial<PaymentGatewayConfig>;
       platformBusinessNotices?: PlatformBusinessNoticeItem[];
       paymentOrders?: PaymentOrderItem[];
+      referralRedemptions?: ReferralRedemptionItem[];
     };
   }> {
     if (!getSavedSessionToken()) {
@@ -905,6 +921,7 @@ export const realApiClient = {
         paymentConfig?: Partial<PaymentGatewayConfig>;
         platformBusinessNotices?: PlatformBusinessNoticeItem[];
         paymentOrders?: PaymentOrderItem[];
+        referralRedemptions?: ReferralRedemptionItem[];
       };
     }>('/api/v1/platform/shared-state');
   },
@@ -914,12 +931,14 @@ export const realApiClient = {
     paymentConfig?: PaymentGatewayConfig;
     platformBusinessNotices?: PlatformBusinessNoticeItem[];
     paymentOrders?: PaymentOrderItem[];
+    referralRedemptions?: ReferralRedemptionItem[];
   }): Promise<{
     data?: {
       settlementRequests?: SettlementRequestItem[];
       paymentConfig?: Partial<PaymentGatewayConfig>;
       platformBusinessNotices?: PlatformBusinessNoticeItem[];
       paymentOrders?: PaymentOrderItem[];
+      referralRedemptions?: ReferralRedemptionItem[];
     };
   }> {
     if (!getSavedSessionToken()) {
@@ -932,6 +951,7 @@ export const realApiClient = {
         paymentConfig?: Partial<PaymentGatewayConfig>;
         platformBusinessNotices?: PlatformBusinessNoticeItem[];
         paymentOrders?: PaymentOrderItem[];
+        referralRedemptions?: ReferralRedemptionItem[];
       };
     }>('/api/v1/platform/shared-state', {
       method: 'POST',
@@ -1139,6 +1159,33 @@ export const realApiClient = {
     } | null;
   }> {
     return requestJson('/api/v1/discount-codes/validate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async resolveReferralCode(payload: {
+    code: string;
+    currentBusinessId?: string;
+    currentUserPhone?: string;
+    currentUserName?: string;
+  }): Promise<{
+    ok: boolean;
+    mode?: 'real' | 'mock';
+    result: {
+      valid: boolean;
+      normalizedCode: string;
+      owner?: {
+        code: string;
+        referrerType: 'CUSTOMER' | 'BUSINESS';
+        referrerEntityId: string;
+        referrerName: string;
+        referrerPhone?: string;
+      };
+      error?: string;
+    } | null;
+  }> {
+    return requestJson('/api/v1/referrals/resolve', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

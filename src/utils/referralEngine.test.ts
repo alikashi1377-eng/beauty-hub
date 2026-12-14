@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   computeReferralFirstPlanPricing,
   generateBusinessReferralCode,
+  isBusinessEligibleForReferralDiscount,
   REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT,
   REFERRER_REWARD_TOMAN,
   resolveReferralCodeOwner,
 } from './referralEngine';
 import { generateCustomerReferralCode } from './customerPortalLogic';
+import { resolveBusinessSubscriptionQuotaStatus } from './financialEngine';
+import { computeNextBusinessMetaForOrder } from './panelBusinessLogic';
 import {
   BusinessItem,
   BusinessType,
@@ -171,4 +174,63 @@ test('computeReferralFirstPlanPricing applies exact 50% discount only before fir
   assert.equal(secondPurchase.hasDiscount, false);
   assert.equal(secondPurchase.discountAmountToman, 0);
   assert.equal(secondPurchase.finalPayableToman, 1_090_000);
+});
+
+test('فعال‌سازی پلن‌های pro و basic به درستی سهمیه، تاریخ انقضای ۳۰ روزه و عدم شمول مجدد تخفیف معرف را اعمال می‌کند', () => {
+  const nowIso = '2026-12-14T10:00:00.000Z';
+  const nowMs = Date.parse(nowIso);
+  const metaResult = computeNextBusinessMetaForOrder(
+    {},
+    {
+      orderId: 'ZBL-PLAN-PRO-1',
+      businessId: 'biz-pro',
+      businessName: 'سالن تست پرو',
+      purpose: 'subscription_plan',
+      amountToman: 545_000,
+      targetPlanId: 'pro',
+      planIncludedSms: 100,
+    },
+    nowIso
+  );
+
+  assert.equal(metaResult.alreadyFulfilled, false);
+  assert.equal(metaResult.nextExtraJson.subscriptionPlan, 'pro');
+  assert.equal(metaResult.nextExtraJson.subscriptionStatus, 'ACTIVE');
+  assert.equal(metaResult.nextExtraJson.trialDaysRemaining, 30);
+  assert.equal(
+    metaResult.nextExtraJson.planExpiresAtMs,
+    nowMs + 30 * 24 * 60 * 60 * 1000
+  );
+  assert.equal(metaResult.nextExtraJson.extraSmsBalance, 100);
+
+  const proBiz = makeBiz({
+    id: 'biz-pro',
+    subscriptionPlan: 'pro',
+    subscriptionStatus: SubscriptionStatus.Active,
+    planExpiresAtMs: Number(metaResult.nextExtraJson.planExpiresAtMs),
+  });
+  const proQuota = resolveBusinessSubscriptionQuotaStatus({
+    business: proBiz,
+    appointments: [],
+    nowMs,
+  });
+  assert.equal(proQuota.isFreeTrial, false);
+  assert.equal(proQuota.activePackage?.id, 'plan-professional');
+  assert.equal(proQuota.quotaLimit, 130);
+  assert.equal(isBusinessEligibleForReferralDiscount(proBiz), false);
+
+  const basicBiz = makeBiz({
+    id: 'biz-basic',
+    subscriptionPlan: 'basic',
+    subscriptionStatus: SubscriptionStatus.Active,
+  });
+  const basicQuota = resolveBusinessSubscriptionQuotaStatus({
+    business: basicBiz,
+    appointments: [],
+    nowMs,
+  });
+  assert.equal(basicQuota.isFreeTrial, false);
+  assert.equal(basicQuota.activePackage?.id, 'plan-independent');
+  assert.equal(basicQuota.quotaLimit, 50);
+  assert.equal(isBusinessEligibleForReferralDiscount(basicBiz), false);
 });

@@ -2470,9 +2470,11 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 src={
                   business.coverUrl ||
                   business.avatarUrl ||
-                  '/assets/beauty/salon-women-1.jpg'
+                  '/assets/beauty/salon-women-1.webp'
                 }
                 alt={business.name}
+                decoding="async"
+                fetchPriority="high"
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/75 via-[#061138]/15 to-transparent" />

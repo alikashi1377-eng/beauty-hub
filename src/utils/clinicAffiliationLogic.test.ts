@@ -22,6 +22,7 @@ import {
   deduplicateCanonicalServiceLineSlugs,
   doesBusinessMatchCategorySlug,
   doesInternalSpecialistOfferService,
+  getProfileServiceLineOptions,
   getServiceLineLabel,
   hasValidIranianSheba,
   isCustomServiceLineSlug,
@@ -961,6 +962,23 @@ describe('Custom Service Lines, Strict Domain Matching, IBAN Check & Specialist 
       visibleForLaser.map((c) => c.id).sort(),
       ['sp-first', 'sp-second']
     );
+  });
+
+  it('exposes rich, distinct profile service line options for every business type including barbershops', () => {
+    const womenLines = getProfileServiceLineOptions(BusinessType.WomenSalon);
+    const clinicLines = getProfileServiceLineOptions(BusinessType.BeautyClinic);
+    const barberLines = getProfileServiceLineOptions(BusinessType.MenBarbershop);
+    const specialistLines = getProfileServiceLineOptions(
+      BusinessType.IndependentSpecialist
+    );
+
+    assert.ok(womenLines.length >= 10);
+    assert.ok(clinicLines.length >= 6);
+    assert.ok(barberLines.length >= 6);
+    assert.ok(specialistLines.length >= 12);
+    assert.ok(barberLines.some((l) => l.categorySlug === 'beard-styling'));
+    assert.equal(getServiceLineLabel('beard-styling'), 'آنکادر و استایل تخصصی ریش');
+    assert.equal(getServiceLineLabel('groom-package'), 'گریم و پکیج ویژه داماد');
   });
 });
 

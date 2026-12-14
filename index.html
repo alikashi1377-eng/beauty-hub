@@ -14,11 +14,15 @@
     <meta property="og:title" content="تایم تو (Timeto) | رزرو آنلاین سالن زیبایی، لیزر و متخصصان اصفهان" />
     <meta property="og:description" content="مقایسه بهترین سالن‌های زیبایی، مراکز لیزر، آرایشگاه‌های مردانه و متخصصان مستقل اصفهان با تعرفه شفاف، نظرات واقعی مشتریان و رزرو آنلاین آنی در تایم تو." />
     <meta property="og:image" content="https://timeto24.ir/pwa-512x512.png?v=6" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <meta property="og:image:alt" content="تایم تو (Timeto) | رزرو آنلاین سالن زیبایی، لیزر و متخصصان اصفهان" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="تایم تو (Timeto) | رزرو آنلاین سالن زیبایی، لیزر و متخصصان اصفهان" />
     <meta name="twitter:description" content="مقایسه بهترین سالن‌های زیبایی، مراکز لیزر، آرایشگاه‌های مردانه و متخصصان مستقل اصفهان با تعرفه شفاف و رزرو آنلاین آنی." />
     <meta name="twitter:image" content="https://timeto24.ir/pwa-512x512.png?v=6" />
+    <meta name="twitter:image:alt" content="تایم تو (Timeto) | رزرو آنلاین سالن زیبایی، لیزر و متخصصان اصفهان" />
     <meta name="theme-color" content="#061138" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -108,6 +112,14 @@
         e.preventDefault();
         window.__deferredPwaPrompt = e;
       });
+      if (typeof window.fetch === 'function') {
+        try {
+          window.__timetoEarlyBootstrap = window.fetch('/api/v1/bootstrap', {
+            credentials: 'include',
+            headers: { Accept: 'application/json' },
+          });
+        } catch (e) {}
+      }
     </script>
   </head>
   <body class="bg-white text-[#061138] antialiased selection:bg-[#0057FF] selection:text-white">
@@ -125,6 +137,21 @@
         </div>
       </div>
     </div>
+    <noscript id="timeto-seo-noscript">
+      <main dir="rtl" style="max-width:720px;margin:24px auto;padding:16px;font-family:Estedad,sans-serif;color:#061138;line-height:1.8;">
+        <h1>تایم تو (Timeto) | رزرو آنلاین سالن زیبایی، لیزر و متخصصان اصفهان</h1>
+        <p>مقایسه بهترین سالن‌های زیبایی، مراکز لیزر، آرایشگاه‌های مردانه و متخصصان مستقل اصفهان با تعرفه شفاف، نظرات واقعی مشتریان و رزرو آنلاین آنی در تایم تو.</p>
+        <nav aria-label="لینک‌های اصلی تایم تو">
+          <a href="/search">جست‌وجوی سالن‌ها و متخصصان</a> ·
+          <a href="/categories">دسته‌بندی خدمات زیبایی</a> ·
+          <a href="/guides">راهنمای هزینه خدمات</a> ·
+          <a href="/blog">وبلاگ و مجله زیبایی</a> ·
+          <a href="/pricing">ثبت سالن و تعرفه‌ها</a> ·
+          <a href="/help">راهنما و پشتیبانی</a> ·
+          <a href="/about">درباره تایم تو</a>
+        </nav>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -156,6 +156,8 @@ const SERVICE_LINE_LABEL_MAP = new Map<string, string>([
   ['permanent-makeup', 'آرایش دائم و پیگمنتیشن'],
   ['bridal-vip', 'پکیج عروس'],
   ['body-care', 'مراقبت بدن و اسپا'],
+  ['beard-styling', 'آنکادر و استایل تخصصی ریش'],
+  ['groom-package', 'گریم و پکیج ویژه داماد'],
 ]);
 
 const CANONICAL_SERVICE_LINE_ALIAS_MAP: Record<string, string> = {
@@ -590,6 +592,8 @@ const SLUG_TO_KIT_CATEGORY_MAP: Record<string, string> = {
   brows: 'ابرو',
   eyelash: 'مژه',
   'permanent-makeup': 'آرایش دائم و پیگمنتیشن',
+  'beard-styling': 'پیرایش و استایل مردانه',
+  'groom-package': 'پیرایش و استایل مردانه',
 };
 
 const BROAD_LINE_FAMILY_MAP: Record<string, string> = {
@@ -603,7 +607,108 @@ const BROAD_LINE_FAMILY_MAP: Record<string, string> = {
   eyelash: 'lash-brow',
   'face-wax': 'lash-brow',
   'permanent-makeup': 'bridal-makeup',
+  'beard-styling': 'men-grooming',
+  'groom-package': 'men-grooming',
 };
+
+export interface ProfileServiceLineChoice {
+  categorySlug: string;
+  label: string;
+  groupLabel: string;
+}
+
+export const PROFILE_SERVICE_LINE_CHOICES: ProfileServiceLineChoice[] = [
+  { categorySlug: 'haircut', label: 'کوتاهی و اصلاح مو', groupLabel: 'مو و زیبایی' },
+  { categorySlug: 'hair-color', label: 'رنگ، لایت و بالیاژ', groupLabel: 'مو و زیبایی' },
+  { categorySlug: 'hair-care', label: 'کراتین، پروتئین و احیای مو', groupLabel: 'مو و زیبایی' },
+  { categorySlug: 'hair-style', label: 'شینیون، براشینگ و بافت مو', groupLabel: 'مو و زیبایی' },
+  { categorySlug: 'hair-extension', label: 'اکستنشن مو', groupLabel: 'مو و زیبایی' },
+  { categorySlug: 'nail-services', label: 'کاشت، ترمیم و طراحی ناخن', groupLabel: 'ناخن، مژه و آرایش' },
+  { categorySlug: 'lash-brow', label: 'مژه، ابرو و لیفت', groupLabel: 'ناخن، مژه و آرایش' },
+  { categorySlug: 'bridal-makeup', label: 'میکاپ و گریم عروس', groupLabel: 'ناخن، مژه و آرایش' },
+  { categorySlug: 'permanent-makeup', label: 'آرایش دائم، فیبروز و شیدینگ', groupLabel: 'ناخن، مژه و آرایش' },
+  { categorySlug: 'face-wax', label: 'اصلاح صورت و وکس', groupLabel: 'ناخن، مژه و آرایش' },
+  { categorySlug: 'skin-facial', label: 'پوست، فیشیال و پاکسازی', groupLabel: 'پوست، کلینیک و بدن' },
+  { categorySlug: 'laser-hair-removal', label: 'لیزر موهای زائد', groupLabel: 'پوست، کلینیک و بدن' },
+  { categorySlug: 'injectables-filler', label: 'تزریق ژل، فیلر و بوتاکس', groupLabel: 'پوست، کلینیک و بدن' },
+  { categorySlug: 'rejuvenation-hifu', label: 'جوانسازی، هایفو و مزوتراپی', groupLabel: 'پوست، کلینیک و بدن' },
+  { categorySlug: 'hair-transplant', label: 'کاشت مو و ابرو', groupLabel: 'پوست، کلینیک و بدن' },
+  { categorySlug: 'massage-spa', label: 'ماساژ، اسپا و مراقبت بدن', groupLabel: 'پوست، کلینیک و بدن' },
+  { categorySlug: 'men-grooming', label: 'اصلاح سر، فید و استایل مردانه', groupLabel: 'پیرایش آقایان' },
+  { categorySlug: 'beard-styling', label: 'آنکادر و استایل تخصصی ریش', groupLabel: 'پیرایش آقایان' },
+  { categorySlug: 'groom-package', label: 'گریم و پکیج ویژه داماد', groupLabel: 'پیرایش آقایان' },
+];
+
+const PROFILE_LINE_SLUGS_BY_TYPE: Record<BusinessType, string[]> = {
+  WOMEN_SALON: [
+    'haircut',
+    'hair-color',
+    'hair-care',
+    'hair-style',
+    'hair-extension',
+    'nail-services',
+    'lash-brow',
+    'bridal-makeup',
+    'permanent-makeup',
+    'face-wax',
+    'skin-facial',
+    'laser-hair-removal',
+    'massage-spa',
+  ],
+  BEAUTY_CLINIC: [
+    'laser-hair-removal',
+    'skin-facial',
+    'injectables-filler',
+    'rejuvenation-hifu',
+    'hair-transplant',
+    'lash-brow',
+    'permanent-makeup',
+    'massage-spa',
+  ],
+  MEN_BARBERSHOP: [
+    'men-grooming',
+    'beard-styling',
+    'groom-package',
+    'skin-facial',
+    'hair-care',
+    'laser-hair-removal',
+    'hair-transplant',
+    'massage-spa',
+  ],
+  INDEPENDENT_SPECIALIST: [
+    'hair-color',
+    'haircut',
+    'hair-care',
+    'hair-style',
+    'hair-extension',
+    'nail-services',
+    'lash-brow',
+    'bridal-makeup',
+    'permanent-makeup',
+    'face-wax',
+    'skin-facial',
+    'injectables-filler',
+    'rejuvenation-hifu',
+    'laser-hair-removal',
+    'massage-spa',
+    'men-grooming',
+    'beard-styling',
+  ],
+};
+
+export function getProfileServiceLineOptions(
+  businessType: BusinessType
+): ProfileServiceLineChoice[] {
+  const allowedSlugs =
+    PROFILE_LINE_SLUGS_BY_TYPE[businessType] ||
+    PROFILE_LINE_SLUGS_BY_TYPE.WOMEN_SALON;
+  const bySlug = new Map(
+    PROFILE_SERVICE_LINE_CHOICES.map((c) => [c.categorySlug, c])
+  );
+  return allowedSlugs
+    .map((slug) => bySlug.get(slug))
+    .filter((item): item is ProfileServiceLineChoice => Boolean(item));
+}
 
 export function areServiceLinesCompatibleForAffiliation(
   a: string,

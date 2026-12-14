@@ -14,6 +14,7 @@ import {
   Database,
   Download,
   Edit3,
+  GraduationCap,
   KeyRound,
   Megaphone,
   MessageSquare,
@@ -50,6 +51,7 @@ import {
   normalizeAdminSearchText,
   serializeAdminReportsCsv,
 } from '../../utils/panelBusinessLogic';
+import { isPaidWorkshopsAddonActive } from '../../utils/workshopLogic';
 import { getSavedSessionToken } from '../../services/apiClient';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { Button } from '../../components/ui/Button';
@@ -1555,6 +1557,16 @@ export const AdminPaymentsPage: React.FC = () => {
     if (t === 'orders' || t === 'ledger' || t === 'gateway' || t === 'settlements') {
       setActiveTab(t);
     }
+    const typeParam = searchParams.get('type');
+    if (
+      typeParam === 'WORKSHOPS_ADDON' ||
+      typeParam === 'PLAN' ||
+      typeParam === 'AD_PACKAGE' ||
+      typeParam === 'SMS_PACK' ||
+      typeParam === 'ALL'
+    ) {
+      setOrderTypeFilter(typeParam);
+    }
   }, [searchParams]);
 
   // فیلتر دفتر بیعانه نوبت‌ها
@@ -1564,10 +1576,25 @@ export const AdminPaymentsPage: React.FC = () => {
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [ledgerPage, setLedgerPage] = useState(1);
 
-  // فیلتر سفارش‌های اشتراک
+  // فیلتر سفارش‌های اشتراک، تبلیغ و افزونه
   const [orderStatusFilter, setOrderStatusFilter] = useState<
     'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'
   >('ALL');
+  const initialOrderTypeFilter = (() => {
+    const typeParam = searchParams.get('type');
+    if (
+      typeParam === 'WORKSHOPS_ADDON' ||
+      typeParam === 'PLAN' ||
+      typeParam === 'AD_PACKAGE' ||
+      typeParam === 'SMS_PACK'
+    ) {
+      return typeParam;
+    }
+    return 'ALL';
+  })();
+  const [orderTypeFilter, setOrderTypeFilter] = useState<
+    'ALL' | 'WORKSHOPS_ADDON' | 'PLAN' | 'AD_PACKAGE' | 'SMS_PACK'
+  >(initialOrderTypeFilter);
 
   // تنظیمات درگاه زیبال
   const [zibalMerchantId, setZibalMerchantId] = useState(
@@ -1678,12 +1705,40 @@ export const AdminPaymentsPage: React.FC = () => {
     safeLedgerPage * LEDGER_PAGE_SIZE
   );
 
+  const workshopsAddonStats = useMemo(() => {
+    const addonOrders = realOrders.filter(
+      (o) => o.itemType === 'WORKSHOPS_ADDON'
+    );
+    const approvedAddonOrders = addonOrders.filter(
+      (o) => o.status === 'APPROVED'
+    );
+    const totalRevenueToman = approvedAddonOrders.reduce(
+      (sum, o) => sum + Math.max(0, Number(o.amountToman) || 0),
+      0
+    );
+    const activeAddonBusinesses = businesses.filter(
+      (b) => isRealPlatformBusiness(b) && isPaidWorkshopsAddonActive(b)
+    );
+    return {
+      totalCount: addonOrders.length,
+      approvedCount: approvedAddonOrders.length,
+      totalRevenueToman,
+      activeAddonBusinesses,
+    };
+  }, [realOrders, businesses]);
+
   const filteredOrders = useMemo(
     () =>
-      realOrders.filter((o) =>
-        orderStatusFilter === 'ALL' ? true : o.status === orderStatusFilter
-      ),
-    [realOrders, orderStatusFilter]
+      realOrders.filter((o) => {
+        if (orderStatusFilter !== 'ALL' && o.status !== orderStatusFilter) {
+          return false;
+        }
+        if (orderTypeFilter !== 'ALL' && o.itemType !== orderTypeFilter) {
+          return false;
+        }
+        return true;
+      }),
+    [realOrders, orderStatusFilter, orderTypeFilter]
   );
 
   const handleSaveGateway = (e: React.FormEvent) => {
@@ -1838,7 +1893,7 @@ export const AdminPaymentsPage: React.FC = () => {
             {formatPriceToman(paymentSummary.platformNetRevenueToman)}
           </p>
           <p className="text-[11px] text-slate-500">
-            از اشتراک‌های ماهانه و تبلیغات
+            از اشتراک‌ها، تبلیغات و افزونه دوره‌ها
           </p>
         </div>
 
@@ -1882,7 +1937,7 @@ export const AdminPaymentsPage: React.FC = () => {
                 },
                 {
                   id: 'orders' as const,
-                  label: 'سفارش‌های اشتراک و تبلیغ',
+                  label: 'سفارش‌های اشتراک، تبلیغ و افزونه',
                   count: realOrders.length,
                   alert: pendingOrdersCount > 0,
                 },
@@ -2262,34 +2317,119 @@ export const AdminPaymentsPage: React.FC = () => {
           </div>
         ) : null}
 
-        {/* تب ۳: سفارش‌های اشتراک و تبلیغات */}
+        {/* تب ۳: سفارش‌های اشتراک، تبلیغات و افزونه دوره‌ها */}
         {activeTab === 'orders' ? (
           <div className="p-4 sm:p-6 space-y-4">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'ALL', label: 'همه سفارش‌ها' },
-                  { id: 'PENDING', label: 'در انتظار تایید' },
-                  { id: 'APPROVED', label: 'تاییدشده' },
-                  { id: 'REJECTED', label: 'رد شده' },
-                ] as const
-              ).map((chip) => {
-                const selected = orderStatusFilter === chip.id;
-                return (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    onClick={() => setOrderStatusFilter(chip.id)}
-                    className={`h-8 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                      selected
-                        ? 'bg-[#061138] text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70 hover:text-[#061138]'
-                    }`}
-                  >
-                    {chip.label}
-                  </button>
-                );
-              })}
+            {/* خلاصه گزارش اختصاصی خرید افزونه دوره‌ها و ورکشاپ‌ها */}
+            <div
+              data-testid="admin-workshops-addon-report"
+              className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center shrink-0">
+                  <GraduationCap className="w-5 h-5" />
+                </div>
+                <div className="space-y-0.5">
+                  <h2 className="text-xs sm:text-sm font-black text-[#061138]">
+                    گزارش خرید افزونه دوره‌ها و ورکشاپ‌ها
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    پرداخت‌های موفق زیبال بلافاصله فعال شده و در این بخش گزارش می‌شوند
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3 sm:gap-5 text-xs tabular-nums">
+                <div>
+                  <span className="text-[11px] text-slate-500 block">
+                    خریدهای موفق
+                  </span>
+                  <strong className="text-sm font-black text-[#061138]">
+                    {toPersianDigits(workshopsAddonStats.approvedCount)} سفارش
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">
+                    مجموع درآمد افزونه
+                  </span>
+                  <strong className="text-sm font-black text-[#059669]">
+                    {formatPriceToman(workshopsAddonStats.totalRevenueToman)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">
+                    سالن‌های فعال فعلی
+                  </span>
+                  <strong className="text-sm font-black text-[#0057FF]">
+                    {toPersianDigits(
+                      workshopsAddonStats.activeAddonBusinesses.length
+                    )}{' '}
+                    کسب‌وکار
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              {/* فیلتر نوع سفارش */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'ALL', label: `همه (${toPersianDigits(realOrders.length)})` },
+                    {
+                      id: 'WORKSHOPS_ADDON',
+                      label: `افزونه دوره‌ها (${toPersianDigits(workshopsAddonStats.totalCount)})`,
+                    },
+                    { id: 'PLAN', label: 'اشتراک ماهانه' },
+                    { id: 'AD_PACKAGE', label: 'تبلیغات' },
+                    { id: 'SMS_PACK', label: 'بسته پیامک' },
+                  ] as const
+                ).map((chip) => {
+                  const selected = orderTypeFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setOrderTypeFilter(chip.id)}
+                      className={`h-8 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        selected
+                          ? 'bg-[#0057FF] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70 hover:text-[#061138]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* فیلتر وضعیت */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'ALL', label: 'همه وضعیت‌ها' },
+                    { id: 'PENDING', label: 'در انتظار تایید' },
+                    { id: 'APPROVED', label: 'تاییدشده' },
+                    { id: 'REJECTED', label: 'رد شده' },
+                  ] as const
+                ).map((chip) => {
+                  const selected = orderStatusFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setOrderStatusFilter(chip.id)}
+                      className={`h-8 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        selected
+                          ? 'bg-[#061138] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70 hover:text-[#061138]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <ResponsiveTable

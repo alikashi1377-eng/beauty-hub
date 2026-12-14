@@ -712,7 +712,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
   value,
   onChange,
   label = 'عکس پروفایل یا لوگوی مرکز زیبایی',
-  hint = 'هر عکسی با هر ابعادی می‌توانید انتخاب کنید؛ سپس بخش دلخواه را داخل کادر دایره‌ای جابه‌جا و تنظیم کنید.',
+  hint = '',
   helperText,
   placeholderName,
   businessName,
@@ -923,83 +923,65 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
       data-testid="profile-photo-uploader-root"
       onTouchStart={(e) => e.stopPropagation()}
       onTouchEnd={(e) => e.stopPropagation()}
-      className="p-4 sm:p-5 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] space-y-5"
+      className="rounded-2xl bg-white border border-slate-200 divide-y divide-slate-100"
     >
-      {/* بخش ۱: آپلود و پیش‌نمایش تصویر اصلی */}
+      {/* بخش ۱: تصویر پروفایل */}
       <div
-        className={`flex flex-col ${
-          isWideMainFrame ? 'gap-3.5' : 'sm:flex-row items-center gap-4'
+        className={`p-3.5 sm:p-4 flex ${
+          isWideMainFrame ? 'flex-col gap-3' : 'items-center gap-3.5 sm:gap-4'
         }`}
       >
         <div
-          className={`flex flex-col items-center gap-2 shrink-0 ${
-            isWideMainFrame ? 'w-full' : ''
+          className={`relative overflow-hidden border border-slate-200 bg-[#061138] flex items-center justify-center select-none cursor-pointer group shrink-0 ${
+            isWideMainFrame
+              ? 'w-full aspect-video rounded-xl'
+              : isRoundMainFrame
+                ? 'w-16 h-16 sm:w-20 sm:h-20 rounded-full'
+                : 'w-16 h-16 sm:w-20 sm:h-20 rounded-xl'
           }`}
-        >
-          <div
-            className={`relative overflow-hidden border-2 border-[#0057FF]/35 bg-[#0F172A] shadow-sm flex items-center justify-center select-none cursor-pointer group ${
-              isWideMainFrame
-                ? 'w-full aspect-video rounded-2xl'
-                : isRoundMainFrame
-                  ? 'w-32 h-32 sm:w-36 sm:h-36 rounded-full'
-                  : 'w-32 h-32 sm:w-36 sm:h-36 rounded-2xl'
-            }`}
-            onClick={() => {
-              if (activePreviewUrl) {
-                setPendingMainSourceUrl('');
-                setEditorTarget('main');
-              } else {
-                inputRef.current?.click();
-              }
-            }}
-            title={
-              activePreviewUrl
-                ? 'برای جابه‌جایی عکس در کادر کلیک کنید'
-                : 'انتخاب تصویر'
+          onClick={() => {
+            if (activePreviewUrl) {
+              setPendingMainSourceUrl('');
+              setEditorTarget('main');
+            } else {
+              inputRef.current?.click();
             }
-          >
-            {activePreviewUrl ? (
-              <>
-                <img
-                  src={activePreviewUrl}
-                  alt={effectivePlaceholder}
-                  draggable={false}
-                  className="w-full h-full object-cover pointer-events-none select-none"
-                />
-                <div className="pointer-events-none absolute inset-0 bg-[#061138]/0 group-hover:bg-[#061138]/35 transition-colors flex items-end justify-center pb-2">
-                  <span className="px-2.5 py-1 rounded-full bg-[#061138]/85 backdrop-blur-xs text-[10px] font-bold text-white inline-flex items-center gap-1">
-                    <Crop className="w-3 h-3 text-[#38BDF8]" />
-                    <span>تنظیم کادر</span>
-                  </span>
-                </div>
-              </>
-            ) : (
-              <div className="text-center p-4 text-white">
-                <Camera className="w-7 h-7 mx-auto mb-1.5 text-[#00E5FF]" />
-                <span className="text-xs font-extrabold block">
-                  {isWideMainFrame ? 'انتخاب تصویر عریض' : 'انتخاب عکس'}
-                </span>
-                <span className="text-[10px] text-slate-300 mt-0.5 block">
-                  هر ابعاد دلخواه
-                </span>
+          }}
+          title={
+            activePreviewUrl
+              ? 'برای جابه‌جایی عکس در کادر کلیک کنید'
+              : 'انتخاب تصویر'
+          }
+        >
+          {activePreviewUrl ? (
+            <>
+              <img
+                src={activePreviewUrl}
+                alt={effectivePlaceholder}
+                draggable={false}
+                className="w-full h-full object-cover pointer-events-none select-none"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-[#061138]/0 group-hover:bg-[#061138]/35 transition-colors flex items-center justify-center"
+              >
+                <Crop className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
               </div>
-            )}
-          </div>
+            </>
+          ) : (
+            <div className="text-center p-2 text-white">
+              <Camera className="w-5 h-5 mx-auto text-[#00E5FF]" />
+            </div>
+          )}
         </div>
 
-        <div
-          className={`flex-1 space-y-3 w-full ${
-            isWideMainFrame ? 'text-right' : 'text-center sm:text-right'
-          }`}
-        >
-          <div>
+        <div className="flex-1 min-w-0 space-y-2 text-right">
+          <div className="space-y-0.5">
             <p className="text-xs sm:text-sm font-extrabold text-[#061138]">
-              {enableCoverBannerOption
-                ? '۱. عکس پروفایل و لوگوی سالن'
-                : label}
+              {enableCoverBannerOption ? 'عکس پروفایل سالن' : label}
             </p>
             {effectiveHint ? (
-              <p className="text-[11px] text-[#64748B] mt-0.5 leading-relaxed">
+              <p className="text-[11px] text-slate-500 leading-relaxed">
                 {effectiveHint}
               </p>
             ) : null}
@@ -1013,16 +995,12 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
             className="hidden"
           />
 
-          <div
-            className={`flex flex-wrap items-center gap-2 ${
-              isWideMainFrame ? 'justify-start' : 'justify-center sm:justify-start'
-            }`}
-          >
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={loading}
               onClick={() => inputRef.current?.click()}
-              className="px-3.5 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0046CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+              className="h-8 px-3 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] border border-[#BFDBFE]/80 text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>
@@ -1030,7 +1008,7 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                   ? 'در حال پردازش...'
                   : activePreviewUrl
                     ? 'تغییر عکس'
-                    : 'انتخاب عکس از گوشی / سیستم'}
+                    : 'انتخاب عکس'}
               </span>
             </button>
 
@@ -1042,9 +1020,9 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                     setPendingMainSourceUrl('');
                     setEditorTarget('main');
                   }}
-                  className="px-3 py-2 rounded-xl bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] border border-[#BFDBFE] text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="h-8 px-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Crop className="w-3.5 h-3.5" />
+                  <Crop className="w-3.5 h-3.5 text-slate-500" />
                   <span>تنظیم کادر</span>
                 </button>
                 <button
@@ -1057,7 +1035,8 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                     setPan({ x: 0, y: 0 });
                     onChange('');
                   }}
-                  className="px-3 py-2 rounded-xl bg-white hover:bg-[#FEF2F2] text-[#EF4444] border border-[#FECACA] text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                  aria-label="حذف عکس پروفایل"
+                  className="h-8 px-2.5 rounded-lg bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-200 hover:border-rose-200 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>حذف</span>
@@ -1072,17 +1051,18 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
         </div>
       </div>
 
-      {/* بخش ۲: آپلود و تنظیم مجزای بنر عریض بالای صفحه پروفایل (اختیاری) */}
+      {/* بخش ۲: بنر بالای صفحه پروفایل (اختیاری) */}
       {enableCoverBannerOption && onCoverChange ? (
-        <div className="pt-4 border-t border-[#CBD5E1] space-y-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <p className="text-xs sm:text-sm font-extrabold text-[#061138]">
-                ۲. بنر بالای صفحه پروفایل (اختیاری)
-              </p>
-              <p className="text-[11px] text-[#64748B] mt-0.5 leading-relaxed">
-                تصویر افقی دلخواه برای هدر بالای صفحه سالن انتخاب کنید؛ در صورت نیاز می‌توانید کادر آن را جابه‌جا کنید.
-              </p>
+        <div className="p-3.5 sm:p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-[#061138]">
+              <span>بنر بالای پروفایل</span>
+              <span aria-hidden="true" className="text-slate-300 font-normal">
+                ·
+              </span>
+              <span className="text-[11px] font-medium text-slate-400">
+                اختیاری
+              </span>
             </div>
             <input
               ref={coverInputRef}
@@ -1091,14 +1071,14 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
               onChange={handleCoverFileSelect}
               className="hidden"
             />
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 disabled={coverLoading}
                 onClick={() => coverInputRef.current?.click()}
-                className="px-3.5 py-2 rounded-xl bg-[#061138] hover:bg-[#0057FF] text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                className="h-8 px-3 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] border border-[#BFDBFE]/80 text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <ImagePlus className="w-3.5 h-3.5 text-[#00E5FF]" />
+                <ImagePlus className="w-3.5 h-3.5" />
                 <span>
                   {coverLoading
                     ? 'در حال پردازش...'
@@ -1112,9 +1092,9 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                   <button
                     type="button"
                     onClick={() => setEditorTarget('cover')}
-                    className="px-3 py-2 rounded-xl bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] border border-[#BFDBFE] text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                    className="h-8 px-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <Crop className="w-3.5 h-3.5" />
+                    <Crop className="w-3.5 h-3.5 text-slate-500" />
                     <span>تنظیم کادر</span>
                   </button>
                   <button
@@ -1126,7 +1106,8 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
                       setCoverPan({ x: 0, y: 0 });
                       onCoverChange('');
                     }}
-                    className="px-2.5 py-2 rounded-xl bg-white hover:bg-[#FEF2F2] text-[#EF4444] border border-[#FECACA] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    aria-label="حذف بنر پروفایل"
+                    className="h-8 px-2.5 rounded-lg bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-200 hover:border-rose-200 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>حذف</span>
@@ -1139,107 +1120,18 @@ export const ProfilePhotoUploader: React.FC<ProfilePhotoUploaderProps> = ({
           {activeCoverPreviewUrl ? (
             <div
               onClick={() => setEditorTarget('cover')}
-              className="relative w-full aspect-video max-h-52 rounded-2xl overflow-hidden border-2 border-[#0057FF]/35 bg-[#0F172A] cursor-pointer group"
+              title="برای تنظیم کادر بنر کلیک کنید"
+              className="relative w-full aspect-video max-h-36 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-pointer group"
             >
               <img
                 src={activeCoverPreviewUrl}
                 alt="بنر پروفایل"
                 className="w-full h-full object-cover"
               />
-              <div className="absolute bottom-2 right-2 px-2.5 py-1 rounded-full bg-[#061138]/80 text-[10px] font-bold text-white inline-flex items-center gap-1">
-                <Crop className="w-3 h-3 text-[#00E5FF]" />
-                <span>کلیک برای تنظیم کادر بنر</span>
-              </div>
-            </div>
-          ) : null}
-
-          {activePreviewUrl || activeCoverPreviewUrl ? (
-            <div className="p-3.5 rounded-2xl bg-white border border-[#E2E8F0] space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-[#061138] inline-flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-[#0057FF]" />
-                  <span>پیش‌نمایش نمایش به مشتریان:</span>
-                </span>
-                <span className="text-[10px] font-bold text-[#059669] bg-[#ECFDF5] px-2.5 py-0.5 rounded-full border border-[#A7F3D0]">
-                  همگام در تمام صفحات ✓
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-stretch">
-                <div className="sm:col-span-7 rounded-2xl border border-[#CBD5E1] bg-[#FAF8FF] p-2.5 space-y-2">
-                  <span className="text-[10px] font-extrabold text-[#475569] block">
-                    نمای بالای صفحه پروفایل (بنر + آواتار):
-                  </span>
-                  <div className="relative">
-                    <div className="relative h-28 rounded-xl overflow-hidden bg-[#0B132B] border border-[#E2E8F0]">
-                      {activeCoverPreviewUrl ? (
-                        <img
-                          src={activeCoverPreviewUrl}
-                          alt="پیش‌نمایش بنر"
-                          className="w-full h-full object-cover object-center"
-                        />
-                      ) : activePreviewUrl ? (
-                        <>
-                          <img
-                            src={activePreviewUrl}
-                            alt=""
-                            aria-hidden="true"
-                            className="w-full h-full object-cover blur-xl scale-110 opacity-65"
-                          />
-                          <img
-                            src={activePreviewUrl}
-                            alt="پیش‌نمایش بنر هوشمند"
-                            className="relative z-[1] w-full h-full object-contain object-center"
-                          />
-                        </>
-                      ) : null}
-                      <div className="absolute inset-0 z-[2] bg-gradient-to-t from-[#1E1B2E]/75 via-transparent to-black/20" />
-                    </div>
-                    <div className="relative z-10 -mt-6 mx-3 rounded-xl bg-white border border-[#E6E0F5] p-2.5 flex items-center gap-2.5 shadow-xs">
-                      <div className="w-11 h-11 rounded-full overflow-hidden ring-2 ring-white bg-[#E2E8F0] shrink-0">
-                        {activePreviewUrl || activeCoverPreviewUrl ? (
-                          <img
-                            src={activePreviewUrl || activeCoverPreviewUrl}
-                            alt="آواتار"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : null}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-extrabold text-[#1E1B2E] truncate">
-                          {effectivePlaceholder}
-                        </p>
-                        <p className="text-[10px] text-[#64748B] truncate">
-                          {activeCoverPreviewUrl
-                            ? 'بنر اختصاصی + عکس پروفایل'
-                            : 'نمایش هماهنگ در پروفایل'}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="sm:col-span-5 rounded-2xl border border-[#CBD5E1] bg-[#FAF8FF] p-2.5 flex flex-col justify-between space-y-2">
-                  <span className="text-[10px] font-extrabold text-[#475569] block">
-                    نمای کارت در صفحه اصلی:
-                  </span>
-                  <div className="relative h-36 rounded-xl overflow-hidden bg-slate-900 border border-[#CBD5E1]">
-                    {activePreviewUrl || activeCoverPreviewUrl ? (
-                      <img
-                        src={activePreviewUrl || activeCoverPreviewUrl}
-                        alt="پیش‌نمایش کارت"
-                        className="w-full h-full object-cover object-top"
-                      />
-                    ) : null}
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/85 via-transparent to-transparent" />
-                    <div className="absolute bottom-2 inset-x-2.5 text-white">
-                      <p className="text-xs font-extrabold truncate">
-                        {effectivePlaceholder}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-[#061138]/0 group-hover:bg-[#061138]/25 transition-colors"
+              />
             </div>
           ) : null}
         </div>

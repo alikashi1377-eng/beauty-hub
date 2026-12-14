@@ -1351,7 +1351,14 @@ export const AdminDashboardPage: React.FC = () => {
                           const isPendingOrder =
                             linkedOrder?.status === 'PENDING';
                           const isWorkshopsOrder =
-                            linkedOrder?.itemType === 'WORKSHOPS_ADDON';
+                            linkedOrder?.itemType === 'WORKSHOPS_ADDON' ||
+                            notif.title.includes('افزونه دوره‌ها');
+                          const isApprovedOrder =
+                            linkedOrder?.status === 'APPROVED' ||
+                            notif.message.includes('آنی فعال شد');
+                          const targetOrdersUrl = isWorkshopsOrder
+                            ? '/admin/payments?tab=orders&type=WORKSHOPS_ADDON'
+                            : '/admin/payments?tab=orders';
                           return (
                             <>
                               {linkedOrder && isPendingOrder ? (
@@ -1386,13 +1393,17 @@ export const AdminDashboardPage: React.FC = () => {
                                     رد
                                   </Button>
                                 </>
+                              ) : isApprovedOrder ? (
+                                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#059669] font-bold whitespace-nowrap">
+                                  فعال‌شده آنی ✓
+                                </span>
                               ) : null}
                               <Link
-                                to="/admin/payments?tab=orders"
+                                to={targetOrdersUrl}
                                 onClick={() => markAdminNotificationRead(notif.id)}
                                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[#061138] font-bold hover:border-[#0057FF] hover:text-[#0057FF] whitespace-nowrap"
                               >
-                                بررسی سفارش
+                                {isWorkshopsOrder ? 'گزارش در مالی' : 'بررسی سفارش'}
                               </Link>
                             </>
                           );

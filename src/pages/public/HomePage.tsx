@@ -43,7 +43,7 @@ import {
   BlogLoopGrid,
   BlogLoopLayoutMode,
 } from '../../components/public/BlogLoopGrid';
-import bookingCalendar3DIcon from '../../assets/images/timeto_booking_calendar_1796730691657.jpg';
+import bookingCalendar3DIcon from '../../assets/images/timeto_booking_calendar_1796730691657.webp';
 
 interface CategoryTile {
   id: string;
@@ -79,25 +79,25 @@ const SERVICE_CATEGORIES: CategoryTile[] = [
   {
     id: 'salon',
     title: 'آرایشگر و سالن زیبایی',
-    image: '/assets/beauty/salon-women-1.jpg',
+    image: '/assets/beauty/salon-women-1.webp',
     href: '/me?cat=hair-beauty',
   },
   {
     id: 'barber',
     title: 'آرایشگاه مردانه',
-    image: '/assets/beauty/barber-men-1.jpg',
+    image: '/assets/beauty/barber-men-1.webp',
     href: '/me?cat=barber',
   },
   {
     id: 'nail',
     title: 'ناخن‌کارها',
-    image: '/assets/beauty/nail-art-1.jpg',
+    image: '/assets/beauty/nail-art-1.webp',
     href: '/me?cat=nails',
   },
   {
     id: 'skin',
     title: 'پوست، فیشیال و لیزر',
-    image: '/assets/beauty/skin-facial-1.jpg',
+    image: '/assets/beauty/skin-facial-1.webp',
     href: '/me?cat=laser-skin',
   },
 ];
@@ -131,7 +131,7 @@ const TESTIMONIALS: TestimonialItem[] = [
       'از وقتی لینک تایم تو رو گذاشتم تو بیو، مشتری‌هام خودشون ساعت خالی رو می‌بینن و نوبت می‌گیرن. نظم سالن از این رو به اون رو شده.',
     authorName: 'زهرا ساروخی',
     businessTitle: 'مدیریت سالن زیبایی رُز طلایی',
-    featuredPhoto: '/assets/beauty/specialist-w-1.jpg',
+    featuredPhoto: '/assets/beauty/specialist-w-1.webp',
   },
   {
     id: 't-2',
@@ -140,7 +140,7 @@ const TESTIMONIALS: TestimonialItem[] = [
       'قبلاً وقتی مشغول اصلاح مشتری بودم، مدام تلفنم زنگ می‌خورد و برای هماهنگی نوبت کارم متوقف می‌شد. الان مشتری‌هام خودشون ساعت خالی رو می‌بینن و نوبت می‌گیرن.',
     authorName: 'محسن قدرتی',
     businessTitle: 'مدیر آرایشگاه حس خوب',
-    avatar: '/assets/beauty/specialist-m-1.jpg',
+    avatar: '/assets/beauty/specialist-m-1.webp',
   },
   {
     id: 't-3',
@@ -149,7 +149,7 @@ const TESTIMONIALS: TestimonialItem[] = [
       'توی سالن ما هر کدوم از متخصصان خدمات و ساعت کاری متفاوتی دارن. با تایم تو برنامه هر نفر، خدمات و نوبت‌هاش جداگانه و دقیق مدیریت می‌شه و تداخلی پیش نمیاد.',
     authorName: 'سارا رضایی',
     businessTitle: 'مدیر سالن زیبایی نگار',
-    avatar: '/assets/beauty/specialist-w-2.jpg',
+    avatar: '/assets/beauty/specialist-w-2.webp',
   },
   {
     id: 't-4',
@@ -158,7 +158,7 @@ const TESTIMONIALS: TestimonialItem[] = [
       'یادآوری خودکار پیامکی باعث شده کنسلی‌های لحظه آخری تقریباً صفر بشه. مشتری‌هام هم حس حرفه‌ای و راحتی بیشتری موقع رزرو آنلاین دارن.',
     authorName: 'فاطمه نیرومند',
     businessTitle: 'مدیر مرکز ناخن و پوست آوا',
-    avatar: '/assets/beauty/specialist-w-3.jpg',
+    avatar: '/assets/beauty/specialist-w-3.webp',
   },
 ];
 
@@ -450,6 +450,10 @@ export const HomePage: React.FC = () => {
               <img
                 src={bookingCalendar3DIcon}
                 alt="رزرو آنلاین مشتری تایم تو"
+                width={40}
+                height={40}
+                fetchPriority="high"
+                decoding="async"
                 className="w-10 h-10 rounded-[10px] object-cover shrink-0 border border-[#E2E8F0]"
               />
               <div className="min-w-0">
@@ -494,8 +498,12 @@ export const HomePage: React.FC = () => {
               <div className="bg-white rounded-[20px] overflow-hidden text-right">
                 <div className="relative h-24 overflow-hidden">
                   <img
-                    src="/assets/beauty/salon-women-1.jpg"
+                    src="/assets/beauty/salon-women-1.webp"
                     alt="صفحه رزرو اختصاصی سالن در تایم تو"
+                    width={320}
+                    height={96}
+                    fetchPriority="high"
+                    decoding="async"
                     className="w-full h-full object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#061138]/80 via-transparent to-transparent" />

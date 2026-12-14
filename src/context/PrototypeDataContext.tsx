@@ -570,6 +570,10 @@ interface PrototypeDataContextValue {
     businessId: string,
     rawCode: string
   ) => { ok: boolean; error?: string; owner?: ResolvedReferralOwner };
+  verifyAndApplyBusinessReferralCode: (
+    businessId: string,
+    rawCode: string
+  ) => Promise<{ ok: boolean; error?: string; owner?: ResolvedReferralOwner }>;
   clearBusinessReferralCode: (businessId: string) => void;
   submitPaymentOrder: (
     input: Omit<PaymentOrderItem, 'id' | 'createdAtJalali' | 'status'>,
@@ -2875,8 +2879,41 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         if (Array.isArray(resolvedPaymentOrders)) {
           setPaymentOrders(() => {
             const byId = new Map<string, PaymentOrderItem>();
-            for (const ord of resolvedPaymentOrders || []) {
-              if (ord && ord.id) byId.set(ord.id, ord);
+            for (const rawOrd of resolvedPaymentOrders || []) {
+              if (!rawOrd || !rawOrd.id) continue;
+              const rawRec = rawOrd as unknown as Record<string, unknown>;
+              const rawType = String(
+                rawRec.itemType || rawRec.orderType || 'PLAN'
+              ).toUpperCase();
+              const normalizedItemType: PaymentOrderItem['itemType'] =
+                rawType === 'WORKSHOPS_ADDON'
+                  ? 'WORKSHOPS_ADDON'
+                  : rawType === 'AD_PACKAGE'
+                    ? 'AD_PACKAGE'
+                    : rawType === 'SMS_PACK'
+                      ? 'SMS_PACK'
+                      : 'PLAN';
+              const normalizedOrd: PaymentOrderItem = {
+                ...rawOrd,
+                itemType: normalizedItemType,
+                itemId: String(rawRec.itemId || normalizedItemType.toLowerCase()),
+                itemTitle: String(
+                  rawRec.itemTitle || rawRec.title || 'سفارش سرویس تایم تو'
+                ),
+                requestedSmsCount:
+                  typeof rawOrd.requestedSmsCount === 'number'
+                    ? rawOrd.requestedSmsCount
+                    : typeof rawRec.smsCount === 'number'
+                      ? rawRec.smsCount
+                      : undefined,
+                requestedDurationDays:
+                  typeof rawOrd.requestedDurationDays === 'number'
+                    ? rawOrd.requestedDurationDays
+                    : typeof rawRec.durationDays === 'number'
+                      ? rawRec.durationDays
+                      : undefined,
+              };
+              byId.set(normalizedOrd.id, normalizedOrd);
             }
             const merged = Array.from(byId.values());
             try {
@@ -2887,6 +2924,23 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             } catch {
               // ignore
             }
+            return merged;
+          });
+        }
+
+        if (Array.isArray(sharedData?.referralRedemptions)) {
+          setReferralRedemptions((prev) => {
+            const byId = new Map<string, ReferralRedemptionItem>();
+            for (const item of prev) {
+              if (item && item.id) byId.set(item.id, item);
+            }
+            for (const item of sharedData.referralRedemptions || []) {
+              if (item && item.id) byId.set(item.id, item);
+            }
+            const merged = Array.from(byId.values()).sort(
+              (a, b) => (b.redeemedAtMs || 0) - (a.redeemedAtMs || 0)
+            );
+            persistReferralRedemptions(merged);
             return merged;
           });
         }
@@ -3166,8 +3220,41 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       if (Array.isArray(syncRes.paymentOrders)) {
         setPaymentOrders(() => {
           const byId = new Map<string, PaymentOrderItem>();
-          for (const ord of syncRes.paymentOrders || []) {
-            if (ord && ord.id) byId.set(ord.id, ord);
+          for (const rawOrd of syncRes.paymentOrders || []) {
+            if (!rawOrd || !rawOrd.id) continue;
+            const rawRec = rawOrd as unknown as Record<string, unknown>;
+            const rawType = String(
+              rawRec.itemType || rawRec.orderType || 'PLAN'
+            ).toUpperCase();
+            const normalizedItemType: PaymentOrderItem['itemType'] =
+              rawType === 'WORKSHOPS_ADDON'
+                ? 'WORKSHOPS_ADDON'
+                : rawType === 'AD_PACKAGE'
+                  ? 'AD_PACKAGE'
+                  : rawType === 'SMS_PACK'
+                    ? 'SMS_PACK'
+                    : 'PLAN';
+            const normalizedOrd: PaymentOrderItem = {
+              ...rawOrd,
+              itemType: normalizedItemType,
+              itemId: String(rawRec.itemId || normalizedItemType.toLowerCase()),
+              itemTitle: String(
+                rawRec.itemTitle || rawRec.title || 'سفارش سرویس تایم تو'
+              ),
+              requestedSmsCount:
+                typeof rawOrd.requestedSmsCount === 'number'
+                  ? rawOrd.requestedSmsCount
+                  : typeof rawRec.smsCount === 'number'
+                    ? rawRec.smsCount
+                    : undefined,
+              requestedDurationDays:
+                typeof rawOrd.requestedDurationDays === 'number'
+                  ? rawOrd.requestedDurationDays
+                  : typeof rawRec.durationDays === 'number'
+                    ? rawRec.durationDays
+                    : undefined,
+            };
+            byId.set(normalizedOrd.id, normalizedOrd);
           }
           const merged = Array.from(byId.values());
           try {
@@ -3339,11 +3426,28 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           const purpose = meta?.purpose || pendingLocal?.purpose;
 
           if (verifyData.businessOrderFulfilled) {
+            if (purpose === 'subscription_plan') {
+              const planToken = String(
+                payload.targetPlanId || payload.itemId || ''
+              ).toLowerCase();
+              const nextActivePlanId = planToken.includes('vip')
+                ? 'plan-vip-brand'
+                : planToken.includes('pro') || planToken.includes('professional')
+                  ? 'plan-professional'
+                  : 'plan-independent';
+              setActivePlanId(nextActivePlanId);
+            }
             await refreshRealData();
+            const planLabelText =
+              typeof payload.packageTitle === 'string' && payload.packageTitle.trim()
+                ? payload.packageTitle.trim()
+                : 'پکیج اشتراک ماهانه';
             showToast(
               purpose === 'workshops_addon'
-                ? `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId}) و درخواست فعال‌سازی افزونه دوره‌ها برای تایید مدیر کل ثبت گردید ✓`
-                : `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId}) و سرویس شما فوراً فعال گردید ✓`
+                ? `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId})؛ افزونه دوره‌ها و ورکشاپ‌ها فوراً فعال گردید و به مدیر کل گزارش شد ✓`
+                : purpose === 'subscription_plan'
+                  ? `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId})؛ «${planLabelText}» فوراً روی حساب شما فعال گردید ✓`
+                  : `پرداخت با موفقیت تایید شد (کد پیگیری: ${verifyData.refNumber || effectiveTrackId}) و سرویس شما فوراً فعال گردید ✓`
             );
           } else if (targetBizId && purpose) {
             const itemType: PaymentOrderItem['itemType'] =
@@ -3354,7 +3458,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   : purpose === 'workshops_addon'
                     ? 'WORKSHOPS_ADDON'
                     : 'AD_PACKAGE';
-            const shouldAutoApprove = itemType !== 'WORKSHOPS_ADDON';
+            const shouldAutoApprove = true;
             submitPaymentOrder(
               {
                 businessId: targetBizId,
@@ -5023,9 +5127,105 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     );
     clearPendingReferralCodeFromStorage();
     showToast(
-      `کد معرف «${resolution.owner.referrerName}» ثبت شد و ۵۰٪ تخفیف نیم‌بها روی اولین پکیج اعمال گردید ✓`
+      `کد معرف از طرف «${resolution.owner.referrerName}» (${resolution.owner.referrerType === 'BUSINESS' ? 'کسب‌وکار همکار' : 'کاربر تایم‌تو'}) تایید شد و ۵۰٪ تخفیف نیم‌بها روی اولین پکیج اعمال گردید ✓`
     );
     return { ok: true, owner: resolution.owner };
+  };
+
+  const verifyAndApplyBusinessReferralCode = async (
+    businessId: string,
+    rawCode: string
+  ): Promise<{ ok: boolean; error?: string; owner?: ResolvedReferralOwner }> => {
+    const targetBiz =
+      businesses.find((b) => b.id === businessId) || currentBusiness;
+    if (!targetBiz) {
+      return { ok: false, error: 'کسب‌وکار فعال یافت نشد.' };
+    }
+    if (!isBusinessEligibleForReferralDiscount(targetBiz)) {
+      return {
+        ok: false,
+        error:
+          'تخفیف ۵۰٪ کد معرف صرفاً برای خرید اولین پکیج اشتراک ماهانه قابل استفاده است.',
+      };
+    }
+    const normalized = normalizeReferralCodeInput(rawCode);
+    if (!normalized) {
+      return { ok: false, error: 'لطفاً کد معرف معتبر وارد کنید.' };
+    }
+
+    let resolvedOwner: ResolvedReferralOwner | null = null;
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.resolveReferralCode({
+          code: normalized,
+          currentBusinessId: targetBiz.id,
+          currentUserPhone: authUser?.phone,
+          currentUserName: authUser?.fullName,
+        });
+        if (res.result) {
+          if (!res.result.valid || !res.result.owner) {
+            return {
+              ok: false,
+              error:
+                res.result.error ||
+                'کد معرف واردشده در سیستم یافت نشد. لطفاً کد ۶ رقمی کاربر یا کد TM کسب‌وکار معرف را بررسی کنید.',
+            };
+          }
+          resolvedOwner = res.result.owner;
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error && err.message
+              ? err.message
+              : 'خطا در بررسی آنلاین کد معرف. لطفاً مجدداً تلاش کنید.',
+        };
+      }
+    }
+
+    if (!resolvedOwner) {
+      const localResolution = resolveReferralCodeOwner({
+        code: normalized,
+        businesses,
+        customers,
+        adminUsers,
+        currentBusiness: targetBiz,
+        currentUserPhone: authUser?.phone,
+        currentUserName: authUser?.fullName,
+      });
+      if (!localResolution.valid || !localResolution.owner) {
+        return {
+          ok: false,
+          error:
+            localResolution.error ||
+            'کد معرف واردشده معتبر نیست. کد ۶ رقمی کاربر یا کد TM کسب‌وکار معرف را بررسی کنید.',
+        };
+      }
+      resolvedOwner = localResolution.owner;
+    }
+
+    await updateBusinessProfile(
+      targetBiz.id,
+      {
+        referralCode: resolvedOwner.code,
+        referredByCode: resolvedOwner.code,
+        referredByName: resolvedOwner.referrerName,
+        referredByType: resolvedOwner.referrerType,
+        referredByEntityId: resolvedOwner.referrerEntityId,
+        referredByPhone: resolvedOwner.referrerPhone,
+      },
+      { silentToast: true }
+    );
+    clearPendingReferralCodeFromStorage();
+    const referrerRoleText =
+      resolvedOwner.referrerType === 'BUSINESS'
+        ? 'کسب‌وکار همکار'
+        : 'کاربر تایم‌تو';
+    showToast(
+      `کد معرف از طرف «${resolvedOwner.referrerName}» (${referrerRoleText}) تایید شد و ۵۰٪ تخفیف نیم‌بها روی اولین پکیج اعمال گردید ✓`
+    );
+    return { ok: true, owner: resolvedOwner };
   };
 
   const clearBusinessReferralCode = (businessId: string) => {
@@ -5044,6 +5244,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       },
       { silentToast: true }
     );
+    if (dataMode === 'real') {
+      void realApiClient
+        .updateBusinessProfile(targetBiz.id, {
+          referralCode: '',
+          referredByCode: '',
+          referredByName: '',
+          referredByType: '' as unknown as undefined,
+          referredByEntityId: '',
+          referredByPhone: '',
+        })
+        .catch(() => {});
+    }
     clearPendingReferralCodeFromStorage();
   };
 
@@ -5283,8 +5495,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         },
         { silentToast: true }
       );
-      noticeTitle = 'افزونه دوره‌ها و ورکشاپ‌های آموزشی تایید و فعال شد';
-      noticeMessage = `درخواست شما پس از پرداخت توسط مدیر کل تایید شد و قفل بخش دوره‌ها و ورکشاپ‌های آموزشی به مدت ${duration.toLocaleString('fa-IR')} روز باز گردید.`;
+      noticeTitle = 'افزونه دوره‌ها و ورکشاپ‌های آموزشی فعال شد';
+      noticeMessage = `افزونه دوره‌ها و ورکشاپ‌های آموزشی به مدت ${duration.toLocaleString('fa-IR')} روز روی پنل و ویترین شما فعال گردید و گزارش پرداخت برای مدیر کل ثبت شد.`;
     }
 
     const activationNotice: PlatformBusinessNoticeItem = {
@@ -5350,13 +5562,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       businesses.find((b) => b.id === newOrder.businessId) || currentBusiness;
     const isWorkshopsOrder = newOrder.itemType === 'WORKSHOPS_ADDON';
     const orderNotif: AdminNotificationItem = {
-      id: `notif-ord-${Date.now()}`,
+      id: `notif-ord-${newOrder.id}`,
       type: 'NEW_PAYMENT_ORDER',
       title: isWorkshopsOrder
-        ? `پرداخت افزونه دوره‌ها و ورکشاپ‌ها: ${newOrder.businessName}`
+        ? autoApprove
+          ? `خرید و فعال‌سازی افزونه دوره‌ها: ${newOrder.businessName}`
+          : `پرداخت افزونه دوره‌ها و ورکشاپ‌ها: ${newOrder.businessName}`
         : `سفارش مالی جدید: ${newOrder.itemTitle}`,
       message: isWorkshopsOrder
-        ? `کسب‌وکار «${newOrder.businessName}» مبلغ ${newOrder.amountToman.toLocaleString('fa-IR')} تومان برای فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها پرداخت کرد (رهگیری: ${newOrder.trackingCode}) و منتظر تایید شما برای باز شدن قفل است.`
+        ? autoApprove
+          ? `کسب‌وکار «${newOrder.businessName}» افزونه دوره‌ها و ورکشاپ‌ها را به مبلغ ${newOrder.amountToman.toLocaleString('fa-IR')} تومان خریداری کرد (کد رهگیری: ${newOrder.trackingCode}) و افزونه به‌صورت آنی فعال شد.`
+          : `کسب‌وکار «${newOrder.businessName}» مبلغ ${newOrder.amountToman.toLocaleString('fa-IR')} تومان برای فعال‌سازی بخش دوره‌ها و ورکشاپ‌ها پرداخت کرد (رهگیری: ${newOrder.trackingCode}).`
         : `کسب‌وکار «${newOrder.businessName}» سفارش «${newOrder.itemTitle}» به مبلغ ${newOrder.amountToman.toLocaleString('fa-IR')} تومان ثبت کرد.`,
       businessId: newOrder.businessId,
       businessName: newOrder.businessName,
@@ -5388,13 +5604,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (autoApprove) {
       applyApprovedOrderEffect(newOrder);
       showToast(
-        `پرداخت «${newOrder.itemTitle}» تایید و روی کسب‌وکار شما فعال شد.`
+        isWorkshopsOrder
+          ? 'پرداخت تایید شد؛ افزونه دوره‌ها فوراً فعال گردید و گزارش آن برای مدیر کل ثبت شد ✓'
+          : `پرداخت «${newOrder.itemTitle}» تایید و روی کسب‌وکار شما فعال شد.`
       );
     } else {
       showToast(
-        isWorkshopsOrder
-          ? 'پرداخت شما ثبت و به مدیر کل اعلام شد؛ پس از تایید قفل دوره‌ها باز می‌شود ✓'
-          : `رسید پرداخت «${newOrder.itemTitle}» ثبت شد و در صف تایید مدیریت قرار گرفت.`
+        `رسید پرداخت «${newOrder.itemTitle}» ثبت شد و در صف تایید مدیریت قرار گرفت.`
       );
     }
     return newOrder;
@@ -12748,6 +12964,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           paymentOrders,
           referralRedemptions,
           applyBusinessReferralCode,
+          verifyAndApplyBusinessReferralCode,
           clearBusinessReferralCode,
           submitPaymentOrder,
           reviewPaymentOrder,

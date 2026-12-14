@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
   CalendarClock,
   Check,
@@ -17,10 +16,8 @@ import {
   RotateCcw,
   Send,
   SlidersHorizontal,
-  Sparkles,
   Tag,
   Trash2,
-  TrendingUp,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -44,7 +41,6 @@ import {
   formatPriceToman as formatToman,
   toPersianDigits,
 } from '../../utils/formatters';
-import { ClickPopover } from '../ui/ClickPopover';
 
 interface DiscountCodesManagerProps {
   businessId: string;
@@ -120,6 +116,8 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
     useState<DiscountQuickPresetId | null>(null);
 
   // آکاردئون‌های جمع‌وجور برای خلوت ماندن فرم
+  const [showStats, setShowStats] = useState(false);
+  const [showPresets, setShowPresets] = useState(Boolean(initialPresetId));
   const [showServiceScope, setShowServiceScope] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -560,112 +558,34 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
       className="space-y-4"
       data-testid="discount-codes-manager"
     >
-      {/* نوار خلاصه مینیمال ۳ شاخص (بجای ۳ کانتینر بزرگ) */}
-      <div
-        data-testid="discount-minimal-kpi-strip"
-        className="grid grid-cols-3 rounded-2xl border border-stone-200 bg-stone-50/70 overflow-hidden"
-      >
-        <div className="px-2.5 py-2.5 sm:px-4 border-e border-stone-200 flex flex-col items-center justify-center text-center sm:flex-row sm:items-center sm:justify-between sm:text-right gap-0.5 sm:gap-2">
-          <span className="text-[11px] font-bold text-stone-500 truncate">
-            کدهای فعال
-          </span>
-          <p className="text-xs sm:text-sm font-black text-stone-900 tabular-nums whitespace-nowrap">
-            {toPersianDigits(stats.activeCount)}
-            <span className="text-[10px] sm:text-[11px] font-semibold text-stone-400 mr-1">
-              از {toPersianDigits(businessCodes.length)}
-            </span>
-          </p>
-        </div>
-
-        <div className="px-2.5 py-2.5 sm:px-4 border-e border-stone-200 flex flex-col items-center justify-center text-center sm:flex-row sm:items-center sm:justify-between sm:text-right gap-0.5 sm:gap-2">
-          <span className="text-[11px] font-bold text-stone-500 truncate">
-            رزرو با کد
-          </span>
-          <p className="text-xs sm:text-sm font-black text-emerald-700 tabular-nums whitespace-nowrap">
-            {toPersianDigits(totalDiscountBookings)}
-            <span className="text-[10px] sm:text-[11px] font-semibold text-stone-400 mr-1">
-              نوبت
-            </span>
-          </p>
-        </div>
-
-        <div className="px-2.5 py-2.5 sm:px-4 flex flex-col items-center justify-center text-center sm:flex-row sm:items-center sm:justify-between sm:text-right gap-0.5 sm:gap-2">
-          <span className="text-[11px] font-bold text-stone-500 truncate">
-            تخفیف ثبت‌شده
-          </span>
-          <p className="text-xs sm:text-sm font-black text-stone-900 tabular-nums truncate">
-            {formatToman(financialSummary.totalDiscountGrantedToman)}
-          </p>
-        </div>
-      </div>
-
-      {/* فرم جمع‌وجور و سریع ساخت کد تخفیف */}
+      {/* فرم ساده و کاربردی ساخت کد تخفیف */}
       <form
         ref={formRef}
         onSubmit={handleCreateSubmit}
-        className="rounded-2xl border border-stone-200 bg-white p-4 sm:p-5 space-y-4"
+        className="rounded-2xl border border-[#E2E8F0] bg-white p-4 sm:p-5 space-y-4"
         data-testid="create-discount-code-form"
       >
-        {/* هدر جمع‌وجور با پاپ‌اور راهنما به جای متن طولانی */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Sparkles className="w-4 h-4 text-rose-600 shrink-0" />
-            <h3 className="text-sm sm:text-base font-extrabold text-stone-900 truncate">
-              ساخت کد تخفیف جدید
-            </h3>
-            <ClickPopover
-              iconOnly
-              title={`راهنمای کد تخفیف ${businessName}`}
-              tone="slate"
-            >
-              <p>
-                کد تخفیف هنگام پرداخت آنلاین مشتری به‌صورت خودکار بررسی و از مبلغ
-                خدمات و بیعانه کسر می‌شود.
-              </p>
-              <p>
-                کدهای زمان‌دار پس از پایان مهلت به‌طور خودکار غیرفعال می‌شوند و
-                گزارش مالی هر کد در بخش گزارش‌ها و درآمد ثبت می‌گردد.
-              </p>
-            </ClickPopover>
-          </div>
-
-          {activePresetId ? (
-            <button
-              type="button"
-              onClick={() => titleInputRef.current?.focus()}
-              className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer shrink-0"
-            >
-              قالب پر شد · قابل ویرایش ✓
-            </button>
-          ) : null}
+          <h2 className="text-sm font-extrabold text-[#061138] truncate">
+            ساخت کد تخفیف جدید
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowPresets((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0057FF] hover:underline cursor-pointer shrink-0"
+          >
+            <span>{showPresets ? 'بستن قالب‌های آماده' : 'قالب آماده (۱ کلیک)'}</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                showPresets ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
         </div>
 
-        {/* قالب‌های آماده ۱-کلیکی — فشرده و تمیز */}
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-bold text-stone-500">
-              قالب آماده (۱ کلیک):
-            </span>
-            <ClickPopover
-              iconOnly
-              title="راهنمای قالب‌های آماده"
-              tone="slate"
-              wide
-            >
-              <ul className="space-y-1.5 list-disc pr-4">
-                {DISCOUNT_QUICK_PRESETS.map((p) => (
-                  <li key={p.id}>
-                    <strong>{p.shortLabel}:</strong> {p.description}
-                  </li>
-                ))}
-              </ul>
-              <p className="text-[11px] text-emerald-700 font-bold pt-1">
-                بعد از انتخاب هر قالب می‌توانید کد، متن نمایشی، درصد یا زمان آن را دلخواه عوض کنید.
-              </p>
-            </ClickPopover>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {/* قالب‌های آماده ۱-کلیکی (جمع‌شونده) */}
+        {showPresets ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
             {DISCOUNT_QUICK_PRESETS.map((preset) => {
               const Icon = getPresetIcon(preset.id);
               const isSelected = activePresetId === preset.id;
@@ -679,37 +599,36 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                 <button
                   key={preset.id}
                   type="button"
-                  onClick={() => applyQuickPreset(preset)}
+                  onClick={() => {
+                    applyQuickPreset(preset);
+                    titleInputRef.current?.focus();
+                  }}
                   data-testid={`discount-preset-${preset.id}`}
-                  className={`rounded-xl border px-2 sm:px-2.5 py-2 transition-all cursor-pointer flex items-center justify-between gap-1 text-right ${
+                  className={`rounded-xl border px-2.5 py-2 transition-all cursor-pointer flex items-center justify-between gap-1 text-right ${
                     isSelected
-                      ? 'border-rose-500 bg-rose-50 text-rose-800'
-                      : 'border-stone-200 bg-stone-50/70 text-stone-700 hover:border-stone-300 hover:bg-white'
+                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
+                      : 'border-[#E2E8F0] bg-[#FAFBFD] text-[#334155] hover:border-[#0057FF]/50 hover:bg-white'
                   }`}
                 >
                   <span className="inline-flex items-center gap-1 min-w-0">
-                    <Icon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isSelected ? 'text-rose-600' : 'text-stone-500'
-                      }`}
-                    />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span className="text-[11px] font-extrabold whitespace-nowrap">
                       {compactLabel}
                     </span>
                   </span>
-                  <span className="text-[11px] font-black text-rose-600 shrink-0 tabular-nums">
+                  <span className="text-[11px] font-black text-[#0057FF] shrink-0 tabular-nums">
                     {toPersianDigits(preset.discountValue)}٪
                   </span>
                 </button>
               );
             })}
           </div>
-        </div>
+        ) : null}
 
-        {/* ردیف ۱: کد تخفیف + عنوان/متن قابل ویرایش */}
+        {/* ردیف ۱: کد تخفیف + عنوان */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-[11px] font-bold text-stone-600 mb-1">
+            <label className="block text-[11px] font-bold text-[#475569] mb-1">
               کد تخفیف (انگلیسی یا عدد) *
             </label>
             <div className="flex items-center gap-1.5">
@@ -803,22 +722,9 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
           </div>
 
           <div className="sm:col-span-7">
-            <div className="flex items-center gap-1.5 mb-1">
-              <label className="text-[11px] font-bold text-stone-600">
-                مدت اعتبار
-              </label>
-              <ClickPopover
-                iconOnly
-                title="انقضای خودکار کد زمان‌دار"
-                tone="slate"
-              >
-                <p>
-                  اگر مدت زمان مشخص کنید (مثلاً ۴۸ ساعت یا ۷ روز)، پس از پایان
-                  مهلت کد به‌صورت خودکار منقضی می‌شود و دیگر قابل استفاده نخواهد
-                  بود.
-                </p>
-              </ClickPopover>
-            </div>
+            <label className="block text-[11px] font-bold text-[#475569] mb-1">
+              مدت اعتبار
+            </label>
             <div className="flex flex-wrap gap-1.5">
               {DURATION_OPTIONS.map((opt) => (
                 <button
@@ -828,8 +734,8 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                   data-testid={`discount-duration-${String(opt.value)}`}
                   className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold border transition-colors cursor-pointer ${
                     durationOption === opt.value
-                      ? 'border-rose-600 bg-rose-600 text-white'
-                      : 'border-stone-200 bg-stone-50/70 text-stone-700 hover:bg-stone-100'
+                      ? 'border-[#0057FF] bg-[#0057FF] text-white'
+                      : 'border-[#E2E8F0] bg-[#FAFBFD] text-[#334155] hover:bg-[#EFF6FF]'
                   }`}
                 >
                   {opt.label}
@@ -994,20 +900,10 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      <CalendarClock className="w-3.5 h-3.5 text-rose-600" />
-                      <span className="text-xs font-extrabold text-stone-800">
+                      <CalendarClock className="w-3.5 h-3.5 text-[#0057FF]" />
+                      <span className="text-xs font-extrabold text-[#061138]">
                         محدودیت روز و ساعات خلوت
                       </span>
-                      <ClickPopover
-                        iconOnly
-                        title="تخفیف ساعات خلوت (Happy Hours)"
-                        tone="slate"
-                      >
-                        <p>
-                          با فعال کردن این گزینه، کد تخفیف فقط روی نوبت‌هایی اعمال
-                          می‌شود که در روزها و بازه ساعتی انتخابی شما رزرو شوند.
-                        </p>
-                      </ClickPopover>
                     </div>
                     <button
                       type="button"
@@ -1016,7 +912,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                       onClick={() => setEnableHappyHours((v) => !v)}
                       data-testid="discount-happy-hours-toggle"
                       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                        enableHappyHours ? 'bg-rose-600' : 'bg-stone-300'
+                        enableHappyHours ? 'bg-[#0057FF]' : 'bg-stone-300'
                       }`}
                     >
                       <span
@@ -1084,22 +980,9 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
 
                 {/* کانال تبلیغاتی */}
                 <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-bold text-stone-700">
-                      برچسب کانال / منبع تبلیغ
-                    </span>
-                    <ClickPopover
-                      iconOnly
-                      title="سنجش فروش تبلیغات و معرفی"
-                      tone="slate"
-                    >
-                      <p>
-                        اگر برای هر پیج اینستاگرام یا معرف یک کد جدا بسازید، در
-                        گزارش مالی می‌بینید هر کانال دقیقاً چند نوبت و چقدر فروش
-                        خالص آورده است.
-                      </p>
-                    </ClickPopover>
-                  </div>
+                  <span className="text-[11px] font-bold text-[#334155] block">
+                    برچسب کانال / منبع تبلیغ
+                  </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {CAMPAIGN_SOURCE_CHIPS.map((src) => (
                       <button
@@ -1207,10 +1090,10 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
         )}
 
         {/* فوتر یک‌خطی: خلاصه فشرده + دکمه ثبت */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 border-t border-stone-100">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 border-t border-[#F1F5F9]">
           <p
             data-testid="discount-live-summary"
-            className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-xl px-3 py-2 truncate"
+            className="text-[11px] font-bold text-[#475569] truncate"
           >
             {plainSummaryText}
           </p>
@@ -1218,7 +1101,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
             type="submit"
             disabled={isSubmitting}
             data-testid="discount-create-submit-btn"
-            className="shrink-0 rounded-xl bg-stone-900 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white hover:bg-stone-800 disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+            className="shrink-0 rounded-xl bg-[#0057FF] px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white hover:bg-[#0044CC] disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             {isSubmitting ? 'در حال ثبت...' : 'ساخت و فعال‌سازی'}
@@ -1229,15 +1112,15 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
       {/* لیست کدهای تخفیف */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-xs sm:text-sm font-extrabold text-stone-900">
-            کدهای تخفیف مجموعه ({toPersianDigits(filteredCodes.length)})
-          </h4>
-          <div className="flex items-center gap-1 rounded-xl bg-stone-100 p-0.5">
+          <h3 className="text-xs sm:text-sm font-extrabold text-[#061138]">
+            کدهای تخفیف ({toPersianDigits(filteredCodes.length)})
+          </h3>
+          <div className="flex items-center gap-1 rounded-xl bg-[#F1F5F9] p-0.5">
             {(
               [
                 { key: 'ALL', label: 'همه' },
                 { key: 'ACTIVE', label: 'فعال' },
-                { key: 'INACTIVE', label: 'منقضی / متوقف' },
+                { key: 'INACTIVE', label: 'متوقف / منقضی' },
               ] as const
             ).map((tab) => (
               <button
@@ -1246,8 +1129,8 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                 onClick={() => setStatusFilter(tab.key)}
                 className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
                   statusFilter === tab.key
-                    ? 'bg-white text-stone-900 shadow-2xs'
-                    : 'text-stone-600 hover:text-stone-900'
+                    ? 'bg-white text-[#061138] shadow-2xs'
+                    : 'text-[#64748B] hover:text-[#061138]'
                 }`}
               >
                 {tab.label}
@@ -1257,42 +1140,33 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
         </div>
 
         {filteredCodes.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-stone-300 bg-stone-50/60 p-6 text-center">
-            <Tag className="w-6 h-6 text-stone-400 mx-auto mb-1.5" />
-            <p className="text-xs font-bold text-stone-700">
+          <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white p-6 text-center">
+            <Tag className="w-6 h-6 text-[#94A3B8] mx-auto mb-1.5" />
+            <p className="text-xs font-bold text-[#64748B]">
               کد تخفیفی در این بخش وجود ندارد
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white divide-y divide-[#F1F5F9] overflow-hidden">
             {filteredCodes.map((item) => {
               const runtimeInfo = getDiscountCodeRuntimeStatus(item, nowMs);
               const runtimeStatus = runtimeInfo.status;
-              const statusBadge =
+              const statusText =
                 runtimeStatus === 'ACTIVE'
-                  ? {
-                      text: 'فعال',
-                      cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-                    }
+                  ? 'فعال'
                   : runtimeStatus === 'EXPIRED'
-                    ? {
-                        text: 'منقضی‌شده',
-                        cls: 'bg-rose-50 text-rose-700 border-rose-200',
-                      }
+                    ? 'منقضی'
                     : runtimeStatus === 'EXHAUSTED'
-                      ? {
-                          text: 'تکمیل ظرفیت',
-                          cls: 'bg-amber-50 text-amber-800 border-amber-200',
-                        }
+                      ? 'تکمیل ظرفیت'
                       : runtimeStatus === 'SCHEDULED'
-                        ? {
-                            text: 'زمان‌بندی‌شده',
-                            cls: 'bg-sky-50 text-sky-700 border-sky-200',
-                          }
-                        : {
-                            text: 'متوقف',
-                            cls: 'bg-stone-100 text-stone-600 border-stone-200',
-                          };
+                        ? 'زمان‌بندی‌شده'
+                        : 'متوقف';
+              const statusColor =
+                runtimeStatus === 'ACTIVE'
+                  ? 'text-[#059669]'
+                  : runtimeStatus === 'EXPIRED'
+                    ? 'text-[#DC2626]'
+                    : 'text-[#64748B]';
 
               const scopeLabel = item.applyToAllServices
                 ? 'همه خدمات'
@@ -1301,7 +1175,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                     .slice(0, 2)
                     .join('، ') +
                   (item.applicableServiceIds.length > 2
-                    ? ` و ${toPersianDigits(item.applicableServiceIds.length - 2)} مورد دیگر`
+                    ? ` و ${toPersianDigits(item.applicableServiceIds.length - 2)} مورد`
                     : '');
 
               const happyHoursSummary = formatHappyHoursSummaryPersian(item);
@@ -1314,108 +1188,91 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                 <div
                   key={item.id}
                   data-testid={`discount-code-card-${item.code}`}
-                  className={`rounded-2xl border p-3.5 transition-all ${
-                    runtimeStatus === 'ACTIVE'
-                      ? 'border-stone-200 bg-white'
-                      : 'border-stone-200 bg-stone-50/70 opacity-90'
+                  className={`px-4 py-3.5 sm:px-5 space-y-2.5 ${
+                    runtimeStatus === 'ACTIVE' ? 'bg-white' : 'bg-[#FAFBFD] opacity-85'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span
                           dir="ltr"
-                          className="rounded-lg bg-stone-900 px-2 py-0.5 text-xs font-mono font-extrabold tracking-wider text-white"
+                          className="rounded-lg bg-[#061138] px-2 py-0.5 text-xs font-mono font-extrabold tracking-wider text-white"
                         >
                           {item.code}
                         </span>
-                        <span
-                          className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusBadge.cls}`}
-                        >
-                          {statusBadge.text}
+                        <span className="text-xs sm:text-sm font-extrabold text-[#061138] truncate">
+                          {item.title}
                         </span>
-                        {item.campaignSource ? (
-                          <span className="rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                            {item.campaignSource}
-                          </span>
-                        ) : null}
+                        <span className={`text-[11px] font-bold ${statusColor}`}>
+                          · {statusText}
+                        </span>
                       </div>
-                      <p className="mt-1.5 text-xs sm:text-sm font-extrabold text-stone-900 truncate">
-                        {item.title}
-                      </p>
-                    </div>
 
-                    <div className="text-left shrink-0">
-                      <span className="text-sm font-black text-rose-600">
-                        {item.discountType === 'PERCENT'
-                          ? `${toPersianDigits(item.discountValue)}٪`
-                          : formatToman(item.discountValue)}
-                      </span>
-                      {item.discountType === 'PERCENT' && item.maxDiscountToman ? (
-                        <p className="text-[10px] text-stone-500">
-                          سقف {formatToman(item.maxDiscountToman)}
-                        </p>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="mt-2.5 space-y-1 text-[11px] text-stone-600 border-t border-stone-100 pt-2.5">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span>
-                        <strong className="text-stone-800">خدمات:</strong> {scopeLabel}
-                      </span>
-                      <span>
-                        استفاده:{' '}
-                        <strong className="text-stone-900">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#64748B] mt-1.5 tabular-nums">
+                        <span>{scopeLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
                           {toPersianDigits(
                             Math.max(item.usedCount, perf?.usedCount || 0)
                           )}
                           {item.maxTotalUses
-                            ? ` از ${toPersianDigits(item.maxTotalUses)}`
-                            : ' بار'}
-                        </strong>
-                      </span>
-                      {item.isTimeLimited && item.expiresAtMs ? (
-                        <span className="inline-flex items-center gap-1 text-stone-700">
-                          <Clock className="w-3 h-3 text-rose-500" />
-                          {runtimeStatus === 'EXPIRED'
-                            ? 'منقضی‌شده'
-                            : formatRemainingTimePersian(item.expiresAtMs - nowMs)}
+                            ? `/${toPersianDigits(item.maxTotalUses)}`
+                            : ''}{' '}
+                          استفاده
                         </span>
-                      ) : (
-                        <span>نامحدود</span>
-                      )}
+                        <span aria-hidden="true">·</span>
+                        {item.isTimeLimited && item.expiresAtMs ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {runtimeStatus === 'EXPIRED'
+                              ? 'منقضی‌شده'
+                              : formatRemainingTimePersian(item.expiresAtMs - nowMs)}
+                          </span>
+                        ) : (
+                          <span>نامحدود</span>
+                        )}
+                        {item.campaignSource ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{item.campaignSource}</span>
+                          </>
+                        ) : null}
+                        {happyHoursSummary ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{happyHoursSummary}</span>
+                          </>
+                        ) : null}
+                        {perf && perf.usedCount > 0 ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-bold text-[#059669]">
+                              فروش خالص {formatToman(perf.netRevenueToman)}
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
                     </div>
 
-                    {happyHoursSummary ? (
-                      <p className="text-[11px] font-bold text-rose-700 flex items-center gap-1">
-                        <CalendarClock className="w-3 h-3 shrink-0" />
-                        {happyHoursSummary}
-                      </p>
-                    ) : null}
-
-                    {perf && perf.usedCount > 0 ? (
-                      <div className="mt-1.5 rounded-lg bg-emerald-50/70 border border-emerald-200/80 px-2.5 py-1 text-[11px] font-bold text-emerald-800 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                        <span className="inline-flex items-center gap-1">
-                          <TrendingUp className="w-3 h-3 text-emerald-600" />
-                          فروش خالص: {formatToman(perf.netRevenueToman)}
-                        </span>
-                        <span className="text-rose-700">
-                          تخفیف: {formatToman(perf.discountGrantedToman)}
-                        </span>
-                      </div>
-                    ) : null}
+                    <div className="text-left shrink-0 tabular-nums">
+                      <span className="text-sm font-black text-[#0057FF]">
+                        {item.discountType === 'PERCENT'
+                          ? `${toPersianDigits(item.discountValue)}٪`
+                          : formatToman(item.discountValue)}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-stone-100 pt-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => handleCopyCode(item)}
-                      className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-bold text-stone-700 hover:bg-stone-50 flex items-center gap-1 cursor-pointer"
+                      className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-bold text-[#334155] hover:bg-[#F8FAFC] flex items-center gap-1 cursor-pointer"
                     >
                       {copiedId === item.id ? (
                         <>
-                          <Check className="w-3 h-3 text-emerald-600" />
+                          <Check className="w-3 h-3 text-[#059669]" />
                           کپی شد
                         </>
                       ) : (
@@ -1434,7 +1291,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                             targetInactive: isWinbackCode,
                           })
                         }
-                        className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 flex items-center gap-1 cursor-pointer"
+                        className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-bold text-[#0057FF] hover:bg-[#DBEAFE] flex items-center gap-1 cursor-pointer"
                       >
                         <Send className="w-3 h-3" />
                         {isWinbackCode ? 'پیامک بازگشت' : 'ارسال پیامک'}
@@ -1445,7 +1302,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                       <button
                         type="button"
                         onClick={() => handleExtendSevenDays(item)}
-                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 flex items-center gap-1 cursor-pointer"
+                        className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-bold text-[#059669] hover:bg-[#D1FAE5] flex items-center gap-1 cursor-pointer"
                       >
                         <RefreshCw className="w-3 h-3" />
                         تمدید ۷ روز
@@ -1456,7 +1313,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                         onClick={() =>
                           onUpdateCode(item.id, { isActive: !item.isActive })
                         }
-                        className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-bold text-stone-700 hover:bg-stone-50 flex items-center gap-1 cursor-pointer"
+                        className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-bold text-[#334155] hover:bg-[#F8FAFC] flex items-center gap-1 cursor-pointer"
                       >
                         {item.isActive ? (
                           <>
@@ -1472,18 +1329,10 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                       </button>
                     )}
 
-                    <Link
-                      to={`/app/story-maker?template=DISCOUNT_CAMPAIGN&title=${encodeURIComponent(item.title || `تخفیف ${item.code}`)}&discount=${encodeURIComponent(String(item.discountValue))}`}
-                      className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-1 text-[11px] font-extrabold text-[#0057FF] hover:bg-[#DBEAFE] flex items-center gap-1"
-                    >
-                      <Instagram className="w-3 h-3" />
-                      <span>ساخت استوری</span>
-                    </Link>
-
                     <button
                       type="button"
                       onClick={() => onDeleteCode(item.id)}
-                      className="mr-auto rounded-lg border border-stone-200 bg-white p-1 text-stone-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                      className="mr-auto rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-[#64748B] hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#DC2626] cursor-pointer"
                       title="حذف کد تخفیف"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1494,6 +1343,57 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
             })}
           </div>
         )}
+      </div>
+
+      {/* آمار عملکرد کدهای تخفیف (جمع‌شونده) */}
+      <div className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={showStats}
+          onClick={() => setShowStats((v) => !v)}
+          className="w-full px-4 py-3 sm:px-5 flex items-center justify-between gap-2 text-right bg-[#FAFBFD] hover:bg-[#F3F6FC] transition-colors cursor-pointer"
+        >
+          <span className="text-xs font-extrabold text-[#334155]">
+            گزارش عملکرد کدهای تخفیف
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+              showStats ? 'rotate-180 text-[#0057FF]' : ''
+            }`}
+          />
+        </button>
+
+        {showStats ? (
+          <div
+            data-testid="discount-minimal-kpi-strip"
+            className="grid grid-cols-3 border-t border-[#EEF2F7] divide-x divide-x-reverse divide-[#EEF2F7] bg-white"
+          >
+            <div className="px-3 py-3 text-center">
+              <span className="text-[11px] font-bold text-[#64748B] block">
+                کدهای فعال
+              </span>
+              <p className="text-sm font-black text-[#061138] tabular-nums mt-0.5">
+                {toPersianDigits(stats.activeCount)} از {toPersianDigits(businessCodes.length)}
+              </p>
+            </div>
+            <div className="px-3 py-3 text-center">
+              <span className="text-[11px] font-bold text-[#64748B] block">
+                رزرو با کد
+              </span>
+              <p className="text-sm font-black text-[#059669] tabular-nums mt-0.5">
+                {toPersianDigits(totalDiscountBookings)} نوبت
+              </p>
+            </div>
+            <div className="px-3 py-3 text-center">
+              <span className="text-[11px] font-bold text-[#64748B] block">
+                کل تخفیف
+              </span>
+              <p className="text-sm font-black text-[#061138] tabular-nums mt-0.5 truncate">
+                {formatToman(financialSummary.totalDiscountGrantedToman)}
+              </p>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

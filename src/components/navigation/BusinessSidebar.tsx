@@ -21,6 +21,9 @@ import {
   Ban,
   Wand2,
   LogOut,
+  Tag,
+  MessageSquare,
+  Sparkles,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../ui/TimetoLogo';
@@ -94,8 +97,20 @@ export const BUSINESS_NAV_ITEMS: BusinessSidebarItem[] = [
     group: 'مشتریان',
   },
   {
-    to: '/app/marketing',
-    label: 'باشگاه و کمپین‌ها',
+    to: '/app/discounts',
+    label: 'کدهای تخفیف',
+    icon: <Tag className="w-4 h-4" />,
+    group: 'مشتریان',
+  },
+  {
+    to: '/app/sms',
+    label: 'ارسال پیامک',
+    icon: <MessageSquare className="w-4 h-4" />,
+    group: 'مشتریان',
+  },
+  {
+    to: '/app/campaigns',
+    label: 'کمپین‌های تخفیف',
     icon: <Megaphone className="w-4 h-4" />,
     group: 'مشتریان',
   },
@@ -129,6 +144,12 @@ export const BUSINESS_NAV_ITEMS: BusinessSidebarItem[] = [
     to: '/app/settings',
     label: 'تنظیمات و قوانین',
     icon: <Settings className="w-4 h-4" />,
+    group: 'تنظیمات',
+  },
+  {
+    to: '/app/sponsored',
+    label: 'تبلیغات و جایگاه ویژه',
+    icon: <Sparkles className="w-4 h-4" />,
     group: 'تنظیمات',
   },
   {

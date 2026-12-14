@@ -642,9 +642,11 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                             src={
                               biz.coverUrl ||
                               biz.avatarUrl ||
-                              '/assets/beauty/salon-women-1.jpg'
+                              '/assets/beauty/salon-women-1.webp'
                             }
                             alt={biz.name}
+                            loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-cover"
                           />
                         </Link>

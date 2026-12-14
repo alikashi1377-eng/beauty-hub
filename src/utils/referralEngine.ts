@@ -328,14 +328,15 @@ export function isBusinessEligibleForReferralDiscount(
 ): boolean {
   if (!business) return true;
   if (business.referralDiscountRedeemed) return false;
-  const planText = String(business.subscriptionPlan || '').toLowerCase();
+  const planText = String(business.subscriptionPlan || '').toLowerCase().trim();
   const hasPaidPlanBefore =
     business.subscriptionStatus === SubscriptionStatus.Active &&
     (planText.includes('پایه') ||
       planText.includes('حرفه‌ای') ||
       planText.includes('حرفه ای') ||
       planText.includes('vip') ||
-      planText.includes('پکیج')) &&
+      planText.includes('پکیج') ||
+      /\b(basic|pro|vip)\b/.test(planText)) &&
     !planText.includes('رایگان');
   return !hasPaidPlanBefore;
 }

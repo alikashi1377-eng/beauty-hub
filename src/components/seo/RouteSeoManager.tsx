@@ -79,6 +79,7 @@ export const RouteSeoManager: React.FC = () => {
     upsertMetaTag('meta[property="og:type"]', 'property', 'og:type', meta.ogType);
     upsertMetaTag('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
     upsertMetaTag('meta[property="og:image"]', 'property', 'og:image', ogImageUrl);
+    upsertMetaTag('meta[property="og:image:alt"]', 'property', 'og:image:alt', meta.title);
 
     upsertMetaTag('meta[name="twitter:title"]', 'name', 'twitter:title', meta.title);
     upsertMetaTag(
@@ -88,6 +89,7 @@ export const RouteSeoManager: React.FC = () => {
       meta.description
     );
     upsertMetaTag('meta[name="twitter:image"]', 'name', 'twitter:image', ogImageUrl);
+    upsertMetaTag('meta[name="twitter:image:alt"]', 'name', 'twitter:image:alt', meta.title);
 
     // پاکسازی اسکریپت‌های JSON-LD قبلی (سرور یا مسیر قبلی) و تزریق اسکیمای دقیق مسیر فعلی
     const oldScripts = document.head.querySelectorAll(
