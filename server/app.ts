@@ -119,7 +119,7 @@ export function createApiApp(
     next();
   });
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   /** فایل استاندارد کشف منابع ایجنتیک (Agentic Resource Discovery — /.well-known/ard.json) */
   app.get('/.well-known/ard.json', (req: Request, res: Response) => {
@@ -756,6 +756,25 @@ export function createApiApp(
     (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
       const isJsonSyntaxError =
         err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400;
+
+      const errStatus =
+        err && typeof err === 'object' && 'status' in err
+          ? Number((err as { status?: number }).status)
+          : 0;
+      const errType =
+        err && typeof err === 'object' && 'type' in err
+          ? String((err as { type?: string }).type)
+          : '';
+
+      if (errStatus === 413 || errType === 'entity.too.large') {
+        res.status(413).json({
+          ok: false,
+          errorCode: 'PAYLOAD_TOO_LARGE',
+          message:
+            'حجم اطلاعات یا تصویر ارسالی بیش از حد مجاز است. لطفاً تصویر کم‌حجم‌تری انتخاب کنید.',
+        });
+        return;
+      }
 
       if (isJsonSyntaxError) {
         res.status(400).json({

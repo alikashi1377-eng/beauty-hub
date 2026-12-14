@@ -1700,6 +1700,8 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   } = usePrototypeData();
 
   const completedInThisSessionRef = useRef(false);
+  const isFinishingWizardRef = useRef(false);
+  const [isFinishingWizard, setIsFinishingWizard] = useState(false);
   const isBusinessAlreadyCompleted = useMemo(
     () => isBusinessOnboardingComplete(currentBusiness),
     [currentBusiness]
@@ -1801,31 +1803,27 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   };
 
   // اگر صاحب کسب‌وکار قبلاً مراحل را کامل کرده باشد (مثلاً پس از کلیک روی مشاهده صفحه یا زدن دکمه بک)،
-  // هرگز دوباره به ویزارد راه‌اندازی برنمی‌گردد و مستقیم وارد پیشخوان (/app) می‌شود
-  const savedWizardProgress = readOnboardingProgressFromStorage();
-  const normalizedCurrentOwnerPhone = normalizeIranMobileInput(
-    authUser?.phone || onboardingDraft.phone || currentBusiness?.ownerPhone || ''
-  );
-  const normalizedSavedOwnerPhone = normalizeIranMobileInput(
-    savedWizardProgress?.phone || ''
-  );
-  const savedCompletedBelongsToCurrentUser =
-    savedWizardProgress?.phase === 'COMPLETED' &&
-    isBusinessAccountUser(authUser, currentBusiness?.id) &&
-    (!normalizedSavedOwnerPhone ||
-      !normalizedCurrentOwnerPhone ||
-      normalizedSavedOwnerPhone === normalizedCurrentOwnerPhone);
-
+  // هرگز دوباره به ویزارد راه‌اندازی برنمی‌گردد و مستقیم وارد پیشخوان (/app) می‌شود.
+  // نکته حیاتی: شرط ریدایرکت باید دقیقاً با گارد RequireBusinessOwner (isBusinessOnboardingComplete) هم‌خوان باشد
+  // تا هیچ‌گاه لوپ رفت‌وبرگشتی بین /app و /business/onboarding ایجاد نشود.
   const shouldRedirectCompletedOwnerToApp =
     !isLoadingInitialData &&
     !completedInThisSessionRef.current &&
-    (isBusinessAlreadyCompleted || savedCompletedBelongsToCurrentUser);
+    !isFinishingWizard &&
+    isBusinessAlreadyCompleted;
 
   useEffect(() => {
     if (shouldRedirectCompletedOwnerToApp) {
       navigate('/app', { replace: true });
     }
   }, [shouldRedirectCompletedOwnerToApp, navigate]);
+
+  // پیش‌بارگذاری بی‌صدا چانک پیشخوان کسب‌وکار روی صفحه جشن تا کلیک روی «متوجه شدم» آنی و بدون چشمک باشد
+  useEffect(() => {
+    if (stage === 'CELEBRATION') {
+      void import('../business-panel/BusinessPanelPages').catch(() => {});
+    }
+  }, [stage]);
 
   // همگام‌سازی مراحل ویزارد با دکمه بک/جلو مرورگر گوشی
   const rawWizardStageParam = searchParams.get('stage');
@@ -2677,6 +2675,8 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   };
 
   const handleFinishWizard = async () => {
+    if (isFinishingWizardRef.current) return;
+
     const hasCover = Boolean(
       onboardingDraft.coverUrl && onboardingDraft.coverUrl.trim()
     );
@@ -2735,14 +2735,39 @@ export const BusinessOnboardingStepPage: React.FC = () => {
         });
       }
     }
-    await submitBusinessOnboarding();
+
+    // علامت‌گذاری پیش از شروع ثبت تا تغییر state کسب‌وکار وسط ذخیره باعث ریدایرکت زودهنگام به /app قبل از صفحه جشن نشود
+    isFinishingWizardRef.current = true;
+    setIsFinishingWizard(true);
     completedInThisSessionRef.current = true;
-    saveOnboardingProgressToStorage({
-      phase: 'COMPLETED',
-      wizardStage: 'CELEBRATION',
-      phone: onboardingDraft.phone || currentBusiness?.ownerPhone || undefined,
-    });
-    goToWizardStage('CELEBRATION', { replaceHistory: true });
+
+    try {
+      const ok = await submitBusinessOnboarding();
+      if (!ok) {
+        completedInThisSessionRef.current = false;
+        showToast(
+          'ثبت نهایی با خطا مواجه شد. لطفاً یک‌بار دیگر تلاش کنید.',
+          'danger'
+        );
+        return;
+      }
+      saveOnboardingProgressToStorage({
+        phase: 'COMPLETED',
+        wizardStage: 'CELEBRATION',
+        phone:
+          onboardingDraft.phone || currentBusiness?.ownerPhone || undefined,
+      });
+      goToWizardStage('CELEBRATION', { replaceHistory: true });
+    } catch {
+      completedInThisSessionRef.current = false;
+      showToast(
+        'خطایی در ذخیره اطلاعات رخ داد. لطفاً مجدداً تلاش کنید.',
+        'danger'
+      );
+    } finally {
+      isFinishingWizardRef.current = false;
+      setIsFinishingWizard(false);
+    }
   };
 
   const effectiveSlug =
@@ -4716,10 +4741,21 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               <button
                 type="button"
                 data-testid="wizard-step-6-finish"
+                disabled={isFinishingWizard}
                 onClick={() => void handleFinishWizard()}
-                className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer shadow-sm"
+                className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] disabled:opacity-75 disabled:cursor-wait text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer shadow-sm inline-flex items-center justify-center gap-2"
               >
-                ادامه و آنلاین کردن کسب‌وکار
+                {isFinishingWizard ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="w-4 h-4 rounded-full border-2 border-white/35 border-t-white animate-spin shrink-0"
+                    />
+                    <span>در حال آماده‌سازی و آنلاین کردن کسب‌وکار...</span>
+                  </>
+                ) : (
+                  'ادامه و آنلاین کردن کسب‌وکار'
+                )}
               </button>
             </div>
           </div>

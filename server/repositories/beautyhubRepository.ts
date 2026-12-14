@@ -217,7 +217,8 @@ export async function getServiceExtendedMetaMap(
 export async function saveServiceExtendedMetaEntry(
   client: PoolClient | Pool,
   serviceExternalId: string,
-  entry: ServiceExtendedMetaEntry
+  entry: ServiceExtendedMetaEntry,
+  options?: { replace?: boolean }
 ): Promise<void> {
   if (!serviceExternalId) return;
   try {
@@ -225,6 +226,9 @@ export async function saveServiceExtendedMetaEntry(
     const cleanedEntry = Object.fromEntries(
       Object.entries(entry).filter(([, value]) => value !== undefined)
     );
+    const mergeExpr = options?.replace
+      ? `$2::jsonb`
+      : `COALESCE(platform_kv_store.value_json -> $1::text, '{}'::jsonb) || $2::jsonb`;
     await client.query(
       `
       INSERT INTO platform_kv_store (key, value_json, updated_at)
@@ -237,7 +241,7 @@ export async function saveServiceExtendedMetaEntry(
       SET value_json = jsonb_set(
             COALESCE(platform_kv_store.value_json, '{}'::jsonb),
             ARRAY[$1::text],
-            COALESCE(platform_kv_store.value_json -> $1::text, '{}'::jsonb) || $2::jsonb,
+            ${mergeExpr},
             true
           ),
           updated_at = NOW()
@@ -3462,13 +3466,11 @@ function mergeBusinessRowWithExtra(
   );
   const resolvedType: BusinessType =
     extra.type === BusinessType.BeautyClinic ||
-    base.type === BusinessType.BeautyClinic
-      ? BusinessType.BeautyClinic
-      : extra.type === BusinessType.MenBarbershop ||
-          extra.type === BusinessType.WomenSalon ||
-          extra.type === BusinessType.IndependentSpecialist
-        ? (extra.type as BusinessType)
-        : base.type;
+    extra.type === BusinessType.MenBarbershop ||
+    extra.type === BusinessType.WomenSalon ||
+    extra.type === BusinessType.IndependentSpecialist
+      ? (extra.type as BusinessType)
+      : base.type;
 
   return {
     ...base,
@@ -4270,12 +4272,15 @@ export function jalaliDateToIranDayOfWeek(dateJalali: string): {
  * یا کمپین‌های داخلی (marketing_campaigns) یا کسب‌وکارهای تاییدنشده در این خروجی قرار نمی‌گیرد.
  */
 export async function getBootstrapPayload(
-  pool: Pool
+  pool: Pool,
+  options?: { skipOwnerSync?: boolean }
 ): Promise<BootstrapPayload> {
   const client = await pool.connect();
   try {
     await ensureExtendedMetaTables(client);
-    await ensureRegisteredOwnerBusinessesInDb(client);
+    if (!options?.skipOwnerSync) {
+      await ensureRegisteredOwnerBusinessesInDb(client);
+    }
     const [
       catRes,
       bizRes,
@@ -4581,17 +4586,22 @@ export async function getBootstrapPayload(
       });
 
     const bizByExternalId = new Map<string, BusinessItem>();
+    const bizClearedAvatarIds = new Set<string>();
     const spcAvatarsByBizId = new Map<string, Record<string, string>>();
     const spcWorkingHoursByBizId = new Map<
       string,
       Record<string, WorkingHourItem[]>
     >();
+    const galleryImagesByBizId = new Map<string, Record<string, string>>();
     for (const r of bizRes.rows) {
       const extId = String(r.external_id);
       const extraObj =
         r.extra_json && typeof r.extra_json === 'object'
           ? (r.extra_json as Record<string, unknown>)
           : {};
+      if (extraObj.avatarUrl === '') {
+        bizClearedAvatarIds.add(extId);
+      }
       if (
         extraObj.specialistAvatars &&
         typeof extraObj.specialistAvatars === 'object'
@@ -4608,6 +4618,15 @@ export async function getBootstrapPayload(
         spcWorkingHoursByBizId.set(
           extId,
           extraObj.specialistWorkingHours as Record<string, WorkingHourItem[]>
+        );
+      }
+      if (
+        extraObj.galleryImages &&
+        typeof extraObj.galleryImages === 'object'
+      ) {
+        galleryImagesByBizId.set(
+          extId,
+          extraObj.galleryImages as Record<string, string>
         );
       }
     }
@@ -4639,7 +4658,12 @@ export async function getBootstrapPayload(
           Array.isArray(customSpHoursRaw) && customSpHoursRaw.length > 0
             ? customSpHoursRaw
             : undefined;
-        if (parentBiz && !parentBiz.avatarUrl && customSpAvatar) {
+        if (
+          parentBiz &&
+          !parentBiz.avatarUrl &&
+          !bizClearedAvatarIds.has(bizExtId) &&
+          customSpAvatar
+        ) {
           parentBiz.avatarUrl = customSpAvatar;
         }
         return {
@@ -4692,13 +4716,19 @@ export async function getBootstrapPayload(
 
     const gallery: GalleryItem[] = galRes.rows
       .filter((r) => !hiddenSampleBizIds.has(String(r.business_external_id)))
-      .map((r) => ({
-        id: String(r.external_id),
-        businessId: String(r.business_external_id),
-        title: String(r.title),
-        categoryLabel: String(r.category_label),
-        theme: (r.theme as VisualTheme) || 'violet',
-      }));
+      .map((r) => {
+        const galId = String(r.external_id);
+        const bizExtId = String(r.business_external_id);
+        const savedImageUrl = galleryImagesByBizId.get(bizExtId)?.[galId];
+        return {
+          id: galId,
+          businessId: bizExtId,
+          title: String(r.title),
+          categoryLabel: String(r.category_label),
+          theme: (r.theme as VisualTheme) || 'violet',
+          ...(savedImageUrl ? { imageUrl: savedImageUrl } : {}),
+        };
+      });
 
     const plans: SubscriptionPlanItem[] = planRes.rows.map((r) => {
       const comp =
@@ -5194,7 +5224,8 @@ export async function updateServiceInDb(
         description = $6,
         duration_minutes = $7,
         price_toman = $8,
-        is_popular = $9
+        is_popular = $9,
+        is_active = $10
       WHERE id = $1
       RETURNING
         COALESCE(legacy_demo_id, id::text) AS external_id,
@@ -5231,6 +5262,9 @@ export async function updateServiceInDb(
         input.isPopular !== undefined
           ? Boolean(input.isPopular)
           : Boolean(current.is_popular),
+        input.isActive !== undefined
+          ? Boolean(input.isActive)
+          : Boolean(current.is_active),
       ]
     );
 
@@ -5248,11 +5282,17 @@ export async function updateServiceInDb(
           : prevMeta.maxPriceToman
         : undefined;
     const nextPackageIncludes =
-      input.packageIncludes !== undefined
-        ? input.packageIncludes
+      'packageIncludes' in input
+        ? Array.isArray(input.packageIncludes) && input.packageIncludes.length > 0
+          ? input.packageIncludes
+          : undefined
         : prevMeta.packageIncludes;
     const nextAddons =
-      input.addons !== undefined ? input.addons : prevMeta.addons;
+      'addons' in input
+        ? Array.isArray(input.addons) && input.addons.length > 0
+          ? input.addons
+          : undefined
+        : prevMeta.addons;
 
     const nextRequiresConsultation =
       input.requiresConsultation !== undefined
@@ -5271,16 +5311,21 @@ export async function updateServiceInDb(
         ? input.assignedSpecialistIds
         : prevMeta.assignedSpecialistIds;
 
-    await saveServiceExtendedMetaEntry(client, extId, {
-      pricingType: nextPricingType,
-      maxPriceToman: nextMaxPriceToman,
-      requiresConsultation: nextRequiresConsultation,
-      prepBufferMinutes: nextPrepBufferMinutes,
-      onlineBookingEnabled: nextOnlineBookingEnabled,
-      assignedSpecialistIds: nextAssignedSpecialistIds,
-      packageIncludes: nextPackageIncludes,
-      addons: nextAddons,
-    });
+    await saveServiceExtendedMetaEntry(
+      client,
+      extId,
+      {
+        pricingType: nextPricingType,
+        maxPriceToman: nextMaxPriceToman,
+        requiresConsultation: nextRequiresConsultation,
+        prepBufferMinutes: nextPrepBufferMinutes,
+        onlineBookingEnabled: nextOnlineBookingEnabled,
+        assignedSpecialistIds: nextAssignedSpecialistIds,
+        packageIncludes: nextPackageIncludes,
+        addons: nextAddons,
+      },
+      { replace: true }
+    );
 
     return {
       id: extId,
@@ -6056,8 +6101,8 @@ export async function updateBusinessProfileInDb(
       );
     }
 
-    // اگر عکس پروفایل کسب‌وکار تغییر کرد، آن را برای متخصص اصلی همین کسب‌وکار نیز همگام کن تا در کارت متخصص و منتخب ماه همان عکس نمایش داده شود
-    if (typeof patch.avatarUrl === 'string' && patch.avatarUrl.trim()) {
+    // اگر عکس پروفایل کسب‌وکار تغییر کرد یا حذف شد، آن را برای متخصص اصلی همین کسب‌وکار نیز همگام کن
+    if (typeof patch.avatarUrl === 'string') {
       try {
         const spRes = await client.query(
           `
@@ -6071,6 +6116,7 @@ export async function updateBusinessProfileInDb(
         );
         const primarySp = spRes.rows[0];
         if (primarySp?.external_id) {
+          const cleanAvatar = patch.avatarUrl.trim();
           await client.query(
             `
             UPDATE business_meta_ext
@@ -6086,7 +6132,7 @@ export async function updateBusinessProfileInDb(
             [
               biz.id,
               String(primarySp.external_id),
-              patch.avatarUrl.trim(),
+              cleanAvatar,
               String(primarySp.slug || primarySp.external_id),
             ]
           );
@@ -8047,12 +8093,39 @@ export async function createGalleryItemInDb(
       [biz.id, title, categoryLabel, validTheme]
     );
     const r = res.rows[0];
+    const extId = String(r.external_id);
+    const cleanImageUrl =
+      typeof input.imageUrl === 'string' ? input.imageUrl.trim() : '';
+    if (cleanImageUrl) {
+      try {
+        await ensureExtendedMetaTables(client);
+        await client.query(
+          `
+          INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+          VALUES ($1, jsonb_build_object('galleryImages', jsonb_build_object($2::text, $3::text)), NOW())
+          ON CONFLICT (business_id) DO UPDATE
+          SET extra_json = jsonb_set(
+                COALESCE(business_meta_ext.extra_json, '{}'::jsonb),
+                '{galleryImages}',
+                COALESCE(business_meta_ext.extra_json->'galleryImages', '{}'::jsonb) || jsonb_build_object($2::text, $3::text),
+                true
+              ),
+              updated_at = NOW()
+          `,
+          [biz.id, extId, cleanImageUrl]
+        );
+      } catch {
+        // ignore in mock tests
+      }
+    }
     return {
-      id: String(r.external_id),
+      id: extId,
       businessId: biz.externalId,
       title: String(r.title),
       categoryLabel: String(r.category_label),
       theme: r.theme as VisualTheme,
+      ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
+      ...(input.compressedSizeKb ? { compressedSizeKb: input.compressedSizeKb } : {}),
     };
   } finally {
     client.release();
@@ -8067,7 +8140,7 @@ export async function deleteGalleryItemInDb(
   const client = await pool.connect();
   try {
     const existingRes = await client.query(
-      `SELECT id, business_id FROM gallery_items WHERE id::text = $1 OR legacy_demo_id = $1 LIMIT 1`,
+      `SELECT id, COALESCE(legacy_demo_id, id::text) AS external_id, business_id FROM gallery_items WHERE id::text = $1 OR legacy_demo_id = $1 LIMIT 1`,
       [galleryIdOrLegacy]
     );
     if (!existingRes.rowCount || !existingRes.rows[0]) {
@@ -8083,6 +8156,25 @@ export async function deleteGalleryItemInDb(
     );
 
     await client.query(`DELETE FROM gallery_items WHERE id = $1`, [row.id]);
+    try {
+      await ensureExtendedMetaTables(client);
+      await client.query(
+        `
+        UPDATE business_meta_ext
+        SET extra_json = jsonb_set(
+              COALESCE(extra_json, '{}'::jsonb),
+              '{galleryImages}',
+              COALESCE(extra_json->'galleryImages', '{}'::jsonb) - $2::text,
+              true
+            ),
+            updated_at = NOW()
+        WHERE business_id = $1
+        `,
+        [row.business_id, String(row.external_id)]
+      );
+    } catch {
+      // ignore in mock tests
+    }
   } finally {
     client.release();
   }
@@ -8323,65 +8415,141 @@ export async function onboardBusinessInDb(
       !draft.selectedPlanId || draft.selectedPlanId === 'plan-free';
     const chosenSubStatus = isFreePlan ? 'TRIAL' : 'ACTIVE';
 
-    const bizRes = await client.query(
+    // اگر در مرحله ثبت‌نام اولیه یک رکورد نیمه‌تکمیل برای همین مالک ساخته شده باشد،
+    // به‌جای ایجاد کسب‌وکار تکراری، همان رکورد را کامل و بروزرسانی می‌کنیم تا تداخل مالکیت و لوپ ریدایرکت رخ ندهد
+    const existingIncompleteBizRes = await client.query(
       `
-      INSERT INTO businesses (
-        owner_user_id,
-        primary_category_id,
-        slug,
-        name,
-        type,
-        type_label,
-        city,
-        neighborhood,
-        address,
-        map_lat,
-        map_lng,
-        phone_display,
-        instagram_handle,
-        short_description,
-        about_text,
-        visual_theme,
-        starting_price_toman,
-        verified_badge,
-        approval_status,
-        subscription_plan,
-        subscription_status,
-        license_code,
-        national_id_hash
-      )
-      VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-        $12, $13, $14, $15, 'rose', $16, FALSE, 'PENDING_REVIEW',
-        $17, $18, $19, $20
-      )
-      RETURNING id, slug
+      SELECT b.id, b.slug, COALESCE(b.legacy_demo_id, b.id::text) AS external_id
+      FROM businesses b
+      LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
+      WHERE b.owner_user_id = $1
+        AND COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = FALSE
+      ORDER BY b.created_at DESC
+      LIMIT 1
       `,
-      [
-        ownerUserId,
-        cat.id,
-        slug,
-        businessName,
-        draft.businessType || BusinessType.WomenSalon,
-        typeLabelMap[draft.businessType] || 'سالن زیبایی زنانه',
-        city,
-        (draft.neighborhood || '').trim() || 'مرکز شهر',
-        address,
-        draft.mapLat ?? null,
-        draft.mapLng ?? null,
-        toPersianDigitsServer(normalizedPhone),
-        draft.instagramHandle || null,
-        (draft.shortDescription || `${businessName} در ${city}`).trim().slice(0, 290),
-        (draft.shortDescription || `${businessName} در ${city}`).trim(),
-        startingPrice,
-        chosenPlanName,
-        chosenSubStatus,
-        draft.licenseCode || null,
-        nationalIdHash,
-      ]
+      [ownerUserId]
     );
 
-    const newBizId = String(bizRes.rows[0].id);
+    const existingIncompleteBiz = existingIncompleteBizRes.rows[0] ?? null;
+    let newBizId: string;
+    let resolvedExternalBizId: string;
+    let finalBizSlug: string;
+
+    if (existingIncompleteBiz?.id) {
+      const updatedBizRes = await client.query(
+        `
+        UPDATE businesses
+        SET
+          primary_category_id = $2,
+          name = $3,
+          type = $4,
+          type_label = $5,
+          city = $6,
+          neighborhood = $7,
+          address = $8,
+          map_lat = $9,
+          map_lng = $10,
+          phone_display = $11,
+          instagram_handle = $12,
+          short_description = $13,
+          about_text = $14,
+          starting_price_toman = $15,
+          approval_status = CASE WHEN approval_status = 'APPROVED' THEN 'APPROVED' ELSE 'PENDING_REVIEW' END,
+          subscription_plan = $16,
+          subscription_status = $17,
+          license_code = COALESCE($18, license_code),
+          national_id_hash = COALESCE($19, national_id_hash),
+          updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, slug, COALESCE(legacy_demo_id, id::text) AS external_id
+        `,
+        [
+          existingIncompleteBiz.id,
+          cat.id,
+          businessName,
+          draft.businessType || BusinessType.WomenSalon,
+          typeLabelMap[draft.businessType] || 'سالن زیبایی زنانه',
+          city,
+          (draft.neighborhood || '').trim() || 'مرکز شهر',
+          address,
+          draft.mapLat ?? null,
+          draft.mapLng ?? null,
+          toPersianDigitsServer(normalizedPhone),
+          draft.instagramHandle || null,
+          (draft.shortDescription || `${businessName} در ${city}`).trim().slice(0, 290),
+          (draft.shortDescription || `${businessName} در ${city}`).trim(),
+          startingPrice,
+          chosenPlanName,
+          chosenSubStatus,
+          draft.licenseCode || null,
+          nationalIdHash,
+        ]
+      );
+      newBizId = String(updatedBizRes.rows[0].id);
+      resolvedExternalBizId = String(updatedBizRes.rows[0].external_id);
+      finalBizSlug = String(updatedBizRes.rows[0].slug);
+    } else {
+      const bizRes = await client.query(
+        `
+        INSERT INTO businesses (
+          owner_user_id,
+          primary_category_id,
+          slug,
+          name,
+          type,
+          type_label,
+          city,
+          neighborhood,
+          address,
+          map_lat,
+          map_lng,
+          phone_display,
+          instagram_handle,
+          short_description,
+          about_text,
+          visual_theme,
+          starting_price_toman,
+          verified_badge,
+          approval_status,
+          subscription_plan,
+          subscription_status,
+          license_code,
+          national_id_hash
+        )
+        VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+          $12, $13, $14, $15, 'rose', $16, FALSE, 'PENDING_REVIEW',
+          $17, $18, $19, $20
+        )
+        RETURNING id, slug, COALESCE(legacy_demo_id, id::text) AS external_id
+        `,
+        [
+          ownerUserId,
+          cat.id,
+          slug,
+          businessName,
+          draft.businessType || BusinessType.WomenSalon,
+          typeLabelMap[draft.businessType] || 'سالن زیبایی زنانه',
+          city,
+          (draft.neighborhood || '').trim() || 'مرکز شهر',
+          address,
+          draft.mapLat ?? null,
+          draft.mapLng ?? null,
+          toPersianDigitsServer(normalizedPhone),
+          draft.instagramHandle || null,
+          (draft.shortDescription || `${businessName} در ${city}`).trim().slice(0, 290),
+          (draft.shortDescription || `${businessName} در ${city}`).trim(),
+          startingPrice,
+          chosenPlanName,
+          chosenSubStatus,
+          draft.licenseCode || null,
+          nationalIdHash,
+        ]
+      );
+      newBizId = String(bizRes.rows[0].id);
+      resolvedExternalBizId = String(bizRes.rows[0].external_id);
+      finalBizSlug = String(bizRes.rows[0].slug);
+    }
 
     // ثبت مالک در جدول اعضای کسب‌وکار (business_members) برای دسترسی کامل به پنل کسب‌وکار (/app)
     await client.query(
@@ -8464,7 +8632,8 @@ export async function onboardBusinessInDb(
       INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
       VALUES ($1, $2::jsonb, NOW())
       ON CONFLICT (business_id) DO UPDATE
-      SET extra_json = EXCLUDED.extra_json, updated_at = NOW()
+      SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || EXCLUDED.extra_json,
+          updated_at = NOW()
       `,
       [newBizId, JSON.stringify(extraMeta)]
     );
@@ -8519,6 +8688,11 @@ export async function onboardBusinessInDb(
           business_id, day_of_week, day_name, is_open, open_time, close_time
         )
         VALUES ($1, $2, $3, $4, $5::time, $6::time)
+        ON CONFLICT (business_id, day_of_week) DO UPDATE
+        SET day_name = EXCLUDED.day_name,
+            is_open = EXCLUDED.is_open,
+            open_time = EXCLUDED.open_time,
+            close_time = EXCLUDED.close_time
         `,
         [
           newBizId,
@@ -8665,8 +8839,8 @@ export async function onboardBusinessInDb(
 
     await client.query('COMMIT');
     return {
-      businessId: newBizId,
-      slug: String(bizRes.rows[0].slug),
+      businessId: resolvedExternalBizId,
+      slug: finalBizSlug,
       sessionToken: createdNewSessionToken,
       expiresAt: createdSessionExpiresAt,
       user: resolvedAuthUser,
@@ -9137,24 +9311,63 @@ export async function getBusinessWorkspacePayloadInDb(
       business.startingPriceToman = minActiveServicePrice;
     }
 
-    const specialists: SpecialistItem[] = spcRes.rows.map((row) => ({
-      id: String(row.external_id),
-      slug: String(row.slug),
-      fullName: String(row.full_name),
-      roleTitle: String(row.role_title),
-      businessId: String(row.business_external_id),
-      experienceYears: Number(row.experience_years),
-      rating: Number(row.rating_avg),
-      reviewCount: Number(row.review_count),
-      specialties: Array.isArray(row.specialties)
-        ? row.specialties.map(String)
-        : [],
-      bio: String(row.bio),
-      isIndependent: Boolean(row.is_independent),
-      isActive: Boolean(row.is_active),
-      city: String(row.city),
-      startingPriceToman: Number(row.starting_price_toman),
-    }));
+    const bizExtraObj =
+      r?.extra_json && typeof r.extra_json === 'object'
+        ? (r.extra_json as Record<string, unknown>)
+        : {};
+    const wsSpcAvatars =
+      bizExtraObj.specialistAvatars &&
+      typeof bizExtraObj.specialistAvatars === 'object'
+        ? (bizExtraObj.specialistAvatars as Record<string, string>)
+        : {};
+    const wsSpcHours =
+      bizExtraObj.specialistWorkingHours &&
+      typeof bizExtraObj.specialistWorkingHours === 'object'
+        ? (bizExtraObj.specialistWorkingHours as Record<
+            string,
+            WorkingHourItem[]
+          >)
+        : {};
+    const wsGalleryImages =
+      bizExtraObj.galleryImages &&
+      typeof bizExtraObj.galleryImages === 'object'
+        ? (bizExtraObj.galleryImages as Record<string, string>)
+        : {};
+
+    const specialists: SpecialistItem[] = spcRes.rows.map((row) => {
+      const spId = String(row.external_id);
+      const spSlug = String(row.slug);
+      const customSpAvatar =
+        wsSpcAvatars[spId] ||
+        wsSpcAvatars[spSlug] ||
+        business?.avatarUrl ||
+        undefined;
+      const customSpHoursRaw = wsSpcHours[spId] || wsSpcHours[spSlug];
+      const customSpHours =
+        Array.isArray(customSpHoursRaw) && customSpHoursRaw.length > 0
+          ? customSpHoursRaw
+          : undefined;
+      return {
+        id: spId,
+        slug: spSlug,
+        fullName: String(row.full_name),
+        roleTitle: String(row.role_title),
+        businessId: String(row.business_external_id),
+        ...(customSpAvatar ? { avatarUrl: customSpAvatar } : {}),
+        experienceYears: Number(row.experience_years),
+        rating: Number(row.rating_avg),
+        reviewCount: Number(row.review_count),
+        specialties: Array.isArray(row.specialties)
+          ? row.specialties.map(String)
+          : [],
+        bio: String(row.bio),
+        isIndependent: Boolean(row.is_independent),
+        isActive: Boolean(row.is_active),
+        city: String(row.city),
+        startingPriceToman: Number(row.starting_price_toman),
+        ...(customSpHours ? { customWorkingHours: customSpHours } : {}),
+      };
+    });
 
     const paymentMetaMap = await getAppointmentPaymentMetaMapInDb(client);
     const parsedBizDep = Math.round(Number(business?.depositPercent));
@@ -9227,13 +9440,18 @@ export async function getBusinessWorkspacePayloadInDb(
       notes: String(row.notes),
     }));
 
-    const gallery: GalleryItem[] = galRes.rows.map((row) => ({
-      id: String(row.external_id),
-      businessId: String(row.business_external_id),
-      title: String(row.title),
-      categoryLabel: String(row.category_label),
-      theme: (row.theme as VisualTheme) || 'violet',
-    }));
+    const gallery: GalleryItem[] = galRes.rows.map((row) => {
+      const galId = String(row.external_id);
+      const savedImg = wsGalleryImages[galId];
+      return {
+        id: galId,
+        businessId: String(row.business_external_id),
+        title: String(row.title),
+        categoryLabel: String(row.category_label),
+        theme: (row.theme as VisualTheme) || 'violet',
+        ...(savedImg ? { imageUrl: savedImg } : {}),
+      };
+    });
 
     const campaigns: MarketingCampaignItem[] = campRes.rows.map((row) => ({
       id: String(row.external_id),

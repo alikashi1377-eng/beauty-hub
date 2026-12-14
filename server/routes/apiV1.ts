@@ -36,6 +36,7 @@ import {
   normalizeServerServiceSlug,
 } from '../../src/utils/serviceIntegrity';
 import {
+  assertUserHasBusinessAccess,
   createAffiliationInDb,
   createAppointmentInDb,
   createCampaignInDb,
@@ -494,6 +495,28 @@ export function createApiV1Router(
         cleanTargets.includes(m.businessId) ||
         cleanTargets.includes(m.businessSlug)
     );
+  };
+
+  const verifyUserOwnsBusinessWithDbFallback = async (
+    pool: import('pg').Pool,
+    authUser: Request['authUser'],
+    businessUuid: string,
+    targetIds: Array<string | null | undefined>
+  ): Promise<boolean> => {
+    if (!authUser) return false;
+    if (userOwnsBusiness(authUser, targetIds)) return true;
+    const client = await pool.connect();
+    try {
+      await assertUserHasBusinessAccess(client, authUser, businessUuid, [
+        'OWNER',
+        'MANAGER',
+      ]);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      client.release();
+    }
   };
 
   /**
@@ -1080,7 +1103,7 @@ export function createApiV1Router(
             nodeEnv: config.nodeEnv,
           }).catch(() => {});
         }
-        const data = await getBootstrapPayload(pool);
+        const data = await getBootstrapPayload(pool, { skipOwnerSync: true });
         res.status(201).json({
           ok: true,
           mode: 'real',
@@ -1248,7 +1271,14 @@ export function createApiV1Router(
             res.status(404).json({ ok: false, errorCode: 'SERVICE_NOT_FOUND', message: 'خدمت یافت نشد.' });
             return;
           }
-          if (!userOwnsBusiness(req.authUser, [row.business_id, row.biz_ext_id, row.biz_slug])) {
+          if (
+            !(await verifyUserOwnsBusinessWithDbFallback(
+              pool,
+              req.authUser,
+              String(row.business_id),
+              [row.business_id, row.biz_ext_id, row.biz_slug]
+            ))
+          ) {
             res.status(403).json({ ok: false, errorCode: 'BUSINESS_ACCESS_DENIED', message: 'دسترسی غیرمجاز به خدمات این کسب‌وکار.' });
             return;
           }
@@ -1266,7 +1296,14 @@ export function createApiV1Router(
           );
           if (existingRes.rowCount && existingRes.rows[0]) {
             const cur = existingRes.rows[0];
-            if (!userOwnsBusiness(req.authUser, [cur.business_id, cur.biz_ext_id, cur.biz_slug])) {
+            if (
+              !(await verifyUserOwnsBusinessWithDbFallback(
+                pool,
+                req.authUser,
+                String(cur.business_id),
+                [cur.business_id, cur.biz_ext_id, cur.biz_slug]
+              ))
+            ) {
               res.status(403).json({ ok: false, errorCode: 'BUSINESS_ACCESS_DENIED', message: 'دسترسی غیرمجاز به خدمات این کسب‌وکار.' });
               return;
             }
@@ -1410,7 +1447,14 @@ export function createApiV1Router(
           );
           if (bizRes.rowCount && bizRes.rows[0]) {
             const bUuid = bizRes.rows[0].id;
-            if (!userOwnsBusiness(req.authUser, [bUuid, bizRes.rows[0].biz_ext_id, bizRes.rows[0].slug])) {
+            if (
+              !(await verifyUserOwnsBusinessWithDbFallback(
+                pool,
+                req.authUser,
+                String(bUuid),
+                [bUuid, bizRes.rows[0].biz_ext_id, bizRes.rows[0].slug]
+              ))
+            ) {
               res.status(403).json({ ok: false, errorCode: 'BUSINESS_ACCESS_DENIED', message: 'دسترسی غیرمجاز به ثبت خدمت برای این کسب‌وکار.' });
               return;
             }

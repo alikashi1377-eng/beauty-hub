@@ -35,12 +35,10 @@ import {
   doesBusinessBelongToUser,
   isBusinessOnboardingComplete,
 } from './utils/businessResolution';
-import { readOnboardingProgressFromStorage } from './utils/businessOnboardingCatalog';
 import {
   isAutoPreviewDemoUser,
   isLightweightMarketingRoute,
 } from './utils/landingRedirectLogic';
-import { toEnglishDigitsClient } from './utils/formatters';
 import { isRegisteredCustomerUser } from './components/customer/GuestRegistrationGateModal';
 import { HomePage } from './pages/public/HomePage';
 
@@ -543,31 +541,18 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
     return <Navigate to="/me" replace />;
   }
 
-  const progress = readOnboardingProgressFromStorage();
-  const userPhoneDigits = toEnglishDigitsClient(String(authUser.phone || '')).replace(
-    /\D/g,
-    ''
-  );
-  const progressPhoneDigits = toEnglishDigitsClient(
-    String(progress?.phone || '')
-  ).replace(/\D/g, '');
-  const progressBelongsToUser =
-    !progressPhoneDigits ||
-    !userPhoneDigits ||
-    progressPhoneDigits === userPhoneDigits;
-
-  const isCompleted = isBusinessOnboardingComplete(currentBusiness);
+  const isCompleted =
+    isBusinessOnboardingComplete(currentBusiness) ||
+    businesses.some(
+      (b) =>
+        doesBusinessBelongToUser(b, authUser) &&
+        isBusinessOnboardingComplete(b)
+    );
   const isStaffMemberOnly =
     (authUser.businessMemberships || []).length > 0 &&
     !authUser.roles.includes('BUSINESS_OWNER');
 
-  if (
-    !isStaffMemberOnly &&
-    (!isCompleted ||
-      (progress?.phase === 'ONBOARDING' &&
-        progressBelongsToUser &&
-        !isCompleted))
-  ) {
+  if (!isStaffMemberOnly && !isCompleted) {
     return <Navigate to="/business/onboarding" replace />;
   }
 
@@ -644,12 +629,14 @@ const RequirePlatformAdmin: React.FC<{ children: React.ReactNode }> = ({
 const RouteDataHydrator: React.FC = () => {
   const location = useLocation();
   const { ensureFullDataHydrated } = usePrototypeData();
+  const hydrateRef = React.useRef(ensureFullDataHydrated);
+  hydrateRef.current = ensureFullDataHydrated;
 
   React.useEffect(() => {
     if (!isLightweightMarketingRoute(location.pathname)) {
-      void ensureFullDataHydrated();
+      void hydrateRef.current();
     }
-  }, [location.pathname, ensureFullDataHydrated]);
+  }, [location.pathname]);
 
   return null;
 };

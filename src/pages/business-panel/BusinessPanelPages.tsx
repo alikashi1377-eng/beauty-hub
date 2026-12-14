@@ -49,6 +49,7 @@ import {
   ServiceAddonItem,
   ServiceItem,
   SpecialistItem,
+  SubscriptionStatus,
   WorkingHourItem,
 } from '../../types';
 import {
@@ -682,6 +683,9 @@ export const BusinessDashboardPage: React.FC = () => {
   const readinessCacheKey = currentBiz?.id
     ? `timeto_biz_ready_v1_${currentBiz.id}`
     : '';
+  const trialInitAttemptedBizIdsRef = React.useRef<Set<string>>(new Set());
+  const updateBusinessProfileRef = React.useRef(updateBusinessProfile);
+  updateBusinessProfileRef.current = updateBusinessProfile;
 
   useEffect(() => {
     if (!readinessCacheKey || typeof window === 'undefined') return;
@@ -691,8 +695,14 @@ export const BusinessDashboardPage: React.FC = () => {
       } catch {
         // ignore
       }
-      if (currentBiz?.id && !currentBiz.freeTrialStartedAtMs) {
-        void updateBusinessProfile(
+      if (
+        currentBiz?.id &&
+        currentBiz.subscriptionStatus === SubscriptionStatus.Trial &&
+        !currentBiz.freeTrialStartedAtMs &&
+        !trialInitAttemptedBizIdsRef.current.has(currentBiz.id)
+      ) {
+        trialInitAttemptedBizIdsRef.current.add(currentBiz.id);
+        void updateBusinessProfileRef.current(
           currentBiz.id,
           {
             freeTrialStartedAtMs: resolveInitialFreeTrialStartMs(
@@ -711,9 +721,9 @@ export const BusinessDashboardPage: React.FC = () => {
     profileCompletion.isReadyForPublicShowcase,
     currentBiz?.id,
     currentBiz?.createdAtMs,
+    currentBiz?.subscriptionStatus,
     currentBiz?.freeTrialStartedAtMs,
     currentBiz?.trialDaysRemaining,
-    updateBusinessProfile,
   ]);
 
   const activeSpecialists = bizSpecialistsList.filter(
@@ -2490,6 +2500,78 @@ export const BusinessServicesPage: React.FC = () => {
   );
   const [deleteTarget, setDeleteTarget] = useState<ServiceItem | null>(null);
   const [confirmClearAllOpen, setConfirmClearAllOpen] = useState(false);
+  const [quickPriceDrafts, setQuickPriceDrafts] = useState<
+    Record<string, { price?: string; maxPrice?: string }>
+  >({});
+  const quickPriceTimersRef = useRef<
+    Record<string, ReturnType<typeof setTimeout>>
+  >({});
+
+  useEffect(() => {
+    return () => {
+      Object.values(quickPriceTimersRef.current).forEach((timerId) =>
+        clearTimeout(timerId)
+      );
+      quickPriceTimersRef.current = {};
+    };
+  }, []);
+
+  const commitQuickPrice = (
+    service: ServiceItem,
+    field: 'price' | 'maxPrice',
+    rawValue: string
+  ) => {
+    const timerKey = `${service.id}:${field}`;
+    if (quickPriceTimersRef.current[timerKey]) {
+      clearTimeout(quickPriceTimersRef.current[timerKey]);
+      delete quickPriceTimersRef.current[timerKey];
+    }
+    const parsed = parseNumericInput(rawValue);
+    setQuickPriceDrafts((prev) => {
+      const entry = prev[service.id];
+      if (!entry) return prev;
+      const nextEntry = { ...entry };
+      delete nextEntry[field];
+      const next = { ...prev };
+      if (nextEntry.price === undefined && nextEntry.maxPrice === undefined) {
+        delete next[service.id];
+      } else {
+        next[service.id] = nextEntry;
+      }
+      return next;
+    });
+    if (parsed < 0) return;
+    if (field === 'price' && parsed !== service.priceToman) {
+      updateService(service.id, { priceToman: parsed });
+    } else if (
+      field === 'maxPrice' &&
+      parsed !== (service.maxPriceToman ?? service.priceToman)
+    ) {
+      updateService(service.id, { maxPriceToman: parsed });
+    }
+  };
+
+  const scheduleQuickPriceChange = (
+    service: ServiceItem,
+    field: 'price' | 'maxPrice',
+    rawValue: string
+  ) => {
+    const cleanedDigits = toEnglishDigitsClient(rawValue).replace(/\D/g, '');
+    setQuickPriceDrafts((prev) => ({
+      ...prev,
+      [service.id]: {
+        ...prev[service.id],
+        [field]: cleanedDigits,
+      },
+    }));
+    const timerKey = `${service.id}:${field}`;
+    if (quickPriceTimersRef.current[timerKey]) {
+      clearTimeout(quickPriceTimersRef.current[timerKey]);
+    }
+    quickPriceTimersRef.current[timerKey] = setTimeout(() => {
+      commitQuickPrice(service, field, cleanedDigits);
+    }, 550);
+  };
 
   const [selectedLaserDevice, setSelectedLaserDevice] = useState<string>(
     currentBiz?.laserDeviceModel || LASER_DEVICE_PRESETS[0]
@@ -4230,14 +4312,25 @@ export const BusinessServicesPage: React.FC = () => {
                               inputMode="numeric"
                               aria-label={`قیمت پایه ${s.title}`}
                               value={formatNumericInputWithCommas(
-                                String(s.priceToman)
+                                quickPriceDrafts[s.id]?.price ??
+                                  String(s.priceToman)
                               )}
                               onChange={(e) => {
-                                const nextPrice = parseNumericInput(
+                                scheduleQuickPriceChange(
+                                  s,
+                                  'price',
                                   e.target.value
                                 );
-                                if (nextPrice >= 0) {
-                                  updateService(s.id, { priceToman: nextPrice });
+                              }}
+                              onBlur={() => {
+                                const draft = quickPriceDrafts[s.id]?.price;
+                                if (draft !== undefined) {
+                                  commitQuickPrice(s, 'price', draft);
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
                                 }
                               }}
                               className="w-28 px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] focus:bg-white focus:border-[#0057FF] text-xs font-black text-[#061138] tabular-nums text-left outline-none transition-colors"
@@ -4253,16 +4346,26 @@ export const BusinessServicesPage: React.FC = () => {
                                   inputMode="numeric"
                                   aria-label={`سقف قیمت ${s.title}`}
                                   value={formatNumericInputWithCommas(
-                                    String(s.maxPriceToman || s.priceToman)
+                                    quickPriceDrafts[s.id]?.maxPrice ??
+                                      String(s.maxPriceToman || s.priceToman)
                                   )}
                                   onChange={(e) => {
-                                    const nextMax = parseNumericInput(
+                                    scheduleQuickPriceChange(
+                                      s,
+                                      'maxPrice',
                                       e.target.value
                                     );
-                                    if (nextMax >= 0) {
-                                      updateService(s.id, {
-                                        maxPriceToman: nextMax,
-                                      });
+                                  }}
+                                  onBlur={() => {
+                                    const draft =
+                                      quickPriceDrafts[s.id]?.maxPrice;
+                                    if (draft !== undefined) {
+                                      commitQuickPrice(s, 'maxPrice', draft);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
                                     }
                                   }}
                                   className="w-28 px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] focus:bg-white focus:border-[#0057FF] text-xs font-black text-[#061138] tabular-nums text-left outline-none transition-colors"
@@ -8278,6 +8381,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     currentBiz?.shortDescription ?? ''
   );
   const [savedNotice, setSavedNotice] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [stepValidationError, setStepValidationError] = useState('');
   const [customLineInput, setCustomLineInput] = useState('');
   const [showInactiveLines, setShowInactiveLines] = useState(false);
@@ -8428,7 +8532,6 @@ export const BusinessProfileEditPage: React.FC = () => {
   });
 
   const syncPrimarySpecialistAvatar = (nextAvatar: string) => {
-    if (!nextAvatar) return;
     const bizSpecs = specialists.filter(
       (sp) => sp.businessId === currentBiz.id || sp.businessId === currentBiz.slug
     );
@@ -8450,6 +8553,7 @@ export const BusinessProfileEditPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProfile) return;
     setStepValidationError('');
 
     if (!name.trim() || name.trim().length < 2) {
@@ -8483,6 +8587,9 @@ export const BusinessProfileEditPage: React.FC = () => {
         ? currentBiz.typeLabel
         : getBusinessTypeDisplayLabel(businessType);
 
+    const avatarChanged = avatarUrl !== (currentBiz.avatarUrl ?? '');
+    const coverChanged = coverUrl !== (currentBiz.coverUrl ?? '');
+
     const updatedBizSnapshot = {
       ...currentBiz,
       name: name.trim(),
@@ -8494,8 +8601,8 @@ export const BusinessProfileEditPage: React.FC = () => {
         businessType === BusinessType.BeautyClinic
           ? medicalLicenseNumber.trim() || undefined
           : undefined,
-      avatarUrl: avatarUrl || currentBiz.avatarUrl || undefined,
-      coverUrl: coverUrl || currentBiz.coverUrl || undefined,
+      avatarUrl: avatarUrl || undefined,
+      coverUrl: coverUrl || undefined,
       targetGender,
       instagramHandle: cleanedInsta,
       neighborhood: neighborhood.trim() || currentBiz.neighborhood,
@@ -8506,29 +8613,43 @@ export const BusinessProfileEditPage: React.FC = () => {
       aboutText: resolvedShortDesc,
     };
 
-    await updateBusinessProfile(
-      currentBiz.id,
-      {
-        name: updatedBizSnapshot.name,
-        type: updatedBizSnapshot.type,
-        typeLabel: updatedBizSnapshot.typeLabel,
-        categorySlug: updatedBizSnapshot.categorySlug,
-        categorySlugs: updatedBizSnapshot.categorySlugs,
-        medicalLicenseNumber: updatedBizSnapshot.medicalLicenseNumber,
-        avatarUrl: updatedBizSnapshot.avatarUrl,
-        coverUrl: updatedBizSnapshot.coverUrl,
-        targetGender: updatedBizSnapshot.targetGender,
-        instagramHandle: updatedBizSnapshot.instagramHandle,
-        neighborhood: updatedBizSnapshot.neighborhood,
-        address: updatedBizSnapshot.address,
-        mapLat: updatedBizSnapshot.mapLat,
-        mapLng: updatedBizSnapshot.mapLng,
-        shortDescription: updatedBizSnapshot.shortDescription,
-        aboutText: updatedBizSnapshot.aboutText,
-      },
-      { silentToast: !profileCompletion.isReadyForPublicShowcase }
-    );
-    if (avatarUrl) {
+    setIsSavingProfile(true);
+    let savedOk = false;
+    try {
+      savedOk = await updateBusinessProfile(
+        currentBiz.id,
+        {
+          name: updatedBizSnapshot.name,
+          type: updatedBizSnapshot.type,
+          typeLabel: updatedBizSnapshot.typeLabel,
+          categorySlug: updatedBizSnapshot.categorySlug,
+          categorySlugs: updatedBizSnapshot.categorySlugs,
+          medicalLicenseNumber:
+            businessType === BusinessType.BeautyClinic
+              ? medicalLicenseNumber.trim()
+              : '',
+          ...(avatarChanged ? { avatarUrl: avatarUrl || '' } : {}),
+          ...(coverChanged ? { coverUrl: coverUrl || '' } : {}),
+          targetGender: updatedBizSnapshot.targetGender,
+          instagramHandle: updatedBizSnapshot.instagramHandle,
+          neighborhood: updatedBizSnapshot.neighborhood,
+          address: updatedBizSnapshot.address,
+          mapLat: updatedBizSnapshot.mapLat,
+          mapLng: updatedBizSnapshot.mapLng,
+          shortDescription: updatedBizSnapshot.shortDescription,
+          aboutText: updatedBizSnapshot.aboutText,
+        },
+        { silentToast: true }
+      );
+    } finally {
+      setIsSavingProfile(false);
+    }
+
+    if (!savedOk) {
+      return;
+    }
+
+    if (avatarChanged) {
       syncPrimarySpecialistAvatar(avatarUrl);
     }
     updateOnboardingDraft({
@@ -8597,14 +8718,14 @@ export const BusinessProfileEditPage: React.FC = () => {
             coverValue={coverUrl}
             onCoverChange={(newCover) => {
               setCoverUrl(newCover);
-              updateBusinessProfile(currentBiz.id, {
-                coverUrl: newCover || undefined,
+              void updateBusinessProfile(currentBiz.id, {
+                coverUrl: newCover,
               });
             }}
             onChange={(url) => {
               setAvatarUrl(url);
-              updateBusinessProfile(currentBiz.id, {
-                avatarUrl: url || undefined,
+              void updateBusinessProfile(currentBiz.id, {
+                avatarUrl: url,
               });
               syncPrimarySpecialistAvatar(url);
               updateOnboardingDraft({
@@ -8929,7 +9050,12 @@ export const BusinessProfileEditPage: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
-            <Button type="submit" variant="primary">
+            <Button
+              type="submit"
+              variant="primary"
+              isLoading={isSavingProfile}
+              disabled={isSavingProfile}
+            >
               <span>ذخیره مشخصات و نشانی سالن ✓</span>
             </Button>
           </div>
@@ -9440,7 +9566,13 @@ export const BusinessWorkingHoursPage: React.FC = () => {
 
                 setIsSavingHours(true);
                 try {
-                  await updateBusinessWorkingHours(currentBiz.id, hours);
+                  const savedOk = await updateBusinessWorkingHours(
+                    currentBiz.id,
+                    hours
+                  );
+                  if (!savedOk) {
+                    return;
+                  }
                   hasLocalEditsRef.current = false;
 
                   const updatedBizSnapshot = {
@@ -9879,20 +10011,25 @@ export const BusinessMarketingPage: React.FC<{
       (o.itemType === 'AD_PACKAGE' || o.itemType === 'SMS_PACK')
   );
 
-  const handleUpdateActiveLabel = () => {
+  const handleUpdateActiveLabel = async () => {
     if (!currentBiz) return;
-    updateBusinessProfile(currentBiz.id, {
-      sponsoredLabel:
-        sponsoredLabelInput.trim() || 'پیشنهاد ویژه رزرو آنلاین',
-      sponsoredCategorySlug:
-        sponsoredTargetCategory === 'ALL'
-          ? undefined
-          : sponsoredTargetCategory,
-      sponsoredNeighborhood:
-        sponsoredTargetNeighborhood === 'ALL'
-          ? undefined
-          : sponsoredTargetNeighborhood,
-    });
+    const savedOk = await updateBusinessProfile(
+      currentBiz.id,
+      {
+        sponsoredLabel:
+          sponsoredLabelInput.trim() || 'پیشنهاد ویژه رزرو آنلاین',
+        sponsoredCategorySlug:
+          sponsoredTargetCategory === 'ALL'
+            ? undefined
+            : sponsoredTargetCategory,
+        sponsoredNeighborhood:
+          sponsoredTargetNeighborhood === 'ALL'
+            ? undefined
+            : sponsoredTargetNeighborhood,
+      },
+      { silentToast: true }
+    );
+    if (!savedOk) return;
     showToast(
       'برچسب تبلیغاتی و هدف‌گذاری جایگاه ویژه سالن شما بروزرسانی شد.'
     );
@@ -13098,7 +13235,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
           }
         : {};
 
-    await updateBusinessProfile(
+    const savedOk = await updateBusinessProfile(
       currentBiz.id,
       {
         bankCardNumber: updatedBizSnapshot.bankCardNumber,
@@ -13116,6 +13253,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
       },
       { silentToast: true }
     );
+    if (!savedOk) return;
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 3000);
 
@@ -14281,8 +14419,13 @@ export const BusinessSettingsPage: React.FC = () => {
       )
   );
 
+  const [isSavingRules, setIsSavingRules] = useState(false);
+  const hydratedRulesBizIdRef = useRef<string | null>(currentBiz?.id ?? null);
+
   useEffect(() => {
     if (!currentBiz) return;
+    if (hydratedRulesBizIdRef.current === currentBiz.id) return;
+    hydratedRulesBizIdRef.current = currentBiz.id;
     const nextMin = currentBiz.minAdvanceNoticeMinutes ?? 60;
     const nextMax = currentBiz.maxFutureBookingDays ?? 30;
     const nextCancel = currentBiz.cancellationDeadlineHours ?? 24;
@@ -14300,16 +14443,7 @@ export const BusinessSettingsPage: React.FC = () => {
     setShowCustomCancelHours(
       !CANCELLATION_DEADLINE_HOURS_OPTIONS.some((o) => o.value === nextCancel)
     );
-  }, [
-    currentBiz?.id,
-    currentBiz?.depositPercent,
-    currentBiz?.cancellationDeadlineHours,
-    currentBiz?.lateCancellationPenaltyPercent,
-    currentBiz?.minAdvanceNoticeMinutes,
-    currentBiz?.maxFutureBookingDays,
-    minNoticePresets,
-    maxFuturePresets,
-  ]);
+  }, [currentBiz, minNoticePresets, maxFuturePresets]);
 
   const hasUnsavedChanges = useMemo(() => {
     if (!currentBiz) return false;
@@ -14347,7 +14481,8 @@ export const BusinessSettingsPage: React.FC = () => {
       (opt) => opt.value === lateCancellationPenaltyPercent
     ) ?? LATE_CANCEL_PENALTY_OPTIONS[1];
 
-  const handleSaveBookingRules = () => {
+  const handleSaveBookingRules = async () => {
+    if (isSavingRules) return;
     const safeMinNotice = Math.max(
       0,
       Math.min(10080, Math.round(Number(minAdvanceNoticeMinutes) || 0))
@@ -14368,14 +14503,25 @@ export const BusinessSettingsPage: React.FC = () => {
     setDepositPercentRule(safePercent);
 
     if (currentBiz) {
-      updateBusinessProfile(currentBiz.id, {
-        depositEnabled: true,
-        depositPercent: safePercent,
-        cancellationDeadlineHours: safeCancelHours,
-        lateCancellationPenaltyPercent,
-        minAdvanceNoticeMinutes: safeMinNotice,
-        maxFutureBookingDays: safeMaxDays,
-      });
+      setIsSavingRules(true);
+      let savedOk = false;
+      try {
+        savedOk = await updateBusinessProfile(
+          currentBiz.id,
+          {
+            depositEnabled: true,
+            depositPercent: safePercent,
+            cancellationDeadlineHours: safeCancelHours,
+            lateCancellationPenaltyPercent,
+            minAdvanceNoticeMinutes: safeMinNotice,
+            maxFutureBookingDays: safeMaxDays,
+          },
+          { silentToast: true }
+        );
+      } finally {
+        setIsSavingRules(false);
+      }
+      if (!savedOk) return;
     }
 
     const hasBank = Boolean(
@@ -14709,6 +14855,8 @@ export const BusinessSettingsPage: React.FC = () => {
             <Button
               type="button"
               variant="primary"
+              isLoading={isSavingRules}
+              disabled={isSavingRules}
               onClick={handleSaveBookingRules}
               className="whitespace-nowrap shrink-0"
             >

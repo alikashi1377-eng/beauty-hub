@@ -778,6 +778,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   );
   const hasHydratedFullDataRef = useRef<boolean>(false);
   const isHydratingFullDataRef = useRef<boolean>(false);
+  const mutationEpochRef = useRef<number>(0);
+  const inFlightMutationsRef = useRef<number>(0);
+  const lastMutationCompletedAtRef = useRef<number>(0);
+  const businessProfileSaveQueueRef = useRef<Promise<unknown>>(
+    Promise.resolve()
+  );
+  const serviceUpdateQueueMapRef = useRef<Map<string, Promise<unknown>>>(
+    new Map()
+  );
+  const serviceMutationSeqRef = useRef<Map<string, number>>(new Map());
+
+  const beginServerMutation = () => {
+    inFlightMutationsRef.current += 1;
+    mutationEpochRef.current += 1;
+  };
+
+  const endServerMutation = () => {
+    inFlightMutationsRef.current = Math.max(
+      0,
+      inFlightMutationsRef.current - 1
+    );
+    mutationEpochRef.current += 1;
+    lastMutationCompletedAtRef.current = Date.now();
+  };
   const [authUser, setAuthUserState] =
     useState<AuthenticatedSessionUser | null>(() => {
       try {
@@ -3191,11 +3215,26 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       setLastSyncedAtIso(new Date().toISOString());
       return;
     }
+    // جلوگیری از بازنویسی تغییرات در حال ذخیره یا تازه‌ذخیره‌شده توسط همگام‌سازی پس‌زمینه (مثلاً هنگام بازگشت فوکوس از پنجره انتخاب عکس)
+    if (
+      inFlightMutationsRef.current > 0 ||
+      Date.now() - lastMutationCompletedAtRef.current < 4000
+    ) {
+      return;
+    }
+    const epochBeforeSync = mutationEpochRef.current;
     try {
       const syncRes = await realApiClient.syncRegisteredAccounts({
         accounts: [],
         appointments: [],
       });
+      // اگر در حین دریافت پاسخ از سرور کاربر تغییری ذخیره کرده باشد، این پاسخ قدیمی را نادیده می‌گیریم تا تغییرات کاربر برنگردند
+      if (
+        mutationEpochRef.current !== epochBeforeSync ||
+        inFlightMutationsRef.current > 0
+      ) {
+        return;
+      }
       if (Array.isArray(syncRes.registeredUsers)) {
         setAdminUsers(syncRes.registeredUsers);
       }
@@ -3227,6 +3266,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ? syncStartingPricesWithServices(mergedBiz, latestSyncedServices)
           : mergedBiz;
         setBusinesses(latestSyncedBusinesses);
+      }
+      if (
+        Array.isArray(syncRes.specialists) &&
+        syncRes.specialists.length > 0
+      ) {
+        setSpecialists(
+          syncRes.specialists.filter(
+            (sp) => sp && sp.id && !/^biz-[1-8]$/.test(sp.businessId)
+          )
+        );
       }
       if (Array.isArray(syncRes.appointments)) {
         setAppointments(() => {
@@ -4983,20 +5032,29 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     patch: Partial<BusinessItem>,
     options?: { silentToast?: boolean }
   ): Promise<boolean> => {
-    const existingBizInState = businesses.find((b) => b.id === businessId);
+    const existingBizInState = businesses.find(
+      (b) => b.id === businessId || b.slug === businessId
+    );
+    const resolvedBizId = existingBizInState?.id || businessId;
+    const normalizedLocalPatch: Partial<BusinessItem> = {
+      ...patch,
+      ...(patch.avatarUrl === '' ? { avatarUrl: undefined } : {}),
+      ...(patch.coverUrl === '' ? { coverUrl: undefined } : {}),
+    };
     const persistLocalBusinessPatch = () => {
       try {
         const overridesRaw =
           window.localStorage.getItem('timeto_biz_overrides_v2') || '{}';
         const overrides = JSON.parse(overridesRaw);
-        const existingEntry = { ...(overrides[businessId] || {}) };
+        const existingEntry = { ...(overrides[resolvedBizId] || {}) };
         delete existingEntry.walletBalanceToman;
-        const { walletBalanceToman: _ignoredWallet, ...safePatch } = patch;
+        const { walletBalanceToman: _ignoredWallet, ...safePatch } =
+          normalizedLocalPatch;
         const preservedStatus =
           patch.approvalStatus ??
           existingBizInState?.approvalStatus ??
           existingEntry.approvalStatus;
-        overrides[businessId] = {
+        overrides[resolvedBizId] = {
           ...existingEntry,
           ...safePatch,
           ...(preservedStatus ? { approvalStatus: preservedStatus } : {}),
@@ -5010,15 +5068,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           window.localStorage.getItem('timeto_local_onboarded_businesses_v1') ||
           '[]';
         const localOnbList: BusinessItem[] = JSON.parse(localOnbRaw);
-        if (localOnbList.some((lb) => lb.id === businessId)) {
+        if (
+          localOnbList.some(
+            (lb) => lb.id === resolvedBizId || lb.slug === businessId
+          )
+        ) {
           window.localStorage.setItem(
             'timeto_local_onboarded_businesses_v1',
             JSON.stringify(
               localOnbList.map((lb) =>
-                lb.id === businessId
+                lb.id === resolvedBizId || lb.slug === businessId
                   ? {
                       ...lb,
-                      ...patch,
+                      ...normalizedLocalPatch,
                       approvalStatus:
                         patch.approvalStatus ??
                         lb.approvalStatus ??
@@ -5035,20 +5097,43 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     };
 
-    // ذخیره محلی پشتیبان در هر دو حالت (mock و real) تا رفرش پس‌زمینه هیچ‌گاه گام‌های ذخیره‌شده راه‌اندا‌زی را بازنویسی نکند
+    const clearLocalBusinessOverride = () => {
+      try {
+        const overridesRaw =
+          window.localStorage.getItem('timeto_biz_overrides_v2') || '{}';
+        const overrides = JSON.parse(overridesRaw);
+        if (overrides[resolvedBizId]) {
+          delete overrides[resolvedBizId];
+          window.localStorage.setItem(
+            'timeto_biz_overrides_v2',
+            JSON.stringify(overrides)
+          );
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    // ثبت شروع تغییر برای مسدود کردن بازنویسی‌های هم‌زمان پس‌زمینه
+    beginServerMutation();
     persistLocalBusinessPatch();
 
     setBusinesses((prev) => {
-      const existsInPrev = prev.some((b) => b.id === businessId);
+      const existsInPrev = prev.some(
+        (b) => b.id === resolvedBizId || b.slug === businessId
+      );
       const baseList =
-        !existsInPrev && currentBusiness && currentBusiness.id === businessId
+        !existsInPrev &&
+        currentBusiness &&
+        (currentBusiness.id === resolvedBizId ||
+          currentBusiness.slug === businessId)
           ? [currentBusiness, ...prev]
           : prev;
       return baseList.map((b) =>
-        b.id === businessId
+        b.id === resolvedBizId || b.slug === businessId
           ? {
               ...b,
-              ...patch,
+              ...normalizedLocalPatch,
               approvalStatus:
                 patch.approvalStatus ?? b.approvalStatus ?? 'PENDING_REVIEW',
             }
@@ -5056,14 +5141,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       );
     });
 
-    // اگر صاحب سالن تصویر پروفایل سالن را تغییر دهد و تنها متخصص سالن باشد (یا هنوز عکس جدایی برای متخصص نگذاشته باشد)، عکس متخصص هم همگام شود
-    if (patch.avatarUrl && patch.avatarUrl.trim()) {
+    // اگر صاحب سالن تصویر پروفایل سالن را تغییر داد یا حذف کرد، عکس متخصص اصلی هم همگام شود
+    if (typeof patch.avatarUrl === 'string') {
+      const nextSpAvatar = patch.avatarUrl.trim() || undefined;
       setSpecialists((prev) => {
-        const bizSpecs = prev.filter((sp) => sp.businessId === businessId);
+        const bizSpecs = prev.filter(
+          (sp) => sp.businessId === resolvedBizId || sp.businessId === businessId
+        );
         const next = prev.map((sp) => {
-          if (sp.businessId !== businessId) return sp;
-          if (bizSpecs.length === 1 || !sp.avatarUrl) {
-            return { ...sp, avatarUrl: patch.avatarUrl };
+          if (sp.businessId !== resolvedBizId && sp.businessId !== businessId) {
+            return sp;
+          }
+          if (bizSpecs.length === 1 || !sp.avatarUrl || nextSpAvatar === undefined) {
+            return { ...sp, avatarUrl: nextSpAvatar };
           }
           return sp;
         });
@@ -5080,20 +5170,54 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     if (dataMode === 'real') {
-      try {
-        await realApiClient.updateBusinessProfile(businessId, patch);
-        if (!options?.silentToast) {
-          showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار ذخیره شد.');
+      const runServerSave = async (): Promise<boolean> => {
+        try {
+          try {
+            await realApiClient.updateBusinessProfile(resolvedBizId, patch);
+          } catch (firstErr) {
+            const status =
+              firstErr instanceof ApiClientError ? firstErr.status : 0;
+            // خطاهای قطعی کاربر/نشست/حجم فایل نیاز به تکرار ندارند
+            if (
+              status === 400 ||
+              status === 401 ||
+              status === 403 ||
+              status === 413
+            ) {
+              throw firstErr;
+            }
+            await new Promise((r) => setTimeout(r, 350));
+            await realApiClient.updateBusinessProfile(resolvedBizId, patch);
+          }
+          clearLocalBusinessOverride();
+          if (!options?.silentToast) {
+            showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار ذخیره شد.');
+          }
+          return true;
+        } catch (err) {
+          const msg =
+            err instanceof ApiClientError && err.message
+              ? err.message
+              : err instanceof Error && err.message
+                ? err.message
+                : 'ذخیره تغییرات در سرور انجام نشد. لطفاً اتصال اینترنت را بررسی و دوباره تلاش کنید.';
+          showToast(msg, 'danger');
+          return false;
+        } finally {
+          endServerMutation();
         }
-        return true;
-      } catch {
-        if (!options?.silentToast) {
-          showToast('اطلاعات ذخیره شد و در پس‌زمینه همگام‌سازی می‌شود.');
-        }
-        return true;
-      }
+      };
+
+      // اجرای ترتیبی درخواست‌های پروفایل برای جلوگیری از تداخل آپلود عکس و دکمه ذخیره
+      const queuedSave = businessProfileSaveQueueRef.current.then(
+        runServerSave,
+        runServerSave
+      );
+      businessProfileSaveQueueRef.current = queuedSave.catch(() => false);
+      return queuedSave;
     }
 
+    endServerMutation();
     if (!options?.silentToast) {
       showToast('اطلاعات پروفایل و موقعیت نقشه کسب‌وکار بروزرسانی شد.');
     }
@@ -5870,6 +5994,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     // بروزرسانی همزمان و فوری در state تا مراحل ویزارد هرگز دوباره به ساعات کاری برنگردند
+    beginServerMutation();
     applyHoursToBusinessesState(hours);
     persistHoursOverride(hours);
 
@@ -5883,21 +6008,31 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         applyHoursToBusinessesState(res.workingHours);
         showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
         return true;
-      } catch {
+      } catch (firstErr) {
         // تلاش پشتیبان از طریق پروفایل تا workingHoursConfigured در سرور هم قطعی ثبت شود
         try {
           await realApiClient.updateBusinessProfile(businessId, {
             workingHours: hours,
             workingHoursConfigured: true,
           });
-        } catch {
-          // وضعیت محلی قبلاً اعمال شده است
+          showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
+          return true;
+        } catch (fallbackErr) {
+          const errMsg =
+            fallbackErr instanceof ApiClientError && fallbackErr.message
+              ? fallbackErr.message
+              : firstErr instanceof ApiClientError && firstErr.message
+                ? firstErr.message
+                : 'ذخیره ساعات کاری در سرور با خطا مواجه شد. لطفاً دوباره تلاش کنید.';
+          showToast(errMsg, 'danger');
+          return false;
         }
-        showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
-        return true;
+      } finally {
+        endServerMutation();
       }
     }
 
+    endServerMutation();
     showToast('ساعات کاری هفتگی با موفقیت ذخیره شد ✓');
     return true;
   };
@@ -6709,7 +6844,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         ...normalizedItem,
         id: optimisticId,
       };
-      // ثبت فوری در استیت محلی تا در انتقال گام ۲ به گام ۳ هرگز تعداد خدمات ۰ گزارش نشود
+      // ثبت فوری در استیت محلی و مسدودسازی بازنویسی همگام‌سازی پس‌زمینه تا زمان تایید سرور
+      beginServerMutation();
       applyAddLocal(optimisticItem);
       void sharedServiceCreateQueue.enqueue(async () => {
         const attemptCreate = async () =>
@@ -6780,8 +6916,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           showToast(
             `ذخیره خدمت «${normalizedItem.title}» در سرور با خطا مواجه شد؛ لطفاً اتصال را بررسی کنید و دوباره تلاش کنید.`,
-            'warning'
+            'danger'
           );
+        } finally {
+          endServerMutation();
         }
       });
       return true;
@@ -6856,57 +6994,88 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     // اعمال فوری (Optimistic) تغییرات قیمت و حالت قیمت‌گذاری در رابط کاربری و حافظه محلی
+    const nextSeq = (serviceMutationSeqRef.current.get(id) ?? 0) + 1;
+    serviceMutationSeqRef.current.set(id, nextSeq);
     applyUpdateLocal(patch);
 
     if (dataMode === 'real') {
-      const syncToken = getSavedSessionToken();
-      void fetch('/api/v1/services/sync-item', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(syncToken ? { Authorization: `Bearer ${syncToken}` } : {}),
-        },
-        body: JSON.stringify({
-          action: 'update',
-          id,
-          ...patch,
-        }),
-      }).catch(() => {});
+      beginServerMutation();
+      const prevQueue =
+        serviceUpdateQueueMapRef.current.get(id) ?? Promise.resolve();
+      const runServiceUpdate = async () => {
+        try {
+          try {
+            const res = await realApiClient.updateService(id, patch);
+            // فقط اگر ویرایش جدیدتری برای همین خدمت ثبت نشده باشد پاسخ سرور را اعمال کن
+            if (serviceMutationSeqRef.current.get(id) === nextSeq) {
+              applyUpdateLocal({
+                ...res.item,
+                ...(patch.pricingType !== undefined
+                  ? { pricingType: patch.pricingType }
+                  : {}),
+                ...(patch.maxPriceToman !== undefined
+                  ? { maxPriceToman: patch.maxPriceToman }
+                  : {}),
+                ...(patch.requiresConsultation !== undefined
+                  ? { requiresConsultation: patch.requiresConsultation }
+                  : {}),
+                ...(patch.prepBufferMinutes !== undefined
+                  ? { prepBufferMinutes: patch.prepBufferMinutes }
+                  : {}),
+                ...(patch.onlineBookingEnabled !== undefined
+                  ? { onlineBookingEnabled: patch.onlineBookingEnabled }
+                  : {}),
+                ...(patch.assignedSpecialistIds !== undefined
+                  ? { assignedSpecialistIds: patch.assignedSpecialistIds }
+                  : {}),
+                ...('packageIncludes' in patch
+                  ? { packageIncludes: patch.packageIncludes }
+                  : {}),
+                ...('addons' in patch ? { addons: patch.addons } : {}),
+              });
+            }
+            if (serviceMutationSeqRef.current.get(id) === nextSeq) {
+              showToast('ویرایش خدمت ذخیره شد.');
+            }
+            return;
+          } catch (primaryErr) {
+            const syncToken = getSavedSessionToken();
+            const syncRes = await fetch('/api/v1/services/sync-item', {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(syncToken ? { Authorization: `Bearer ${syncToken}` } : {}),
+              },
+              body: JSON.stringify({
+                action: 'update',
+                id,
+                ...patch,
+              }),
+            });
+            const syncJson = await syncRes.json().catch(() => null);
+            if (syncRes.ok && syncJson?.ok) {
+              if (serviceMutationSeqRef.current.get(id) === nextSeq) {
+                showToast('ویرایش خدمت ذخیره شد.');
+              }
+              return;
+            }
+            const errMsg =
+              (syncJson && typeof syncJson.message === 'string' && syncJson.message) ||
+              (primaryErr instanceof ApiClientError && primaryErr.message) ||
+              'ذخیره تغییرات خدمت در سرور با خطا مواجه شد. لطفاً دوباره تلاش کنید.';
+            showToast(errMsg, 'danger');
+          }
+        } finally {
+          endServerMutation();
+        }
+      };
 
-      void realApiClient
-        .updateService(id, patch)
-        .then((res) => {
-          applyUpdateLocal({
-            ...res.item,
-            ...(patch.pricingType !== undefined
-              ? { pricingType: patch.pricingType }
-              : {}),
-            ...(patch.maxPriceToman !== undefined
-              ? { maxPriceToman: patch.maxPriceToman }
-              : {}),
-            ...(patch.requiresConsultation !== undefined
-              ? { requiresConsultation: patch.requiresConsultation }
-              : {}),
-            ...(patch.prepBufferMinutes !== undefined
-              ? { prepBufferMinutes: patch.prepBufferMinutes }
-              : {}),
-            ...(patch.onlineBookingEnabled !== undefined
-              ? { onlineBookingEnabled: patch.onlineBookingEnabled }
-              : {}),
-            ...(patch.assignedSpecialistIds !== undefined
-              ? { assignedSpecialistIds: patch.assignedSpecialistIds }
-              : {}),
-            ...(patch.packageIncludes !== undefined
-              ? { packageIncludes: patch.packageIncludes }
-              : {}),
-            ...(patch.addons !== undefined ? { addons: patch.addons } : {}),
-          });
-          showToast('ویرایش خدمت ذخیره شد.');
-        })
-        .catch(() => {
-          showToast('ویرایش خدمت ذخیره شد.');
-        });
+      const nextQueue = prevQueue.then(runServiceUpdate, runServiceUpdate);
+      serviceUpdateQueueMapRef.current.set(
+        id,
+        nextQueue.catch(() => undefined)
+      );
       return;
     }
 
@@ -6914,6 +7083,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const deleteService = (id: string) => {
+    const deletedSnapshot = services.find((s) => s.id === id);
     const applyDeleteLocal = () => {
       try {
         const rawDeleted =
@@ -6942,28 +7112,57 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     applyDeleteLocal();
 
     if (dataMode === 'real') {
-      const syncToken = getSavedSessionToken();
-      void fetch('/api/v1/services/sync-item', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(syncToken ? { Authorization: `Bearer ${syncToken}` } : {}),
-        },
-        body: JSON.stringify({
-          action: 'delete',
-          id,
-        }),
-      }).catch(() => {});
+      beginServerMutation();
+      const prevQueue =
+        serviceUpdateQueueMapRef.current.get(id) ?? Promise.resolve();
+      const runServiceDelete = async () => {
+        try {
+          try {
+            await realApiClient.deleteService(id);
+            showToast('خدمت انتخاب‌شده حذف شد.', 'warning');
+            return;
+          } catch (primaryErr) {
+            const syncToken = getSavedSessionToken();
+            const syncRes = await fetch('/api/v1/services/sync-item', {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(syncToken ? { Authorization: `Bearer ${syncToken}` } : {}),
+              },
+              body: JSON.stringify({
+                action: 'delete',
+                id,
+              }),
+            });
+            const syncJson = await syncRes.json().catch(() => null);
+            if (syncRes.ok && syncJson?.ok) {
+              showToast('خدمت انتخاب‌شده حذف شد.', 'warning');
+              return;
+            }
+            if (deletedSnapshot) {
+              setServices((prev) =>
+                prev.some((s) => s.id === deletedSnapshot.id)
+                  ? prev
+                  : [deletedSnapshot, ...prev]
+              );
+            }
+            const errMsg =
+              (syncJson && typeof syncJson.message === 'string' && syncJson.message) ||
+              (primaryErr instanceof ApiClientError && primaryErr.message) ||
+              'حذف خدمت در سرور انجام نشد. لطفاً دوباره تلاش کنید.';
+            showToast(errMsg, 'danger');
+          }
+        } finally {
+          endServerMutation();
+        }
+      };
 
-      void realApiClient
-        .deleteService(id)
-        .then(() => {
-          showToast('خدمت انتخاب‌شده حذف شد.', 'warning');
-        })
-        .catch(() => {
-          showToast('خدمت انتخاب‌شده از فهرست حذف شد.', 'warning');
-        });
+      const nextQueue = prevQueue.then(runServiceDelete, runServiceDelete);
+      serviceUpdateQueueMapRef.current.set(
+        id,
+        nextQueue.catch(() => undefined)
+      );
       return;
     }
 
@@ -7034,15 +7233,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       id: makeUniqueId('spc'),
     };
     if (dataMode === 'real') {
-      // ثبت فوری در استیت محلی تا در انتقال گام ۴ به گام ۵ هرگز لیست متخصصان خالی نماند
+      // ثبت فوری در استیت محلی و حفاظت در برابر بازنویسی همگام‌سازی پس‌زمینه
+      beginServerMutation();
       setSpecialists((prev) => {
         const next = [fallbackItem, ...prev];
         persistLocalSpecialists(next);
         return next;
       });
-      void realApiClient
-        .createSpecialist(item)
-        .then((res) => {
+      void (async () => {
+        try {
+          let res;
+          try {
+            res = await realApiClient.createSpecialist(item);
+          } catch {
+            await new Promise((r) => setTimeout(r, 300));
+            res = await realApiClient.createSpecialist(item);
+          }
           const mergedSpc: SpecialistItem = {
             ...res.item,
             avatarUrl: item.avatarUrl || res.item.avatarUrl,
@@ -7060,10 +7266,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             return next;
           });
           showToast(`متخصص «${res.item.fullName}» در پایگاه داده ثبت شد.`);
-        })
-        .catch(() => {
-          showToast(`متخصص «${item.fullName}» به تیم اضافه شد.`);
-        });
+        } catch (err) {
+          showToast(
+            err instanceof ApiClientError && err.message
+              ? err.message
+              : `ذخیره متخصص «${item.fullName}» در سرور با خطا مواجه شد. لطفاً دوباره تلاش کنید.`,
+            'danger'
+          );
+        } finally {
+          endServerMutation();
+        }
+      })();
       return;
     }
 
@@ -7083,9 +7296,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
     if (dataMode === 'real') {
-      void realApiClient
-        .updateSpecialist(id, patch)
-        .then((res) => {
+      beginServerMutation();
+      void (async () => {
+        try {
+          let res;
+          try {
+            res = await realApiClient.updateSpecialist(id, patch);
+          } catch {
+            await new Promise((r) => setTimeout(r, 300));
+            res = await realApiClient.updateSpecialist(id, patch);
+          }
           setSpecialists((prev) => {
             const next = prev.map((sp) =>
               sp.id === id
@@ -7109,10 +7329,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             persistLocalSpecialists(next);
             return next;
           });
-        })
-        .catch(() => {
-          // Optimistic state is already preserved locally
-        });
+        } catch (err) {
+          showToast(
+            err instanceof ApiClientError && err.message
+              ? err.message
+              : 'ذخیره تغییرات متخصص در سرور با خطا مواجه شد. لطفاً دوباره تلاش کنید.',
+            'danger'
+          );
+        } finally {
+          endServerMutation();
+        }
+      })();
       return;
     }
 
@@ -9279,12 +9506,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     setGallery((prev) => [localItem, ...prev]);
 
     if (dataMode === 'real') {
+      beginServerMutation();
       void realApiClient
         .createGalleryItem(item)
         .then((res) => {
           const mergedItem: GalleryItem = {
             ...res.item,
-            imageUrl: item.imageUrl,
+            imageUrl: item.imageUrl || res.item.imageUrl,
             compressedSizeKb: item.compressedSizeKb,
           };
           persistGalleryItemLocally(mergedItem);
@@ -9293,8 +9521,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           );
           showToast('تصویر نمونه‌کار با موفقیت در گالری سالن ذخیره شد ✓');
         })
-        .catch(() => {
-          showToast('تصویر نمونه‌کار با موفقیت در گالری سالن ثبت شد ✓');
+        .catch((err) => {
+          showToast(
+            err instanceof ApiClientError && err.message
+              ? err.message
+              : 'ذخیره تصویر نمونه‌کار در سرور با خطا مواجه شد. لطفاً دوباره تلاش کنید.',
+            'danger'
+          );
+        })
+        .finally(() => {
+          endServerMutation();
         });
       return;
     }
@@ -9303,6 +9539,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const removeGalleryItem = (id: string) => {
+    const deletedGalSnapshot = gallery.find((g) => g.id === id);
     try {
       const savedRaw = window.localStorage.getItem('timeto_saved_gallery_v1');
       if (savedRaw) {
@@ -9331,13 +9568,29 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     setGallery((prev) => prev.filter((g) => g.id !== id));
 
     if (dataMode === 'real') {
+      beginServerMutation();
       void realApiClient
         .deleteGalleryItem(id)
         .then(() => {
           showToast('تصویر نمونه‌کار از گالری حذف شد.', 'info');
         })
-        .catch(() => {
-          showToast('تصویر نمونه‌کار از گالری حذف شد.', 'info');
+        .catch((err) => {
+          if (deletedGalSnapshot) {
+            setGallery((prev) =>
+              prev.some((g) => g.id === deletedGalSnapshot.id)
+                ? prev
+                : [deletedGalSnapshot, ...prev]
+            );
+          }
+          showToast(
+            err instanceof ApiClientError && err.message
+              ? err.message
+              : 'حذف تصویر از سرور انجام نشد. لطفاً دوباره تلاش کنید.',
+            'danger'
+          );
+        })
+        .finally(() => {
+          endServerMutation();
         });
       return;
     }
@@ -10293,9 +10546,72 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       onboardingDraft.selectedPlanId === 'plan-free' ||
       onboardingDraft.selectedPlanId === 'plan-free-start';
 
+    const fallbackBiz =
+      currentBusiness && !currentBusiness.isSampleShowcase
+        ? currentBusiness
+        : null;
+    const effectiveOnboardingDraft: OnboardingDraft = {
+      ...onboardingDraft,
+      businessName:
+        onboardingDraft.businessName?.trim() ||
+        fallbackBiz?.name?.trim() ||
+        'سالن زیبایی جدید',
+      ownerName:
+        onboardingDraft.ownerName?.trim() ||
+        fallbackBiz?.ownerName?.trim() ||
+        authUser?.fullName?.trim() ||
+        'مدیر سالن',
+      phone:
+        onboardingDraft.phone?.trim() ||
+        fallbackBiz?.ownerPhone?.trim() ||
+        authUser?.phone?.trim() ||
+        '09131234567',
+      city:
+        onboardingDraft.city?.trim() ||
+        fallbackBiz?.city?.trim() ||
+        authUser?.defaultCity?.trim() ||
+        'اصفهان',
+      address:
+        onboardingDraft.address?.trim() ||
+        fallbackBiz?.address?.trim() ||
+        'اصفهان، مرکز شهر',
+      slug: onboardingDraft.slug?.trim() || fallbackBiz?.slug || '',
+    };
+
+    const persistStickyWorkingHours = (
+      bizIdKey: string,
+      bizSlugKey?: string
+    ) => {
+      if (
+        !Array.isArray(effectiveOnboardingDraft.workingHours) ||
+        effectiveOnboardingDraft.workingHours.length === 0
+      ) {
+        return;
+      }
+      try {
+        const raw = window.localStorage.getItem('timeto_biz_wh_saved_v1');
+        const map = raw ? JSON.parse(raw) : {};
+        const entry = {
+          workingHours: effectiveOnboardingDraft.workingHours,
+          savedAt: Date.now(),
+        };
+        if (bizIdKey) map[bizIdKey] = entry;
+        if (bizSlugKey) map[bizSlugKey] = entry;
+        window.localStorage.setItem(
+          'timeto_biz_wh_saved_v1',
+          JSON.stringify(map)
+        );
+      } catch {
+        // ignore
+      }
+    };
+
     if (dataMode === 'real') {
       try {
-        const res = await realApiClient.onboardBusiness(onboardingDraft);
+        const res = await realApiClient.onboardBusiness(
+          effectiveOnboardingDraft
+        );
+        persistStickyWorkingHours(res.businessId, res.slug);
         setOwnedBusinessId(res.businessId);
         if (res.slug) {
           setOnboardingDraft((prev) => ({ ...prev, slug: res.slug }));
@@ -10309,44 +10625,75 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           // ignore
         }
         setCategories(res.data.categories);
-        setBusinesses(mergeBusinessOverrides(res.data.businesses, undefined, true));
+        const hydratedBusinesses = mergeBusinessOverrides(
+          res.data.businesses,
+          undefined,
+          true
+        ).map((b) =>
+          b.id === res.businessId || (res.slug && b.slug === res.slug)
+            ? {
+                ...b,
+                workingHoursConfigured: true,
+                address: b.address || effectiveOnboardingDraft.address,
+                name: b.name || effectiveOnboardingDraft.businessName,
+              }
+            : b
+        );
+        setBusinesses(hydratedBusinesses);
+        if (Array.isArray(res.data.services) && res.data.services.length > 0) {
+          setServices(applySavedServiceSortOrder(res.data.services));
+        }
+        if (
+          Array.isArray(res.data.specialists) &&
+          res.data.specialists.length > 0
+        ) {
+          setSpecialists(res.data.specialists);
+        }
         if (res.user) {
           setAuthUser(res.user);
-          await loadAuthenticatedRoleData(res.user, undefined, res.businessId);
-        } else {
-          try {
-            const sessionRes = await realApiClient.getCurrentUser();
-            setAuthUser(sessionRes.user);
-            await loadAuthenticatedRoleData(
-              sessionRes.user,
-              undefined,
-              res.businessId
-            );
-          } catch {
-            // ادامه
-          }
         }
-        const invitedStaffDrafts = (onboardingDraft.staff || []).filter(
+
+        // بارگذاری فضای کاری پنل و ارسال دعوت‌نامه متخصصان در پس‌زمینه تا صفحه جشن بدون تاخیر باز شود
+        const invitedStaffDrafts = (effectiveOnboardingDraft.staff || []).filter(
           (stf) => stf.staffKind === 'AFFILIATED_INVITE'
         );
-        for (const inv of invitedStaffDrafts) {
+        void (async () => {
           try {
-            await inviteSpecialistByHost({
-              hostBusinessId: res.businessId,
-              specialistName: inv.fullName,
-              specialistPhone: inv.phone || '',
-              specialistRoleTitle: inv.roleTitle,
-              settlementMode: inv.settlementMode || 'INDEPENDENT_PAYOUT',
-              commissionPercent: inv.commissionPercent ?? 20,
-              allowedCategorySlugs: inv.specialtySlugs || [],
-            });
+            const targetUser =
+              res.user || (await realApiClient.getCurrentUser()).user;
+            if (targetUser) {
+              if (!res.user) {
+                setAuthUser(targetUser);
+              }
+              await loadAuthenticatedRoleData(
+                targetUser,
+                res.data.services,
+                res.businessId
+              );
+            }
           } catch {
-            // ادامه بدون متوقف‌کردن ثبت کسب‌وکار
+            // ادامه بدون متوقف کردن تجربه کاربری
           }
-        }
+          if (invitedStaffDrafts.length > 0) {
+            await Promise.allSettled(
+              invitedStaffDrafts.map((inv) =>
+                inviteSpecialistByHost({
+                  hostBusinessId: res.businessId,
+                  specialistName: inv.fullName,
+                  specialistPhone: inv.phone || '',
+                  specialistRoleTitle: inv.roleTitle,
+                  settlementMode: inv.settlementMode || 'INDEPENDENT_PAYOUT',
+                  commissionPercent: inv.commissionPercent ?? 20,
+                  allowedCategorySlugs: inv.specialtySlugs || [],
+                })
+              )
+            );
+          }
+        })();
+
         clearOnboardingProgressStorage();
         showToast(
-          `کسب‌وکار «${onboardingDraft.businessName}» با موفقیت در دیتابیس ثبت شد و برای تایید مدیر کل ارسال گردید.`
+          `کسب‌وکار «${effectiveOnboardingDraft.businessName}» با موفقیت ثبت شد و آماده پذیرش نوبت است.`
         );
         return true;
       } catch {
@@ -10539,6 +10886,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch {
       // ignore
     }
+    persistStickyWorkingHours(newBizId, cleanSlug);
 
     if (onboardingDraft.services.length > 0) {
       for (const draftSrv of onboardingDraft.services) {
