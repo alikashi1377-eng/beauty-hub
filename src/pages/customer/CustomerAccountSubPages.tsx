@@ -42,7 +42,9 @@ import { PWAProfileInstallRow } from '../../components/ui/PWAInstallPrompt';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
 import {
+  findCustomerAvatarByUrlOrId,
   getAvatarsForGender,
+  resolveCustomerAvatarSrc,
   TIMETO_CUSTOMER_AVATARS,
 } from '../../data/timetoAvatars';
 import {
@@ -259,11 +261,30 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
 
   const extra = useMemo(
     () => readExtraProfile(authUser?.phone),
-    [authUser?.phone]
+    [authUser?.phone, authUser?.avatarUrl]
   );
 
+  const defaultAvatarSrc = useMemo(
+    () =>
+      getAvatarsForGender(extra.gender === 'MALE' ? 'MALE' : 'FEMALE')[0]
+        ?.src || TIMETO_CUSTOMER_AVATARS[0].src,
+    [extra.gender]
+  );
+
+  const resolvedAvatarSrc = useMemo(
+    () =>
+      resolveCustomerAvatarSrc({
+        avatarUrl: authUser?.avatarUrl,
+        fallbackAvatarUrl: extra.avatarUrl,
+        avatarId: extra.avatarId,
+        gender: extra.gender,
+      }),
+    [authUser?.avatarUrl, extra.avatarUrl, extra.avatarId, extra.gender]
+  );
+
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const avatarSrc =
-    authUser?.avatarUrl || extra.avatarUrl || TIMETO_CUSTOMER_AVATARS[0].src;
+    failedAvatarUrl === resolvedAvatarSrc ? defaultAvatarSrc : resolvedAvatarSrc;
 
   const onboardingProgress = readOnboardingProgressFromStorage();
   const profileBusinessAction = resolveCustomerProfileBusinessAction({
@@ -333,7 +354,16 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
             <img
               src={avatarSrc}
               alt={authUser?.fullName || 'کاربر تایم تو'}
-              className="w-14 h-14 rounded-full object-cover border-2 border-[#E6EDF7] dark:border-slate-700 shrink-0"
+              width={56}
+              height={56}
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() => {
+                if (avatarSrc !== defaultAvatarSrc) {
+                  setFailedAvatarUrl(resolvedAvatarSrc);
+                }
+              }}
+              className="w-14 h-14 rounded-full object-cover bg-[#EEF3FA] dark:bg-slate-800 border-2 border-[#E6EDF7] dark:border-slate-700 shrink-0"
             />
             <div className="min-w-0 text-right space-y-0.5">
               <p className="text-sm font-black text-[#061138] dark:text-white truncate">
@@ -754,10 +784,13 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
   const [birthMonth, setBirthMonth] = useState(extra.birthMonth || '');
   const [birthYear, setBirthYear] = useState(extra.birthYear || '');
   const [smsReminder, setSmsReminder] = useState(extra.smsReminder !== false);
-  const [avatarUrl, setAvatarUrl] = useState(
-    authUser?.avatarUrl ||
-      extra.avatarUrl ||
-      getAvatarsForGender(extra.gender === 'MALE' ? 'MALE' : 'FEMALE')[0].src
+  const [avatarUrl, setAvatarUrl] = useState(() =>
+    resolveCustomerAvatarSrc({
+      avatarUrl: authUser?.avatarUrl,
+      fallbackAvatarUrl: extra.avatarUrl,
+      avatarId: extra.avatarId,
+      gender: extra.gender,
+    })
   );
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -776,7 +809,14 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
     if (curExtra.birthMonth) setBirthMonth(curExtra.birthMonth);
     if (curExtra.birthYear) setBirthYear(curExtra.birthYear);
     if (authUser.defaultCity) setCity(authUser.defaultCity);
-    if (authUser.avatarUrl) setAvatarUrl(authUser.avatarUrl);
+    setAvatarUrl(
+      resolveCustomerAvatarSrc({
+        avatarUrl: authUser.avatarUrl,
+        fallbackAvatarUrl: curExtra.avatarUrl,
+        avatarId: curExtra.avatarId,
+        gender: curExtra.gender,
+      })
+    );
   }, [authUser]);
 
   const genderAvatars = useMemo(() => getAvatarsForGender(gender), [gender]);
@@ -800,10 +840,12 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
     setIsSaving(true);
     try {
       const fullName = `${firstName.trim()} ${lastName.trim()}`.trim();
+      const matchedAvatar = findCustomerAvatarByUrlOrId(avatarUrl);
+      const normalizedAvatarUrl = matchedAvatar?.src || avatarUrl;
       await updateCustomerProfile({
         fullName,
         defaultCity: city.trim() || 'اصفهان',
-        avatarUrl,
+        avatarUrl: normalizedAvatarUrl,
       });
       saveExtraProfile(authUser?.phone, {
         firstName: firstName.trim(),
@@ -816,7 +858,8 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
           birthDay && birthMonth && birthYear
             ? `${birthDay} ${birthMonth} ${birthYear}`
             : undefined,
-        avatarUrl,
+        avatarId: matchedAvatar?.id || '',
+        avatarUrl: normalizedAvatarUrl,
         smsReminder,
       });
       showToast('اطلاعات کاربری شما ذخیره شد.', 'success');
@@ -826,10 +869,16 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
   };
 
   const handlePickAvatar = async (nextSrc: string) => {
-    setAvatarUrl(nextSrc);
+    const matchedAvatar = findCustomerAvatarByUrlOrId(nextSrc);
+    const normalizedSrc = matchedAvatar?.src || nextSrc;
+    setAvatarUrl(normalizedSrc);
     setAvatarPickerOpen(false);
-    await updateCustomerProfile({ avatarUrl: nextSrc });
-    saveExtraProfile(authUser?.phone, { gender, avatarUrl: nextSrc });
+    await updateCustomerProfile({ avatarUrl: normalizedSrc });
+    saveExtraProfile(authUser?.phone, {
+      gender,
+      avatarId: matchedAvatar?.id || '',
+      avatarUrl: normalizedSrc,
+    });
     showToast('آواتار جدید شما ثبت شد.', 'success');
   };
 
@@ -872,6 +921,17 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
                 <img
                   src={avatarUrl}
                   alt={firstName || 'آواتار کاربر'}
+                  width={88}
+                  height={88}
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    const fallback =
+                      genderAvatars[0]?.src || TIMETO_CUSTOMER_AVATARS[0].src;
+                    if (avatarUrl !== fallback) {
+                      setAvatarUrl(fallback);
+                    }
+                  }}
                   className="w-full h-full rounded-full object-cover"
                 />
               </div>

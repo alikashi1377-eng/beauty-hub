@@ -17,6 +17,7 @@ import {
   HelpCircle,
   Home,
   Image as ImageIcon,
+  Lock,
   LogOut,
   Megaphone,
   Scissors,
@@ -193,6 +194,12 @@ export const BusinessSettingsHubPage: React.FC = () => {
           attentionDot: metrics.incompleteStepIds.has('basic_location'),
         },
         {
+          id: 'account-security',
+          to: '/app/profile#security',
+          label: 'امنیت و رمز عبور حساب',
+          icon: <Lock className="w-[18px] h-[18px] text-[#0057FF]" />,
+        },
+        {
           id: 'brand-gallery',
           to: '/app/gallery',
           label: 'تصاویر و گالری نمونه‌کار',
@@ -224,7 +231,7 @@ export const BusinessSettingsHubPage: React.FC = () => {
         {
           id: 'sms-club',
           to: '/app/sms',
-          label: 'ارسال پیامک مشتریان',
+          label: 'پیامک‌ها و اعلان‌های خودکار',
           icon: <Megaphone className="w-[18px] h-[18px] text-[#0057FF]" />,
         },
         {
@@ -353,7 +360,7 @@ export const BusinessSettingsHubPage: React.FC = () => {
         },
         {
           id: 'public-home',
-          to: '/',
+          to: '/intro',
           label: 'صفحه اصلی تایم‌تو',
           icon: <Home className="w-[18px] h-[18px] text-[#0057FF]" />,
         },

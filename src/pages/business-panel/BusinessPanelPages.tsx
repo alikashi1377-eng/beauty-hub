@@ -38,6 +38,7 @@ import {
   Wallet,
   Ban,
   Gift,
+  Lock,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -177,7 +178,12 @@ import {
   computeAppointmentReminderSchedule,
   normalizeJalaliDateKey,
 } from '../../utils/manualBookingEngine';
-import { PWAProfileInstallRow } from '../../components/ui/PWAInstallPrompt';
+import {
+  MIN_ADVANCE_NOTICE_OPTIONS,
+  MAX_FUTURE_BOOKING_DAYS_OPTIONS,
+  CANCELLATION_DEADLINE_HOURS_OPTIONS,
+  LATE_CANCEL_PENALTY_OPTIONS,
+} from '../../utils/businessOnboardingCatalog';
 import {
   normalizeIranPhone11,
   resolveOnboardingGateState,
@@ -8221,10 +8227,12 @@ export const BusinessGalleryPage: React.FC = () => {
 /** ۸. اطلاعات سالن (/app/profile) — فرم یکپارچه، خلوت و سریع مشخصات و نشانی سالن با انتقال خودکار به مرحله بعد */
 export const BusinessProfileEditPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const cameFromDashboardSetup =
     searchParams.get('from') === 'setup' || searchParams.get('setup') === '1';
   const {
+    authUser,
     currentBusiness,
     specialists,
     services,
@@ -8232,6 +8240,9 @@ export const BusinessProfileEditPage: React.FC = () => {
     updateBusinessProfile,
     updateSpecialist,
     updateOnboardingDraft,
+    setAccountPassword,
+    requestOtpLogin,
+    resetPasswordWithOtp,
     showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
@@ -8269,6 +8280,7 @@ export const BusinessProfileEditPage: React.FC = () => {
   const [savedNotice, setSavedNotice] = useState(false);
   const [stepValidationError, setStepValidationError] = useState('');
   const [customLineInput, setCustomLineInput] = useState('');
+  const [showInactiveLines, setShowInactiveLines] = useState(false);
 
   const toggleProfileServiceLine = (slug: string) => {
     const isSelected = selectedCategorySlugs.some((item) =>
@@ -8301,14 +8313,85 @@ export const BusinessProfileEditPage: React.FC = () => {
     setCustomLineInput('');
   };
 
-  useEffect(() => {
-    if (
-      typeof window !== 'undefined' &&
-      window.location.hash === '#financial-section'
-    ) {
-      navigate('/app/subscription', { replace: true });
+  const [securityTab, setSecurityTab] = useState<'set' | 'reset'>('set');
+  const [fixedPassword, setFixedPassword] = useState('');
+  const [isSavingPass, setIsSavingPass] = useState(false);
+  const [resetPhone, setResetPhone] = useState(authUser?.phone || '');
+  const [resetOtpCode, setResetOtpCode] = useState('');
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [isResettingPass, setIsResettingPass] = useState(false);
+
+  const handleSetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fixedPassword.trim() || fixedPassword.trim().length < 6) {
+      showToast(
+        'لطفاً رمز عبور ثابت جدید (حداقل ۶ کاراکتر) را وارد کنید.',
+        'warning'
+      );
+      return;
     }
-  }, [navigate]);
+    setIsSavingPass(true);
+    try {
+      const ok = await setAccountPassword(fixedPassword);
+      if (ok) {
+        setFixedPassword('');
+      }
+    } finally {
+      setIsSavingPass(false);
+    }
+  };
+
+  const handleSendResetOtp = async () => {
+    const clean = normalizeIranMobileInput(resetPhone || authUser?.phone || '');
+    if (!isValidIranMobile(clean)) {
+      showToast('شماره موبایل ۱۱ رقمی معتبر وارد کنید.');
+      return;
+    }
+    setIsResettingPass(true);
+    try {
+      await requestOtpLogin(clean);
+      setResetPhone(clean);
+      setOtpSent(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'خطا در ارسال کد تایید.');
+    } finally {
+      setIsResettingPass(false);
+    }
+  };
+
+  const handleResetWithOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPhone = normalizeIranMobileInput(resetPhone || authUser?.phone || '');
+    const cleanCode = toEnglishDigitsClient(resetOtpCode)
+      .replace(/\D/g, '')
+      .slice(0, 6);
+    setIsResettingPass(true);
+    try {
+      const ok = await resetPasswordWithOtp(cleanPhone, cleanCode, resetNewPass);
+      if (ok) {
+        setOtpSent(false);
+        setResetOtpCode('');
+        setResetNewPass('');
+      }
+    } finally {
+      setIsResettingPass(false);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (location.hash === '#financial-section') {
+      navigate('/app/subscription', { replace: true });
+      return;
+    }
+    if (location.hash === '#security') {
+      const target = document.getElementById('security');
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  }, [location.hash, navigate]);
 
   useEffect(() => {
     if (!currentBiz) return;
@@ -8673,13 +8756,13 @@ export const BusinessProfileEditPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-extrabold text-[#061138]">
-                    انتخاب لاین‌های خدماتی مجموعه (چندگزینه‌ای)
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-extrabold text-[#061138] dark:text-white">
+                    لاین‌های خدماتی فعال مجموعه
                   </label>
-                  <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                    برای انتخاب یا حذف روی هر مورد بزنید
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                    برای غیرفعال کردن روی هر مورد بزنید
                   </span>
                 </div>
 
@@ -8689,6 +8772,17 @@ export const BusinessProfileEditPage: React.FC = () => {
                   const presetMatchesCustom = new Set(
                     availableOptions.map((o) => o.categorySlug)
                   );
+                  const activeOptions = availableOptions.filter((lineOpt) =>
+                    selectedCategorySlugs.some((slug) =>
+                      areServiceLineSlugsEquivalent(slug, lineOpt.categorySlug)
+                    )
+                  );
+                  const inactiveOptions = availableOptions.filter(
+                    (lineOpt) =>
+                      !selectedCategorySlugs.some((slug) =>
+                        areServiceLineSlugsEquivalent(slug, lineOpt.categorySlug)
+                      )
+                  );
                   const extraSelectedSlugs = selectedCategorySlugs.filter(
                     (slug) =>
                       !presetMatchesCustom.has(slug) &&
@@ -8696,58 +8790,93 @@ export const BusinessProfileEditPage: React.FC = () => {
                         areServiceLineSlugsEquivalent(o.categorySlug, slug)
                       )
                   );
+
                   return (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {availableOptions.map((lineOpt) => {
-                        const active = selectedCategorySlugs.some((slug) =>
-                          areServiceLineSlugsEquivalent(
-                            slug,
-                            lineOpt.categorySlug
-                          )
-                        );
-                        return (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {activeOptions.map((lineOpt) => (
                           <button
                             key={lineOpt.categorySlug}
                             type="button"
-                            aria-pressed={active}
+                            aria-pressed="true"
                             onClick={() =>
                               toggleProfileServiceLine(lineOpt.categorySlug)
                             }
-                            className={`min-h-[42px] flex items-center justify-between gap-2 rounded-xl border py-2 px-3 text-xs font-bold transition-colors cursor-pointer text-right ${
-                              active
-                                ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0057FF]/45 hover:text-[#061138]'
-                            }`}
+                            className="min-h-[44px] flex items-center justify-between gap-2.5 rounded-xl border border-[#0057FF] bg-[#EFF6FF] dark:bg-[#0057FF]/15 py-2.5 px-3 text-xs font-bold text-[#0057FF] dark:text-[#60A5FA] transition-colors cursor-pointer text-right"
                           >
-                            <span className="truncate">{lineOpt.label}</span>
+                            <span className="leading-snug flex-1">
+                              {lineOpt.label}
+                            </span>
                             <span
                               aria-hidden="true"
-                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
-                                active
-                                  ? 'bg-[#0057FF] border-[#0057FF] text-white'
-                                  : 'bg-slate-50 border-slate-300 text-transparent'
-                              }`}
+                              className="w-4 h-4 rounded-md border bg-[#0057FF] border-[#0057FF] text-white flex items-center justify-center shrink-0"
                             >
                               <Check className="w-3 h-3" />
                             </span>
                           </button>
-                        );
-                      })}
+                        ))}
 
-                      {extraSelectedSlugs.map((extraSlug) => (
-                        <button
-                          key={extraSlug}
-                          type="button"
-                          aria-pressed="true"
-                          onClick={() => toggleProfileServiceLine(extraSlug)}
-                          className="min-h-[42px] flex items-center justify-between gap-2 rounded-xl border border-[#0057FF] bg-[#EFF6FF] py-2 px-3 text-xs font-bold text-[#0057FF] transition-colors cursor-pointer text-right"
-                        >
-                          <span className="truncate">
-                            {getServiceLineLabel(extraSlug)}
-                          </span>
-                          <X className="w-3.5 h-3.5 shrink-0 text-[#0057FF]" />
-                        </button>
-                      ))}
+                        {extraSelectedSlugs.map((extraSlug) => (
+                          <button
+                            key={extraSlug}
+                            type="button"
+                            aria-pressed="true"
+                            onClick={() => toggleProfileServiceLine(extraSlug)}
+                            className="min-h-[44px] flex items-center justify-between gap-2.5 rounded-xl border border-[#0057FF] bg-[#EFF6FF] dark:bg-[#0057FF]/15 py-2.5 px-3 text-xs font-bold text-[#0057FF] dark:text-[#60A5FA] transition-colors cursor-pointer text-right"
+                          >
+                            <span className="leading-snug flex-1">
+                              {getServiceLineLabel(extraSlug)}
+                            </span>
+                            <X className="w-3.5 h-3.5 shrink-0 text-[#0057FF] dark:text-[#60A5FA]" />
+                          </button>
+                        ))}
+                      </div>
+
+                      {inactiveOptions.length > 0 ? (
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden">
+                          <button
+                            type="button"
+                            aria-expanded={showInactiveLines}
+                            onClick={() => setShowInactiveLines((v) => !v)}
+                            className="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-right hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                          >
+                            <span className="text-xs font-extrabold text-[#061138] dark:text-slate-100 tabular-nums">
+                              افزودن از لاین‌های غیرفعال ({toPersianDigits(inactiveOptions.length)} مورد)
+                            </span>
+                            <ChevronDown
+                              className={`w-4 h-4 text-slate-500 dark:text-slate-400 transition-transform duration-200 shrink-0 ${
+                                showInactiveLines ? 'rotate-180 text-[#0057FF]' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {showInactiveLines ? (
+                            <div className="p-3 pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                              {inactiveOptions.map((lineOpt) => (
+                                <button
+                                  key={lineOpt.categorySlug}
+                                  type="button"
+                                  aria-pressed="false"
+                                  onClick={() =>
+                                    toggleProfileServiceLine(lineOpt.categorySlug)
+                                  }
+                                  className="min-h-[44px] flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 py-2.5 px-3 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#0057FF]/45 hover:text-[#061138] dark:hover:text-white transition-colors cursor-pointer text-right"
+                                >
+                                  <span className="leading-snug flex-1">
+                                    {lineOpt.label}
+                                  </span>
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-4 h-4 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-500 flex items-center justify-center shrink-0"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })()}
@@ -8825,6 +8954,160 @@ export const BusinessProfileEditPage: React.FC = () => {
           neighborhood={neighborhood || currentBiz.neighborhood}
         />
       ) : null}
+
+      {/* امنیت و رمز عبور حساب کسب‌وکار */}
+      <section
+        id="security"
+        className="scroll-mt-24 rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+      >
+        <div className="px-4 py-4 sm:px-6 border-b border-[#F1F5F9] dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="w-9 h-9 rounded-xl bg-[#F1F5F9] dark:bg-slate-800 text-[#0057FF] flex items-center justify-center shrink-0">
+              <Lock className="w-4 h-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                امنیت و رمز عبور حساب
+              </h2>
+              <p className="text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5">
+                تنظیم رمز ثابت برای ورود سریع بدون کد پیامکی یا بازیابی رمز فراموش‌شده
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center p-1 rounded-xl bg-[#F1F5F9] dark:bg-slate-800 self-start sm:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setSecurityTab('set')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+                securityTab === 'set'
+                  ? 'bg-white dark:bg-slate-900 text-[#061138] dark:text-white shadow-xs'
+                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+              }`}
+            >
+              تنظیم رمز ثابت
+            </button>
+            <button
+              type="button"
+              onClick={() => setSecurityTab('reset')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+                securityTab === 'reset'
+                  ? 'bg-white dark:bg-slate-900 text-[#061138] dark:text-white shadow-xs'
+                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+              }`}
+            >
+              بازیابی با پیامک
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 sm:p-6">
+          {securityTab === 'set' ? (
+            <form
+              onSubmit={handleSetPassword}
+              className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3"
+            >
+              <div className="flex-1">
+                <FormField
+                  id="biz-set-pass"
+                  label="رمز عبور ثابت جدید (حداقل ۶ کاراکتر)"
+                  required
+                >
+                  <Input
+                    id="biz-set-pass"
+                    type="password"
+                    dir="ltr"
+                    placeholder="حداقل ۶ کاراکتر..."
+                    value={fixedPassword}
+                    onChange={(e) => setFixedPassword(e.target.value)}
+                  />
+                </FormField>
+              </div>
+              <Button
+                type="submit"
+                variant="primary"
+                isLoading={isSavingPass}
+                className="whitespace-nowrap shrink-0"
+              >
+                ذخیره رمز عبور
+              </Button>
+            </form>
+          ) : (
+            <form onSubmit={handleResetWithOtp} className="space-y-4">
+              <FormField
+                id="biz-reset-phone"
+                label="شماره موبایل صاحب کسب‌وکار"
+                required
+              >
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="biz-reset-phone"
+                    dir="ltr"
+                    maxLength={11}
+                    placeholder="09131234567"
+                    value={resetPhone}
+                    onChange={(e) =>
+                      setResetPhone(normalizeIranMobileInput(e.target.value))
+                    }
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleSendResetOtp()}
+                    disabled={isResettingPass}
+                    className="whitespace-nowrap shrink-0"
+                  >
+                    {otpSent ? 'ارسال مجدد کد' : 'دریافت کد'}
+                  </Button>
+                </div>
+              </FormField>
+
+              {otpSent ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <FormField
+                    id="biz-reset-code"
+                    label="کد ۶ رقمی پیامک‌شده"
+                    required
+                  >
+                    <Input
+                      id="biz-reset-code"
+                      dir="ltr"
+                      maxLength={6}
+                      placeholder="123456"
+                      value={resetOtpCode}
+                      onChange={(e) => setResetOtpCode(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField
+                    id="biz-reset-newpass"
+                    label="رمز عبور جدید"
+                    required
+                  >
+                    <Input
+                      id="biz-reset-newpass"
+                      type="password"
+                      dir="ltr"
+                      placeholder="حداقل ۶ کاراکتر"
+                      value={resetNewPass}
+                      onChange={(e) => setResetNewPass(e.target.value)}
+                    />
+                  </FormField>
+                  <div className="sm:col-span-2 flex justify-end">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      isLoading={isResettingPass}
+                    >
+                      تایید کد و ثبت رمز جدید
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </form>
+          )}
+        </div>
+      </section>
     </div>
   );
 };
@@ -9237,6 +9520,7 @@ export const BusinessMarketingPage: React.FC<{
   const location = useLocation();
   const navigate = useNavigate();
   const {
+    authUser,
     currentBusiness,
     services,
     appointments,
@@ -9292,6 +9576,76 @@ export const BusinessMarketingPage: React.FC<{
   const [showSmsPresets, setShowSmsPresets] = useState(false);
   const [showSmsQuota, setShowSmsQuota] = useState(false);
   const [showSmsHistory, setShowSmsHistory] = useState(false);
+  const [smsSubView, setSmsSubView] = useState<'compose' | 'auto'>(() =>
+    searchParams.get('view') === 'auto' ? 'auto' : 'compose'
+  );
+  useEffect(() => {
+    const v = searchParams.get('view');
+    if (v === 'auto') setSmsSubView('auto');
+    else if (v === 'compose') setSmsSubView('compose');
+  }, [searchParams]);
+
+  const autoSmsStorageKey = `timeto_auto_sms_prefs_${currentBiz?.id || 'default'}`;
+  const [autoSmsPrefs, setAutoSmsPrefs] = useState<{
+    onBookingConfirm: boolean;
+    reminder24h: boolean;
+    ownerNewBookingAlert: boolean;
+    thankYouAfterService: boolean;
+  }>(() => {
+    const fallback = {
+      onBookingConfirm: true,
+      reminder24h: true,
+      ownerNewBookingAlert: true,
+      thankYouAfterService: false,
+    };
+    if (typeof window === 'undefined') return fallback;
+    try {
+      const raw = window.localStorage.getItem(autoSmsStorageKey);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return {
+        onBookingConfirm: Boolean(parsed.onBookingConfirm ?? true),
+        reminder24h: Boolean(parsed.reminder24h ?? true),
+        ownerNewBookingAlert: Boolean(parsed.ownerNewBookingAlert ?? true),
+        thankYouAfterService: Boolean(parsed.thankYouAfterService ?? false),
+      };
+    } catch {
+      return fallback;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(autoSmsStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setAutoSmsPrefs({
+          onBookingConfirm: Boolean(parsed.onBookingConfirm ?? true),
+          reminder24h: Boolean(parsed.reminder24h ?? true),
+          ownerNewBookingAlert: Boolean(parsed.ownerNewBookingAlert ?? true),
+          thankYouAfterService: Boolean(parsed.thankYouAfterService ?? false),
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [autoSmsStorageKey]);
+
+  const handleToggleAutoSmsPref = (
+    key: keyof typeof autoSmsPrefs,
+    nextVal: boolean
+  ) => {
+    setAutoSmsPrefs((prev) => {
+      const updated = { ...prev, [key]: nextVal };
+      try {
+        window.localStorage.setItem(autoSmsStorageKey, JSON.stringify(updated));
+      } catch {
+        // ignore storage errors
+      }
+      return updated;
+    });
+  };
 
   const initialDiscountPreset = (() => {
     const p = String(searchParams.get('preset') || '').toLowerCase();
@@ -9640,13 +9994,13 @@ export const BusinessMarketingPage: React.FC<{
         </div>
       ) : null}
 
-      {/* ۲. بخش مستقل ارسال پیامک مشتریان */}
+      {/* ۲. بخش مستقل ارسال پیامک مشتریان و تنظیمات پیامک‌های خودکار */}
       {activeSection === 'SMS' ? (
         <div className="space-y-4" data-testid="marketing-section-sms">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-base sm:text-lg font-black text-[#061138] truncate">
-                ارسال پیامک مشتریان
+              <h1 className="text-base sm:text-lg font-black text-[#061138] dark:text-white truncate">
+                پیامک‌ها و اعلان‌ها
               </h1>
               <span className="text-xs font-bold text-[#0057FF] tabular-nums whitespace-nowrap">
                 · {toPersianDigits(remainingSms)} پیامک باقی‌مانده
@@ -9683,25 +10037,158 @@ export const BusinessMarketingPage: React.FC<{
             </div>
           </div>
 
-          {isSmsLocked ? (
-            <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-              <span className="font-bold text-[#92400E] truncate">
-                سهمیه پیامک پلن رایگان صفر است؛ برای ارسال گروهی اشتراک تهیه یا بسته پیامک شارژ کنید.
-              </span>
-              <Link
-                to="/app/subscription?tab=plans"
-                className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
-              >
-                ارتقای پلن ←
-              </Link>
-            </div>
-          ) : null}
+          {/* سوییچر بین ارسال پیامک به مشتریان و پیامک‌های خودکار و اعلان‌ها */}
+          <div className="inline-flex items-center p-1 rounded-xl bg-[#F1F5F9] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setSmsSubView('compose')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+                smsSubView === 'compose'
+                  ? 'bg-white dark:bg-slate-900 text-[#061138] dark:text-white shadow-xs'
+                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+              }`}
+            >
+              ارسال پیامک به مشتریان
+            </button>
+            <button
+              type="button"
+              onClick={() => setSmsSubView('auto')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+                smsSubView === 'auto'
+                  ? 'bg-white dark:bg-slate-900 text-[#061138] dark:text-white shadow-xs'
+                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+              }`}
+            >
+              پیامک‌های خودکار و اعلان‌ها
+            </button>
+          </div>
 
-          <div
-            className={`rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden ${
-              isSmsLocked ? 'opacity-85' : ''
-            }`}
-          >
+          {smsSubView === 'auto' ? (
+            <div className="max-w-3xl space-y-4">
+              <BusinessNotificationPrefsPanel
+                businessId={currentBiz?.id}
+                onShowToast={showToast}
+              />
+
+              <section className="rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                <div className="px-4 py-4 sm:px-5 border-b border-[#F1F5F9] dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                      پیامک‌های خودکار سیستم
+                    </h2>
+                    <p className="text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5">
+                      ارسال خودکار از خط خدماتی در رویدادهای مهم نوبت‌دهی
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-extrabold text-[#059669] whitespace-nowrap shrink-0">
+                    خط خدماتی فعال
+                  </span>
+                </div>
+
+                <div className="divide-y divide-[#F1F5F9] dark:divide-slate-800">
+                  {[
+                    {
+                      key: 'onBookingConfirm' as const,
+                      title: 'پیامک تایید نوبت برای مشتری',
+                      desc: 'ارسال نام سالن، زمان مراجعه و کد رهگیری پس از تایید نوبت توسط شما',
+                    },
+                    {
+                      key: 'reminder24h' as const,
+                      title: 'پیامک یادآور ۲۴ ساعت قبل از مراجعه',
+                      desc: 'کاهش فراموشی نوبت و کنسلی‌های دقیقه نودی',
+                    },
+                    {
+                      key: 'ownerNewBookingAlert' as const,
+                      title: 'اطلاع‌رسانی ثبت نوبت جدید به مدیر سالن',
+                      desc: `ارسال فوری به شماره ${toPersianDigits(
+                        currentBiz?.ownerPhone || authUser?.phone || 'مدیر سالن'
+                      )} هنگام ثبت رزرو جدید`,
+                    },
+                    {
+                      key: 'thankYouAfterService' as const,
+                      title: 'پیامک تشکر و لینک ثبت نظر پس از انجام خدمت',
+                      desc: 'دعوت مشتری به ثبت امتیاز و دیدگاه در پروفایل شما',
+                    },
+                  ].map((item) => {
+                    const checked = autoSmsPrefs[item.key];
+                    return (
+                      <div
+                        key={item.key}
+                        className="px-4 py-3.5 sm:px-5 flex items-center justify-between gap-4"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs sm:text-sm font-extrabold text-[#061138] dark:text-white">
+                            {item.title}
+                          </p>
+                          <p className="text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5">
+                            {item.desc}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={checked}
+                          onClick={() => handleToggleAutoSmsPref(item.key, !checked)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                            checked
+                              ? 'bg-[#0057FF]'
+                              : 'bg-slate-200 dark:bg-slate-700'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow-xs transition-transform ${
+                              checked ? '-translate-x-5.5' : '-translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="px-4 py-3.5 sm:px-5 border-t border-[#F1F5F9] dark:border-slate-800 bg-[#FAFBFD] dark:bg-slate-900/50 flex justify-end">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      try {
+                        window.localStorage.setItem(
+                          autoSmsStorageKey,
+                          JSON.stringify(autoSmsPrefs)
+                        );
+                      } catch {
+                        // ignore
+                      }
+                      showToast('تنظیمات پیامک‌های خودکار ذخیره شد ✓');
+                    }}
+                  >
+                    ذخیره تنظیمات پیامک
+                  </Button>
+                </div>
+              </section>
+            </div>
+          ) : (
+            <>
+              {isSmsLocked ? (
+                <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <span className="font-bold text-[#92400E] truncate">
+                    سهمیه پیامک پلن رایگان صفر است؛ برای ارسال گروهی اشتراک تهیه یا بسته پیامک شارژ کنید.
+                  </span>
+                  <Link
+                    to="/app/subscription?tab=plans"
+                    className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    ارتقای پلن ←
+                  </Link>
+                </div>
+              ) : null}
+
+              <div
+                className={`rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden ${
+                  isSmsLocked ? 'opacity-85' : ''
+                }`}
+              >
             {/* فرم اصلی ارسال پیامک */}
             <form
               onSubmit={handleSendCustomerSmsBatch}
@@ -10004,6 +10491,8 @@ export const BusinessMarketingPage: React.FC<{
               ) : null}
             </div>
           </div>
+            </>
+          )}
         </div>
       ) : null}
 
@@ -13750,62 +14239,67 @@ export const BusinessSubscriptionPage: React.FC = () => {
   );
 };
 
-/** ۱۳. تنظیمات پنل کسب‌وکار، اطلاع‌رسانی پیامکی، قوانین رزرو و رمز عبور (/app/settings) */
+/** ۱۳. قوانین و تنظیمات رزرو (/app/settings) — طراحی مینیمال و یکپارچه ویژه قوانین زمان‌بندی، لغو و بیعانه */
 export const BusinessSettingsPage: React.FC = () => {
   const navigate = useNavigate();
-  const {
-    authUser,
-    currentBusiness,
-    businesses,
-    plans,
-    activePlanId,
-    updateBusinessProfile,
-    setAccountPassword,
-    requestOtpLogin,
-    resetPasswordWithOtp,
-    showToast,
-  } = usePrototypeData();
+  const { currentBusiness, updateBusinessProfile, showToast } =
+    usePrototypeData();
   const currentBiz = currentBusiness;
-  const currentPlan =
-    plans.find((p) => p.id === activePlanId) ?? plans[1] ?? plans[0];
-  const totalSmsQuota =
-    (currentPlan?.smsQuotaMonthly ?? 0) + (currentBiz?.extraSmsBalance ?? 0);
 
-  const [activeTab, setActiveTab] = useState(() =>
-    typeof window !== 'undefined' &&
-    window.location.hash === '#booking_rules'
-      ? 'booking_rules'
-      : 'notifications'
+  const [minAdvanceNoticeMinutes, setMinAdvanceNoticeMinutes] =
+    useState<number>(currentBiz?.minAdvanceNoticeMinutes ?? 60);
+  const [maxFutureBookingDays, setMaxFutureBookingDays] = useState<number>(
+    currentBiz?.maxFutureBookingDays ?? 30
   );
-  const [smsOnBookingConfirm, setSmsOnBookingConfirm] = useState(true);
-  const [smsReminder24h, setSmsReminder24h] = useState(true);
-  const [smsOwnerNewBookingAlert, setSmsOwnerNewBookingAlert] = useState(true);
-  const [smsThankYouAfterService, setSmsThankYouAfterService] = useState(false);
-
-  // قوانین لغو نوبت، مهلت کنسلی، حداقل فاصله رزرو و بیعانه (قابل تنظیم توسط کارفرما)
   const [cancellationDeadlineHours, setCancellationDeadlineHours] =
     useState<number>(currentBiz?.cancellationDeadlineHours ?? 24);
   const [lateCancellationPenaltyPercent, setLateCancellationPenaltyPercent] =
     useState<number>(currentBiz?.lateCancellationPenaltyPercent ?? 30);
-  const [minAdvanceNoticeMinutes, setMinAdvanceNoticeMinutes] = useState<number>(
-    currentBiz?.minAdvanceNoticeMinutes ?? 60
-  );
-  const [maxFutureBookingDays, setMaxFutureBookingDays] = useState<number>(
-    currentBiz?.maxFutureBookingDays ?? 30
-  );
   const [depositPercentRule, setDepositPercentRule] = useState<number>(
     normalizeDepositPercent(currentBiz?.depositPercent)
   );
 
+  const minNoticePresets = useMemo(
+    () => [{ value: 0, label: 'رزرو آنی' }, ...MIN_ADVANCE_NOTICE_OPTIONS],
+    []
+  );
+  const maxFuturePresets = useMemo(
+    () => [{ value: 7, label: '۷ روز' }, ...MAX_FUTURE_BOOKING_DAYS_OPTIONS],
+    []
+  );
+
+  const [showCustomMinNotice, setShowCustomMinNotice] = useState(
+    () => !minNoticePresets.some((o) => o.value === minAdvanceNoticeMinutes)
+  );
+  const [showCustomMaxFuture, setShowCustomMaxFuture] = useState(
+    () => !maxFuturePresets.some((o) => o.value === maxFutureBookingDays)
+  );
+  const [showCustomCancelHours, setShowCustomCancelHours] = useState(
+    () =>
+      !CANCELLATION_DEADLINE_HOURS_OPTIONS.some(
+        (o) => o.value === cancellationDeadlineHours
+      )
+  );
+
   useEffect(() => {
     if (!currentBiz) return;
-    setCancellationDeadlineHours(currentBiz.cancellationDeadlineHours ?? 24);
-    setLateCancellationPenaltyPercent(
-      currentBiz.lateCancellationPenaltyPercent ?? 30
+    const nextMin = currentBiz.minAdvanceNoticeMinutes ?? 60;
+    const nextMax = currentBiz.maxFutureBookingDays ?? 30;
+    const nextCancel = currentBiz.cancellationDeadlineHours ?? 24;
+    const nextPenalty = currentBiz.lateCancellationPenaltyPercent ?? 30;
+    const nextDeposit = normalizeDepositPercent(currentBiz.depositPercent);
+
+    setMinAdvanceNoticeMinutes(nextMin);
+    setMaxFutureBookingDays(nextMax);
+    setCancellationDeadlineHours(nextCancel);
+    setLateCancellationPenaltyPercent(nextPenalty);
+    setDepositPercentRule(nextDeposit);
+
+    setShowCustomMinNotice(!minNoticePresets.some((o) => o.value === nextMin));
+    setShowCustomMaxFuture(!maxFuturePresets.some((o) => o.value === nextMax));
+    setShowCustomCancelHours(
+      !CANCELLATION_DEADLINE_HOURS_OPTIONS.some((o) => o.value === nextCancel)
     );
-    setMinAdvanceNoticeMinutes(currentBiz.minAdvanceNoticeMinutes ?? 60);
-    setMaxFutureBookingDays(currentBiz.maxFutureBookingDays ?? 30);
-    setDepositPercentRule(normalizeDepositPercent(currentBiz.depositPercent));
   }, [
     currentBiz?.id,
     currentBiz?.depositPercent,
@@ -13813,580 +14307,457 @@ export const BusinessSettingsPage: React.FC = () => {
     currentBiz?.lateCancellationPenaltyPercent,
     currentBiz?.minAdvanceNoticeMinutes,
     currentBiz?.maxFutureBookingDays,
+    minNoticePresets,
+    maxFuturePresets,
   ]);
 
-  const [fixedPassword, setFixedPassword] = useState('');
-  const [isSavingPass, setIsSavingPass] = useState(false);
+  const hasUnsavedChanges = useMemo(() => {
+    if (!currentBiz) return false;
+    return (
+      minAdvanceNoticeMinutes !== (currentBiz.minAdvanceNoticeMinutes ?? 60) ||
+      maxFutureBookingDays !== (currentBiz.maxFutureBookingDays ?? 30) ||
+      cancellationDeadlineHours !==
+        (currentBiz.cancellationDeadlineHours ?? 24) ||
+      lateCancellationPenaltyPercent !==
+        (currentBiz.lateCancellationPenaltyPercent ?? 30) ||
+      depositPercentRule !== normalizeDepositPercent(currentBiz.depositPercent)
+    );
+  }, [
+    currentBiz,
+    minAdvanceNoticeMinutes,
+    maxFutureBookingDays,
+    cancellationDeadlineHours,
+    lateCancellationPenaltyPercent,
+    depositPercentRule,
+  ]);
 
-  // بازیابی رمز عبور با کد پیامکی
-  const [resetPhone, setResetPhone] = useState(authUser?.phone || '');
-  const [resetOtpCode, setResetOtpCode] = useState('');
-  const [resetNewPass, setResetNewPass] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const [isResetting, setIsResetting] = useState(false);
+  const formatMinNoticeSummary = (mins: number): string => {
+    if (mins <= 0) return 'بدون محدودیت (رزرو آنی تا لحظه شروع)';
+    if (mins >= 1440 && mins % 1440 === 0) {
+      return `حداقل ${toPersianDigits(mins / 1440)} روز قبل از نوبت`;
+    }
+    if (mins >= 60 && mins % 60 === 0) {
+      return `حداقل ${toPersianDigits(mins / 60)} ساعت قبل از نوبت`;
+    }
+    return `حداقل ${toPersianDigits(mins)} دقیقه قبل از نوبت`;
+  };
 
-  const handleSetPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!fixedPassword.trim() || fixedPassword.trim().length < 6) {
+  const activePenaltyMeta =
+    LATE_CANCEL_PENALTY_OPTIONS.find(
+      (opt) => opt.value === lateCancellationPenaltyPercent
+    ) ?? LATE_CANCEL_PENALTY_OPTIONS[1];
+
+  const handleSaveBookingRules = () => {
+    const safeMinNotice = Math.max(
+      0,
+      Math.min(10080, Math.round(Number(minAdvanceNoticeMinutes) || 0))
+    );
+    const safeMaxDays = Math.max(
+      1,
+      Math.min(365, Math.round(Number(maxFutureBookingDays) || 30))
+    );
+    const safeCancelHours = Math.max(
+      0,
+      Math.min(168, Math.round(Number(cancellationDeadlineHours) || 0))
+    );
+    const safePercent = normalizeDepositPercent(depositPercentRule);
+
+    setMinAdvanceNoticeMinutes(safeMinNotice);
+    setMaxFutureBookingDays(safeMaxDays);
+    setCancellationDeadlineHours(safeCancelHours);
+    setDepositPercentRule(safePercent);
+
+    if (currentBiz) {
+      updateBusinessProfile(currentBiz.id, {
+        depositEnabled: true,
+        depositPercent: safePercent,
+        cancellationDeadlineHours: safeCancelHours,
+        lateCancellationPenaltyPercent,
+        minAdvanceNoticeMinutes: safeMinNotice,
+        maxFutureBookingDays: safeMaxDays,
+      });
+    }
+
+    const hasBank = Boolean(
+      (currentBiz?.bankCardNumber &&
+        currentBiz.bankCardNumber.replace(/\D/g, '').length >= 16) ||
+        (currentBiz?.bankShebaNumber &&
+          currentBiz.bankShebaNumber.replace(/\D/g, '').length >= 24)
+    );
+    if (!hasBank) {
       showToast(
-        'لطفاً ابتدا رمز عبور ثابت جدید (حداقل ۶ کاراکتر) را در کادر وارد کنید.',
-        'warning'
+        `قوانین رزرو ذخیره شد ✓ انتقال برای ثبت شماره کارت یا شبا جهت واریز بیعانه`
       );
+      setTimeout(() => navigate('/app/subscription'), 450);
       return;
     }
-    setIsSavingPass(true);
-    try {
-      const ok = await setAccountPassword(fixedPassword);
-      if (ok) {
-        setFixedPassword('');
-      }
-    } finally {
-      setIsSavingPass(false);
-    }
+
+    showToast('قوانین زمان‌بندی، لغو و بیعانه رزرو ذخیره شد ✓');
   };
 
-  const handleSendResetOtp = async () => {
-    const clean = normalizeIranMobileInput(resetPhone || authUser?.phone || '');
-    if (!isValidIranMobile(clean)) {
-      showToast('شماره موبایل ۱۱ رقمی معتبر وارد کنید.');
-      return;
-    }
-    setIsResetting(true);
-    try {
-      await requestOtpLogin(clean);
-      setResetPhone(clean);
-      setOtpSent(true);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'خطا در ارسال کد تایید.');
-    } finally {
-      setIsResetting(false);
-    }
-  };
-
-  const handleResetWithOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanPhone = normalizeIranMobileInput(resetPhone || authUser?.phone || '');
-    const cleanCode = toEnglishDigitsClient(resetOtpCode).replace(/\D/g, '').slice(0, 6);
-    setIsResetting(true);
-    try {
-      const ok = await resetPasswordWithOtp(cleanPhone, cleanCode, resetNewPass);
-      if (ok) {
-        setOtpSent(false);
-        setResetOtpCode('');
-        setResetNewPass('');
-      }
-    } finally {
-      setIsResetting(false);
-    }
-  };
+  const optionBtnClass = (selected: boolean) =>
+    `min-h-[40px] px-3 py-2 rounded-xl text-xs font-extrabold border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+      selected
+        ? 'bg-[#0057FF] text-white border-[#0057FF]'
+        : 'bg-white dark:bg-slate-900 text-[#061138] dark:text-slate-200 border-[#E2E8F0] dark:border-slate-700 hover:border-[#0057FF]/60'
+    }`;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 pb-6">
       <PageHeader
-        kicker="تنظیمات سالن · اعلان‌های پیامکی، قوانین نوبت‌دهی و امنیت حساب"
-        title="تنظیمات پنل کسب‌وکار، پیامک‌های خودکار و رمز عبور"
-        subtitle="مدیریت پیامک‌های تایید و یادآوری نوبت مشتریان، قوانین لغو رزرو و تنظیم رمز عبور ثابت حساب سالن"
+        kicker="رزرو و زمان‌بندی"
+        title="قوانین و تنظیمات رزرو"
+        subtitle="تعیین بازه مجاز ثبت نوبت، قوانین لغو و درصد بیعانه آنلاین"
         routePattern="/app/settings"
         breadcrumbs={[
           { label: 'پنل کسب‌وکار', href: '/app' },
-          { label: 'تنظیمات و قوانین' },
+          { label: 'قوانین و تنظیمات رزرو' },
         ]}
         actions={
           <div className="hidden lg:flex w-full items-center justify-between gap-3">
-            <h1 className="text-base font-black text-[#061138] dark:text-white">
-              تنظیمات و قوانین پنل کسب‌وکار
-            </h1>
+            <div className="min-w-0">
+              <h1 className="text-base font-black text-[#061138] dark:text-white">
+                قوانین و تنظیمات رزرو
+              </h1>
+              <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                بازه مجاز ثبت نوبت، مهلت لغو و درصد بیعانه آنلاین
+              </p>
+            </div>
             <ThemeToggleIconButton testId="business-rules-theme-toggle" />
           </div>
         }
       />
 
-      <div className="max-w-3xl space-y-5">
-        <PWAProfileInstallRow variant="card" />
-
-        <Tabs
-          activeTab={activeTab}
-          onChange={setActiveTab}
-          tabs={[
-            { id: 'notifications', label: 'پیامک‌های خودکار و اعلان‌ها' },
-            { id: 'security', label: 'تنظیم و بازیابی رمز عبور' },
-          ]}
-        />
-
-        {activeTab === 'notifications' ? (
-          <div className="space-y-5">
-            <BusinessNotificationPrefsPanel
-              businessId={currentBiz?.id}
-              onShowToast={showToast}
-            />
-
-            {/* خلاصه اعتبار پیامک سالن */}
-            <Card className="bg-gradient-to-l from-[#061138] via-[#0B1D56] to-[#0057FF] text-white border border-[#1E293B]">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#00E5FF]">
-                      <MessageSquare className="w-4 h-4" />
-                      <span>اعتبار پیامک سالن شما</span>
-                    </span>
-                    <ClickPopover
-                      iconOnly
-                      tone="dark"
-                      title="نحوه ارسال پیامک خدماتی و تبلیغاتی"
-                    >
-                      <p>
-                        پیامک‌های تایید رزرو و یادآوری ۲۴ ساعت قبل به صورت خودکار از خط خدماتی پلتفرم ارسال می‌شود. برای ارسال پیامک گروهی و تبلیغاتی به مشتریان می‌توانید بسته پیامک تهیه کنید.
-                      </p>
-                    </ClickPopover>
-                  </div>
-                  <h3 className="text-base sm:text-lg font-black text-white">
-                    پیامک تایید نوبت: خودکار و فعال · شارژ پیامک تبلیغاتی:{' '}
-                    {toPersianDigits(currentBiz?.extraSmsBalance ?? 0)} عدد
-                  </h3>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <Link
-                    to="/app/sms"
-                    className="px-3.5 py-2 rounded-xl bg-[#00E5FF] hover:bg-white text-[#061138] font-extrabold text-xs transition-colors"
-                  >
-                    پنل پیامک و شارژ بسته ←
-                  </Link>
-                </div>
-              </div>
-            </Card>
-
-            <Card padding="lg" className="space-y-4">
-              <div className="flex items-center gap-1.5">
-                <h3 className="text-sm font-extrabold text-[#061138]">
-                  تنظیمات ارسال پیامک خودکار برای مشتریان و مدیر سالن
-                </h3>
-                <ClickPopover
-                  iconOnly
-                  title="رویدادهای ارسال پیامک خودکار"
-                  tone="blue"
-                >
-                  <p>
-                    مشخص کنید در چه مراحلی (تایید نوبت، یادآوری ۲۴ ساعت قبل، اطلاع به موبایل مدیر یا تشکر پس از انجام خدمت) پیامک خودکار از خط خدماتی ارسال شود.
-                  </p>
-                </ClickPopover>
-              </div>
-              <div className="space-y-2.5 text-xs sm:text-sm text-[#061138]">
-                <label className="flex items-center justify-between gap-3 py-3 border-b border-[#E2E8F0] cursor-pointer">
-                  <div>
-                    <p className="font-extrabold text-[#061138]">
-                      ارسال پیامک تایید پس از تایید نوبت توسط سالن
-                    </p>
-                    <p className="text-[11px] text-[#64748B] mt-0.5">
-                      شامل نام سالن، تاریخ و ساعت مراجعه و کد رهگیری نوبت برای مشتری (بلافاصله پس از ثبت اولیه فقط برای مدیر سالن پیامک می‌رود)
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={smsOnBookingConfirm}
-                    onChange={(e) => setSmsOnBookingConfirm(e.target.checked)}
-                    className="accent-[#0057FF] w-4 h-4 shrink-0"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 py-3 border-b border-[#E2E8F0] cursor-pointer">
-                  <div>
-                    <p className="font-extrabold text-[#061138]">
-                      ارسال پیامک یادآور ۲۴ ساعت مانده به زمان مراجعه
-                    </p>
-                    <p className="text-[11px] text-[#64748B] mt-0.5">
-                      کاهش چشمگیر فراموشی نوبت و عدم حضور مشتری در سالن
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={smsReminder24h}
-                    onChange={(e) => setSmsReminder24h(e.target.checked)}
-                    className="accent-[#0057FF] w-4 h-4 shrink-0"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 py-3 border-b border-[#E2E8F0] cursor-pointer">
-                  <div>
-                    <p className="font-extrabold text-[#061138]">
-                      ارسال پیامک اطلاع‌رسانی ثبت نوبت جدید به موبایل مدیر سالن
-                    </p>
-                    <p className="text-[11px] text-[#64748B] mt-0.5">
-                      اطلاع فوری به شماره {currentBiz?.ownerPhone || authUser?.phone || 'مدیر سالن'} هنگام ثبت رزرو جدید
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={smsOwnerNewBookingAlert}
-                    onChange={(e) => setSmsOwnerNewBookingAlert(e.target.checked)}
-                    className="accent-[#0057FF] w-4 h-4 shrink-0"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 py-3 cursor-pointer">
-                  <div>
-                    <p className="font-extrabold text-[#061138]">
-                      ارسال پیامک تشکر و لینک ثبت نظر پس از انجام خدمت
-                    </p>
-                    <p className="text-[11px] text-[#64748B] mt-0.5">
-                      افزایش امتیاز و نظرات مثبت پروفایل سالن شما در تایم تو
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={smsThankYouAfterService}
-                    onChange={(e) => setSmsThankYouAfterService(e.target.checked)}
-                    className="accent-[#0057FF] w-4 h-4 shrink-0"
-                  />
-                </label>
-              </div>
-              <div className="pt-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => {
-                    showToast(
-                      'تنظیمات ارسال پیامک خودکار برای مشتریان و مدیر سالن ذخیره شد ✓'
-                    );
-                  }}
-                >
-                  ذخیره تنظیمات اعلان پیامکی
-                </Button>
-              </div>
-            </Card>
-          </div>
-        ) : activeTab === 'booking_rules' ? (
-          <Card padding="lg" className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#E2E8F0]">
-              <div className="flex items-center gap-1.5">
-                <h3 className="text-sm font-extrabold text-[#061138]">
-                  تنظیمات درصد بیعانه آنلاین و قوانین کنسلی نوبت
-                </h3>
-                <ClickPopover
-                  iconOnly
-                  wide
-                  title="قوانین بیعانه، بازگشت وجه به کیف پول و خسارت دیرکرد"
-                  tone="emerald"
-                >
-                  <div className="space-y-1.5">
-                    <p>
-                      تعیین درصد بیعانه و مهلت کنسلی کاملاً در اختیار شما به عنوان کارفرما است.
-                    </p>
-                    <p>
-                      در صورت لغو نوبت توسط مشتری در مهلت مجاز، مبلغ بیعانه به‌صورت خودکار به <strong>«کیف پول مشتری»</strong> برمی‌گردد تا دوباره نوبت رزرو کند یا درخواست تسویه بزند. اگر مشتری دیرتر از مهلت مجاز کنسل کند، قانون خسارت دیرکرد زیر اعمال می‌شود.
-                    </p>
-                  </div>
-                </ClickPopover>
-              </div>
-              <span className="px-2.5 py-1 rounded-full bg-[#EFF6FF] text-[#0057FF] border border-[#BFDBFE] text-[10px] font-black shrink-0">
-                بیعانه آنلاین الزامی: {toPersianDigits(depositPercentRule)}٪ ✓
-              </span>
+      <div className="max-w-2xl space-y-4">
+        {/* کارت یکپارچه قوانین رزرو با جداکننده‌های خطی مینیمال */}
+        <section className="rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-[#F1F5F9] dark:divide-slate-800 overflow-hidden">
+          {/* ۱. بازه مجاز ثبت نوبت (کمترین فاصله و حداکثر روز آینده) */}
+          <div className="p-4 sm:p-6 space-y-5">
+            <div>
+              <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                بازه زمانی مجاز رزرو نوبت
+              </h2>
+              <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                مشخص کنید مشتری از چه زمانی قبل و تا چند روز جلوتر می‌تواند آنلاین نوبت بگیرد.
+              </p>
             </div>
 
-            <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs sm:text-sm font-extrabold text-[#061138]">
-                    درصد بیعانه آنلاین هنگام ثبت نوبت:{' '}
-                    <span className="text-[#0057FF]">
-                      ({toPersianDigits(depositPercentRule)}٪ مبلغ کل خدمت)
-                    </span>
-                  </span>
-                  <ClickPopover
-                    iconOnly
-                    title="نحوه انتخاب ضریب بیعانه آنلاین"
-                    tone="blue"
-                  >
-                    <p>
-                      یکی از ۴ ضریب پیشنهادی (حداقل ۲۰٪ مبلغ کل خدمت) را انتخاب کنید. مبلغ بیعانه هنگام رزرو از مشتری دریافت و از صورت‌حساب حضوری او در سالن کسر می‌شود.
-                    </p>
-                  </ClickPopover>
-                </div>
+            {/* کمترین فاصله تا نوبت */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <label className="text-xs font-extrabold text-[#061138] dark:text-slate-100">
+                  کمترین فاصله تا شروع نوبت
+                </label>
+                <span className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                  {formatMinNoticeSummary(minAdvanceNoticeMinutes)}
+                </span>
               </div>
 
-              {/* ضرایب پیشنهادی استاندارد */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {[
-                  { pct: 20, label: '۲۰٪ (حداقل پیشنهاد)' },
-                  { pct: 30, label: '۳۰٪ (متعادل)' },
-                  { pct: 50, label: '۵۰٪ (نصف مبلغ)' },
-                  { pct: 100, label: '۱۰۰٪ پرداخت کامل' },
-                ].map((preset) => {
-                  const isSelected = depositPercentRule === preset.pct;
+              <div className="flex flex-wrap gap-2">
+                {minNoticePresets.map((opt) => {
+                  const selected =
+                    !showCustomMinNotice && minAdvanceNoticeMinutes === opt.value;
                   return (
                     <button
-                      key={preset.pct}
-                      id={`set-deposit-preset-${preset.pct}`}
+                      key={opt.value}
                       type="button"
-                      onClick={() => setDepositPercentRule(preset.pct)}
-                      className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-sm'
-                          : 'bg-white text-[#061138] border-[#CBD5E1] hover:border-[#0057FF]'
-                      }`}
+                      onClick={() => {
+                        setMinAdvanceNoticeMinutes(opt.value);
+                        setShowCustomMinNotice(false);
+                      }}
+                      className={optionBtnClass(selected)}
                     >
-                      {preset.label}
+                      {opt.label}
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => setShowCustomMinNotice((v) => !v)}
+                  className={optionBtnClass(showCustomMinNotice)}
+                >
+                  دلخواه
+                </button>
               </div>
-            </div>
 
-            <FormField
-              id="set-cancel"
-              label="حداقل مهلت مجاز برای لغو نوبت توسط مشتری (با بازگشت کامل ۱۰۰٪ بیعانه)"
-              hint="مشتری تا این ساعت مانده به زمان نوبت می‌تواند بدون جریمه نوبت را لغو کند و بیعانه فوراً به کیف پول او برمی‌گردد"
-            >
-              <Select
-                id="set-cancel"
-                value={String(cancellationDeadlineHours)}
-                onChange={(e) =>
-                  setCancellationDeadlineHours(Number(e.target.value))
-                }
-                options={[
-                  { value: '3', label: 'تا ۳ ساعت پیش از شروع نوبت' },
-                  { value: '6', label: 'تا ۶ ساعت پیش از شروع نوبت' },
-                  { value: '12', label: 'تا ۱۲ ساعت پیش از شروع نوبت' },
-                  { value: '24', label: 'تا ۲۴ ساعت پیش از شروع نوبت (پیشنهادی)' },
-                  { value: '48', label: 'تا ۴۸ ساعت پیش از شروع نوبت' },
-                ]}
-              />
-            </FormField>
-
-            <FormField
-              id="set-late-penalty"
-              label="قانون کنسلی دیرهنگام (اگر مشتری کمتر از مهلت بالا مانده به نوبت لغو کند)"
-              hint="برای جلوگیری از سوخت شدن وقت متخصص در کنسلی‌های دقیقه نودی"
-            >
-              <Select
-                id="set-late-penalty"
-                value={String(lateCancellationPenaltyPercent)}
-                onChange={(e) =>
-                  setLateCancellationPenaltyPercent(Number(e.target.value))
-                }
-                options={[
-                  {
-                    value: '0',
-                    label: 'بدون جریمه — بازگشت ۱۰۰٪ بیعانه به کیف پول مشتری',
-                  },
-                  {
-                    value: '30',
-                    label:
-                      'کسر ۳۰٪ خسارت دیرکرد برای سالن و بازگشت ۷۰٪ بیعانه به کیف پول مشتری',
-                  },
-                  {
-                    value: '50',
-                    label:
-                      'کسر ۵۰٪ خسارت دیرکرد برای سالن و بازگشت ۵۰٪ بیعانه به کیف پول مشتری',
-                  },
-                  {
-                    value: '100',
-                    label:
-                      'عدم بازگشت بیعانه — کل بیعانه (۱۰۰٪) برای سالن در کنسلی دیرهنگام',
-                  },
-                ]}
-              />
-            </FormField>
-
-            <FormField
-              id="set-min-advance-notice"
-              label="حداقل فاصله زمانی مجاز قبل از نوبت (قانون رزرو)"
-              hint="مشتری فقط می‌تواند ساعاتی را رزرو کند که حداقل به اندازه این زمان با لحظه فعلی فاصله دارند"
-            >
-              <Select
-                id="set-min-advance-notice"
-                value={String(minAdvanceNoticeMinutes)}
-                onChange={(e) =>
-                  setMinAdvanceNoticeMinutes(Number(e.target.value))
-                }
-                options={[
-                  { value: '0', label: 'رزرو آنی (بدون محدودیت)' },
-                  { value: '30', label: 'حداقل ۳۰ دقیقه قبل از نوبت' },
-                  { value: '60', label: 'حداقل ۱ ساعت قبل از نوبت (پیشنهادی)' },
-                  { value: '120', label: 'حداقل ۲ ساعت قبل از نوبت' },
-                  { value: '240', label: 'حداقل ۴ ساعت قبل از نوبت' },
-                  { value: '360', label: 'حداقل ۶ ساعت قبل از نوبت' },
-                  { value: '720', label: 'حداقل ۱۲ ساعت قبل از نوبت' },
-                  { value: '1440', label: 'حداقل ۲۴ ساعت قبل از نوبت' },
-                  { value: '2880', label: 'حداقل ۴۸ ساعت قبل از نوبت' },
-                ]}
-              />
-            </FormField>
-
-            <FormField
-              id="set-max-future-days"
-              label="حداکثر بازه مجاز رزرو در آینده"
-              hint="مشتریان تا چند روز آینده می‌توانند در تقویم آنلاین نوبت ثبت کنند"
-            >
-              <Select
-                id="set-max-future-days"
-                value={String(maxFutureBookingDays)}
-                onChange={(e) => setMaxFutureBookingDays(Number(e.target.value))}
-                options={[
-                  { value: '7', label: 'تا ۷ روز آینده' },
-                  { value: '14', label: 'تا ۱۴ روز آینده' },
-                  { value: '30', label: 'تا ۳۰ روز آینده (پیشنهادی)' },
-                  { value: '60', label: 'تا ۶۰ روز آینده' },
-                  { value: '90', label: 'تا ۹۰ روز آینده' },
-                ]}
-              />
-            </FormField>
-
-            <FormField
-              id="set-buffer"
-              label="فاصله استراحت بین دو نوبت متوالی"
-              hint="این زمان برای آماده‌سازی میز کار بین دو مراجع در نظر گرفته می‌شود"
-            >
-              <Select
-                id="set-buffer"
-                defaultValue="15"
-                options={[
-                  { value: '0', label: 'بدون فاصله' },
-                  { value: '15', label: '۱۵ دقیقه' },
-                  { value: '30', label: '۳۰ دقیقه' },
-                ]}
-              />
-            </FormField>
-
-            <div className="pt-2">
-              <Button
-                variant="primary"
-                onClick={() => {
-                  const safePercent = normalizeDepositPercent(depositPercentRule);
-                  setDepositPercentRule(safePercent);
-                  if (currentBiz) {
-                    updateBusinessProfile(currentBiz.id, {
-                      depositEnabled: true,
-                      depositPercent: safePercent,
-                      cancellationDeadlineHours,
-                      lateCancellationPenaltyPercent,
-                      minAdvanceNoticeMinutes,
-                      maxFutureBookingDays,
-                    });
-                  }
-
-                  const hasBank = Boolean(
-                    (currentBiz?.bankCardNumber &&
-                      currentBiz.bankCardNumber.replace(/\D/g, '').length >=
-                        16) ||
-                      (currentBiz?.bankShebaNumber &&
-                        currentBiz.bankShebaNumber.replace(/\D/g, '').length >=
-                          24)
-                  );
-                  if (!hasBank) {
-                    showToast(
-                      `قوانین بیعانه (${toPersianDigits(safePercent)}٪) ذخیره شد ✓ انتقال خودکار به بخش ثبت شماره کارت و شبا جهت واریز بیعانه‌ها`
-                    );
-                    setTimeout(
-                      () => navigate('/app/subscription'),
-                      450
-                    );
-                    return;
-                  }
-
-                  showToast(
-                    `قوانین بیعانه (${toPersianDigits(safePercent)}٪)، مهلت کنسلی و جریمه دیرکرد سالن با موفقیت ذخیره شد ✓`
-                  );
-                }}
-              >
-                ذخیره قوانین بیعانه و کنسلی سالن
-              </Button>
-            </div>
-          </Card>
-        ) : (
-          <div className="space-y-5">
-            <Card padding="lg" className="space-y-4 border-2 border-[#0057FF]/25">
-              <div className="space-y-1">
-                <h3 className="text-sm sm:text-base font-extrabold text-[#061138]">
-                  ۱. تعریف یا تغییر مستقیم رمز عبور ثابت حساب کسب‌وکار
-                </h3>
-                <p className="text-xs text-[#64748B]">
-                  با تعریف رمز عبور ثابت، در مراجعات بعدی بدون نیاز به کد پیامکی می‌توانید وارد پنل مدیریت سالن شوید.
-                </p>
-              </div>
-              <form onSubmit={handleSetPassword} className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
-                <div className="flex-1">
-                  <FormField id="biz-set-pass" label="رمز عبور ثابت جدید (حداقل ۶ کاراکتر)" required>
-                    <Input
-                      id="biz-set-pass"
-                      type="password"
-                      dir="ltr"
-                      placeholder="حداقل ۶ کاراکتر..."
-                      value={fixedPassword}
-                      onChange={(e) => setFixedPassword(e.target.value)}
-                    />
-                  </FormField>
+              {showCustomMinNotice ? (
+                <div className="flex items-center gap-2 pt-1 max-w-xs">
+                  <Input
+                    id="set-min-advance-custom"
+                    type="number"
+                    dir="ltr"
+                    min={0}
+                    max={10080}
+                    value={minAdvanceNoticeMinutes}
+                    onChange={(e) =>
+                      setMinAdvanceNoticeMinutes(
+                        Math.max(0, Math.min(10080, Number(e.target.value) || 0))
+                      )
+                    }
+                    className="tabular-nums"
+                  />
+                  <span className="text-xs font-bold text-[#64748B] dark:text-slate-400 whitespace-nowrap shrink-0">
+                    دقیقه قبل از نوبت
+                  </span>
                 </div>
-                <Button type="submit" variant="primary" isLoading={isSavingPass}>
-                  ذخیره رمز عبور ثابت
-                </Button>
-              </form>
-            </Card>
+              ) : null}
+            </div>
 
-            <Card padding="lg" className="space-y-4">
-              <div className="space-y-1">
-                <h3 className="text-sm sm:text-base font-extrabold text-[#061138]">
-                  ۲. فراموشی رمز عبور / بازنشانی رمز با کد تایید پیامکی
-                </h3>
-                <p className="text-xs text-[#64748B]">
-                  اگر رمز عبور قبلی را فراموش کرده‌اید، با دریافت کد پیامکی به شماره موبایل خود رمز جدید ثبت کنید:
+            {/* رزرو تا چند روز آینده */}
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <label className="text-xs font-extrabold text-[#061138] dark:text-slate-100">
+                  امکان رزرو تا چند روز جلوتر
+                </label>
+                <span className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                  تا {toPersianDigits(maxFutureBookingDays)} روز آینده
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {maxFuturePresets.map((opt) => {
+                  const selected =
+                    !showCustomMaxFuture && maxFutureBookingDays === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        setMaxFutureBookingDays(opt.value);
+                        setShowCustomMaxFuture(false);
+                      }}
+                      className={optionBtnClass(selected)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setShowCustomMaxFuture((v) => !v)}
+                  className={optionBtnClass(showCustomMaxFuture)}
+                >
+                  دلخواه
+                </button>
+              </div>
+
+              {showCustomMaxFuture ? (
+                <div className="flex items-center gap-2 pt-1 max-w-xs">
+                  <Input
+                    id="set-max-future-custom"
+                    type="number"
+                    dir="ltr"
+                    min={1}
+                    max={365}
+                    value={maxFutureBookingDays}
+                    onChange={(e) =>
+                      setMaxFutureBookingDays(
+                        Math.max(1, Math.min(365, Number(e.target.value) || 30))
+                      )
+                    }
+                    className="tabular-nums"
+                  />
+                  <span className="text-xs font-bold text-[#64748B] dark:text-slate-400 whitespace-nowrap shrink-0">
+                    روز آینده
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* ۲. قوانین لغو نوبت و خسارت دیرهنگام */}
+          <div className="p-4 sm:p-6 space-y-5">
+            <div>
+              <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                قوانین لغو نوبت
+              </h2>
+              <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                مهلت لغو رایگان با بازگشت کامل بیعانه به کیف پول مشتری و میزان خسارت لغو دیرهنگام
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <label className="text-xs font-extrabold text-[#061138] dark:text-slate-100">
+                  مهلت لغو رایگان توسط مشتری
+                </label>
+                <span className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                  تا {toPersianDigits(cancellationDeadlineHours)} ساعت قبل از نوبت
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {CANCELLATION_DEADLINE_HOURS_OPTIONS.map((opt) => {
+                  const selected =
+                    !showCustomCancelHours &&
+                    cancellationDeadlineHours === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        setCancellationDeadlineHours(opt.value);
+                        setShowCustomCancelHours(false);
+                      }}
+                      className={optionBtnClass(selected)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setShowCustomCancelHours((v) => !v)}
+                  className={optionBtnClass(showCustomCancelHours)}
+                >
+                  دلخواه
+                </button>
+              </div>
+
+              {showCustomCancelHours ? (
+                <div className="flex items-center gap-2 pt-1 max-w-xs">
+                  <Input
+                    id="set-cancel-hours-custom"
+                    type="number"
+                    dir="ltr"
+                    min={0}
+                    max={168}
+                    value={cancellationDeadlineHours}
+                    onChange={(e) =>
+                      setCancellationDeadlineHours(
+                        Math.max(0, Math.min(168, Number(e.target.value) || 0))
+                      )
+                    }
+                    className="tabular-nums"
+                  />
+                  <span className="text-xs font-bold text-[#64748B] dark:text-slate-400 whitespace-nowrap shrink-0">
+                    ساعت قبل از نوبت
+                  </span>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              <label className="block text-xs font-extrabold text-[#061138] dark:text-slate-100">
+                خسارت لغو دیرهنگام (کمتر از مهلت بالا)
+              </label>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {LATE_CANCEL_PENALTY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setLateCancellationPenaltyPercent(opt.value)}
+                    className={optionBtnClass(
+                      lateCancellationPenaltyPercent === opt.value
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <p className="text-[11px] text-[#64748B] dark:text-slate-400 leading-relaxed">
+                {activePenaltyMeta.summary}
+              </p>
+            </div>
+          </div>
+
+          {/* ۳. درصد بیعانه آنلاین */}
+          <div className="p-4 sm:p-6 space-y-3.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                  درصد بیعانه آنلاین
+                </h2>
+                <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                  هنگام رزرو دریافت و از صورت‌حساب حضوری مشتری کسر می‌شود.
                 </p>
               </div>
-              <form onSubmit={handleResetWithOtp} className="space-y-4">
-                <FormField id="biz-reset-phone" label="شماره موبایل صاحب کسب‌وکار" required>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      id="biz-reset-phone"
-                      dir="ltr"
-                      maxLength={11}
-                      placeholder="09131234567"
-                      value={resetPhone}
-                      onChange={(e) => setResetPhone(normalizeIranMobileInput(e.target.value))}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void handleSendResetOtp()}
-                      disabled={isResetting}
-                    >
-                      {otpSent ? 'ارسال مجدد کد' : 'دریافت کد پیامکی'}
-                    </Button>
-                  </div>
-                </FormField>
+              <span className="text-xs font-black text-[#0057FF] tabular-nums">
+                {toPersianDigits(depositPercentRule)}٪ مبلغ خدمت
+              </span>
+            </div>
 
-                {otpSent ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <FormField id="biz-reset-code" label="کد ۶ رقمی پیامک‌شده" required>
-                      <Input
-                        id="biz-reset-code"
-                        dir="ltr"
-                        maxLength={6}
-                        placeholder="123456"
-                        value={resetOtpCode}
-                        onChange={(e) => setResetOtpCode(e.target.value)}
-                      />
-                    </FormField>
-                    <FormField id="biz-reset-newpass" label="رمز عبور جدید" required>
-                      <Input
-                        id="biz-reset-newpass"
-                        type="password"
-                        dir="ltr"
-                        placeholder="حداقل ۶ کاراکتر"
-                        value={resetNewPass}
-                        onChange={(e) => setResetNewPass(e.target.value)}
-                      />
-                    </FormField>
-                    <div className="sm:col-span-2">
-                      <Button type="submit" variant="primary" isLoading={isResetting}>
-                        تایید کد و ثبت رمز عبور جدید
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-              </form>
-            </Card>
+            <div className="grid grid-cols-4 gap-2">
+              {[
+                { pct: 20, label: '۲۰٪' },
+                { pct: 30, label: '۳۰٪' },
+                { pct: 50, label: '۵۰٪' },
+                { pct: 100, label: '۱۰۰٪' },
+              ].map((preset) => (
+                <button
+                  key={preset.pct}
+                  id={`set-deposit-preset-${preset.pct}`}
+                  type="button"
+                  onClick={() => setDepositPercentRule(preset.pct)}
+                  className={optionBtnClass(depositPercentRule === preset.pct)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
-        )}
+
+          {/* نوار ذخیره */}
+          <div className="px-4 py-4 sm:px-6 bg-[#FAFBFD] dark:bg-slate-900/60 flex items-center justify-between gap-3">
+            <span className="text-xs text-[#64748B] dark:text-slate-400">
+              {hasUnsavedChanges
+                ? 'تغییرات ذخیره‌نشده دارید'
+                : 'تنظیمات روی صفحه رزرو فعال است'}
+            </span>
+            <Button
+              type="button"
+              variant="primary"
+              onClick={handleSaveBookingRules}
+              className="whitespace-nowrap shrink-0"
+            >
+              ذخیره قوانین رزرو
+            </Button>
+          </div>
+        </section>
+
+        {/* دسترسی سریع به بخش‌های منتقل‌شده */}
+        <nav
+          aria-label="بخش‌های مرتبط"
+          className="rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-[#F1F5F9] dark:divide-slate-800 overflow-hidden"
+        >
+          <Link
+            to="/app/sms?view=auto"
+            className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <MessageSquare className="w-4 h-4 text-[#0057FF] shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-[#061138] dark:text-white truncate">
+                  پیامک‌های خودکار و اعلان‌ها
+                </p>
+                <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
+                  مدیریت پیامک تایید، یادآور ۲۴ ساعته و اعلان‌های مرورگر
+                </p>
+              </div>
+            </div>
+            <ChevronLeft className="w-4 h-4 text-[#94A3B8] shrink-0" />
+          </Link>
+
+          <Link
+            to="/app/profile#security"
+            className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <Lock className="w-4 h-4 text-[#0057FF] shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-[#061138] dark:text-white truncate">
+                  امنیت و رمز عبور حساب
+                </p>
+                <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
+                  تنظیم رمز ثابت ورود و بازیابی رمز با پیامک
+                </p>
+              </div>
+            </div>
+            <ChevronLeft className="w-4 h-4 text-[#94A3B8] shrink-0" />
+          </Link>
+        </nav>
       </div>
     </div>
   );

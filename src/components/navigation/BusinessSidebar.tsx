@@ -104,7 +104,7 @@ export const BUSINESS_NAV_ITEMS: BusinessSidebarItem[] = [
   },
   {
     to: '/app/sms',
-    label: 'ارسال پیامک',
+    label: 'پیامک‌ها و اعلان‌ها',
     icon: <MessageSquare className="w-4 h-4" />,
     group: 'مشتریان',
   },
@@ -142,7 +142,7 @@ export const BUSINESS_NAV_ITEMS: BusinessSidebarItem[] = [
   },
   {
     to: '/app/settings',
-    label: 'تنظیمات و قوانین',
+    label: 'قوانین و تنظیمات رزرو',
     icon: <Settings className="w-4 h-4" />,
     group: 'تنظیمات',
   },

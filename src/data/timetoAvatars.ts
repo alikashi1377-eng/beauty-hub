@@ -112,6 +112,67 @@ export function getOrderedAvatarsForGender(
   return getAvatarsForGender(gender);
 }
 
+function extractTimetoAvatarId(value?: string | null): string | undefined {
+  const clean = String(value || '').trim();
+  if (!clean) return undefined;
+  const direct = TIMETO_CUSTOMER_AVATARS.find(
+    (a) => a.src === clean || a.id === clean
+  );
+  if (direct) return direct.id;
+  const tokenMatch =
+    clean.match(/timeto[_-]avatar[_-]([fm][1-4])/i) ||
+    clean.match(/timeto-([fm][1-4])/i);
+  if (tokenMatch?.[1]) {
+    return `timeto-${tokenMatch[1].toLowerCase()}`;
+  }
+  return undefined;
+}
+
+export function findCustomerAvatarByUrlOrId(
+  avatarUrl?: string | null,
+  avatarId?: string | null
+): TimetoCustomerAvatar | undefined {
+  const idFromUrl = extractTimetoAvatarId(avatarUrl);
+  if (idFromUrl) {
+    const matched = TIMETO_CUSTOMER_AVATARS.find((a) => a.id === idFromUrl);
+    if (matched) return matched;
+  }
+  const idFromParam = extractTimetoAvatarId(avatarId);
+  if (idFromParam) {
+    return TIMETO_CUSTOMER_AVATARS.find((a) => a.id === idFromParam);
+  }
+  return undefined;
+}
+
+export function resolveCustomerAvatarSrc(params: {
+  avatarUrl?: string | null;
+  fallbackAvatarUrl?: string | null;
+  avatarId?: string | null;
+  gender?: 'FEMALE' | 'MALE' | string | null;
+}): string {
+  const primaryMatched = findCustomerAvatarByUrlOrId(params.avatarUrl);
+  if (primaryMatched) return primaryMatched.src;
+
+  const cleanPrimary = String(params.avatarUrl || '').trim();
+  if (cleanPrimary) return cleanPrimary;
+
+  const fallbackMatched = findCustomerAvatarByUrlOrId(
+    params.fallbackAvatarUrl,
+    params.avatarId
+  );
+  if (fallbackMatched) return fallbackMatched.src;
+
+  const cleanFallback = String(params.fallbackAvatarUrl || '').trim();
+  if (cleanFallback) return cleanFallback;
+
+  const normalizedGender: 'FEMALE' | 'MALE' =
+    params.gender === 'MALE' ? 'MALE' : 'FEMALE';
+  return (
+    getAvatarsForGender(normalizedGender)[0]?.src ||
+    TIMETO_CUSTOMER_AVATARS[0].src
+  );
+}
+
 export const TIMETO_CUSTOMER_HERO_BANNER = customerHeroBanner;
 export const TIMETO_CUSTOMER_SLOGAN_BANNER = customerSloganBanner;
 export const TIMETO_CUSTOMER_EXPERIENCE_BANNER = customerExperienceBanner;

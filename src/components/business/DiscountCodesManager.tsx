@@ -38,7 +38,10 @@ import {
   normalizeDiscountCode,
 } from '../../utils/discountCodeLogic';
 import {
+  formatNumericInputWithCommas,
   formatPriceToman as formatToman,
+  parseNumericInput,
+  toEnglishDigitsClient,
   toPersianDigits,
 } from '../../utils/formatters';
 
@@ -163,7 +166,11 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
     );
     setTitleInput(preset.defaultTitle);
     setDiscountType(preset.discountType);
-    setValueInput(String(preset.discountValue));
+    setValueInput(
+      preset.discountType === 'FIXED'
+        ? formatNumericInputWithCommas(preset.discountValue)
+        : String(preset.discountValue)
+    );
     setAppliesToAllServices(preset.applyToAllServices);
     if (!preset.applyToAllServices) {
       setShowServiceScope(true);
@@ -282,7 +289,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
 
   const handleGenerateCode = () => {
     const prefix = discountType === 'PERCENT' ? 'OFF' : 'GIFT';
-    const numericVal = Math.round(Number(valueInput.replace(/[^\d]/g, '')) || 0);
+    const numericVal = Math.round(parseNumericInput(valueInput));
     setCodeInput(
       generateSuggestedDiscountCode(
         prefix,
@@ -357,7 +364,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
 
   const plainSummaryText = useMemo(() => {
     const cleanCode = normalizeDiscountCode(codeInput) || 'کد شما';
-    const numericVal = Math.round(Number(valueInput.replace(/[^\d]/g, '')) || 0);
+    const numericVal = Math.round(parseNumericInput(valueInput));
     const amountText =
       numericVal > 0
         ? discountType === 'PERCENT'
@@ -412,7 +419,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
     setFormError(null);
 
     const normalizedCode = normalizeDiscountCode(codeInput);
-    const numericVal = Math.round(Number(valueInput.replace(/[^\d]/g, '')) || 0);
+    const numericVal = Math.round(parseNumericInput(valueInput));
     const maxDiscountVal = Math.round(
       Number(maxDiscountInput.replace(/[^\d]/g, '')) || 0
     );
@@ -685,7 +692,13 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
               <div className="inline-flex shrink-0 rounded-xl bg-stone-100 p-0.5 border border-stone-200">
                 <button
                   type="button"
-                  onClick={() => setDiscountType('PERCENT')}
+                  onClick={() => {
+                    setDiscountType('PERCENT');
+                    setValueInput((prev) => {
+                      const n = parseNumericInput(prev);
+                      return n > 0 ? String(n) : '';
+                    });
+                  }}
                   className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold transition-all cursor-pointer ${
                     discountType === 'PERCENT'
                       ? 'bg-white text-rose-700 shadow-2xs'
@@ -696,7 +709,10 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDiscountType('FIXED')}
+                  onClick={() => {
+                    setDiscountType('FIXED');
+                    setValueInput((prev) => formatNumericInputWithCommas(prev));
+                  }}
                   className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold transition-all cursor-pointer ${
                     discountType === 'FIXED'
                       ? 'bg-white text-rose-700 shadow-2xs'
@@ -712,11 +728,15 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                 dir="ltr"
                 value={valueInput}
                 onChange={(e) =>
-                  setValueInput(e.target.value.replace(/[^\d]/g, ''))
+                  setValueInput(
+                    discountType === 'FIXED'
+                      ? formatNumericInputWithCommas(e.target.value)
+                      : toEnglishDigitsClient(e.target.value).replace(/[^\d]/g, '')
+                  )
                 }
-                placeholder={discountType === 'PERCENT' ? '20' : '150000'}
+                placeholder={discountType === 'PERCENT' ? '20' : '150,000'}
                 data-testid="discount-value-input"
-                className="min-w-0 flex-1 w-full rounded-xl border border-stone-300 bg-stone-50/60 px-3 py-2 text-xs sm:text-sm font-bold text-stone-900 focus:border-rose-500 focus:bg-white focus:outline-none"
+                className="min-w-0 flex-1 w-full rounded-xl border border-stone-300 bg-stone-50/60 px-3 py-2 text-xs sm:text-sm font-bold tabular-nums text-stone-900 focus:border-rose-500 focus:bg-white focus:outline-none"
               />
             </div>
           </div>

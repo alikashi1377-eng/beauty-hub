@@ -92,7 +92,7 @@ export const SETTINGS_HUB_SUBPAGE_META: Record<
   },
   '/app/sms': {
     category: 'بازاریابی و مشتریان',
-    title: 'ارسال پیامک مشتریان',
+    title: 'پیامک‌ها و اعلان‌ها',
   },
   '/app/campaigns': {
     category: 'بازاریابی و مشتریان',
@@ -111,8 +111,8 @@ export const SETTINGS_HUB_SUBPAGE_META: Record<
     title: 'دوره‌ها و ورکشاپ‌های آموزشی',
   },
   '/app/settings': {
-    category: 'تنظیمات و پشتیبانی',
-    title: 'تنظیمات، قوانین و تیکت',
+    category: 'رزرو و زمان‌بندی',
+    title: 'قوانین و تنظیمات رزرو',
   },
 };
 
