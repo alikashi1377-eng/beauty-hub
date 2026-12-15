@@ -123,12 +123,14 @@ import { validateReviewContent } from '../utils/reviewModeration';
 import {
   calculateBookingFinancialBreakdown,
   computeBusinessFinancialDossier,
+  computeSmsDeduction,
   FREE_TRIAL_DAYS_QUOTA,
   isAppointmentEligibleForSettlement,
   normalizeDepositPercent,
   resolveAppointmentFinancialBreakdown,
   resolveBusinessCommissionMeta,
   resolveBusinessSubscriptionQuotaStatus,
+  resolveCanonicalSmsPackage,
   TIMETO_MONTHLY_PACKAGES,
   validateServiceAntiFraud,
 } from '../utils/financialEngine';
@@ -5608,16 +5610,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         : null;
 
       const nowMs = Date.now();
-      const planExpiresAtMs = nowMs + 30 * 24 * 60 * 60 * 1000;
+      const prevExpiryMs = Number(targetBiz?.planExpiresAtMs) || 0;
+      const planStartBaseMs = Math.max(nowMs, prevExpiryMs);
+      const planExpiresAtMs = planStartBaseMs + 30 * 24 * 60 * 60 * 1000;
 
       updateBusinessProfile(order.businessId, {
         subscriptionPlan: foundPlan?.name || pkgSpec?.name || order.itemTitle,
         subscriptionStatus: SubscriptionStatus.Active,
         trialDaysRemaining: 30,
+        planCycleStartedAtMs: nowMs,
         planExpiresAtMs,
-        ...(bonusSms > 0
-          ? { extraSmsBalance: (targetBiz?.extraSmsBalance ?? 0) + bonusSms }
-          : {}),
+        // بازنشانی سهمیه پیامک هدیه دوره جدید بدون تغییر یا دوباره‌شماری اعتبار شارژ خریداری‌شده
+        planSmsUsedInCycle: 0,
         ...(resolvedOwner
           ? {
               referralCode: resolvedOwner.code,
@@ -5772,13 +5776,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       noticeTitle = `بسته تبلیغاتی «${order.itemTitle}» فعال شد`;
       noticeMessage = `نمایش ویژه کسب‌وکار شما به مدت ${duration.toLocaleString('fa-IR')} روز فعال شد.`;
     } else if (order.itemType === 'SMS_PACK') {
-      const addedSms = order.requestedSmsCount || 50;
-      const nextBalance = (targetBiz?.extraSmsBalance ?? 0) + addedSms;
+      const canonicalSmsPkg = resolveCanonicalSmsPackage({
+        itemId: order.itemId,
+        smsCount: order.requestedSmsCount,
+      });
+      const addedSms =
+        typeof order.requestedSmsCount === 'number' && order.requestedSmsCount > 0
+          ? Math.round(order.requestedSmsCount)
+          : canonicalSmsPkg.smsCount;
+      const nextBalance = Math.max(0, targetBiz?.extraSmsBalance ?? 0) + addedSms;
       updateBusinessProfile(order.businessId, {
         extraSmsBalance: nextBalance,
       });
       noticeTitle = `بسته ${addedSms.toLocaleString('fa-IR')} پیامکی فعال شد`;
-      noticeMessage = `مقدار ${addedSms.toLocaleString('fa-IR')} پیامک به پنل بازاریابی شما اضافه شد. موجودی جدید: ${nextBalance.toLocaleString('fa-IR')} پیامک.`;
+      noticeMessage = `مقدار ${addedSms.toLocaleString('fa-IR')} پیامک بدون انقضا به پنل بازاریابی شما اضافه شد. اعتبار شارژ جدید: ${nextBalance.toLocaleString('fa-IR')} پیامک.`;
     } else if (order.itemType === 'WORKSHOPS_ADDON') {
       const duration = order.requestedDurationDays || 30;
       const expiresAtMs = Date.now() + duration * 24 * 60 * 60 * 1000;
@@ -7331,7 +7342,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           let res;
           try {
             res = await realApiClient.createSpecialist(item);
-          } catch {
+          } catch (firstErr) {
+            if (
+              firstErr instanceof ApiClientError &&
+              firstErr.status >= 400 &&
+              firstErr.status < 500
+            ) {
+              throw firstErr;
+            }
             await new Promise((r) => setTimeout(r, 300));
             res = await realApiClient.createSpecialist(item);
           }
@@ -7353,6 +7371,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           });
           showToast(`متخصص «${res.item.fullName}» در پایگاه داده ثبت شد.`);
         } catch (err) {
+          // برگرداندن متخصص آزمایشی در صورت رد شدن درخواست در سرور (مثلاً تکمیل ظرفیت پلن)
+          setSpecialists((prev) => {
+            const rolledBack = prev.filter((sp) => sp.id !== fallbackItem.id);
+            persistLocalSpecialists(rolledBack);
+            return rolledBack;
+          });
           showToast(
             err instanceof ApiClientError && err.message
               ? err.message
@@ -10560,37 +10584,90 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return false;
     }
 
-    // قفل ضدتقلب پیامک تبلیغاتی: ارسال پیامک انبوه باشگاه مشتریان صرفاً از شارژ بسته پیامکی خریداری‌شده کسر می‌شود
-    const purchasedSmsQuota = targetBiz.extraSmsBalance ?? 0;
-    const usedSoFar = targetBiz.smsSentCount ?? 0;
-    const remainingQuota = Math.max(0, purchasedSmsQuota - usedSoFar);
+    // کسر دقیق دوکیف‌پولی: ابتدا سهمیه هدیه دوره فعلی و سپس اعتبار بسته‌های پیامکی بدون انقضا
+    const deduction = computeSmsDeduction({
+      business: targetBiz,
+      appointments,
+      activePlanId,
+      recipientCount: cleanPhones.length,
+    });
 
-    if (cleanPhones.length > remainingQuota) {
+    if (!deduction.ok) {
       showToast(
-        `ظرفیت بسته پیامکی تبلیغاتی شما (${remainingQuota} پیامک باقی‌مانده) کمتر از تعداد گیرندگان انتخابی (${cleanPhones.length} نفر) است. لطفاً ابتدا از همین صفحه بسته پیامک تهیه کنید.`,
+        `موجودی پیامک قابل ارسال شما (${toPersianDigits(deduction.remainingBefore)} پیامک) کمتر از تعداد گیرندگان انتخابی (${toPersianDigits(cleanPhones.length)} نفر) است. لطفاً ابتدا از بخش شارژ پیامک بسته تهیه کنید.`,
         'warning'
       );
       return false;
     }
 
-    const nextSentCount = usedSoFar + cleanPhones.length;
+    let finalSentCount = deduction.nextSmsSentCount;
+    let finalPlanUsed = deduction.nextPlanSmsUsedInCycle;
+    let finalExtraBalance = deduction.nextExtraSmsBalance;
 
     if (dataMode === 'real') {
       try {
-        await realApiClient.sendBusinessSms({
+        const apiRes = await realApiClient.sendBusinessSms({
           businessId: targetBiz.id,
           recipientPhones: cleanPhones,
           messageText: input.messageText.trim(),
           templateTitle: input.templateTitle,
         });
-      } catch {
-        // در صورت عدم اتصال خط خدماتی انبوه، لاگ مصرف ثبت می‌شود
+        if (typeof apiRes.smsSentCount === 'number') {
+          finalSentCount = apiRes.smsSentCount;
+        }
+        if (typeof apiRes.planSmsUsedInCycle === 'number') {
+          finalPlanUsed = apiRes.planSmsUsedInCycle;
+        }
+        if (typeof apiRes.extraSmsBalance === 'number') {
+          finalExtraBalance = apiRes.extraSmsBalance;
+        }
+      } catch (err) {
+        if (
+          err instanceof ApiClientError &&
+          (err.errorCode === 'INSUFFICIENT_SMS_BALANCE' ||
+            err.status === 400 ||
+            err.status === 403)
+        ) {
+          showToast(
+            err.message ||
+              'موجودی پیامک شما کافی نیست. لطفاً ابتدا بسته پیامک شارژ کنید.',
+            'warning'
+          );
+          return false;
+        }
+        showToast(
+          'خطا در ارتباط با سرور پیامک؛ لطفاً لحظه‌ای دیگر دوباره تلاش کنید.',
+          'danger'
+        );
+        return false;
       }
     }
 
-    updateBusinessProfile(targetBiz.id, {
-      smsSentCount: nextSentCount,
-    });
+    if (dataMode === 'real') {
+      // سرور قبلاً مقادیر دقیق را در دیتابیس ثبت کرده؛ استیت محلی بلافاصله با سرور همگام می‌شود
+      setBusinesses((prev) =>
+        prev.map((b) =>
+          b.id === targetBiz.id
+            ? {
+                ...b,
+                smsSentCount: finalSentCount,
+                planSmsUsedInCycle: finalPlanUsed,
+                extraSmsBalance: finalExtraBalance,
+              }
+            : b
+        )
+      );
+    } else {
+      updateBusinessProfile(
+        targetBiz.id,
+        {
+          smsSentCount: finalSentCount,
+          planSmsUsedInCycle: finalPlanUsed,
+          extraSmsBalance: finalExtraBalance,
+        },
+        { silentToast: true }
+      );
+    }
 
     const newLog: SmsMessageLogItem = {
       id: `sms-${Date.now()}`,
@@ -10615,7 +10692,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
     showToast(
-      `پیامک شما با موفقیت برای ${cleanPhones.length} مشتری ارسال و در گزارش مصرف ثبت شد.`
+      `پیامک برای ${toPersianDigits(cleanPhones.length)} مشتری ارسال شد و دقیقاً ${toPersianDigits(cleanPhones.length)} پیامک از موجودی شما کسر گردید ✓`
     );
     return true;
   };

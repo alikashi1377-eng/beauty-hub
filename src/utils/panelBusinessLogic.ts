@@ -83,9 +83,9 @@ export function computeNextBusinessMetaForOrder(
       typeof order.planIncludedSms === 'number' && order.planIncludedSms >= 0
         ? Math.round(order.planIncludedSms)
         : planId === 'vip'
-          ? 200
+          ? 300
           : planId === 'pro'
-            ? 50
+            ? 100
             : 0;
     const parsedNowMs = Date.parse(nowIso);
     const baseNowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
@@ -94,20 +94,26 @@ export function computeNextBusinessMetaForOrder(
     nextExtra.subscriptionPlan = planId;
     nextExtra.subscriptionStatus = 'ACTIVE';
     nextExtra.subscriptionStartedAt = nowIso;
+    nextExtra.planCycleStartedAtMs = baseNowMs;
     nextExtra.planExpiresAtMs = planStartBaseMs + 30 * 24 * 60 * 60 * 1000;
     nextExtra.trialDaysRemaining = 30;
-    if (includedSms > 0) {
-      nextExtra.extraSmsBalance = currentSms + includedSms;
-    }
+    // بازنشانی سهمیه پیامک هدیه دوره جدید بدون تغییر یا سوختن اعتبار بسته‌های خریداری‌شده (extraSmsBalance)
+    nextExtra.planSmsUsedInCycle = 0;
     const planLabel =
       order.packageTitle ||
       (planId === 'vip'
-        ? 'پلن VIP طلایی'
+        ? 'پکیج سالن و کلینیک VIP'
         : planId === 'pro'
-          ? 'پلن حرفه‌ای (Pro)'
-          : 'پلن پایه');
+          ? 'پکیج حرفه‌ای (Pro)'
+          : 'پکیج پایه (متخصص مستقل)');
+    const perkSummary =
+      planId === 'vip'
+        ? `تا ۴۰۰ نوبت ماهانه، ۱۰ متخصص، استوری، ورکشاپ رایگان و ${includedSms.toLocaleString('fa-IR')} پیامک هدیه ماهانه`
+        : planId === 'pro'
+          ? `تا ۱۳۰ نوبت ماهانه، ۳ متخصص، استوری و ${includedSms.toLocaleString('fa-IR')} پیامک هدیه ماهانه`
+          : 'تا ۵۰ نوبت ماهانه و ۱ متخصص فعال';
     noticeTitle = `${planLabel} با موفقیت فعال شد`;
-    noticeMessage = `اشتراک ${planLabel} برای کسب‌وکار شما فعال شد و تمام امکانات آن (از جمله ${includedSms > 0 ? `${includedSms.toLocaleString('fa-IR')} پیامک هدیه و ` : ''}استوری و مدیریت پیشرفته) در دسترس شماست.${order.refNumber ? ` (کد پیگیری: ${order.refNumber})` : ''}`;
+    noticeMessage = `اشتراک ${planLabel} برای کسب‌وکار شما فعال شد (${perkSummary}).${order.refNumber ? ` (کد پیگیری: ${order.refNumber})` : ''}`;
   } else if (order.purpose === 'ad_package') {
     const durationDays = Math.max(1, Math.round(Number(order.durationDays) || 7));
     nextExtra.isSponsored = true;

@@ -20,6 +20,74 @@ export type AllowedDepositPercent =
 export const FREE_TRIAL_BOOKING_QUOTA = 10;
 export const FREE_TRIAL_DAYS_QUOTA = 7;
 export const FREE_TRIAL_MS = FREE_TRIAL_DAYS_QUOTA * 24 * 60 * 60 * 1000;
+/** سقف امکانات باز در طول دوره هدیه ۷ روزه / ۱۰ نوبت برای آزمایش کامل پلتفرم */
+export const FREE_TRIAL_STAFF_LIMIT = 3;
+export const FREE_TRIAL_MARKETING_SMS_QUOTA = 20;
+
+export interface TimetoSmsPackageSpec {
+  id: 'sms-pack-100' | 'sms-pack-200' | 'sms-pack-500';
+  title: string;
+  shortTitle: string;
+  smsCount: number;
+  priceToman: number;
+  badge?: string;
+  description: string;
+  isPopular?: boolean;
+}
+
+/** کاتالوگ رسمی و یکسان بسته‌های شارژ پیامک بدون انقضا در سرور و کلاینت */
+export const TIMETO_SMS_PACKAGES: TimetoSmsPackageSpec[] = [
+  {
+    id: 'sms-pack-100',
+    title: 'بسته ۱۰۰ پیامک تبلیغاتی و یادآور',
+    shortTitle: '۱۰۰ پیامک بدون انقضا',
+    smsCount: 100,
+    priceToman: 99_000,
+    badge: 'شروع سریع',
+    description: 'مناسب ارسال پیامک تخفیف و یادآور برای مشتریان وفادار بدون تاریخ انقضا.',
+  },
+  {
+    id: 'sms-pack-200',
+    title: 'بسته ۲۰۰ پیامک تبلیغاتی و یادآور',
+    shortTitle: '۲۰۰ پیامک بدون انقضا',
+    smsCount: 200,
+    priceToman: 180_000,
+    badge: 'پرفروش‌ترین بسته',
+    description: 'بهترین انتخاب برای کمپین‌های ماهانه باشگاه مشتریان و بازگشت مشتریان غیرفعال.',
+    isPopular: true,
+  },
+  {
+    id: 'sms-pack-500',
+    title: 'بسته ۵۰۰ پیامک تبلیغاتی و یادآور',
+    shortTitle: '۵۰۰ پیامک بدون انقضا',
+    smsCount: 500,
+    priceToman: 390_000,
+    badge: '۲۲٪ به‌صرفه‌تر',
+    description: 'ویژه سالن‌ها و کلینیک‌های پرمراجع با کمترین هزینه به‌ازای هر پیامک بدون انقضا.',
+  },
+];
+
+export function resolveCanonicalSmsPackage(params?: {
+  itemId?: string | null;
+  smsCount?: number | null;
+}): TimetoSmsPackageSpec {
+  const cleanId = String(params?.itemId || '').trim().toLowerCase();
+  if (cleanId) {
+    const byId = TIMETO_SMS_PACKAGES.find(
+      (pkg) =>
+        pkg.id === cleanId ||
+        (cleanId.includes('500') && pkg.smsCount === 500) ||
+        (cleanId.includes('200') && pkg.smsCount === 200) ||
+        (cleanId.includes('100') && pkg.smsCount === 100)
+    );
+    if (byId) return byId;
+  }
+  const numericCount = Math.round(Number(params?.smsCount) || 0);
+  if (numericCount >= 500) return TIMETO_SMS_PACKAGES[2];
+  if (numericCount >= 200) return TIMETO_SMS_PACKAGES[1];
+  if (numericCount > 0 && numericCount <= 100) return TIMETO_SMS_PACKAGES[0];
+  return TIMETO_SMS_PACKAGES[1];
+}
 
 /**
  * مبنای اجرای محدودیت ۷ روزه برای کسب‌وکارهای قدیمی:
@@ -205,10 +273,12 @@ export interface BusinessSubscriptionQuotaStatus {
   usedBookingsCount: number;
   remainingBookingsCount: number;
   usagePercent: number;
+  isNearQuotaLimit: boolean;
   freeTrialDaysLimit: number;
   trialDaysRemaining: number;
   trialStartedAtMs: number | null;
   trialExpiresAtMs: number | null;
+  planCycleStartedAtMs: number | null;
   isTrialStarted: boolean;
   isTrialTimeExpired: boolean;
   trialEndReason: TrialEndReason;
@@ -217,6 +287,7 @@ export interface BusinessSubscriptionQuotaStatus {
   requiresSubscriptionPurchase: boolean;
   canPublishStories: boolean;
   canCreateComboPackages: boolean;
+  canUseWorkshops: boolean;
   staffLimitCount: number;
   adDiscountPercent: number;
   freeMarketingSmsMonthly: number;
@@ -224,8 +295,9 @@ export interface BusinessSubscriptionQuotaStatus {
 
 /**
  * تشخیص وضعیت فعلی اشتراک کسب‌وکار:
- * - آیا در دوره «۱۰ نوبت هدیه شروع طی ۷ روز (کارمزد ۰٪)» است یا یکی از ۳ پکیج ماهانه را فعال کرده؟
- * - در صورت تکمیل ۱۰ نوبت یا اتمام مهلت ۷ روزه (هر کدام زودتر فرا برسد)، ثبت نوبت جدید متوقف و خرید پلن الزامی می‌شود.
+ * - در دوره هدیه ۷ روزه / ۱۰ نوبت (تا زمان فعال بودن)، قابلیت‌های کلیدی (تا ۳ متخصص، استوری، ۲۰ پیامک هدیه، ورکشاپ) باز هستند.
+ * - پس از خرید اشتراک ماهانه، محدودیت‌ها دقیقاً بر اساس پلن خریداری‌شده (پایه/حرفه‌ای/VIP) و چرخه ۳۰ روزه جاری اعمال می‌شوند.
+ * - در صورت تکمیل سهمیه نوبت یا اتمام مهلت زمانی، ثبت نوبت جدید متوقف و ارتقا یا تمدید پلن الزامی می‌شود.
  */
 export function resolveBusinessSubscriptionQuotaStatus(params: {
   business?:
@@ -238,14 +310,15 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
             | 'freeTrialStartedAtMs'
             | 'freeTrialDurationDays'
             | 'createdAtMs'
+            | 'planCycleStartedAtMs'
             | 'planExpiresAtMs'
           >
         >)
     | null;
-  appointments?: Pick<
+  appointments?: (Pick<
     AppointmentItem,
     'businessId' | 'businessSlug' | 'businessName' | 'status'
-  >[];
+  > & { createdAtMs?: number })[];
   activePlanId?: string;
   nowMs?: number;
 }): BusinessSubscriptionQuotaStatus {
@@ -275,12 +348,13 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
     normalized.includes('plan-independent') ||
     /\bbasic\b/.test(normalized) ||
     rawPlanText.includes('متخصص مستقل') ||
-    rawPlanText.includes('پکیج پایه')
+    rawPlanText.includes('پکیج پایه') ||
+    rawPlanText.includes('پلن پایه')
   ) {
     matchedPackage = TIMETO_MONTHLY_PACKAGES[0];
   }
 
-  const bizAppointments = business
+  const allNonCancelledBizAppointments = business
     ? appointments.filter(
         (a) =>
           (a.businessId === business.id ||
@@ -290,10 +364,10 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
       )
     : [];
 
-  const usedBookingsCount = bizAppointments.length;
   const dayMs = 24 * 60 * 60 * 1000;
 
   if (!matchedPackage) {
+    const usedBookingsCount = allNonCancelledBizAppointments.length;
     const quotaLimit = FREE_TRIAL_BOOKING_QUOTA;
     const freeTrialDaysLimit = Math.max(
       1,
@@ -313,7 +387,8 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
       trialDaysRemaining = 0;
     } else if (trialExpiresAtMs !== null) {
       const diffMs = trialExpiresAtMs - nowMs;
-      trialDaysRemaining = diffMs <= 0 ? 0 : Math.min(freeTrialDaysLimit, Math.ceil(diffMs / dayMs));
+      trialDaysRemaining =
+        diffMs <= 0 ? 0 : Math.min(freeTrialDaysLimit, Math.ceil(diffMs / dayMs));
     } else if (
       typeof business?.trialDaysRemaining === 'number' &&
       Number.isFinite(business.trialDaysRemaining)
@@ -341,6 +416,8 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
       100,
       Math.round((usedBookingsCount / quotaLimit) * 100)
     );
+    const isNearQuotaLimit =
+      !isQuotaExhausted && (usagePercent >= 80 || trialDaysRemaining <= 2);
 
     return {
       isFreeTrial: true,
@@ -352,32 +429,61 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
       usedBookingsCount,
       remainingBookingsCount,
       usagePercent,
+      isNearQuotaLimit,
       freeTrialDaysLimit,
       trialDaysRemaining,
       trialStartedAtMs,
       trialExpiresAtMs,
+      planCycleStartedAtMs: trialStartedAtMs,
       isTrialStarted: trialStartedAtMs !== null,
       isTrialTimeExpired,
       trialEndReason,
       isBookingPaused: isQuotaExhausted,
       isQuotaExhausted,
       requiresSubscriptionPurchase: isQuotaExhausted,
-      canPublishStories: false,
+      // در دوره هدیه فعال، امکانات کلیدی برای تجربه کامل صاحب کسب‌وکار باز است
+      canPublishStories: !isQuotaExhausted,
       canCreateComboPackages: true,
-      staffLimitCount: 1,
+      canUseWorkshops: !isQuotaExhausted,
+      staffLimitCount: isQuotaExhausted ? 1 : FREE_TRIAL_STAFF_LIMIT,
       adDiscountPercent: 0,
-      freeMarketingSmsMonthly: 0,
+      freeMarketingSmsMonthly: isQuotaExhausted ? 0 : FREE_TRIAL_MARKETING_SMS_QUOTA,
     };
   }
 
-  const quotaLimit = matchedPackage.monthlyBookingCap;
-  const remainingBookingsCount = Math.max(0, quotaLimit - usedBookingsCount);
   const planExpiresAtMs =
     typeof business?.planExpiresAtMs === 'number' &&
     Number.isFinite(business.planExpiresAtMs) &&
     business.planExpiresAtMs > 0
       ? business.planExpiresAtMs
       : null;
+
+  const explicitCycleStart =
+    typeof business?.planCycleStartedAtMs === 'number' &&
+    Number.isFinite(business.planCycleStartedAtMs) &&
+    business.planCycleStartedAtMs > 0
+      ? business.planCycleStartedAtMs
+      : null;
+
+  const inferredCycleStart =
+    explicitCycleStart ??
+    (planExpiresAtMs !== null ? Math.max(0, planExpiresAtMs - 30 * dayMs) : null);
+
+  // شمارش دقیق نوبت‌های دوره ۳۰ روزه فعلی (نوبت‌های دوره هدیه یا ماه‌های قبل از سقف پلن جدید کسر نمی‌شوند)
+  const cycleAppointments =
+    inferredCycleStart !== null
+      ? allNonCancelledBizAppointments.filter((a) => {
+          const ts = Number(a.createdAtMs);
+          if (!Number.isFinite(ts) || ts <= 0) {
+            return explicitCycleStart === null;
+          }
+          return ts >= inferredCycleStart;
+        })
+      : allNonCancelledBizAppointments;
+
+  const usedBookingsCount = cycleAppointments.length;
+  const quotaLimit = matchedPackage.monthlyBookingCap;
+  const remainingBookingsCount = Math.max(0, quotaLimit - usedBookingsCount);
   const planDaysRemaining =
     business?.subscriptionStatus === SubscriptionStatus.Expired
       ? 0
@@ -403,6 +509,8 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
     100,
     Math.round((usedBookingsCount / quotaLimit) * 100)
   );
+  const isNearQuotaLimit =
+    !isQuotaExhausted && (usagePercent >= 80 || planDaysRemaining <= 3);
 
   return {
     isFreeTrial: false,
@@ -414,22 +522,46 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
     usedBookingsCount,
     remainingBookingsCount,
     usagePercent,
+    isNearQuotaLimit,
     freeTrialDaysLimit: FREE_TRIAL_DAYS_QUOTA,
     trialDaysRemaining: planDaysRemaining,
     trialStartedAtMs: null,
     trialExpiresAtMs: planExpiresAtMs,
+    planCycleStartedAtMs: inferredCycleStart,
     isTrialStarted: true,
     isTrialTimeExpired: isTimeExpired,
     trialEndReason,
     isBookingPaused: isQuotaExhausted,
     isQuotaExhausted,
     requiresSubscriptionPurchase: isQuotaExhausted,
-    canPublishStories: matchedPackage.canPublishStories,
+    canPublishStories: !isTimeExpired && matchedPackage.canPublishStories,
     canCreateComboPackages: true,
+    canUseWorkshops: !isTimeExpired && matchedPackage.code === 'VIP',
     staffLimitCount: matchedPackage.staffLimitCount,
-    adDiscountPercent: matchedPackage.adDiscountPercent,
-    freeMarketingSmsMonthly: matchedPackage.freeMarketingSmsMonthly,
+    adDiscountPercent: isTimeExpired ? 0 : matchedPackage.adDiscountPercent,
+    freeMarketingSmsMonthly: isTimeExpired ? 0 : matchedPackage.freeMarketingSmsMonthly,
   };
+}
+
+/** پیشنهاد پلن بعدی برای مودال ارتقا بر اساس پلن فعلی و قابلیت مورد نیاز */
+export function getRecommendedUpgradePackage(
+  quotaStatus: Pick<BusinessSubscriptionQuotaStatus, 'isFreeTrial' | 'activePackage'>,
+  reason?: 'STAFF' | 'STORIES' | 'BOOKINGS' | 'WORKSHOPS' | 'SMS'
+): TimetoMonthlyPackageSpec {
+  if (reason === 'WORKSHOPS') {
+    return TIMETO_MONTHLY_PACKAGES[2]; // VIP
+  }
+  if (quotaStatus.isFreeTrial) {
+    return TIMETO_MONTHLY_PACKAGES[1]; // Pro
+  }
+  const code = quotaStatus.activePackage?.code;
+  if (code === 'BASIC') {
+    return TIMETO_MONTHLY_PACKAGES[1]; // Pro
+  }
+  if (code === 'PRO') {
+    return TIMETO_MONTHLY_PACKAGES[2]; // VIP
+  }
+  return TIMETO_MONTHLY_PACKAGES[2]; // VIP renew
 }
 
 /** نرمال‌سازی درصد بیعانه واقعی سالن (حفظ دقیق هر ضریب انتخابی بین حداقل ۲۰٪ تا ۱۰۰٪؛ پیش‌فرض ۳۰٪ فقط در صورت نبود مقدار معتبر) */
@@ -630,49 +762,173 @@ export function calculateBookingFinancialBreakdown(params: {
 }
 
 export interface BusinessSmsQuotaStatus {
+  /** اعتبار شارژ خریداری‌شده (بدون انقضا) */
   extraSmsBalance: number;
+  /** سهمیه پیامک هدیه دوره فعلی (۲۰ در هدیه، ۰ در پایه، ۱۰۰ در حرفه‌ای، ۳۰۰ در VIP) */
   planSmsQuota: number;
+  /** تعداد پیامک مصرف‌شده از سهمیه هدیه دوره فعلی */
+  planSmsUsedInCycle: number;
+  /** باقی‌مانده سهمیه هدیه دوره فعلی */
+  planSmsRemaining: number;
+  /** کل پیامک‌های ارسال‌شده تاکنون (تاریخچه) */
   smsSentSoFar: number;
+  /** کل سهمیه در دسترس (باقی‌مانده هدیه + اعتبار شارژ) */
   totalSmsQuota: number;
+  /** تعداد دقیق پیامک قابل ارسال در لحظه */
   remainingSms: number;
   isLowSms: boolean;
   isExhausted: boolean;
+  isFreeTrialSms: boolean;
 }
 
 export function resolveBusinessSmsQuotaStatus(params: {
-  business?: Pick<
-    BusinessItem,
-    'id' | 'slug' | 'name' | 'subscriptionPlan' | 'isVipPartner' | 'extraSmsBalance' | 'smsSentCount'
-  > | null;
+  business?:
+    | (Pick<
+        BusinessItem,
+        'id' | 'slug' | 'name' | 'subscriptionPlan' | 'isVipPartner' | 'extraSmsBalance' | 'smsSentCount'
+      > &
+        Partial<
+          Pick<
+            BusinessItem,
+            | 'subscriptionStatus'
+            | 'trialDaysRemaining'
+            | 'freeTrialStartedAtMs'
+            | 'freeTrialDurationDays'
+            | 'createdAtMs'
+            | 'planCycleStartedAtMs'
+            | 'planExpiresAtMs'
+            | 'planSmsUsedInCycle'
+          >
+        >)
+    | null;
+  appointments?: (Pick<
+    AppointmentItem,
+    'businessId' | 'businessSlug' | 'businessName' | 'status'
+  > & { createdAtMs?: number })[];
   activePlanId?: string;
+  nowMs?: number;
 }): BusinessSmsQuotaStatus {
   const biz = params.business;
-  const extraSmsBalance = Math.max(0, biz?.extraSmsBalance ?? 0);
+  const extraSmsBalance = Math.max(0, Math.round(Number(biz?.extraSmsBalance) || 0));
   const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
     business: biz,
-    appointments: [],
+    appointments: params.appointments ?? [],
     activePlanId: params.activePlanId,
+    nowMs: params.nowMs,
   });
   const planSmsQuota = Math.max(0, quotaStatus.freeMarketingSmsMonthly ?? 0);
-  const smsSentSoFar = Math.max(0, biz?.smsSentCount ?? 0);
-  const totalSmsQuota = Math.max(extraSmsBalance, planSmsQuota + extraSmsBalance);
-  const remainingSms = Math.max(
-    0,
-    extraSmsBalance > 0
-      ? extraSmsBalance + Math.max(0, planSmsQuota - smsSentSoFar)
-      : Math.max(0, planSmsQuota - smsSentSoFar)
-  );
+  const smsSentSoFar = Math.max(0, Math.round(Number(biz?.smsSentCount) || 0));
+
+  const hasExplicitCycleUsed =
+    typeof biz?.planSmsUsedInCycle === 'number' &&
+    Number.isFinite(biz.planSmsUsedInCycle);
+  const planSmsUsedInCycle = hasExplicitCycleUsed
+    ? Math.max(0, Math.min(planSmsQuota, Math.round(biz!.planSmsUsedInCycle!)))
+    : Math.min(planSmsQuota, smsSentSoFar);
+
+  const planSmsRemaining = Math.max(0, planSmsQuota - planSmsUsedInCycle);
+  const remainingSms = planSmsRemaining + extraSmsBalance;
+  const totalSmsQuota = planSmsQuota + extraSmsBalance;
   const isExhausted = remainingSms <= 0;
   const isLowSms = remainingSms > 0 && remainingSms <= 25;
 
   return {
     extraSmsBalance,
     planSmsQuota,
+    planSmsUsedInCycle,
+    planSmsRemaining,
     smsSentSoFar,
     totalSmsQuota,
     remainingSms,
     isLowSms,
     isExhausted,
+    isFreeTrialSms: quotaStatus.isFreeTrial && planSmsQuota > 0,
+  };
+}
+
+export interface SmsDeductionResult {
+  ok: boolean;
+  recipientCount: number;
+  remainingBefore: number;
+  deductedFromPlan: number;
+  deductedFromExtra: number;
+  nextPlanSmsUsedInCycle: number;
+  nextExtraSmsBalance: number;
+  nextSmsSentCount: number;
+  remainingAfter: number;
+}
+
+/**
+ * کسر دقیق و دوکیف‌پولی اعتبار پیامک:
+ * ابتدا از سهمیه هدیه دوره فعلی کسر می‌شود و پس از اتمام آن، از اعتبار شارژ خریداری‌شده (بدون انقضا) کم می‌گردد.
+ */
+export function computeSmsDeduction(params: {
+  business?:
+    | (Pick<
+        BusinessItem,
+        'id' | 'slug' | 'name' | 'subscriptionPlan' | 'isVipPartner' | 'extraSmsBalance' | 'smsSentCount'
+      > &
+        Partial<
+          Pick<
+            BusinessItem,
+            | 'subscriptionStatus'
+            | 'trialDaysRemaining'
+            | 'freeTrialStartedAtMs'
+            | 'freeTrialDurationDays'
+            | 'createdAtMs'
+            | 'planCycleStartedAtMs'
+            | 'planExpiresAtMs'
+            | 'planSmsUsedInCycle'
+          >
+        >)
+    | null;
+  recipientCount: number;
+  appointments?: (Pick<
+    AppointmentItem,
+    'businessId' | 'businessSlug' | 'businessName' | 'status'
+  > & { createdAtMs?: number })[];
+  activePlanId?: string;
+  nowMs?: number;
+}): SmsDeductionResult {
+  const count = Math.max(0, Math.round(Number(params.recipientCount) || 0));
+  const status = resolveBusinessSmsQuotaStatus({
+    business: params.business,
+    appointments: params.appointments,
+    activePlanId: params.activePlanId,
+    nowMs: params.nowMs,
+  });
+
+  if (count <= 0 || count > status.remainingSms) {
+    return {
+      ok: false,
+      recipientCount: count,
+      remainingBefore: status.remainingSms,
+      deductedFromPlan: 0,
+      deductedFromExtra: 0,
+      nextPlanSmsUsedInCycle: status.planSmsUsedInCycle,
+      nextExtraSmsBalance: status.extraSmsBalance,
+      nextSmsSentCount: status.smsSentSoFar,
+      remainingAfter: status.remainingSms,
+    };
+  }
+
+  const deductedFromPlan = Math.min(count, status.planSmsRemaining);
+  const deductedFromExtra = count - deductedFromPlan;
+  const nextPlanSmsUsedInCycle = status.planSmsUsedInCycle + deductedFromPlan;
+  const nextExtraSmsBalance = Math.max(0, status.extraSmsBalance - deductedFromExtra);
+  const nextSmsSentCount = status.smsSentSoFar + count;
+  const remainingAfter = Math.max(0, status.remainingSms - count);
+
+  return {
+    ok: true,
+    recipientCount: count,
+    remainingBefore: status.remainingSms,
+    deductedFromPlan,
+    deductedFromExtra,
+    nextPlanSmsUsedInCycle,
+    nextExtraSmsBalance,
+    nextSmsSentCount,
+    remainingAfter,
   };
 }
 

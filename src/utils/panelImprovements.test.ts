@@ -101,7 +101,10 @@ describe('Zibal Business Order Fulfillment (computeNextBusinessMetaForOrder)', (
     assert.equal(res.alreadyFulfilled, false);
     assert.equal(res.nextExtraJson.subscriptionPlan, 'vip');
     assert.equal(res.nextExtraJson.subscriptionStatus, 'ACTIVE');
-    assert.equal(res.nextExtraJson.extraSmsBalance, 210);
+    // اعتبار شارژ خریداری‌شده بدون انقضا حفظ می‌شود و سهمیه هدیه ماهانه جداگانه بازنشانی می‌گردد
+    assert.equal(res.nextExtraJson.extraSmsBalance, 10);
+    assert.equal(res.nextExtraJson.planSmsUsedInCycle, 0);
+    assert.equal(typeof res.nextExtraJson.planCycleStartedAtMs, 'number');
     assert.ok(res.notice?.title.includes('VIP'));
   });
 

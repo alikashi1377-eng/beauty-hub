@@ -60,7 +60,10 @@ import {
   validateAndCalculateDiscount,
 } from '../../src/utils/discountCodeLogic';
 import { validateReviewContent } from '../../src/utils/reviewModeration';
-import { TIMETO_MONTHLY_PACKAGES } from '../../src/utils/financialEngine';
+import {
+  resolveBusinessSubscriptionQuotaStatus,
+  TIMETO_MONTHLY_PACKAGES,
+} from '../../src/utils/financialEngine';
 import {
   isBusinessEligibleForReferralDiscount,
   normalizeReferralCodeInput,
@@ -3563,6 +3566,11 @@ function mergeBusinessRowWithExtra(
       typeof extra.trialDaysRemaining === 'number'
         ? extra.trialDaysRemaining
         : base.trialDaysRemaining,
+    planCycleStartedAtMs:
+      typeof extra.planCycleStartedAtMs === 'number' &&
+      Number.isFinite(extra.planCycleStartedAtMs)
+        ? extra.planCycleStartedAtMs
+        : base.planCycleStartedAtMs,
     planExpiresAtMs:
       typeof extra.planExpiresAtMs === 'number' &&
       Number.isFinite(extra.planExpiresAtMs)
@@ -3641,6 +3649,10 @@ function mergeBusinessRowWithExtra(
       typeof extra.extraSmsBalance === 'number'
         ? extra.extraSmsBalance
         : base.extraSmsBalance ?? 0,
+    planSmsUsedInCycle:
+      typeof extra.planSmsUsedInCycle === 'number'
+        ? extra.planSmsUsedInCycle
+        : base.planSmsUsedInCycle,
     smsSentCount:
       typeof extra.smsSentCount === 'number'
         ? extra.smsSentCount
@@ -5410,6 +5422,101 @@ export async function createSpecialistInDb(
       'MANAGER',
     ]);
 
+    // بررسی سقف مجاز متخصصین پلن (دوره هدیه تا ۳، پایه ۱، حرفه‌ای ۳، VIP تا ۱۰) در سمت سرور
+    if (!actorUser.roles.includes('PLATFORM_ADMIN')) {
+      try {
+        await ensureExtendedMetaTables(client);
+        const quotaQuery = await client.query(
+          `
+          SELECT
+            b.id::text AS id,
+            b.slug,
+            b.name,
+            b.subscription_plan,
+            b.subscription_status,
+            b.created_at,
+            m.extra_json,
+            (SELECT COUNT(*)::int FROM specialists s WHERE s.business_id = b.id AND COALESCE(s.is_active, TRUE) = TRUE) AS active_staff_count
+          FROM businesses b
+          LEFT JOIN business_meta_ext m ON m.business_id = b.id
+          WHERE b.id = $1
+          LIMIT 1
+          `,
+          [biz.id]
+        );
+        const qRow = quotaQuery.rows?.[0];
+        if (qRow && typeof qRow.active_staff_count === 'number') {
+          const extra =
+            qRow.extra_json &&
+            typeof qRow.extra_json === 'object' &&
+            !Array.isArray(qRow.extra_json)
+              ? (qRow.extra_json as Record<string, unknown>)
+              : {};
+          const subStatusRaw = String(
+            extra.subscriptionStatus || qRow.subscription_status || 'TRIAL'
+          ).toUpperCase();
+          const subStatus =
+            subStatusRaw === 'ACTIVE'
+              ? SubscriptionStatus.Active
+              : subStatusRaw === 'EXPIRED'
+                ? SubscriptionStatus.Expired
+                : SubscriptionStatus.Trial;
+          const createdMs = qRow.created_at ? Date.parse(String(qRow.created_at)) : undefined;
+          const quota = resolveBusinessSubscriptionQuotaStatus({
+            business: {
+              id: String(qRow.id),
+              slug: String(qRow.slug || ''),
+              name: String(qRow.name || ''),
+              subscriptionPlan: String(
+                (typeof extra.subscriptionPlan === 'string' && extra.subscriptionPlan) ||
+                  qRow.subscription_plan ||
+                  'شروع رایگان'
+              ),
+              subscriptionStatus: subStatus,
+              trialDaysRemaining:
+                typeof extra.trialDaysRemaining === 'number'
+                  ? extra.trialDaysRemaining
+                  : undefined,
+              freeTrialStartedAtMs:
+                typeof extra.freeTrialStartedAtMs === 'number'
+                  ? extra.freeTrialStartedAtMs
+                  : undefined,
+              freeTrialDurationDays:
+                typeof extra.freeTrialDurationDays === 'number'
+                  ? extra.freeTrialDurationDays
+                  : undefined,
+              createdAtMs:
+                typeof extra.createdAtMs === 'number'
+                  ? extra.createdAtMs
+                  : Number.isFinite(createdMs)
+                    ? createdMs
+                    : undefined,
+              planCycleStartedAtMs:
+                typeof extra.planCycleStartedAtMs === 'number'
+                  ? extra.planCycleStartedAtMs
+                  : undefined,
+              planExpiresAtMs:
+                typeof extra.planExpiresAtMs === 'number'
+                  ? extra.planExpiresAtMs
+                  : undefined,
+            },
+            appointments: [],
+          });
+          if (qRow.active_staff_count >= quota.staffLimitCount) {
+            throw new Error('PLAN_STAFF_LIMIT_REACHED');
+          }
+        }
+      } catch (quotaErr) {
+        if (
+          quotaErr instanceof Error &&
+          quotaErr.message === 'PLAN_STAFF_LIMIT_REACHED'
+        ) {
+          throw quotaErr;
+        }
+        // در صورت ساختار آزمایشی بدون ستون/جدول کامل، جریان عادی ادامه می‌یابد
+      }
+    }
+
     const uniqueSlug = `${normalizeValidSlug(input.slug || fullName, 'spc')}-${crypto.randomBytes(2).toString('hex')}`;
 
     const res = await client.query(
@@ -5991,6 +6098,7 @@ export async function updateBusinessProfileInDb(
       'trialDaysRemaining',
       'freeTrialStartedAtMs',
       'freeTrialDurationDays',
+      'planCycleStartedAtMs',
       'planExpiresAtMs',
       'businessReferralCode',
       'referralCode',
@@ -6001,6 +6109,7 @@ export async function updateBusinessProfileInDb(
       'referredByPhone',
       'referralDiscountRedeemed',
       'extraSmsBalance',
+      'planSmsUsedInCycle',
       'smsSentCount',
       'avatarUrl',
       'coverUrl',
@@ -6911,6 +7020,115 @@ export async function createAppointmentInDb(
 
     if (biz.approvalStatus !== 'APPROVED' && !isVerifiedManualBooking) {
       throw new Error('BUSINESS_NOT_APPROVED');
+    }
+
+    // بررسی سهمیه نوبت دوره فعلی کسب‌وکار در سمت سرور (جلوگیری از ثبت نوبت پس از اتمام ۱۰ نوبت/۷ روز هدیه یا سقف پلن ماهانه)
+    if (!actorUser.roles.includes('PLATFORM_ADMIN')) {
+      try {
+        await ensureExtendedMetaTables(client);
+        const bizQuotaRes = await client.query(
+          `
+          SELECT
+            b.id::text AS id,
+            b.slug,
+            b.name,
+            b.subscription_plan,
+            b.subscription_status,
+            b.created_at,
+            m.extra_json
+          FROM businesses b
+          LEFT JOIN business_meta_ext m ON m.business_id = b.id
+          WHERE b.id = $1
+          LIMIT 1
+          `,
+          [biz.id]
+        );
+        const qRow = bizQuotaRes.rows?.[0];
+        if (qRow && qRow.id) {
+          const extra =
+            qRow.extra_json &&
+            typeof qRow.extra_json === 'object' &&
+            !Array.isArray(qRow.extra_json)
+              ? (qRow.extra_json as Record<string, unknown>)
+              : {};
+          const subStatusRaw = String(
+            extra.subscriptionStatus || qRow.subscription_status || 'TRIAL'
+          ).toUpperCase();
+          const subStatus =
+            subStatusRaw === 'ACTIVE'
+              ? SubscriptionStatus.Active
+              : subStatusRaw === 'EXPIRED'
+                ? SubscriptionStatus.Expired
+                : SubscriptionStatus.Trial;
+          const createdMs = qRow.created_at ? Date.parse(String(qRow.created_at)) : undefined;
+          const aptsRes = await client.query(
+            `
+            SELECT status, created_at
+            FROM appointments
+            WHERE business_id = $1
+              AND status <> 'CANCELLED'
+            `,
+            [biz.id]
+          );
+          const aptList = (aptsRes.rows || []).map((r) => ({
+            businessId: String(qRow.id),
+            businessSlug: String(qRow.slug || ''),
+            businessName: String(qRow.name || ''),
+            status: String(r.status || 'CONFIRMED') as AppointmentStatus,
+            createdAtMs: r.created_at ? Date.parse(String(r.created_at)) : undefined,
+          }));
+          const quota = resolveBusinessSubscriptionQuotaStatus({
+            business: {
+              id: String(qRow.id),
+              slug: String(qRow.slug || ''),
+              name: String(qRow.name || ''),
+              subscriptionPlan: String(
+                (typeof extra.subscriptionPlan === 'string' && extra.subscriptionPlan) ||
+                  qRow.subscription_plan ||
+                  'شروع رایگان'
+              ),
+              subscriptionStatus: subStatus,
+              trialDaysRemaining:
+                typeof extra.trialDaysRemaining === 'number'
+                  ? extra.trialDaysRemaining
+                  : undefined,
+              freeTrialStartedAtMs:
+                typeof extra.freeTrialStartedAtMs === 'number'
+                  ? extra.freeTrialStartedAtMs
+                  : undefined,
+              freeTrialDurationDays:
+                typeof extra.freeTrialDurationDays === 'number'
+                  ? extra.freeTrialDurationDays
+                  : undefined,
+              createdAtMs:
+                typeof extra.createdAtMs === 'number'
+                  ? extra.createdAtMs
+                  : Number.isFinite(createdMs)
+                    ? createdMs
+                    : undefined,
+              planCycleStartedAtMs:
+                typeof extra.planCycleStartedAtMs === 'number'
+                  ? extra.planCycleStartedAtMs
+                  : undefined,
+              planExpiresAtMs:
+                typeof extra.planExpiresAtMs === 'number'
+                  ? extra.planExpiresAtMs
+                  : undefined,
+            },
+            appointments: aptList,
+          });
+          if (quota.isBookingPaused) {
+            throw new Error('BUSINESS_BOOKING_QUOTA_EXHAUSTED');
+          }
+        }
+      } catch (quotaErr) {
+        if (
+          quotaErr instanceof Error &&
+          quotaErr.message === 'BUSINESS_BOOKING_QUOTA_EXHAUSTED'
+        ) {
+          throw quotaErr;
+        }
+      }
     }
 
     const srvRes = await client.query(

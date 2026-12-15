@@ -201,12 +201,14 @@ test('فعال‌سازی پلن‌های pro و basic به درستی سهمی�
     metaResult.nextExtraJson.planExpiresAtMs,
     nowMs + 30 * 24 * 60 * 60 * 1000
   );
-  assert.equal(metaResult.nextExtraJson.extraSmsBalance, 100);
+  assert.equal(metaResult.nextExtraJson.planCycleStartedAtMs, nowMs);
+  assert.equal(metaResult.nextExtraJson.planSmsUsedInCycle, 0);
 
   const proBiz = makeBiz({
     id: 'biz-pro',
     subscriptionPlan: 'pro',
     subscriptionStatus: SubscriptionStatus.Active,
+    planCycleStartedAtMs: Number(metaResult.nextExtraJson.planCycleStartedAtMs),
     planExpiresAtMs: Number(metaResult.nextExtraJson.planExpiresAtMs),
   });
   const proQuota = resolveBusinessSubscriptionQuotaStatus({

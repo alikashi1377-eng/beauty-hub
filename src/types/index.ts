@@ -191,8 +191,10 @@ export interface BusinessItem {
   freeTrialStartedAtMs?: number;
   freeTrialDurationDays?: number;
   createdAtMs?: number;
+  planCycleStartedAtMs?: number;
   planExpiresAtMs?: number;
   extraSmsBalance?: number;
+  planSmsUsedInCycle?: number;
   smsSentCount?: number;
   instagramHandle?: string;
   mapLat?: number;

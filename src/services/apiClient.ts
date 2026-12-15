@@ -881,12 +881,22 @@ export const realApiClient = {
   }): Promise<{
     recipientsCount: number;
     smsSentCount: number;
+    planSmsUsedInCycle?: number;
+    extraSmsBalance?: number;
+    remainingSms?: number;
+    deductedFromPlan?: number;
+    deductedFromExtra?: number;
     message: string;
   }> {
     return requestJson<{
       ok: boolean;
       recipientsCount: number;
       smsSentCount: number;
+      planSmsUsedInCycle?: number;
+      extraSmsBalance?: number;
+      remainingSms?: number;
+      deductedFromPlan?: number;
+      deductedFromExtra?: number;
       message: string;
     }>('/api/v1/app/sms/send', {
       method: 'POST',

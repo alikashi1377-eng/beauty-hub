@@ -7,11 +7,64 @@ import {
 } from '../types';
 import { formatPriceToman, toPersianDigits } from './formatters';
 
+import { resolveBusinessSubscriptionQuotaStatus } from './financialEngine';
+
 /** هزینه فعال‌سازی ماهانه افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی (تومان) */
 export const WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN = 390000;
 export const WORKSHOPS_ADDON_DURATION_DAYS = 30;
 
-export type WorkshopsAccessSource = 'VIP_PLAN' | 'PAID_ADDON' | 'LOCKED';
+export type WorkshopsAccessSource = 'VIP_PLAN' | 'PAID_ADDON' | 'FREE_TRIAL' | 'LOCKED';
+
+export function isBusinessInActiveFreeTrial(
+  business:
+    | Partial<
+        Pick<
+          BusinessItem,
+          | 'id'
+          | 'slug'
+          | 'name'
+          | 'subscriptionPlan'
+          | 'subscriptionStatus'
+          | 'isVipPartner'
+          | 'trialDaysRemaining'
+          | 'freeTrialStartedAtMs'
+          | 'freeTrialDurationDays'
+          | 'createdAtMs'
+          | 'planExpiresAtMs'
+        >
+      >
+    | null
+    | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!business) return false;
+  const hasTrialSignal = Boolean(
+    business.subscriptionPlan ||
+      business.subscriptionStatus ||
+      business.freeTrialStartedAtMs ||
+      business.createdAtMs ||
+      typeof business.trialDaysRemaining === 'number'
+  );
+  if (!hasTrialSignal) return false;
+  const status = resolveBusinessSubscriptionQuotaStatus({
+    business: {
+      id: business.id || 'tmp',
+      slug: business.slug || '',
+      name: business.name || '',
+      subscriptionPlan: business.subscriptionPlan || '',
+      isVipPartner: business.isVipPartner,
+      subscriptionStatus: business.subscriptionStatus,
+      trialDaysRemaining: business.trialDaysRemaining,
+      freeTrialStartedAtMs: business.freeTrialStartedAtMs,
+      freeTrialDurationDays: business.freeTrialDurationDays,
+      createdAtMs: business.createdAtMs,
+      planExpiresAtMs: business.planExpiresAtMs,
+    },
+    appointments: [],
+    nowMs,
+  });
+  return status.isFreeTrial && !status.isQuotaExhausted;
+}
 
 export function isBusinessOnActiveVipPlan(
   business:
@@ -74,7 +127,17 @@ export function getWorkshopsAccessSource(
         Partial<
           Pick<
             BusinessItem,
-            'subscriptionPlan' | 'subscriptionStatus' | 'planExpiresAtMs'
+            | 'id'
+            | 'slug'
+            | 'name'
+            | 'subscriptionPlan'
+            | 'subscriptionStatus'
+            | 'isVipPartner'
+            | 'trialDaysRemaining'
+            | 'freeTrialStartedAtMs'
+            | 'freeTrialDurationDays'
+            | 'createdAtMs'
+            | 'planExpiresAtMs'
           >
         >)
     | null
@@ -87,6 +150,9 @@ export function getWorkshopsAccessSource(
   if (isBusinessOnActiveVipPlan(business, nowMs)) {
     return 'VIP_PLAN';
   }
+  if (isBusinessInActiveFreeTrial(business, nowMs)) {
+    return 'FREE_TRIAL';
+  }
   return 'LOCKED';
 }
 
@@ -96,7 +162,17 @@ export function isWorkshopsAddonActive(
         Partial<
           Pick<
             BusinessItem,
-            'subscriptionPlan' | 'subscriptionStatus' | 'planExpiresAtMs'
+            | 'id'
+            | 'slug'
+            | 'name'
+            | 'subscriptionPlan'
+            | 'subscriptionStatus'
+            | 'isVipPartner'
+            | 'trialDaysRemaining'
+            | 'freeTrialStartedAtMs'
+            | 'freeTrialDurationDays'
+            | 'createdAtMs'
+            | 'planExpiresAtMs'
           >
         >)
     | null
@@ -105,7 +181,8 @@ export function isWorkshopsAddonActive(
 ): boolean {
   return (
     isPaidWorkshopsAddonActive(business, nowMs) ||
-    isBusinessOnActiveVipPlan(business, nowMs)
+    isBusinessOnActiveVipPlan(business, nowMs) ||
+    isBusinessInActiveFreeTrial(business, nowMs)
   );
 }
 

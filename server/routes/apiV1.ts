@@ -111,8 +111,12 @@ import {
   releaseReminderDeliveryClaim,
   type AppointmentReminderStage,
 } from '../services/appointmentReminderScheduler';
-import { AppointmentStatus, ApprovalStatus } from '../../src/types';
+import { AppointmentStatus, ApprovalStatus, SubscriptionStatus } from '../../src/types';
 import { doesBusinessMatchCategorySlug } from '../../src/utils/clinicAffiliationLogic';
+import {
+  computeSmsDeduction,
+  resolveCanonicalSmsPackage,
+} from '../../src/utils/financialEngine';
 import { invalidateSeoSnapshotCache } from '../services/seoServerService';
 
 function handleRealModeRouteError(res: Response, err: unknown): void {
@@ -178,6 +182,22 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
         errMsg === 'CUSTOMER_CAN_ONLY_CANCEL_OWN_APPOINTMENT'
           ? 'مشتری فقط مجاز به لغو نوبت فعال متعلق به خود است.'
           : 'شما مجوز یا مالکیت لازم برای انجام این عملیات را ندارید.',
+    });
+    return;
+  }
+
+  if (
+    errMsg === 'PLAN_STAFF_LIMIT_REACHED' ||
+    errMsg === 'BUSINESS_BOOKING_QUOTA_EXHAUSTED'
+  ) {
+    res.status(403).json({
+      ok: false,
+      mode: 'real',
+      errorCode: errMsg,
+      message:
+        errMsg === 'PLAN_STAFF_LIMIT_REACHED'
+          ? 'ظرفیت تعداد متخصص مجاز در پلن فعلی شما تکمیل شده است. برای افزودن متخصص جدید لطفاً پلن اشتراک خود را ارتقا دهید.'
+          : 'سهمیه نوبت یا مهلت دوره فعلی این کسب‌وکار به پایان رسیده است. لطفاً پلن اشتراک را تمدید یا ارتقا دهید.',
     });
     return;
   }
@@ -3518,34 +3538,134 @@ export function createApiV1Router(
         }
 
         let newSentCount = cleanPhones.length;
-        try {
-          const bizLookup = await pool.query(
-            `SELECT id FROM businesses WHERE id::text = $1 OR legacy_demo_id = $1 OR slug = $1 LIMIT 1`,
-            [businessId]
-          );
-          if (bizLookup.rowCount && bizLookup.rows[0]) {
-            const bizUuid = String(bizLookup.rows[0].id);
-            const metaRes = await pool.query(
-              `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
-              [bizUuid]
-            );
-            const prevSent = Number(
-              (metaRes.rows[0]?.extra_json as Record<string, unknown>)?.smsSentCount ?? 0
-            );
-            newSentCount = prevSent + cleanPhones.length;
-            await pool.query(
-              `
-              INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
-              VALUES ($1, $2::jsonb, NOW())
-              ON CONFLICT (business_id) DO UPDATE
-              SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
-                  updated_at = NOW()
-              `,
-              [bizUuid, JSON.stringify({ smsSentCount: newSentCount })]
-            );
+        let nextPlanSmsUsedInCycle: number | undefined;
+        let nextExtraSmsBalance: number | undefined;
+        let remainingSmsAfter: number | undefined;
+        let deductedFromPlan = 0;
+        let deductedFromExtra = 0;
+
+        const bizLookup = await pool.query(
+          `
+          SELECT
+            b.id,
+            b.slug,
+            b.name,
+            b.subscription_plan,
+            b.subscription_status,
+            b.created_at,
+            m.extra_json
+          FROM businesses b
+          LEFT JOIN business_meta_ext m ON m.business_id = b.id
+          WHERE b.id::text = $1 OR b.legacy_demo_id = $1 OR b.slug = $1
+          LIMIT 1
+          `,
+          [businessId]
+        );
+        if (bizLookup.rowCount && bizLookup.rows[0]) {
+          const row = bizLookup.rows[0];
+          const bizUuid = String(row.id);
+          const extra =
+            row.extra_json &&
+            typeof row.extra_json === 'object' &&
+            !Array.isArray(row.extra_json)
+              ? (row.extra_json as Record<string, unknown>)
+              : {};
+          const subStatusRaw = String(
+            extra.subscriptionStatus || row.subscription_status || 'TRIAL'
+          ).toUpperCase();
+          const subStatus =
+            subStatusRaw === 'ACTIVE'
+              ? SubscriptionStatus.Active
+              : subStatusRaw === 'EXPIRED'
+                ? SubscriptionStatus.Expired
+                : SubscriptionStatus.Trial;
+          const createdMs = row.created_at ? Date.parse(String(row.created_at)) : undefined;
+
+          const deduction = computeSmsDeduction({
+            business: {
+              id: bizUuid,
+              slug: String(row.slug || ''),
+              name: String(row.name || ''),
+              subscriptionPlan: String(
+                (typeof extra.subscriptionPlan === 'string' && extra.subscriptionPlan) ||
+                  row.subscription_plan ||
+                  'شروع رایگان'
+              ),
+              subscriptionStatus: subStatus,
+              trialDaysRemaining:
+                typeof extra.trialDaysRemaining === 'number'
+                  ? extra.trialDaysRemaining
+                  : undefined,
+              freeTrialStartedAtMs:
+                typeof extra.freeTrialStartedAtMs === 'number'
+                  ? extra.freeTrialStartedAtMs
+                  : undefined,
+              freeTrialDurationDays:
+                typeof extra.freeTrialDurationDays === 'number'
+                  ? extra.freeTrialDurationDays
+                  : undefined,
+              createdAtMs:
+                typeof extra.createdAtMs === 'number'
+                  ? extra.createdAtMs
+                  : Number.isFinite(createdMs)
+                    ? createdMs
+                    : undefined,
+              planCycleStartedAtMs:
+                typeof extra.planCycleStartedAtMs === 'number'
+                  ? extra.planCycleStartedAtMs
+                  : undefined,
+              planExpiresAtMs:
+                typeof extra.planExpiresAtMs === 'number'
+                  ? extra.planExpiresAtMs
+                  : undefined,
+              extraSmsBalance:
+                typeof extra.extraSmsBalance === 'number' ? extra.extraSmsBalance : 0,
+              planSmsUsedInCycle:
+                typeof extra.planSmsUsedInCycle === 'number'
+                  ? extra.planSmsUsedInCycle
+                  : undefined,
+              smsSentCount:
+                typeof extra.smsSentCount === 'number' ? extra.smsSentCount : 0,
+            },
+            recipientCount: cleanPhones.length,
+          });
+
+          if (!deduction.ok) {
+            res.status(400).json({
+              ok: false,
+              mode: 'real',
+              errorCode: 'INSUFFICIENT_SMS_BALANCE',
+              remainingSms: deduction.remainingBefore,
+              requestedCount: cleanPhones.length,
+              message: `موجودی پیامک قابل ارسال شما (${deduction.remainingBefore} عدد) کمتر از تعداد گیرندگان (${cleanPhones.length} نفر) است. لطفاً ابتدا بسته پیامک شارژ کنید.`,
+            });
+            return;
           }
-        } catch {
-          // ignore if showcase business
+
+          newSentCount = deduction.nextSmsSentCount;
+          nextPlanSmsUsedInCycle = deduction.nextPlanSmsUsedInCycle;
+          nextExtraSmsBalance = deduction.nextExtraSmsBalance;
+          remainingSmsAfter = deduction.remainingAfter;
+          deductedFromPlan = deduction.deductedFromPlan;
+          deductedFromExtra = deduction.deductedFromExtra;
+
+          await pool.query(
+            `
+            INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+            VALUES ($1, $2::jsonb, NOW())
+            ON CONFLICT (business_id) DO UPDATE
+            SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
+                updated_at = NOW()
+            `,
+            [
+              bizUuid,
+              JSON.stringify({
+                smsSentCount: newSentCount,
+                planSmsUsedInCycle: nextPlanSmsUsedInCycle,
+                extraSmsBalance: nextExtraSmsBalance,
+              }),
+            ]
+          );
         }
 
         res.status(200).json({
@@ -3553,7 +3673,12 @@ export function createApiV1Router(
           mode: 'real',
           recipientsCount: cleanPhones.length,
           smsSentCount: newSentCount,
-          message: `پیامک شما برای ${cleanPhones.length} شماره در صف ارسال قرار گرفت و در گزارش مصرف ثبت شد.`,
+          planSmsUsedInCycle: nextPlanSmsUsedInCycle,
+          extraSmsBalance: nextExtraSmsBalance,
+          remainingSms: remainingSmsAfter,
+          deductedFromPlan,
+          deductedFromExtra,
+          message: `پیامک شما برای ${cleanPhones.length} شماره ارسال شد و دقیقاً ${cleanPhones.length} پیامک از موجودی شما کسر گردید.`,
         });
       } catch (err) {
         handleRealModeRouteError(res, err);
@@ -4705,6 +4830,26 @@ export function createApiV1Router(
             ? verifiedPricing.verifiedOwner?.referrerPhone
             : undefined,
         };
+      } else if (resolvedPurpose === 'sms_pack') {
+        // قیمت‌گذاری و تعداد رسمی بسته‌های پیامک صرفاً از کاتالوگ سرور خوانده می‌شود تا امکان دستکاری قیمت/تعداد از کلاینت وجود نداشته باشد
+        const canonicalSmsPkg = resolveCanonicalSmsPackage({
+          itemId:
+            typeof effectiveOrderPayload?.itemId === 'string'
+              ? effectiveOrderPayload.itemId
+              : undefined,
+          smsCount:
+            typeof effectiveOrderPayload?.smsCount === 'number'
+              ? effectiveOrderPayload.smsCount
+              : Number(effectiveOrderPayload?.smsCount) || undefined,
+        });
+        effectiveAmountToman = canonicalSmsPkg.priceToman;
+        effectiveOrderPayload = {
+          ...(effectiveOrderPayload || {}),
+          itemType: 'SMS_PACK',
+          itemId: canonicalSmsPkg.id,
+          smsCount: canonicalSmsPkg.smsCount,
+          packageTitle: canonicalSmsPkg.title,
+        };
       }
 
       const amountToman = effectiveAmountToman;
@@ -5112,7 +5257,8 @@ export function createApiV1Router(
             } else if (
               order.purpose === 'sms_pack' ||
               order.purpose === 'subscription_plan' ||
-              order.purpose === 'ad_package'
+              order.purpose === 'ad_package' ||
+              order.purpose === 'workshops_addon'
             ) {
               await persistVerifiedZibalBusinessOrder(
                 order,

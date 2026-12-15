@@ -194,13 +194,18 @@ import {
   calculateBookingFinancialBreakdown,
   FREE_TRIAL_BOOKING_QUOTA,
   FREE_TRIAL_DAYS_QUOTA,
+  FREE_TRIAL_MARKETING_SMS_QUOTA,
+  FREE_TRIAL_STAFF_LIMIT,
+  getRecommendedUpgradePackage,
   isAppointmentEligibleForSettlement,
   normalizeDepositPercent,
   resolveAppointmentFinancialBreakdown,
   resolveBusinessCommissionMeta,
+  resolveBusinessSmsQuotaStatus,
   resolveBusinessSubscriptionQuotaStatus,
   resolveInitialFreeTrialStartMs,
   TIMETO_MONTHLY_PACKAGES,
+  TIMETO_SMS_PACKAGES,
 } from '../../utils/financialEngine';
 import {
   computeReferralFirstPlanPricing,
@@ -4938,6 +4943,7 @@ export const BusinessStaffPage: React.FC = () => {
     affiliations,
     services,
     specialists,
+    appointments,
     plans,
     activePlanId,
     setActivePlanId,
@@ -5001,6 +5007,7 @@ export const BusinessStaffPage: React.FC = () => {
   const [showAdvancedStaffFields, setShowAdvancedStaffFields] = useState(false);
   const [upgradeModalPlan, setUpgradeModalPlan] =
     useState<CheckoutItemPayload | null>(null);
+  const [staffLimitPromptOpen, setStaffLimitPromptOpen] = useState(false);
 
   const hostLineOptionsForInternal = useMemo(() => {
     if (!currentBiz) return [];
@@ -5013,8 +5020,19 @@ export const BusinessStaffPage: React.FC = () => {
     }));
   }, [currentBiz, services]);
 
-  const staffLimitCount = getPlanStaffLimitCount(
-    currentBiz?.subscriptionPlan || activePlanId
+  const staffQuotaStatus = useMemo(
+    () =>
+      resolveBusinessSubscriptionQuotaStatus({
+        business: currentBiz,
+        appointments,
+        activePlanId,
+      }),
+    [currentBiz, appointments, activePlanId]
+  );
+  const staffLimitCount = staffQuotaStatus.staffLimitCount;
+  const recommendedStaffUpgrade = useMemo(
+    () => getRecommendedUpgradePackage(staffQuotaStatus, 'STAFF'),
+    [staffQuotaStatus]
   );
   const bizSpecialistsList = currentBiz
     ? specialists.filter(
@@ -5029,12 +5047,13 @@ export const BusinessStaffPage: React.FC = () => {
     : [];
   const effectiveStaffList = bizSpecialistsList;
   const isLimitReached = effectiveStaffList.length >= staffLimitCount;
-  const isFreePlan = isFreeSubscriptionPlan(
-    activePlanId,
-    currentBiz?.subscriptionPlan
-  );
+  const isOverPlanStaffLimit = effectiveStaffList.length > staffLimitCount;
 
   const openAdd = (prefillName?: string, prefillLineSlug?: string) => {
+    if (isLimitReached) {
+      setStaffLimitPromptOpen(true);
+      return;
+    }
     setEditingStaff(null);
     setFullName(typeof prefillName === 'string' ? prefillName : '');
     setRoleTitle(
@@ -5165,6 +5184,11 @@ export const BusinessStaffPage: React.FC = () => {
       }
       setModalOpen(false);
     } else {
+      if (isLimitReached) {
+        setModalOpen(false);
+        setStaffLimitPromptOpen(true);
+        return;
+      }
       const createdSpec: SpecialistItem = {
         id: `temp-staff-${Date.now()}`,
         businessId: currentBiz?.id ?? 'biz-1',
@@ -5380,6 +5404,85 @@ export const BusinessStaffPage: React.FC = () => {
         }}
       />
 
+      {/* مودال ارتقای پلن هنگام تکمیل ظرفیت متخصصین */}
+      <Modal
+        isOpen={staffLimitPromptOpen}
+        onClose={() => setStaffLimitPromptOpen(false)}
+        title="تکمیل ظرفیت متخصصین در پلن فعلی"
+      >
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] p-3.5 flex items-start gap-2.5 text-xs text-[#92400E]">
+            <Lock className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+            <div className="space-y-1 leading-6">
+              <p className="font-black text-[#78350F]">
+                ظرفیت مجاز متخصصین ({toPersianDigits(effectiveStaffList.length)} از{' '}
+                {toPersianDigits(staffLimitCount)} نفر) در «
+                {staffQuotaStatus.isFreeTrial
+                  ? 'دوره هدیه ۷ روزه'
+                  : staffQuotaStatus.planTitle}
+                » تکمیل شده است.
+              </p>
+              <p className="font-semibold">
+                {isOverPlanStaffLimit
+                  ? 'متخصصین ثبت‌شده قبلی شما حفظ شده‌اند، اما برای افزودن متخصص جدید باید پلن اشتراک خود را ارتقا دهید.'
+                  : 'برای افزودن متخصص جدید با تقویم اختصاصی، کافی است پلن اشتراک خود را ارتقا دهید.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border-2 border-[#0057FF]/25 bg-gradient-to-br from-[#F5F9FF] to-white p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-[#061138]">
+                پیشنهاد برای شما: {recommendedStaffUpgrade.name}
+              </span>
+              <span className="text-xs font-black text-[#0057FF] tabular-nums">
+                {formatPriceToman(recommendedStaffUpgrade.monthlyPriceToman)} / ماه
+              </span>
+            </div>
+            <ul className="space-y-1 text-[11px] font-bold text-[#475569]">
+              <li>• {recommendedStaffUpgrade.staffLimitLabel}</li>
+              <li>• {recommendedStaffUpgrade.monthlyBookingCapLabel}</li>
+              {recommendedStaffUpgrade.canPublishStories ? (
+                <li>• فعال‌سازی انتشار استوری بالای پروفایل</li>
+              ) : null}
+              {recommendedStaffUpgrade.freeMarketingSmsMonthly > 0 ? (
+                <li>
+                  • {toPersianDigits(recommendedStaffUpgrade.freeMarketingSmsMonthly)}{' '}
+                  پیامک تبلیغاتی هدیه ماهانه
+                </li>
+              ) : null}
+            </ul>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <Link
+              to="/app/subscription?tab=plans"
+              onClick={() => setStaffLimitPromptOpen(false)}
+              className="px-3.5 py-2 rounded-xl border border-[#CBD5E1] text-xs font-extrabold text-[#334155] hover:bg-[#F8FAFC]"
+            >
+              مقایسه همه پلن‌ها
+            </Link>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setStaffLimitPromptOpen(false);
+                setUpgradeModalPlan({
+                  itemType: 'PLAN',
+                  itemId: recommendedStaffUpgrade.id,
+                  itemTitle: `${recommendedStaffUpgrade.name} (اشتراک ۱ ماهه)`,
+                  baseAmountToman: recommendedStaffUpgrade.monthlyPriceToman,
+                });
+              }}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>ارتقا به {recommendedStaffUpgrade.code === 'VIP' ? 'پکیج VIP' : 'پکیج حرفه‌ای'}</span>
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
       {isCurrentHostCenter && currentBiz && staffHubTab === 'affiliated' ? (
         <HostAffiliatedTeamHub
           hostBusiness={currentBiz}
@@ -5394,21 +5497,40 @@ export const BusinessStaffPage: React.FC = () => {
         />
       ) : (
         <>
-          {isFreePlan ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs">
-              <span className="font-semibold text-[#475569] tabular-nums">
-                {isLimitReached
-                  ? `ظرفیت پلن رایگان (${toPersianDigits(staffLimitCount)} متخصص) تکمیل است`
-                  : `سهمیه پلن رایگان: تا ${toPersianDigits(staffLimitCount)} متخصص`}
-              </span>
+          <div
+            data-testid="staff-plan-limit-banner"
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+              isLimitReached
+                ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
+            }`}
+          >
+            <span className="font-bold tabular-nums">
+              {isOverPlanStaffLimit
+                ? `تعداد متخصصین فعلی (${toPersianDigits(effectiveStaffList.length)} نفر) بیش از سقف پلن فعلی (${toPersianDigits(staffLimitCount)} متخصص) است — متخصصین قبلی حفظ شده‌اند؛ برای افزودن جدید پلن را ارتقا دهید.`
+                : isLimitReached
+                  ? `ظرفیت متخصصین ${staffQuotaStatus.isFreeTrial ? 'دوره هدیه' : staffQuotaStatus.planTitle} (${toPersianDigits(effectiveStaffList.length)} از ${toPersianDigits(staffLimitCount)} متخصص) تکمیل است`
+                  : staffQuotaStatus.isFreeTrial
+                    ? `دوره هدیه ۷ روزه فعال: ${toPersianDigits(effectiveStaffList.length)} از ${toPersianDigits(staffLimitCount)} متخصص (${toPersianDigits(FREE_TRIAL_STAFF_LIMIT)} متخصص در دوره هدیه باز است)`
+                    : `سهمیه ${staffQuotaStatus.planTitle}: ${toPersianDigits(effectiveStaffList.length)} از ${toPersianDigits(staffLimitCount)} متخصص`}
+            </span>
+            {isLimitReached ? (
+              <button
+                type="button"
+                onClick={() => setStaffLimitPromptOpen(true)}
+                className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap cursor-pointer"
+              >
+                ارتقای پلن ←
+              </button>
+            ) : (
               <Link
-                to="/app/subscription"
+                to="/app/subscription?tab=plans"
                 className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap"
               >
-                ارتقا پلن ←
+                مشاهده پلن‌ها ←
               </Link>
-            </div>
-          ) : null}
+            )}
+          </div>
 
           {effectiveStaffList.length === 0 ? (
             <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4">
@@ -5854,6 +5976,7 @@ export const BusinessCustomersPage: React.FC = () => {
     appointments,
     services,
     currentBusiness,
+    activePlanId,
     businesses,
     addCustomer,
     addCustomersBulk,
@@ -7675,10 +7798,11 @@ export const BusinessCustomersPage: React.FC = () => {
             0,
             tierCustomers.length - recipientPhones.length
           );
-          const remainingQuota = Math.max(
-            0,
-            (currentBiz?.extraSmsBalance ?? 0) - (currentBiz?.smsSentCount ?? 0)
-          );
+          const remainingQuota = resolveBusinessSmsQuotaStatus({
+            business: currentBiz,
+            appointments,
+            activePlanId,
+          }).remainingSms;
           const needsMoreQuota = recipientPhones.length > remainingQuota;
 
           return (
@@ -8136,7 +8260,7 @@ export const BusinessGalleryPage: React.FC = () => {
               </ClickPopover>
             </div>
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]">
-              فعال در پلن شما ✓
+              {quotaStatus.isFreeTrial ? 'باز در دوره هدیه ۷ روزه ✓' : 'فعال در پلن شما ✓'}
             </span>
           </div>
 
@@ -8322,7 +8446,69 @@ export const BusinessGalleryPage: React.FC = () => {
             </div>
           ) : null}
         </Card>
-      ) : null}
+      ) : (
+        <Card
+          data-testid="story-upgrade-gate-card"
+          className="border border-[#E2E8F0] bg-gradient-to-br from-[#F8FAFC] to-white space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-2xl bg-[#EEF2FF] text-[#4F46E5] flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" />
+              </span>
+              <div className="space-y-1">
+                <h2 className="text-sm font-black text-[#061138]">
+                  انتشار استوری بالای پروفایل در پلن‌های حرفه‌ای و VIP فعال است
+                </h2>
+                <p className="text-xs text-[#475569] leading-6">
+                  {quotaStatus.isFreeTrial
+                    ? 'مهلت دوره هدیه ۷ روزه شما به پایان رسیده است. برای انتشار استوری جدید و نمایش تخفیف‌های روز در بالای پروفایل، پلن حرفه‌ای یا VIP تهیه کنید.'
+                    : 'در پکیج پایه (متخصص مستقل) انتشار استوری جدید قفل است. با ارتقا به پکیج حرفه‌ای (⭐) علاوه بر استوری، ظرفیت ۳ متخصص و ۱۳۰ نوبت ماهانه برای شما باز می‌شود.'}
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/app/subscription?tab=plans"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold transition-colors whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>ارتقا به پکیج حرفه‌ای ←</span>
+            </Link>
+          </div>
+
+          {bizStories.length > 0 ? (
+            <div className="pt-3 border-t border-[#E2E8F0] space-y-2.5">
+              <span className="text-xs font-bold text-[#64748B] block">
+                استوری‌های ثبت‌شده قبلی شما ({toPersianDigits(bizStories.length)} استوری — حفظ شده؛ جهت انتشار استوری جدید پلن را ارتقا دهید):
+              </span>
+              <div className="flex items-start gap-4 overflow-x-auto pb-1">
+                {bizStories.map((st, idx) => (
+                  <InstagramStoryCircle
+                    key={st.id}
+                    size="md"
+                    title={st.title}
+                    imageUrl={st.imageUrl}
+                    fallbackAvatar={currentBiz?.avatarUrl || DEFAULT_STORY_COVER_URL}
+                    onClick={() => setPreviewGalleryStoryIdx(idx)}
+                  />
+                ))}
+              </div>
+              {currentBiz ? (
+                <InstagramStoryViewerModal
+                  stories={bizStories}
+                  activeIndex={previewGalleryStoryIdx}
+                  onChangeIndex={setPreviewGalleryStoryIdx}
+                  displayName={currentBiz.name}
+                  avatarUrl={currentBiz.avatarUrl || DEFAULT_STORY_COVER_URL}
+                  businessSlug={currentBiz.slug}
+                  canDelete
+                  onDeleteStory={deleteBusinessStory}
+                />
+              ) : null}
+            </div>
+          ) : null}
+        </Card>
+      )}
     </div>
   );
 };
@@ -9856,6 +10042,7 @@ export const BusinessMarketingPage: React.FC<{
     `مشتری عزیز، از همراهی شما با ${currentBiz?.name || 'سالن زیبایی ما'} سپاسگزاریم. با کد تخفیف ۱۵٪ منتظر دیدار مجدد شما در تایم تو هستیم.`
   );
   const [isSendingSms, setIsSendingSms] = useState(false);
+  const [smsPackPickerOpen, setSmsPackPickerOpen] = useState(false);
 
   useEffect(() => {
     const st = location.state as MarketingSmsPrefillState | null;
@@ -9868,18 +10055,21 @@ export const BusinessMarketingPage: React.FC<{
   }, [location.state]);
 
   const isSponsoredActive = Boolean(currentBiz?.isSponsored);
-  const extraSms = currentBiz?.extraSmsBalance ?? 0;
   const marketingQuotaStatus = resolveBusinessSubscriptionQuotaStatus({
     business: currentBiz,
-    appointments: [],
+    appointments,
     activePlanId,
   });
-  const planSmsQuota = marketingQuotaStatus.freeMarketingSmsMonthly ?? 0;
-  const smsSentSoFar = currentBiz?.smsSentCount ?? 0;
-  const remainingSms = Math.max(
-    0,
-    extraSms > 0 ? extraSms : Math.max(0, planSmsQuota - smsSentSoFar)
-  );
+  const smsQuotaStatus = resolveBusinessSmsQuotaStatus({
+    business: currentBiz,
+    appointments,
+    activePlanId,
+  });
+  const extraSms = smsQuotaStatus.extraSmsBalance;
+  const planSmsQuota = smsQuotaStatus.planSmsQuota;
+  const planSmsRemaining = smsQuotaStatus.planSmsRemaining;
+  const smsSentSoFar = smsQuotaStatus.smsSentSoFar;
+  const remainingSms = smsQuotaStatus.remainingSms;
 
   const smsPresets = [
     {
@@ -10060,9 +10250,7 @@ export const BusinessMarketingPage: React.FC<{
   const bizSmsLogs = smsLogs.filter(
     (l) => !currentBiz || l.businessId === currentBiz.id
   );
-  const isSmsLocked =
-    isFreeSubscriptionPlan(activePlanId, currentBiz?.subscriptionPlan) &&
-    extraSms <= 0;
+  const isSmsLocked = smsQuotaStatus.isExhausted;
 
   return (
     <div className="space-y-4">
@@ -10158,15 +10346,8 @@ export const BusinessMarketingPage: React.FC<{
                 type="button"
                 variant="primary"
                 size="sm"
-                onClick={() =>
-                  setCheckoutItem({
-                    itemType: 'SMS_PACK',
-                    itemId: smsAddonPkg.id,
-                    itemTitle: smsAddonPkg.title,
-                    baseAmountToman: smsAddonPkg.priceToman,
-                    smsCount: smsAddonPkg.smsCount ?? 200,
-                  })
-                }
+                data-testid="open-sms-pack-picker-btn"
+                onClick={() => setSmsPackPickerOpen(true)}
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>شارژ پیامک</span>
@@ -10307,17 +10488,59 @@ export const BusinessMarketingPage: React.FC<{
             </div>
           ) : (
             <>
-              {isSmsLocked ? (
-                <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <span className="font-bold text-[#92400E] truncate">
-                    سهمیه پیامک پلن رایگان صفر است؛ برای ارسال گروهی اشتراک تهیه یا بسته پیامک شارژ کنید.
+              {/* نوار تفکیک شفاف دوکیف‌پولی موجودی پیامک (سهمیه هدیه دوره + شارژ بدون انقضا) */}
+              <div
+                data-testid="sms-dual-wallet-summary"
+                className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+              >
+                <div className="rounded-2xl border border-[#E2E8F0] bg-white px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[#64748B]">
+                    {smsQuotaStatus.isFreeTrialSms
+                      ? 'هدیه دوره ۷ روزه'
+                      : 'سهمیه ماهانه پلن'}
                   </span>
-                  <Link
-                    to="/app/subscription?tab=plans"
-                    className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0"
-                  >
-                    ارتقای پلن ←
-                  </Link>
+                  <span className="text-xs font-black text-[#061138] tabular-nums">
+                    {toPersianDigits(planSmsRemaining)} از {toPersianDigits(planSmsQuota)}
+                  </span>
+                </div>
+                <div className="rounded-2xl border border-[#E2E8F0] bg-white px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[#64748B]">
+                    شارژ خریداری‌شده (بدون انقضا)
+                  </span>
+                  <span className="text-xs font-black text-[#059669] tabular-nums">
+                    {toPersianDigits(extraSms)} پیامک
+                  </span>
+                </div>
+                <div className="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-[#1E3A8A]">
+                    کل موجودی قابل ارسال
+                  </span>
+                  <span className="text-xs font-black text-[#0057FF] tabular-nums">
+                    {toPersianDigits(remainingSms)} پیامک
+                  </span>
+                </div>
+              </div>
+
+              {isSmsLocked ? (
+                <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <span className="font-bold text-[#92400E]">
+                    موجودی پیامک قابل ارسال شما به پایان رسیده است؛ برای ارسال گروهی، بسته پیامک بدون انقضا شارژ کنید یا پلن خود را ارتقا دهید.
+                  </span>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSmsPackPickerOpen(true)}
+                      className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      شارژ بسته پیامک ←
+                    </button>
+                    <Link
+                      to="/app/subscription?tab=plans"
+                      className="font-extrabold text-[#475569] hover:text-[#061138] whitespace-nowrap"
+                    >
+                      ارتقای پلن
+                    </Link>
+                  </div>
                 </div>
               ) : null}
 
@@ -11215,6 +11438,76 @@ export const BusinessMarketingPage: React.FC<{
           ) : null}
         </div>
       ) : null}
+
+      {/* مودال انتخاب بسته شارژ پیامک بدون انقضا (۱۰۰ / ۲۰۰ / ۵۰۰ تایی) */}
+      <Modal
+        isOpen={smsPackPickerOpen}
+        onClose={() => setSmsPackPickerOpen(false)}
+        title="انتخاب بسته شارژ پیامک (بدون انقضا)"
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-[#475569] leading-6">
+            بسته‌های پیامکی خریداری‌شده <strong>بدون تاریخ انقضا</strong> به حساب شما اضافه می‌شوند و حتی با تغییر یا تمدید پلن نیز حفظ می‌گردند. هنگام ارسال پیامک، ابتدا سهمیه هدیه ماهانه پلن مصرف می‌شود و سپس از اعتبار شارژ کم می‌گردد.
+          </p>
+          <div className="grid grid-cols-1 gap-2.5">
+            {TIMETO_SMS_PACKAGES.map((pack) => (
+              <div
+                key={pack.id}
+                data-testid={`sms-pack-card-${pack.smsCount}`}
+                className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                  pack.isPopular
+                    ? 'border-[#0057FF] bg-[#F5F9FF]'
+                    : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
+                }`}
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-black text-[#061138] tabular-nums">
+                      {pack.shortTitle}
+                    </span>
+                    {pack.badge ? (
+                      <span
+                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${
+                          pack.isPopular
+                            ? 'bg-[#0057FF] text-white'
+                            : 'bg-[#F1F5F9] text-[#475569]'
+                        }`}
+                      >
+                        {pack.badge}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-[11px] text-[#64748B] leading-5">
+                    {pack.description}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-xs font-black text-[#061138] tabular-nums">
+                    {formatPriceToman(pack.priceToman)}
+                  </span>
+                  <Button
+                    type="button"
+                    variant={pack.isPopular ? 'primary' : 'outline'}
+                    size="sm"
+                    onClick={() => {
+                      setSmsPackPickerOpen(false);
+                      setCheckoutItem({
+                        itemType: 'SMS_PACK',
+                        itemId: pack.id,
+                        itemTitle: pack.title,
+                        baseAmountToman: pack.priceToman,
+                        smsCount: pack.smsCount,
+                      });
+                    }}
+                  >
+                    انتخاب و پرداخت
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Modal>
 
       <EasyCheckoutModal
         isOpen={Boolean(checkoutItem)}
@@ -13168,6 +13461,20 @@ export const BusinessSubscriptionPage: React.FC = () => {
     appointments: bizNonCancelledApts,
     activePlanId,
   });
+  const subSmsQuota = resolveBusinessSmsQuotaStatus({
+    business: currentBiz,
+    appointments: bizNonCancelledApts,
+    activePlanId,
+  });
+  const subActiveStaffCount = specialists.filter(
+    (s) =>
+      (s.businessId === currentBiz.id ||
+        (Boolean(currentBiz.slug) && s.businessId === currentBiz.slug)) &&
+      !(
+        s.id === `spec-ind-${currentBiz.id}` &&
+        currentBiz.type !== BusinessType.IndependentSpecialist
+      )
+  ).length;
 
   const handleSaveFinancialSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -13414,41 +13721,121 @@ export const BusinessSubscriptionPage: React.FC = () => {
             className={`rounded-3xl border px-4 sm:px-5 py-3.5 shadow-[0_4px_20px_-4px_rgba(139,92,246,0.06)] flex flex-wrap items-center justify-between gap-2.5 ${
               quotaStatus.isQuotaExhausted
                 ? 'border-[#FCA5A5] bg-[#FEF2F2]'
-                : 'border-[#E6E0F5] bg-white'
+                : quotaStatus.isNearQuotaLimit
+                  ? 'border-[#FDE68A] bg-[#FFFBEB]'
+                  : 'border-[#E6E0F5] bg-white'
             }`}
           >
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  quotaStatus.isQuotaExhausted ? 'bg-[#EF4444]' : 'bg-[#10B981]'
+                  quotaStatus.isQuotaExhausted
+                    ? 'bg-[#EF4444]'
+                    : quotaStatus.isNearQuotaLimit
+                      ? 'bg-[#F59E0B]'
+                      : 'bg-[#10B981]'
                 }`}
               />
               <span className="text-xs font-extrabold text-[#1E1433] tabular-nums">
                 {quotaStatus.isQuotaExhausted
-                  ? quotaStatus.trialEndReason === 'TIME_EXPIRED'
-                    ? 'مهلت ۷ روزه هدیه به پایان رسید — برای ادامه پذیرش، پکیج تهیه کنید'
-                    : 'سهمیه ۱۰ نوبت هدیه تکمیل شد — برای ادامه پذیرش، پکیج تهیه کنید'
+                  ? quotaStatus.isFreeTrial
+                    ? quotaStatus.trialEndReason === 'TIME_EXPIRED'
+                      ? 'مهلت ۷ روزه هدیه به پایان رسید — برای ادامه پذیرش، پکیج تهیه کنید'
+                      : 'سهمیه ۱۰ نوبت هدیه تکمیل شد — برای ادامه پذیرش، پکیج تهیه کنید'
+                    : quotaStatus.trialEndReason === 'TIME_EXPIRED'
+                      ? `مهلت اشتراک «${quotaStatus.planTitle}» به پایان رسید — لطفاً تمدید یا ارتقا دهید`
+                      : `سهمیه نوبت «${quotaStatus.planTitle}» (${toPersianDigits(quotaStatus.quotaLimit)} نوبت) تکمیل شد — برای ادامه پلن را ارتقا یا تمدید کنید`
                   : quotaStatus.isFreeTrial
-                    ? `${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت هدیه · ${
+                    ? `دوره هدیه فعال (امکانات کامل باز است): ${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت · ${
                         quotaStatus.isTrialStarted
                           ? `${toPersianDigits(quotaStatus.trialDaysRemaining)} از ${toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز مانده`
                           : '۷ روز از تکمیل پروفایل'
                       }`
-                    : `پکیج فعال: ${quotaStatus.planTitle} (${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(quotaStatus.quotaLimit)} نوبت)`}
+                    : `پکیج فعال: ${quotaStatus.planTitle} (${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(quotaStatus.quotaLimit)} نوبت · ${toPersianDigits(quotaStatus.trialDaysRemaining)} روز مانده)`}
               </span>
               <ClickPopover
                 iconOnly
                 tone="blue"
-                title="امکانات مشترک در هر ۳ پکیج"
+                title="امکانات دوره هدیه و پکیج‌ها"
               >
                 <p>
-                  در همه پکیج‌ها کارمزد پلتفرم ۰٪ است و ۱۰۰٪ بیعانه به شبای شما واریز می‌شود. پیامک تایید و یادآوری خودکار نوبت، ساخت پکیج ترکیبی خدمات، لینک اختصاصی بایو، پرونده مشتریان و ثبت دخل روزانه نیز در هر ۳ پکیج فعال است.
+                  در دوره هدیه ۷ روزه (تا ۱۰ نوبت)، امکانات کلیدی از جمله تا {toPersianDigits(FREE_TRIAL_STAFF_LIMIT)} متخصص، انتشار استوری، {toPersianDigits(FREE_TRIAL_MARKETING_SMS_QUOTA)} پیامک هدیه و ورکشاپ برای آزمایش کامل باز است. پس از خرید هر پکیج، سهمیه نوبت دوره ۳۰ روزه از صفر شروع می‌شود و امکانات دقیقاً مطابق پکیج خریداری‌شده فعال می‌گردد.
                 </p>
               </ClickPopover>
             </div>
             <span className="text-[11px] font-extrabold text-[#059669] tabular-nums">
               کارمزد ۰٪ · تسویه هفتگی شبا
             </span>
+          </div>
+
+          {/* خلاصه ۳ شاخص مصرف فعلی (نوبت دوره، متخصصین، موجودی پیامک) */}
+          <div
+            data-testid="subscription-usage-overview"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-3"
+          >
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-[#64748B]">نوبت‌های دوره فعلی</span>
+                <span className="font-black text-[#061138] tabular-nums">
+                  {toPersianDigits(quotaStatus.usedBookingsCount)} از{' '}
+                  {toPersianDigits(quotaStatus.quotaLimit)}
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-[#F1F5F9] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    quotaStatus.isQuotaExhausted
+                      ? 'bg-[#EF4444]'
+                      : quotaStatus.isNearQuotaLimit
+                        ? 'bg-[#F59E0B]'
+                        : 'bg-[#0057FF]'
+                  }`}
+                  style={{ width: `${Math.min(100, quotaStatus.usagePercent)}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-[#64748B]">ظرفیت متخصصین</span>
+                <span
+                  className={`font-black tabular-nums ${
+                    subActiveStaffCount >= quotaStatus.staffLimitCount
+                      ? 'text-[#D97706]'
+                      : 'text-[#061138]'
+                  }`}
+                >
+                  {toPersianDigits(subActiveStaffCount)} از{' '}
+                  {toPersianDigits(quotaStatus.staffLimitCount)} نفر
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-[#64748B]">
+                <span>
+                  استوری: {quotaStatus.canPublishStories ? 'فعال ✓' : 'قفل (حرفه‌ای/VIP)'}
+                </span>
+                <Link to="/app/staff" className="font-extrabold text-[#0057FF] hover:underline">
+                  مدیریت تیم
+                </Link>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-[#64748B]">موجودی پیامک</span>
+                <span className="font-black text-[#059669] tabular-nums">
+                  {toPersianDigits(subSmsQuota.remainingSms)} پیامک
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-[#64748B] tabular-nums">
+                <span>
+                  هدیه: {toPersianDigits(subSmsQuota.planSmsRemaining)} · شارژ:{' '}
+                  {toPersianDigits(subSmsQuota.extraSmsBalance)}
+                </span>
+                <Link to="/app/sms" className="font-extrabold text-[#0057FF] hover:underline">
+                  شارژ پیامک
+                </Link>
+              </div>
+            </div>
           </div>
 
           {/* باکس کد معرف برای تخفیف ۵۰٪ اولین پلن */}

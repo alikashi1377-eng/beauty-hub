@@ -628,6 +628,10 @@ export const BusinessWorkshopsPage: React.FC = () => {
                     <Crown className="w-3.5 h-3.5 text-amber-500" />
                     <span>فعال روی پلن VIP</span>
                   </span>
+                ) : accessSource === 'FREE_TRIAL' ? (
+                  <span className="text-[11px] font-bold text-[#0057FF] inline-flex items-center gap-1">
+                    <span>باز در دوره هدیه ۷ روزه · در پلن VIP رایگان</span>
+                  </span>
                 ) : (
                   <span className="text-[11px] font-bold text-[#059669] tabular-nums">
                     افزونه فعال

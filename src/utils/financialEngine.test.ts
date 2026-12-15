@@ -3,13 +3,21 @@ import assert from 'node:assert/strict';
 import {
   computeBusinessFinancialDossier,
   computePlatformAdminSummary,
+  computeSmsDeduction,
   FREE_TRIAL_BOOKING_QUOTA,
   FREE_TRIAL_DAYS_QUOTA,
+  FREE_TRIAL_MARKETING_SMS_QUOTA,
   FREE_TRIAL_POLICY_ROLLOUT_AT_MS,
+  FREE_TRIAL_STAFF_LIMIT,
+  getRecommendedUpgradePackage,
   resolveAppointmentFinancialBreakdown,
+  resolveBusinessSmsQuotaStatus,
   resolveBusinessSubscriptionQuotaStatus,
+  resolveCanonicalSmsPackage,
   resolveInitialFreeTrialStartMs,
+  TIMETO_SMS_PACKAGES,
 } from './financialEngine';
+import { getWorkshopsAccessSource, isWorkshopsAddonActive } from './workshopLogic';
 import {
   AppointmentItem,
   AppointmentStatus,
@@ -430,5 +438,154 @@ test('pre-existing businesses count 7-day trial from rollout day (2026-12-12) wh
   assert.equal(newBizExpired.trialDaysRemaining, 0);
   assert.equal(newBizExpired.isTrialTimeExpired, true);
 });
+
+test('active 7-day / 10-booking free trial unlocks stories, 3 specialists, 20 SMS, and workshops; expiry locks them', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const startMs = FREE_TRIAL_POLICY_ROLLOUT_AT_MS + dayMs;
+  const trialBiz = makeBusiness({
+    createdAtMs: startMs,
+    freeTrialStartedAtMs: startMs,
+    freeTrialDurationDays: 7,
+    subscriptionPlan: 'شروع رایگان (۱۰ نوبت هدیه)',
+    subscriptionStatus: SubscriptionStatus.Trial,
+  });
+
+  const activeStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: trialBiz,
+    appointments: [],
+    nowMs: startMs + 2 * dayMs,
+  });
+  assert.equal(activeStatus.isFreeTrial, true);
+  assert.equal(activeStatus.isQuotaExhausted, false);
+  assert.equal(activeStatus.canPublishStories, true);
+  assert.equal(activeStatus.canUseWorkshops, true);
+  assert.equal(activeStatus.staffLimitCount, FREE_TRIAL_STAFF_LIMIT);
+  assert.equal(activeStatus.freeMarketingSmsMonthly, FREE_TRIAL_MARKETING_SMS_QUOTA);
+  assert.equal(isWorkshopsAddonActive(trialBiz, startMs + 2 * dayMs), true);
+  assert.equal(getWorkshopsAccessSource(trialBiz, startMs + 2 * dayMs), 'FREE_TRIAL');
+
+  const expiredStatus = resolveBusinessSubscriptionQuotaStatus({
+    business: trialBiz,
+    appointments: [],
+    nowMs: startMs + 8 * dayMs,
+  });
+  assert.equal(expiredStatus.isQuotaExhausted, true);
+  assert.equal(expiredStatus.canPublishStories, false);
+  assert.equal(expiredStatus.canUseWorkshops, false);
+  assert.equal(expiredStatus.staffLimitCount, 1);
+  assert.equal(expiredStatus.freeMarketingSmsMonthly, 0);
+  assert.equal(isWorkshopsAddonActive(trialBiz, startMs + 8 * dayMs), false);
+});
+
+test('paid plan monthly booking quota counts ONLY appointments inside the current billing cycle and enforces plan features', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const trialStart = FREE_TRIAL_POLICY_ROLLOUT_AT_MS + dayMs;
+  const planActivatedAt = trialStart + 5 * dayMs;
+
+  // 10 appointments completed during the free trial before plan activation
+  const oldTrialApts = Array.from({ length: 10 }, (_, idx) => ({
+    ...makeAppointment({ id: `old-${idx}`, referenceCode: `OLD-${idx}` }),
+    createdAtMs: trialStart + idx * 3600_000,
+  }));
+  // 2 new appointments created after buying BASIC plan
+  const newCycleApts = [1, 2].map((idx) => ({
+    ...makeAppointment({ id: `new-${idx}`, referenceCode: `NEW-${idx}` }),
+    createdAtMs: planActivatedAt + idx * 3600_000,
+  }));
+
+  const basicBiz = makeBusiness({
+    subscriptionPlan: 'plan-independent',
+    subscriptionStatus: SubscriptionStatus.Active,
+    planCycleStartedAtMs: planActivatedAt,
+    planExpiresAtMs: planActivatedAt + 30 * dayMs,
+  });
+
+  const basicQuota = resolveBusinessSubscriptionQuotaStatus({
+    business: basicBiz,
+    appointments: [...oldTrialApts, ...newCycleApts],
+    nowMs: planActivatedAt + 2 * dayMs,
+  });
+  assert.equal(basicQuota.isFreeTrial, false);
+  assert.equal(basicQuota.quotaLimit, 50);
+  // Only the 2 bookings in the current cycle count — NOT the 10 old trial bookings!
+  assert.equal(basicQuota.usedBookingsCount, 2);
+  assert.equal(basicQuota.remainingBookingsCount, 48);
+  assert.equal(basicQuota.staffLimitCount, 1);
+  assert.equal(basicQuota.canPublishStories, false);
+  assert.equal(basicQuota.canUseWorkshops, false);
+  assert.equal(basicQuota.freeMarketingSmsMonthly, 0);
+  assert.equal(getRecommendedUpgradePackage(basicQuota, 'STAFF').id, 'plan-professional');
+  assert.equal(getRecommendedUpgradePackage(basicQuota, 'WORKSHOPS').id, 'plan-vip-brand');
+
+  const proBiz = makeBusiness({
+    subscriptionPlan: 'plan-professional',
+    subscriptionStatus: SubscriptionStatus.Active,
+    planCycleStartedAtMs: planActivatedAt,
+    planExpiresAtMs: planActivatedAt + 30 * dayMs,
+  });
+  const proQuota = resolveBusinessSubscriptionQuotaStatus({
+    business: proBiz,
+    appointments: [...oldTrialApts, ...newCycleApts],
+    nowMs: planActivatedAt + 2 * dayMs,
+  });
+  assert.equal(proQuota.quotaLimit, 130);
+  assert.equal(proQuota.usedBookingsCount, 2);
+  assert.equal(proQuota.staffLimitCount, 3);
+  assert.equal(proQuota.canPublishStories, true);
+  assert.equal(proQuota.freeMarketingSmsMonthly, 100);
+  assert.equal(proQuota.adDiscountPercent, 15);
+  assert.equal(getRecommendedUpgradePackage(proQuota, 'STAFF').id, 'plan-vip-brand');
+});
+
+test('dual-wallet SMS deduction consumes cycle gift SMS first, then purchased extraSmsBalance, and preserves extra balance on renewal', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const nowMs = FREE_TRIAL_POLICY_ROLLOUT_AT_MS + 10 * dayMs;
+  const proBiz = makeBusiness({
+    subscriptionPlan: 'plan-professional',
+    subscriptionStatus: SubscriptionStatus.Active,
+    planCycleStartedAtMs: nowMs - dayMs,
+    planExpiresAtMs: nowMs + 29 * dayMs,
+    planSmsUsedInCycle: 85,
+    extraSmsBalance: 200,
+    smsSentCount: 85,
+  });
+
+  const initial = resolveBusinessSmsQuotaStatus({ business: proBiz, nowMs });
+  assert.equal(initial.planSmsQuota, 100);
+  assert.equal(initial.planSmsRemaining, 15);
+  assert.equal(initial.extraSmsBalance, 200);
+  assert.equal(initial.remainingSms, 215);
+
+  // Send 25 SMS: should deduct 15 from monthly gift and 10 from purchased pack
+  const res = computeSmsDeduction({ business: proBiz, recipientCount: 25, nowMs });
+  assert.equal(res.ok, true);
+  assert.equal(res.deductedFromPlan, 15);
+  assert.equal(res.deductedFromExtra, 10);
+  assert.equal(res.nextPlanSmsUsedInCycle, 100);
+  assert.equal(res.nextExtraSmsBalance, 190);
+  assert.equal(res.nextSmsSentCount, 110);
+  assert.equal(res.remainingAfter, 190);
+
+  // Attempting to send more than remaining balance (195 > 190) fails cleanly
+  const overLimit = computeSmsDeduction({
+    business: {
+      ...proBiz,
+      planSmsUsedInCycle: res.nextPlanSmsUsedInCycle,
+      extraSmsBalance: res.nextExtraSmsBalance,
+      smsSentCount: res.nextSmsSentCount,
+    },
+    recipientCount: 195,
+    nowMs,
+  });
+  assert.equal(overLimit.ok, false);
+  assert.equal(overLimit.remainingBefore, 190);
+
+  // Canonical SMS pack lookup returns authoritative 100 / 200 / 500 packages
+  assert.equal(TIMETO_SMS_PACKAGES.length, 3);
+  assert.equal(resolveCanonicalSmsPackage({ itemId: 'sms-pack-100' }).priceToman, 99_000);
+  assert.equal(resolveCanonicalSmsPackage({ itemId: 'sms-pack-200' }).smsCount, 200);
+  assert.equal(resolveCanonicalSmsPackage({ itemId: 'sms-pack-500' }).priceToman, 390_000);
+});
+
 
 
