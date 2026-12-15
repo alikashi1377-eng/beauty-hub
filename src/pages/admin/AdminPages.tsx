@@ -2516,7 +2516,10 @@ export const AdminBusinessesPage: React.FC = () => {
     );
   };
 
-  const filteredNotices = platformBusinessNotices.filter((n) => {
+  const adminManualNotices = platformBusinessNotices.filter(
+    (n) => !String(n.id || '').startsWith('booking-notice-')
+  );
+  const filteredNotices = adminManualNotices.filter((n) => {
     if (noticeTypeFilter === 'BROADCAST') return n.targetBusinessId === 'ALL';
     if (noticeTypeFilter === 'DIRECT') return n.targetBusinessId !== 'ALL';
     return true;
@@ -2754,7 +2757,7 @@ export const AdminBusinessesPage: React.FC = () => {
             </span>
           </div>
           <p className="text-[11px] text-slate-500 tabular-nums">
-            {toPersianDigits(platformBusinessNotices.length)} پیام مدیریتی
+            {toPersianDigits(adminManualNotices.length)} پیام مدیریتی
             ارسالی
           </p>
         </button>
@@ -2804,7 +2807,7 @@ export const AdminBusinessesPage: React.FC = () => {
             >
               <span>پیام‌ها و اطلاعیه‌های ارسالی</span>
               <span className="tabular-nums text-[11px] opacity-80">
-                ({toPersianDigits(platformBusinessNotices.length)})
+                ({toPersianDigits(adminManualNotices.length)})
               </span>
             </button>
           </div>
@@ -3436,19 +3439,19 @@ export const AdminBusinessesPage: React.FC = () => {
                   {
                     id: 'ALL' as const,
                     label: 'همه پیام‌ها',
-                    count: platformBusinessNotices.length,
+                    count: adminManualNotices.length,
                   },
                   {
                     id: 'BROADCAST' as const,
                     label: 'سراسری',
-                    count: platformBusinessNotices.filter(
+                    count: adminManualNotices.filter(
                       (n) => n.targetBusinessId === 'ALL'
                     ).length,
                   },
                   {
                     id: 'DIRECT' as const,
                     label: 'اختصاصی سالن',
-                    count: platformBusinessNotices.filter(
+                    count: adminManualNotices.filter(
                       (n) => n.targetBusinessId !== 'ALL'
                     ).length,
                   },

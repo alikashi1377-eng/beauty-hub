@@ -16,8 +16,8 @@
       "dateJalali": "۱۴۰۵/۰۹/۲۰",
       "timeSlot": "۱۰:۳۰"
     },
-    "createdAt": "2026-12-15T10:00:38.018Z",
-    "verifiedAt": "2026-12-15T10:00:38.026Z",
+    "createdAt": "2026-12-15T15:21:26.984Z",
+    "verifiedAt": "2026-12-15T15:21:26.990Z",
     "refNumber": "REF-4918368429"
   },
   {
@@ -39,5 +39,28 @@
     "createdAt": "2026-12-06T08:42:40.258Z",
     "verifiedAt": "2026-12-11T11:58:41.400Z",
     "refNumber": "REF-4958720577"
+  },
+  {
+    "orderId": "ZBL-E2E-1",
+    "trackId": "7788990011",
+    "purpose": "booking",
+    "businessId": "44444444-4444-4444-8444-444444444444",
+    "businessSlug": "salon-zibal-e2e",
+    "businessName": "سالن آیرا تست",
+    "amountToman": 150000,
+    "customerPhone": "09123334455",
+    "customerName": "مریم رضایی",
+    "bookingDraft": {
+      "serviceId": "55555555-5555-4555-8555-555555555555",
+      "specialistId": "66666666-6666-4666-8666-666666666666",
+      "serviceTitle": "کوتاهی مو تخصصی",
+      "servicePriceToman": 500000,
+      "depositAmountToman": 150000,
+      "dateJalali": "۱۴۰۵/۰۹/۲۰",
+      "timeSlot": "۱۰:۳۰"
+    },
+    "createdAt": "2026-12-15T15:21:27.283Z",
+    "verifiedAt": "2026-12-15T15:21:27.286Z",
+    "refNumber": "99887766"
   }
 ]

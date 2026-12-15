@@ -3478,12 +3478,14 @@ test('SQL integrity: ensureAppointmentFromNotifyBookingInDb uses b.primary_categ
       return {
         async query(sql: string, params?: unknown[]) {
           executedQueries.push({ sql, params });
-          if (sql.includes('SELECT b.id, b.name, b.city, b.primary_category_id')) {
+          if (sql.includes('FROM businesses b')) {
             return {
               rowCount: 1,
               rows: [
                 {
                   id: 'biz-jazini-uuid',
+                  external_id: 'biz-jazini-uuid',
+                  slug: 'amirhossein-jazini-barber',
                   name: 'سالن امیرحسین جزینی',
                   city: 'اصفهان',
                   primary_category_id: 'cat-mens-1',
@@ -3492,7 +3494,7 @@ test('SQL integrity: ensureAppointmentFromNotifyBookingInDb uses b.primary_categ
               ],
             };
           }
-          if (sql.includes('SELECT 1 FROM appointments')) {
+          if (sql.includes('FROM appointments')) {
             return { rowCount: 0, rows: [] };
           }
           if (sql.includes('FROM services')) {
@@ -4875,6 +4877,388 @@ test('SQL integrity: fulfillVerifiedZibalBusinessOrderInDb uses valid businesses
     'Must update valid businesses.is_featured column'
   );
 });
+
+test('Booking SMS Retry: failed owner SMS attempt does not poison 90s dedup cache so immediate retry delivers SMS', async () => {
+  let allowSmsSuccess = false;
+  let gatewayCallsCount = 0;
+  const originalFetch = globalThis.fetch;
+  const state: MockDbState = {
+    sessions: new Map(),
+    users: new Map(),
+    admins: new Map(),
+    memberships: [],
+    businesses: new Map(),
+    services: new Map(),
+    appointments: new Map(),
+  };
+  const pool = createSecurityTestPool(state);
+
+  const srv = await startEphemeralServer(
+    {
+      NODE_ENV: 'test',
+      DATA_MODE: 'real',
+      DATABASE_URL: 'postgresql://user:pass@localhost:5432/beautyhub',
+      SESSION_SECRET: TEST_SESSION_SECRET,
+      OTP_HMAC_SECRET: TEST_OTP_SECRET,
+      SMS_PROVIDER: 'melipayamak',
+      SMS_API_KEY: 'test-melipayamak-token',
+      SMS_SENDER: '50004001',
+      SMS_BOOKING_OWNER_TEMPLATE: '776655',
+    },
+    pool
+  );
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr.includes('console.melipayamak.com')) {
+      gatewayCallsCount += 1;
+      if (!allowSmsSuccess) {
+        return new Response(JSON.stringify({ message: 'temporary error' }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ recId: 'retry-ok-999' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const payload = {
+      businessSlug: 'royal-golzar-retry',
+      businessName: 'سالن رویال گلزار',
+      ownerPhone: '09131112233',
+      customerName: 'نگار کریمی',
+      customerPhone: '09123334455',
+      serviceTitle: 'فیشیال تخصصی',
+      dateJalali: '۱۴۰۵/۰۹/۱۱',
+      timeSlot: '۱۲:۰۰',
+      depositPaidToman: 120000,
+      referenceCode: 'TT-RETRY-1',
+    };
+
+    const firstRes = await fetch(
+      `${srv.baseUrl}/api/v1/appointments/notify-booking`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    );
+    const firstJson = (await firstRes.json()) as { ownerSmsSent: boolean };
+    assert.equal(firstJson.ownerSmsSent, false);
+    const callsAfterFirst = gatewayCallsCount;
+    assert.ok(callsAfterFirst >= 1);
+
+    allowSmsSuccess = true;
+    const retryRes = await fetch(
+      `${srv.baseUrl}/api/v1/appointments/notify-booking`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    );
+    const retryJson = (await retryRes.json()) as { ownerSmsSent: boolean };
+    assert.equal(retryJson.ownerSmsSent, true);
+    assert.ok(gatewayCallsCount > callsAfterFirst);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await srv.close();
+  }
+});
+
+test('Zibal Booking Verify: returns persistedAppointment & bookingSyncedOnServer=true, writes owner panel notice, sends owner SMS, and reconciles duplicate create without 409', async () => {
+  const originalFetch = globalThis.fetch;
+  const kvStore = new Map<string, unknown>();
+  const insertedAppointments: Array<Record<string, unknown>> = [];
+  const smsPayloads: Array<Record<string, unknown>> = [];
+
+  const bizUuid = '44444444-4444-4444-8444-444444444444';
+  const srvUuid = '55555555-5555-4555-8555-555555555555';
+  const specUuid = '66666666-6666-4666-8666-666666666666';
+  const custUserUuid = '77777777-7777-4777-8777-777777777777';
+
+  const mockClient = {
+    async query(sql: string, params?: unknown[]) {
+      const norm = sql.replace(/\s+/g, ' ').trim();
+      if (norm === 'BEGIN' || norm === 'COMMIT' || norm === 'ROLLBACK') {
+        return { rows: [], rowCount: 0 };
+      }
+      if (norm.includes('INSERT INTO platform_kv_store')) {
+        const key = String(params?.[0] || '');
+        const val = typeof params?.[1] === 'string' ? JSON.parse(params[1]) : params?.[1];
+        kvStore.set(key, val);
+        return { rows: [], rowCount: 1 };
+      }
+      if (norm.includes('FROM platform_kv_store')) {
+        if (norm.includes('WHERE key = ANY')) {
+          const keys = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+          const rows = keys
+            .filter((k) => kvStore.has(k))
+            .map((k) => ({ key: k, value_json: kvStore.get(k) }));
+          return { rows, rowCount: rows.length };
+        }
+        const key = String(params?.[0] || '');
+        return kvStore.has(key)
+          ? { rows: [{ value_json: kvStore.get(key) }], rowCount: 1 }
+          : { rows: [], rowCount: 0 };
+      }
+      if (norm.includes('FROM businesses b')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: bizUuid,
+              external_id: bizUuid,
+              slug: 'salon-zibal-e2e',
+              name: 'سالن آیرا تست',
+              city: 'اصفهان',
+              primary_category_id: 'cat-1',
+              phone_display: '09131112233',
+              owner_user_phone: '09131112233',
+              extra_json: { ownerPhone: '09131112233', depositPercent: 30 },
+            },
+          ],
+        };
+      }
+      if (norm.includes('FROM users')) {
+        return { rowCount: 1, rows: [{ id: custUserUuid }] };
+      }
+      if (norm.includes('FROM appointments a')) {
+        if (insertedAppointments.length === 0) {
+          return { rowCount: 0, rows: [] };
+        }
+        return { rowCount: 1, rows: [insertedAppointments[0]] };
+      }
+      if (norm.includes('FROM services')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: srvUuid,
+              external_id: srvUuid,
+              title: 'کوتاهی مو تخصصی',
+              duration_minutes: 45,
+              price_toman: 500000,
+            },
+          ],
+        };
+      }
+      if (norm.includes('FROM specialists')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: specUuid, external_id: specUuid, full_name: 'سارا محمدی' }],
+        };
+      }
+      if (norm.includes('INSERT INTO appointments')) {
+        const rec = {
+          id: 'apt-uuid-zibal-1',
+          external_id: 'apt-uuid-zibal-1',
+          reference_code: String(params?.[0] || 'ZB-998877'),
+          service_external_id: srvUuid,
+          service_title_snapshot: String(params?.[4] || 'کوتاهی مو تخصصی'),
+          specialist_external_id: specUuid,
+          specialist_name_snapshot: String(params?.[7] || 'سارا محمدی'),
+          customer_name: String(params?.[8] || 'مریم رضایی'),
+          customer_phone: String(params?.[9] || '09123334455'),
+          customer_phone_masked: String(params?.[10] || '0912***455'),
+          date_jalali: String(params?.[11] || '۱۴۰۵/۰۹/۲۰'),
+          time_slot_label: String(params?.[12] || '۱۰:۳۰'),
+          duration_minutes_snapshot: Number(params?.[13] || 45),
+          service_price_toman_snapshot: Number(params?.[5] || 500000),
+          status: String(params?.[14] || 'PENDING'),
+          notes: null,
+          customer_user_id: custUserUuid,
+        };
+        insertedAppointments.push(rec);
+        return { rows: [{ id: rec.id }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+
+  const state: MockDbState = {
+    sessions: new Map(),
+    users: new Map(),
+    admins: new Map(),
+    memberships: [],
+    businesses: new Map(),
+    services: new Map(),
+    appointments: new Map(),
+  };
+  const baseSecurityPool = createSecurityTestPool(state);
+  const hybridPool = {
+    async query(sql: string, params?: unknown[]) {
+      const norm = sql.replace(/\s+/g, ' ').trim();
+      if (
+        norm.includes('platform_kv_store') ||
+        norm.includes('FROM businesses b') ||
+        norm.includes('FROM appointments')
+      ) {
+        return mockClient.query(sql, params);
+      }
+      return (baseSecurityPool as unknown as Pool).query(sql, params);
+    },
+    async connect() {
+      return mockClient;
+    },
+  } as unknown as Pool;
+
+  const srv = await startEphemeralServer(
+    {
+      NODE_ENV: 'test',
+      DATA_MODE: 'real',
+      DATABASE_URL: 'postgresql://user:pass@localhost:5432/beautyhub',
+      SESSION_SECRET: TEST_SESSION_SECRET,
+      OTP_HMAC_SECRET: TEST_OTP_SECRET,
+      SMS_PROVIDER: 'melipayamak',
+      SMS_API_KEY: 'test-melipayamak-token',
+      SMS_SENDER: '50004001',
+      SMS_BOOKING_OWNER_TEMPLATE: '776655',
+    },
+    hybridPool
+  );
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr === 'https://gateway.zibal.ir/v1/request') {
+      return new Response(
+        JSON.stringify({ result: 100, trackId: '7788990011', message: 'success' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (urlStr === 'https://gateway.zibal.ir/v1/verify') {
+      return new Response(
+        JSON.stringify({
+          result: 100,
+          refNumber: '99887766',
+          status: 1,
+          message: 'success',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (urlStr.includes('console.melipayamak.com')) {
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+      smsPayloads.push(parsedBody);
+      return new Response(JSON.stringify({ recId: 'sms-zibal-ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  const prevMerchant = process.env.ZIBAL_MERCHANT_ID;
+  process.env.ZIBAL_MERCHANT_ID = 'live-zibal-merchant-test-key';
+
+  try {
+    const reqRes = await fetch(`${srv.baseUrl}/api/v1/payments/zibal/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        purpose: 'booking',
+        businessId: bizUuid,
+        businessSlug: 'salon-zibal-e2e',
+        businessName: 'سالن آیرا تست',
+        amountToman: 150000,
+        customerPhone: '09123334455',
+        customerName: 'مریم رضایی',
+        orderId: 'ZBL-E2E-1',
+        bookingDraft: {
+          serviceId: srvUuid,
+          specialistId: specUuid,
+          serviceTitle: 'کوتاهی مو تخصصی',
+          servicePriceToman: 500000,
+          depositAmountToman: 150000,
+          dateJalali: '۱۴۰۵/۰۹/۲۰',
+          timeSlot: '۱۰:۳۰',
+        },
+      }),
+    });
+    assert.equal(reqRes.status, 200);
+
+    const verifyRes = await fetch(`${srv.baseUrl}/api/v1/payments/zibal/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackId: '7788990011',
+        orderId: 'ZBL-E2E-1',
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const verifyJson = (await verifyRes.json()) as {
+      ok: boolean;
+      verified: boolean;
+      bookingSyncedOnServer: boolean;
+      persistedAppointment?: {
+        id: string;
+        referenceCode: string;
+        customerPhone?: string;
+        status: string;
+      } | null;
+    };
+    assert.equal(verifyJson.verified, true);
+    assert.equal(verifyJson.bookingSyncedOnServer, true);
+    assert.equal(verifyJson.persistedAppointment?.referenceCode, 'ZB-99887766');
+    assert.equal(verifyJson.persistedAppointment?.customerPhone, '09123334455');
+    assert.equal(verifyJson.persistedAppointment?.status, 'PENDING');
+
+    // پیامک صاحب سالن باید ارسال شده باشد
+    assert.equal(smsPayloads.length, 1);
+    assert.equal(smsPayloads[0].to, '09131112233');
+
+    // اعلان فوری داخل پنل صاحب سالن هم باید ذخیره شده باشد
+    const notices = kvStore.get('platform_business_notices_v1') as Array<{
+      id: string;
+      targetBusinessId: string;
+      readByBusinessIds: string[];
+    }>;
+    assert.ok(Array.isArray(notices));
+    const ownerNotice = notices.find(
+      (n) => n.id === 'booking-notice-ZB-99887766'
+    );
+    assert.ok(ownerNotice);
+    assert.equal(ownerNotice.targetBusinessId, bizUuid);
+    assert.deepEqual(ownerNotice.readByBusinessIds, []);
+
+    // تماس تکراری دوم روی verify نباید ردیف تکراری بسازد و همچنان persistedAppointment برمی‌گرداند
+    const secondVerifyRes = await fetch(
+      `${srv.baseUrl}/api/v1/payments/zibal/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trackId: '7788990011',
+          orderId: 'ZBL-E2E-1',
+        }),
+      }
+    );
+    const secondVerifyJson = (await secondVerifyRes.json()) as {
+      alreadyVerified: boolean;
+      bookingSyncedOnServer: boolean;
+      persistedAppointment?: { referenceCode: string } | null;
+    };
+    assert.equal(secondVerifyJson.alreadyVerified, true);
+    assert.equal(secondVerifyJson.bookingSyncedOnServer, true);
+    assert.equal(
+      secondVerifyJson.persistedAppointment?.referenceCode,
+      'ZB-99887766'
+    );
+    assert.equal(insertedAppointments.length, 1);
+  } finally {
+    if (prevMerchant === undefined) delete process.env.ZIBAL_MERCHANT_ID;
+    else process.env.ZIBAL_MERCHANT_ID = prevMerchant;
+    globalThis.fetch = originalFetch;
+    await srv.close();
+  }
+});
+
 
 
 

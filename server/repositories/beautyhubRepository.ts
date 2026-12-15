@@ -2929,6 +2929,95 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
   }
 }
 
+export function normalizeIranMobileStrictServer(raw: unknown): string {
+  const digits = toEnglishDigits(String(raw ?? '')).replace(/\D/g, '');
+  if (/^09\d{9}$/.test(digits)) return digits;
+  if (digits.length === 14 && digits.startsWith('00989')) {
+    return `0${digits.slice(4)}`;
+  }
+  if (digits.length === 12 && digits.startsWith('989')) {
+    return `0${digits.slice(2)}`;
+  }
+  if (digits.length === 10 && digits.startsWith('9')) {
+    return `0${digits}`;
+  }
+  return '';
+}
+
+export async function recordBookingOwnerNoticeInDb(
+  poolOrClient: Pool | PoolClient,
+  params: {
+    businessExternalId: string;
+    businessName: string;
+    customerName: string;
+    serviceTitle: string;
+    dateJalali: string;
+    timeSlot: string;
+    depositPaidToman?: number;
+    referenceCode?: string;
+  }
+): Promise<void> {
+  const targetBizId = String(params.businessExternalId || '').trim();
+  if (!targetBizId) return;
+  try {
+    await ensureExtendedMetaTables(poolOrClient);
+    const shared = await getSharedPlatformState(poolOrClient);
+    const existingNotices = Array.isArray(shared.platformBusinessNotices)
+      ? shared.platformBusinessNotices
+      : [];
+    const safeRef = String(params.referenceCode || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '');
+    const noticeId = safeRef
+      ? `booking-notice-${safeRef}`
+      : `booking-notice-${targetBizId}-${Date.now()}`;
+    if (existingNotices.some((n) => String(n?.id || '') === noticeId)) {
+      return;
+    }
+
+    const depositNum = Math.max(0, Math.round(Number(params.depositPaidToman) || 0));
+    const depositText =
+      depositNum > 0
+        ? ` · بیعانه پرداخت‌شده: ${toPersianDigitsServer(depositNum.toLocaleString('en-US'))} تومان`
+        : '';
+    const refText = params.referenceCode
+      ? ` · کد پیگیری: ${params.referenceCode}`
+      : '';
+    const newNotice = {
+      id: noticeId,
+      targetBusinessId: targetBizId,
+      targetBusinessName: params.businessName || 'کسب‌وکار تایم‌تو',
+      title: 'رزرو آنلاین جدید (در انتظار تایید شما)',
+      message: `${params.customerName || 'مشتری جدید'} برای خدمت «${params.serviceTitle || 'خدمات زیبایی'}» در تاریخ ${toPersianDigitsServer(params.dateJalali)} ساعت ${toPersianDigitsServer(params.timeSlot)} نوبت ثبت کرد${depositText}${refText}. لطفاً برای نهایی‌شدن نوبت مشتری، آن را از بخش نوبت‌ها تایید کنید.`,
+      createdAtJalali: `${toPersianDigitsServer(params.dateJalali)} · ${toPersianDigitsServer(params.timeSlot)}`,
+      readByBusinessIds: [] as string[],
+    };
+
+    const nextNotices = [newNotice, ...existingNotices].slice(0, 250);
+    await poolOrClient.query(
+      `
+      INSERT INTO platform_kv_store (key, value_json, updated_at)
+      VALUES ($1, $2::jsonb, NOW())
+      ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+      `,
+      [
+        SHARED_PLATFORM_STATE_KEYS.platformBusinessNotices,
+        JSON.stringify(nextNotices),
+      ]
+    );
+  } catch {
+    // ignore in minimal mock DBs without platform_kv_store
+  }
+}
+
+export interface EnsureNotifyBookingResult {
+  persisted: boolean;
+  alreadyExisted?: boolean;
+  appointment?: AppointmentItem;
+  ownerPhone?: string;
+  error?: string;
+}
+
 export async function ensureAppointmentFromNotifyBookingInDb(
   pool: Pool,
   params: {
@@ -2952,29 +3041,32 @@ export async function ensureAppointmentFromNotifyBookingInDb(
     paymentTrackingCode?: string;
     zibalTrackId?: string;
   }
-): Promise<void> {
+): Promise<EnsureNotifyBookingResult> {
   const slugOrId = String(params.businessSlug || params.businessId || '').trim();
   const bizNameCandidate = String(params.businessName || '').trim();
-  const ownerPhoneDigits = toEnglishDigits(String(params.ownerPhone || '')).replace(
-    /\D/g,
-    ''
-  );
-  const ownerPhoneClean = /^09\d{9}$/.test(ownerPhoneDigits)
-    ? ownerPhoneDigits
-    : ownerPhoneDigits.length === 10 && ownerPhoneDigits.startsWith('9')
-      ? `0${ownerPhoneDigits}`
-      : '';
+  const ownerPhoneClean = normalizeIranMobileStrictServer(params.ownerPhone);
   const ownerPhonePersian = ownerPhoneClean
     ? toPersianDigitsServer(ownerPhoneClean)
     : '';
 
-  if (!slugOrId && !bizNameCandidate && !ownerPhoneClean) return;
+  if (!slugOrId && !bizNameCandidate && !ownerPhoneClean) {
+    return { persisted: false, error: 'MISSING_BUSINESS_IDENTIFIER' };
+  }
 
   const client = await pool.connect();
   try {
     const bizRes = await client.query(
       `
-      SELECT b.id, b.name, b.city, b.primary_category_id, bme.extra_json
+      SELECT
+        b.id,
+        COALESCE(b.legacy_demo_id, b.id::text) AS external_id,
+        b.slug,
+        b.name,
+        b.city,
+        b.primary_category_id,
+        b.phone_display,
+        u.phone AS owner_user_phone,
+        bme.extra_json
       FROM businesses b
       LEFT JOIN users u ON u.id = b.owner_user_id
       LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
@@ -2992,66 +3084,215 @@ export async function ensureAppointmentFromNotifyBookingInDb(
       [slugOrId, bizNameCandidate, ownerPhoneClean, ownerPhonePersian]
     );
     const biz = bizRes.rows[0];
-    if (!biz?.id) return;
+    if (!biz?.id) {
+      return { persisted: false, error: 'BUSINESS_NOT_FOUND' };
+    }
+
+    const extraBizObj =
+      biz.extra_json && typeof biz.extra_json === 'object'
+        ? (biz.extra_json as Record<string, unknown>)
+        : {};
+    const resolvedOwnerPhone =
+      normalizeIranMobileStrictServer(extraBizObj.ownerPhone) ||
+      normalizeIranMobileStrictServer(biz.owner_user_phone) ||
+      normalizeIranMobileStrictServer(biz.phone_display) ||
+      ownerPhoneClean;
 
     const dateJalaliRaw = toPersianDigitsServer(
       String(params.dateJalali || '').trim() ||
         formatDateToJalaliServer(new Date())
     );
+    const dateJalaliEng = toEnglishDigits(dateJalaliRaw).slice(0, 10);
     const timeSlotRaw = String(params.timeSlot || '').trim() || '10:00';
-    const normalizedTimeLabel = toPersianDigitsServer(timeSlotRaw);
-    const cleanPhoneRaw = toEnglishDigits(String(params.customerPhone || '')).replace(
-      /\D/g,
-      ''
-    );
-    const cleanPhone = /^09\d{9}$/.test(cleanPhoneRaw)
-      ? cleanPhoneRaw
-      : cleanPhoneRaw.length === 10 && cleanPhoneRaw.startsWith('9')
-        ? `0${cleanPhoneRaw}`
-        : '09130000000';
-    const refParam = String(params.referenceCode || '').trim();
+    const normalizedTimeLabel = toPersianDigitsServer(timeSlotRaw).slice(0, 10);
+    const timeSlotEng = toEnglishDigits(normalizedTimeLabel);
 
-    // بررسی وجود نوبت قبلی برای جلوگیری از درج تکراری (هم‌زمان ذخیره متادیتای پرداخت در صورت وجود)
+    const parsedCustPhone = normalizeIranMobileStrictServer(params.customerPhone);
+    const hasRealCustomerPhone = Boolean(parsedCustPhone);
+    const cleanPhone = parsedCustPhone || '09130000000';
+    const refParam = String(params.referenceCode || '').trim();
+    const zibalTrackCandidate = params.zibalTrackId
+      ? `ZB-${String(params.zibalTrackId).trim()}`
+      : '';
+    const refCandidates = Array.from(
+      new Set([refParam, zibalTrackCandidate].filter(Boolean))
+    );
+
+    let customerUserId: string | null = null;
+    if (hasRealCustomerPhone) {
+      try {
+        const custUserRes = await client.query(
+          `
+          SELECT id
+          FROM users
+          WHERE phone = $1
+             OR regexp_replace(translate(COALESCE(phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'), '\\D', '', 'g') = $1
+          ORDER BY created_at DESC
+          LIMIT 1
+          `,
+          [cleanPhone]
+        );
+        if (custUserRes.rowCount && custUserRes.rows[0]?.id) {
+          customerUserId = String(custUserRes.rows[0].id);
+        }
+      } catch {
+        // ignore in isolated mock test
+      }
+    }
+
+    // بررسی وجود نوبت قبلی برای جلوگیری از درج تکراری (و تکمیل خودکار شماره/کاربر/پرداخت در صورت وجود)
     const dupCheck = await client.query(
       `
-      SELECT 1 FROM appointments
-      WHERE business_id = $1
-        AND status IN ('PENDING', 'CONFIRMED', 'COMPLETED')
+      SELECT
+        a.id,
+        COALESCE(a.legacy_demo_id, a.id::text) AS external_id,
+        a.reference_code,
+        COALESCE(s.legacy_demo_id, s.id::text) AS service_external_id,
+        a.service_title_snapshot,
+        COALESCE(sp.legacy_demo_id, sp.id::text) AS specialist_external_id,
+        a.specialist_name_snapshot,
+        a.customer_name,
+        a.customer_phone,
+        a.customer_phone_masked,
+        a.date_jalali,
+        a.time_slot_label,
+        a.duration_minutes_snapshot,
+        a.service_price_toman_snapshot,
+        a.status,
+        a.notes,
+        a.customer_user_id
+      FROM appointments a
+      LEFT JOIN services s ON s.id = a.service_id
+      LEFT JOIN specialists sp ON sp.id = a.specialist_id
+      WHERE a.business_id = $1
+        AND a.status IN ('PENDING', 'CONFIRMED', 'COMPLETED')
         AND (
-          ($5 <> '' AND reference_code = $5)
+          (array_length($5::text[], 1) > 0 AND a.reference_code = ANY($5::text[]))
           OR (
-            date_jalali = $2
-            AND (time_slot_label = $3 OR time_slot_label = $4)
-            AND (customer_phone = $6 OR $6 = '09130000000')
+            translate(a.date_jalali, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $2
+            AND translate(a.time_slot_label, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $3
+            AND (
+              regexp_replace(translate(COALESCE(a.customer_phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'), '\\D', '', 'g') = $4
+              OR ($4 <> '09130000000' AND a.customer_phone = '09130000000')
+              OR $4 = '09130000000'
+            )
           )
         )
+      ORDER BY a.created_at DESC
       LIMIT 1
       `,
-      [
-        biz.id,
-        dateJalaliRaw,
-        timeSlotRaw,
-        normalizedTimeLabel,
-        refParam,
-        cleanPhone,
-      ]
+      [biz.id, dateJalaliEng, timeSlotEng, cleanPhone, refCandidates]
     );
-    if (dupCheck.rowCount && dupCheck.rowCount > 0) {
+    if (dupCheck.rowCount && dupCheck.rows[0]) {
+      const existing = dupCheck.rows[0];
+      const existingRef = String(existing.reference_code || refParam || '');
+      if (hasRealCustomerPhone) {
+        const shouldPatchPhone =
+          String(existing.customer_phone || '') === '09130000000' ||
+          !normalizeIranMobileStrictServer(existing.customer_phone);
+        const shouldPatchUser = Boolean(customerUserId && !existing.customer_user_id);
+        if (shouldPatchPhone || shouldPatchUser) {
+          await client.query(
+            `
+            UPDATE appointments
+            SET
+              customer_phone = CASE WHEN $2 THEN $3 ELSE customer_phone END,
+              customer_phone_masked = CASE WHEN $2 THEN $4 ELSE customer_phone_masked END,
+              customer_user_id = COALESCE(customer_user_id, $5),
+              customer_name = COALESCE(NULLIF($6, ''), customer_name)
+            WHERE id = $1
+            `,
+            [
+              existing.id,
+              shouldPatchPhone,
+              cleanPhone,
+              maskPhoneDisplay(cleanPhone),
+              customerUserId,
+              String(params.customerName || '').trim(),
+            ]
+          );
+        }
+      }
+
       if (
-        refParam &&
+        existingRef &&
         (typeof params.depositPaidToman === 'number' ||
           params.paymentTrackingCode ||
           params.zibalTrackId)
       ) {
-        await saveAppointmentPaymentMetaInDb(client, [refParam], {
+        await saveAppointmentPaymentMetaInDb(
+          client,
+          [String(existing.external_id), existingRef],
+          {
+            depositPaidToman: params.depositPaidToman,
+            paymentMethod: params.paymentMethod,
+            paymentTrackingCode: params.paymentTrackingCode,
+            zibalTrackId: params.zibalTrackId,
+            priceToman: params.priceToman,
+          }
+        );
+      }
+
+      await recordBookingOwnerNoticeInDb(client, {
+        businessExternalId: String(biz.external_id),
+        businessName: String(biz.name || 'سالن زیبایی'),
+        customerName: String(
+          existing.customer_name || params.customerName || 'مراجع تایم‌تو'
+        ),
+        serviceTitle: String(
+          existing.service_title_snapshot || params.serviceTitle || 'خدمات زیبایی'
+        ),
+        dateJalali: String(existing.date_jalali || dateJalaliRaw),
+        timeSlot: String(existing.time_slot_label || normalizedTimeLabel),
+        depositPaidToman: params.depositPaidToman,
+        referenceCode: existingRef,
+      });
+
+      return {
+        persisted: true,
+        alreadyExisted: true,
+        ownerPhone: resolvedOwnerPhone || undefined,
+        appointment: {
+          id: String(existing.external_id),
+          referenceCode: existingRef,
+          businessId: String(biz.external_id),
+          businessSlug: String(biz.slug || ''),
+          businessName: String(biz.name || 'سالن زیبایی'),
+          serviceId: String(existing.service_external_id || params.serviceId || ''),
+          serviceTitle: String(
+            existing.service_title_snapshot || params.serviceTitle || 'خدمات زیبایی'
+          ),
+          specialistId: String(
+            existing.specialist_external_id || params.specialistId || ''
+          ),
+          specialistName: String(existing.specialist_name_snapshot || biz.name),
+          customerName: String(
+            existing.customer_name || params.customerName || 'مراجع تایم‌تو'
+          ),
+          customerPhone: hasRealCustomerPhone
+            ? cleanPhone
+            : normalizeIranMobileStrictServer(existing.customer_phone) || undefined,
+          customerPhoneMasked: String(
+            hasRealCustomerPhone
+              ? maskPhoneDisplay(cleanPhone)
+              : existing.customer_phone_masked || maskPhoneDisplay(cleanPhone)
+          ),
+          dateJalali: String(existing.date_jalali || dateJalaliRaw),
+          timeSlot: String(existing.time_slot_label || normalizedTimeLabel),
+          durationMinutes:
+            Number(existing.duration_minutes_snapshot) ||
+            Number(params.durationMinutes) ||
+            60,
+          priceToman:
+            Number(existing.service_price_toman_snapshot) ||
+            Math.max(0, Number(params.priceToman) || 0),
           depositPaidToman: params.depositPaidToman,
           paymentMethod: params.paymentMethod,
           paymentTrackingCode: params.paymentTrackingCode,
-          zibalTrackId: params.zibalTrackId,
-          priceToman: params.priceToman,
-        });
-      }
-      return;
+          status: existing.status as AppointmentStatus,
+          notes: existing.notes ? String(existing.notes) : undefined,
+        },
+      };
     }
 
     const reqPrice = Math.max(0, Number(params.priceToman) || 0);
@@ -3059,7 +3300,7 @@ export async function ensureAppointmentFromNotifyBookingInDb(
     const reqServiceId = String(params.serviceId || '').trim();
     const srvRes = await client.query(
       `
-      SELECT id, title, duration_minutes, price_toman
+      SELECT id, COALESCE(legacy_demo_id, id::text) AS external_id, title, duration_minutes, price_toman
       FROM services
       WHERE business_id = $1 AND is_active = TRUE
       ORDER BY ($4 <> '' AND (id::text = $4 OR legacy_demo_id = $4)) DESC, (title = $2) DESC, (price_toman = $3) DESC, created_at ASC
@@ -3081,7 +3322,9 @@ export async function ensureAppointmentFromNotifyBookingInDb(
       const catId = fallbackCatRes.rows[0]?.id;
       const catSlug = String(fallbackCatRes.rows[0]?.slug || 'hair-color');
       const catTitle = String(fallbackCatRes.rows[0]?.title || 'خدمات تخصصی');
-      if (!catId) return;
+      if (!catId) {
+        return { persisted: false, error: 'CATEGORY_NOT_FOUND' };
+      }
       const createdSrv = await client.query(
         `
         INSERT INTO services (
@@ -3089,7 +3332,7 @@ export async function ensureAppointmentFromNotifyBookingInDb(
           title, description, duration_minutes, price_toman, is_popular, is_active
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, TRUE)
-        RETURNING id, title, duration_minutes, price_toman
+        RETURNING id, COALESCE(legacy_demo_id, id::text) AS external_id, title, duration_minutes, price_toman
         `,
         [
           biz.id,
@@ -3108,7 +3351,7 @@ export async function ensureAppointmentFromNotifyBookingInDb(
     const reqSpecialistId = String(params.specialistId || '').trim();
     const spcRes = await client.query(
       `
-      SELECT id, full_name
+      SELECT id, COALESCE(legacy_demo_id, id::text) AS external_id, full_name
       FROM specialists
       WHERE business_id = $1 AND is_active = TRUE
       ORDER BY ($2 <> '' AND (id::text = $2 OR legacy_demo_id = $2 OR slug = $2)) DESC, created_at ASC
@@ -3118,10 +3361,6 @@ export async function ensureAppointmentFromNotifyBookingInDb(
     );
     let spc = spcRes.rows[0];
     if (!spc) {
-      const extraObj =
-        biz.extra_json && typeof biz.extra_json === 'object'
-          ? (biz.extra_json as Record<string, unknown>)
-          : {};
       const autoSpcSlug = `spc-auto-${crypto.randomBytes(3).toString('hex')}`;
       const createdSpc = await client.query(
         `
@@ -3130,12 +3369,12 @@ export async function ensureAppointmentFromNotifyBookingInDb(
           specialties, bio, is_independent, is_active, city, starting_price_toman
         )
         VALUES ($1, $2, $3, 'متخصص و مدیر مرکز', 5, ARRAY['خدمات تخصصی زیبایی'], $4, FALSE, TRUE, $5, $6)
-        RETURNING id, full_name
+        RETURNING id, COALESCE(legacy_demo_id, id::text) AS external_id, full_name
         `,
         [
           biz.id,
           autoSpcSlug,
-          String(extraObj.ownerName || biz.name || 'متخصص سالن'),
+          String(extraBizObj.ownerName || biz.name || 'متخصص سالن'),
           `متخصص در ${biz.name}`,
           String(biz.city || 'اصفهان'),
           Number(srv.price_toman) || reqPrice || 400_000,
@@ -3144,21 +3383,8 @@ export async function ensureAppointmentFromNotifyBookingInDb(
       spc = createdSpc.rows[0];
     }
 
-    if (!srv?.id || !spc?.id) return;
-
-    let customerUserId: string | null = null;
-    if (cleanPhone && cleanPhone !== '09130000000') {
-      try {
-        const custUserRes = await client.query(
-          `SELECT id FROM users WHERE phone = $1 LIMIT 1`,
-          [cleanPhone]
-        );
-        if (custUserRes.rowCount && custUserRes.rows[0]?.id) {
-          customerUserId = String(custUserRes.rows[0].id);
-        }
-      } catch {
-        // ignore in isolated mock test
-      }
+    if (!srv?.id || !spc?.id) {
+      return { persisted: false, error: 'SERVICE_OR_SPECIALIST_MISSING' };
     }
 
     let startsAtDate: Date;
@@ -3186,8 +3412,10 @@ export async function ensureAppointmentFromNotifyBookingInDb(
       params.status === 'PENDING'
         ? params.status
         : 'PENDING';
+    const effectiveServiceTitle = reqTitle || String(srv.title || 'خدمات زیبایی').trim();
+    const maskedPhone = maskPhoneDisplay(cleanPhone);
 
-    await client.query(
+    const insertedRes = await client.query(
       `
       INSERT INTO appointments (
         reference_code, business_id, service_id, specialist_id,
@@ -3204,19 +3432,20 @@ export async function ensureAppointmentFromNotifyBookingInDb(
         $14::timestamptz + ($7::smallint * INTERVAL '1 minute'),
         $15, 'ثبت خودکار رزرو در پایگاه داده مرکزی', $16
       )
+      RETURNING id, COALESCE(legacy_demo_id, id::text) AS external_id
       `,
       [
         refCode,
         biz.id,
         srv.id,
         spc.id,
-        reqTitle || String(srv.title || 'خدمات زیبایی').trim(),
+        effectiveServiceTitle,
         priceToman,
         durationMins,
         String(spc.full_name || biz.name),
         customerName,
         cleanPhone,
-        maskPhoneDisplay(cleanPhone),
+        maskedPhone,
         dateJalaliRaw.slice(0, 10),
         normalizedTimeLabel.slice(0, 10),
         startsAtDate.toISOString(),
@@ -3224,13 +3453,14 @@ export async function ensureAppointmentFromNotifyBookingInDb(
         customerUserId,
       ]
     );
+    const insertedExtId = String(insertedRes.rows?.[0]?.external_id || refCode);
 
     if (
       typeof params.depositPaidToman === 'number' ||
       params.paymentTrackingCode ||
       params.zibalTrackId
     ) {
-      await saveAppointmentPaymentMetaInDb(client, [refCode], {
+      await saveAppointmentPaymentMetaInDb(client, [insertedExtId, refCode], {
         depositPaidToman: params.depositPaidToman,
         paymentMethod: params.paymentMethod,
         paymentTrackingCode: params.paymentTrackingCode,
@@ -3263,20 +3493,64 @@ export async function ensureAppointmentFromNotifyBookingInDb(
           customerUserId,
           customerName,
           cleanPhone,
-          maskPhoneDisplay(cleanPhone),
+          maskedPhone,
           String(biz.city || 'اصفهان'),
           dateJalaliRaw.slice(0, 10),
           priceToman,
-          reqTitle || String(srv.title || 'خدمات زیبایی').trim(),
+          effectiveServiceTitle,
         ]
       );
     } catch {
       // ignore
     }
 
+    await recordBookingOwnerNoticeInDb(client, {
+      businessExternalId: String(biz.external_id),
+      businessName: String(biz.name || 'سالن زیبایی'),
+      customerName,
+      serviceTitle: effectiveServiceTitle,
+      dateJalali: dateJalaliRaw.slice(0, 10),
+      timeSlot: normalizedTimeLabel.slice(0, 10),
+      depositPaidToman: params.depositPaidToman,
+      referenceCode: refCode,
+    });
+
     await syncBusinessStartingPriceFromServices(client, String(biz.id));
-  } catch {
-    // ignore in isolated mock DB
+
+    return {
+      persisted: true,
+      alreadyExisted: false,
+      ownerPhone: resolvedOwnerPhone || undefined,
+      appointment: {
+        id: insertedExtId,
+        referenceCode: refCode,
+        businessId: String(biz.external_id),
+        businessSlug: String(biz.slug || ''),
+        businessName: String(biz.name || 'سالن زیبایی'),
+        serviceId: String(srv.external_id || srv.id),
+        serviceTitle: effectiveServiceTitle,
+        specialistId: String(spc.external_id || spc.id),
+        specialistName: String(spc.full_name || biz.name),
+        customerName,
+        customerPhone: hasRealCustomerPhone ? cleanPhone : undefined,
+        customerPhoneMasked: maskedPhone,
+        dateJalali: dateJalaliRaw.slice(0, 10),
+        timeSlot: normalizedTimeLabel.slice(0, 10),
+        durationMinutes: durationMins,
+        priceToman,
+        depositPaidToman: params.depositPaidToman,
+        paymentMethod: params.paymentMethod,
+        paymentTrackingCode: params.paymentTrackingCode,
+        status: validStatus as AppointmentStatus,
+        notes: 'ثبت خودکار رزرو در پایگاه داده مرکزی',
+      },
+    };
+  } catch (err) {
+    console.error('[ensureAppointmentFromNotifyBookingInDb] failed:', err);
+    return {
+      persisted: false,
+      error: err instanceof Error ? err.message : 'ENSURE_APPOINTMENT_FAILED',
+    };
   } finally {
     client.release();
   }
@@ -6990,8 +7264,8 @@ export async function createAppointmentInDb(
   }
 
   const rawPhoneCandidate = input.customerPhone?.trim()
-    ? toEnglishDigits(input.customerPhone).replace(/\D/g, '')
-    : actorUser.phone;
+    ? normalizeIranMobileStrictServer(input.customerPhone)
+    : normalizeIranMobileStrictServer(actorUser.phone) || actorUser.phone;
   if (!/^09\d{9}$/.test(rawPhoneCandidate)) {
     throw new Error('INVALID_IRAN_MOBILE_PHONE');
   }
@@ -7631,10 +7905,23 @@ export async function createAppointmentInDb(
         : 15;
 
     const trackingRefClean = String(input.paymentTrackingCode || '').trim();
+    const maskedPhoneForMatch = maskPhoneDisplay(normalizedPhone);
     if (trackingRefClean) {
-      const zibalRefCandidate = trackingRefClean.startsWith('ZB-')
-        ? trackingRefClean
-        : `ZB-${trackingRefClean}`;
+      const trackingNumeric = trackingRefClean.replace(/^ZBL-/i, '').replace(/^ZB-/i, '');
+      const zibalRefCandidates = Array.from(
+        new Set(
+          [
+            trackingRefClean,
+            trackingRefClean.startsWith('ZB-')
+              ? trackingRefClean
+              : `ZB-${trackingRefClean}`,
+            trackingNumeric ? `ZB-${trackingNumeric}` : '',
+            trackingNumeric ? `ZBL-${trackingNumeric}` : '',
+          ].filter(Boolean)
+        )
+      );
+      const dateJalaliEng = toEnglishDigits(dateJalaliRaw).slice(0, 10);
+      const timeSlotEng = toEnglishDigits(timeSlotRaw).slice(0, 10);
       const existingZibalRes = await client.query(
         `
         SELECT
@@ -7648,27 +7935,82 @@ export async function createAppointmentInDb(
           duration_minutes_snapshot,
           specialist_name_snapshot,
           customer_name,
+          customer_phone,
           customer_phone_masked,
+          customer_user_id,
           status,
           notes
         FROM appointments
         WHERE business_id = $1
+          AND status IN ('PENDING', 'CONFIRMED', 'COMPLETED')
           AND (
-            reference_code = $2
+            reference_code = ANY($2::text[])
             OR (
               reference_code LIKE 'ZB-%'
-              AND customer_phone = $3
-              AND date_jalali = $4
-              AND status IN ('PENDING', 'CONFIRMED', 'COMPLETED')
+              AND translate(date_jalali, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $3
+              AND translate(time_slot_label, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $4
+              AND regexp_replace(translate(COALESCE(customer_phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'), '\\D', '', 'g') IN ($5, '09130000000')
             )
           )
         ORDER BY created_at DESC
         LIMIT 1
         `,
-        [biz.id, zibalRefCandidate, normalizedPhone, dateJalaliRaw]
+        [biz.id, zibalRefCandidates, dateJalaliEng, timeSlotEng, normalizedPhone]
       );
       if (existingZibalRes.rowCount && existingZibalRes.rows[0]) {
         const existingRow = existingZibalRes.rows[0];
+        const cleanActorPhoneForMatch = toEnglishDigits(actorUser.phone || '').replace(
+          /\D/g,
+          ''
+        );
+        const matchCustUserId: string | null =
+          !isVerifiedManualBooking || cleanActorPhoneForMatch === normalizedPhone
+            ? actorUser.userId
+            : null;
+        const resolvedTitleForUpdate = String(
+          input.serviceTitle?.trim() || srv.title || existingRow.service_title_snapshot || ''
+        ).trim();
+        await client.query(
+          `
+          UPDATE appointments
+          SET
+            customer_user_id = COALESCE(customer_user_id, $2),
+            customer_phone = $3,
+            customer_phone_masked = $4,
+            customer_name = COALESCE(NULLIF($5, ''), customer_name),
+            service_id = $6,
+            specialist_id = $7,
+            service_title_snapshot = COALESCE(NULLIF($8, ''), service_title_snapshot),
+            service_price_toman_snapshot = $9,
+            specialist_name_snapshot = COALESCE(NULLIF($10, ''), specialist_name_snapshot),
+            notes = COALESCE(NULLIF($11, ''), notes)
+          WHERE id = $1
+          `,
+          [
+            existingRow.id,
+            matchCustUserId,
+            normalizedPhone,
+            maskedPhoneForMatch,
+            customerName,
+            srv.id,
+            spc.id,
+            resolvedTitleForUpdate,
+            priceToman,
+            String(spc.full_name || ''),
+            input.customerNotes?.trim() || '',
+          ]
+        );
+        if (verifiedDiscountCodeId && verifiedDiscountAmountToman > 0) {
+          await client.query(
+            `
+            UPDATE business_discount_codes
+            SET used_count = used_count + 1, updated_at = NOW()
+            WHERE id = $1
+              AND (max_total_uses IS NULL OR used_count < max_total_uses)
+            `,
+            [verifiedDiscountCodeId]
+          );
+        }
         await client.query('COMMIT');
         const resolvedExistingDeposit =
           typeof input.depositPaidToman === 'number' &&
@@ -7683,10 +8025,26 @@ export async function createAppointmentInDb(
             depositPaidToman: resolvedExistingDeposit,
             paymentMethod: input.paymentMethod ?? 'GATEWAY',
             paymentTrackingCode: trackingRefClean,
-            priceToman:
-              Number(existingRow.service_price_toman_snapshot) || priceToman,
+            priceToman,
+            ...(verifiedOriginalPriceToman
+              ? { originalPriceToman: verifiedOriginalPriceToman }
+              : {}),
+            ...(verifiedDiscountCode ? { discountCode: verifiedDiscountCode } : {}),
+            ...(verifiedDiscountAmountToman > 0
+              ? { discountAmountToman: verifiedDiscountAmountToman }
+              : {}),
           }
         );
+        await recordBookingOwnerNoticeInDb(client, {
+          businessExternalId: biz.externalId,
+          businessName: biz.name,
+          customerName,
+          serviceTitle: resolvedTitleForUpdate || String(srv.title),
+          dateJalali: String(existingRow.date_jalali || dateJalaliRaw),
+          timeSlot: String(existingRow.time_slot_label || timeSlotRaw),
+          depositPaidToman: resolvedExistingDeposit,
+          referenceCode: String(existingRow.reference_code),
+        });
         return {
           id: String(existingRow.external_id),
           referenceCode: String(existingRow.reference_code),
@@ -7694,27 +8052,33 @@ export async function createAppointmentInDb(
           businessSlug: biz.slug,
           businessName: biz.name,
           serviceId: String(srv.external_id),
-          serviceTitle: String(existingRow.service_title_snapshot || srv.title),
+          serviceTitle: resolvedTitleForUpdate || String(srv.title),
           specialistId: String(spc.external_id),
           specialistName: String(
-            existingRow.specialist_name_snapshot || spc.full_name
+            spc.full_name || existingRow.specialist_name_snapshot
           ),
-          customerName: String(existingRow.customer_name || customerName),
+          customerName: String(customerName || existingRow.customer_name),
           customerPhone: normalizedPhone,
-          customerPhoneMasked: String(
-            existingRow.customer_phone_masked || maskPhoneDisplay(normalizedPhone)
-          ),
+          customerPhoneMasked: maskedPhoneForMatch,
           dateJalali: String(existingRow.date_jalali || dateJalaliRaw),
           timeSlot: String(existingRow.time_slot_label || timeSlotRaw),
           durationMinutes:
             Number(existingRow.duration_minutes_snapshot) || durationMinutes,
-          priceToman:
-            Number(existingRow.service_price_toman_snapshot) || priceToman,
+          priceToman,
+          ...(verifiedOriginalPriceToman
+            ? { originalPriceToman: verifiedOriginalPriceToman }
+            : {}),
+          ...(verifiedDiscountCode ? { discountCode: verifiedDiscountCode } : {}),
+          ...(verifiedDiscountAmountToman > 0
+            ? { discountAmountToman: verifiedDiscountAmountToman }
+            : {}),
           depositPaidToman: resolvedExistingDeposit,
           paymentMethod: input.paymentMethod ?? 'GATEWAY',
           paymentTrackingCode: trackingRefClean,
           status: existingRow.status as AppointmentStatus,
-          notes: existingRow.notes ? String(existingRow.notes) : undefined,
+          notes:
+            input.customerNotes?.trim() ||
+            (existingRow.notes ? String(existingRow.notes) : undefined),
         };
       }
     }
@@ -8002,6 +8366,19 @@ export async function createAppointmentInDb(
       );
     }
 
+    if (!isVerifiedManualBooking) {
+      await recordBookingOwnerNoticeInDb(client, {
+        businessExternalId: biz.externalId,
+        businessName: biz.name,
+        customerName,
+        serviceTitle: String(srv.title),
+        dateJalali: String(aptRow.date_jalali),
+        timeSlot: String(aptRow.time_slot_label),
+        depositPaidToman: resolvedDepositPaidToman,
+        referenceCode: String(aptRow.reference_code),
+      });
+    }
+
     return {
       id: String(aptRow.external_id),
       referenceCode: String(aptRow.reference_code),
@@ -8013,6 +8390,7 @@ export async function createAppointmentInDb(
       specialistId: String(spc.external_id),
       specialistName: String(spc.full_name),
       customerName,
+      customerPhone: normalizedPhone,
       customerPhoneMasked: maskedPhone,
       dateJalali: String(aptRow.date_jalali),
       timeSlot: String(aptRow.time_slot_label),

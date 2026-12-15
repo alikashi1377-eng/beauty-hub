@@ -650,6 +650,7 @@ interface PrototypeDataContextValue {
       depositPaidToman: number;
       paymentMethod: 'GATEWAY' | 'WALLET';
       paymentTrackingCode: string;
+      prePersistedAppointment?: AppointmentItem;
     },
     overrideDraft?: Partial<BookingDraft> & {
       businessId?: string;
@@ -11860,6 +11861,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return next;
     });
+    if (!isAutoConfirmEnabled) {
+      const ownerPanelNotice: PlatformBusinessNoticeItem = {
+        id: `booking-notice-${refCode}`,
+        targetBusinessId: finalAppointmentBizId,
+        targetBusinessName: optimisticApt.businessName,
+        title: 'رزرو آنلاین جدید (در انتظار تایید شما)',
+        message: `${optimisticApt.customerName} برای خدمت «${optimisticApt.serviceTitle}» در تاریخ ${optimisticApt.dateJalali} ساعت ${optimisticApt.timeSlot} نوبت ثبت کرد (کد پیگیری: ${refCode}). لطفاً برای نهایی‌شدن نوبت مشتری، آن را از بخش نوبت‌ها تایید کنید.`,
+        createdAtJalali: `${optimisticApt.dateJalali} · ${optimisticApt.timeSlot}`,
+        readByBusinessIds: [],
+      };
+      setPlatformBusinessNotices((prev) => {
+        if (prev.some((n) => n.id === ownerPanelNotice.id)) return prev;
+        const next = [ownerPanelNotice, ...prev].slice(0, 250);
+        try {
+          window.localStorage.setItem(
+            'timeto_platform_business_notices_v1',
+            JSON.stringify(next)
+          );
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    }
     setBookingDraft((prev) => ({ ...prev, lastReferenceCode: refCode }));
     triggerBookingNotification();
     if (appliedDiscountCode && appliedDiscountAmountToman > 0) {
@@ -11887,6 +11912,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       depositPaidToman: number;
       paymentMethod: 'GATEWAY' | 'WALLET';
       paymentTrackingCode: string;
+      prePersistedAppointment?: AppointmentItem;
     },
     overrideDraft?: Partial<BookingDraft> & {
       businessId?: string;
@@ -12003,7 +12029,98 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         ? paymentMeta.depositPaidToman
         : submitBreakdown.baseDepositToman;
 
+    const finalizePersistedAppointmentLocally = (
+      rawItem: AppointmentItem,
+      toastText: string
+    ): AppointmentItem => {
+      const cleanSubmitPhone = normalizeIranMobile(
+        effectiveDraft.customerPhone || authUser?.phone || ''
+      );
+      const finalAptPriceToman =
+        typeof rawItem.priceToman === 'number' && rawItem.priceToman >= 0
+          ? rawItem.priceToman
+          : resolvedSubmitServicePrice;
+      const finalizedItem: AppointmentItem = {
+        ...rawItem,
+        priceToman: finalAptPriceToman,
+        originalPriceToman:
+          rawItem.originalPriceToman ??
+          (submitDiscountAmountToman > 0 ? resolvedSubmitRawPrice : undefined),
+        discountCode: rawItem.discountCode ?? (submitDiscountCode || undefined),
+        discountAmountToman:
+          rawItem.discountAmountToman ??
+          (submitDiscountAmountToman > 0 ? submitDiscountAmountToman : undefined),
+        customerPhone: cleanSubmitPhone || rawItem.customerPhone,
+        specialistName:
+          rawItem.specialistName &&
+          rawItem.specialistName.trim() !== 'مریم فرهادی'
+            ? rawItem.specialistName
+            : resolvedSpecialistName,
+        depositPaidToman:
+          typeof rawItem.depositPaidToman === 'number' &&
+          rawItem.depositPaidToman > 0
+            ? rawItem.depositPaidToman
+            : resolvedSubmitDeposit,
+        platformCommissionToman: submitBreakdown.platformCommissionToman,
+        customerGatewayAndTaxFeeToman:
+          submitBreakdown.customerGatewayAndTaxFeeToman,
+        salonNetDepositCreditedToman:
+          submitBreakdown.salonNetDepositCreditedToman,
+        paymentMethod: rawItem.paymentMethod || paymentMeta?.paymentMethod,
+        paymentTrackingCode:
+          rawItem.paymentTrackingCode || paymentMeta?.paymentTrackingCode,
+        createdAtMs: Date.now(),
+        status: rawItem.status || AppointmentStatus.Pending,
+      };
+      if (
+        finalizedItem.discountCode &&
+        (finalizedItem.discountAmountToman ?? 0) > 0
+      ) {
+        recordDiscountCodeUsage(
+          effectiveDraft.discountCodeId || finalizedItem.discountCode,
+          resolvedBizId
+        );
+      }
+      try {
+        const raw =
+          window.localStorage.getItem('timeto_my_booked_apt_ids_v1') || '[]';
+        const list: string[] = JSON.parse(raw);
+        const set = new Set<string>(Array.isArray(list) ? list : []);
+        if (finalizedItem.id) set.add(finalizedItem.id);
+        if (finalizedItem.referenceCode) set.add(finalizedItem.referenceCode);
+        window.localStorage.setItem(
+          'timeto_my_booked_apt_ids_v1',
+          JSON.stringify(Array.from(set))
+        );
+      } catch {
+        // ignore
+      }
+      setAppointments((prev) => {
+        const next = [
+          finalizedItem,
+          ...prev.filter(
+            (a) =>
+              a.id !== finalizedItem.id &&
+              (!finalizedItem.referenceCode ||
+                a.referenceCode !== finalizedItem.referenceCode)
+          ),
+        ];
+        persistSavedAppointments(next);
+        return next;
+      });
+      setBookingDraft((prev) => ({
+        ...prev,
+        lastReferenceCode: finalizedItem.referenceCode,
+        discountCode: undefined,
+        discountCodeId: undefined,
+        discountAmountToman: undefined,
+      }));
+      showToast(toastText);
+      return finalizedItem;
+    };
+
     if (dataMode === 'real') {
+      beginServerMutation();
       try {
         const res = await realApiClient.createAppointment({
           businessSlug: resolvedBizSlug,
@@ -12038,82 +12155,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           paymentMethod: paymentMeta?.paymentMethod,
           paymentTrackingCode: paymentMeta?.paymentTrackingCode,
         });
-        const cleanSubmitPhone = normalizeIranMobile(
-          effectiveDraft.customerPhone || authUser?.phone || ''
+        return finalizePersistedAppointmentLocally(
+          res.item,
+          res.item.status === AppointmentStatus.Confirmed
+            ? 'پرداخت بیعانه تایید شد و نوبت شما ثبت و تایید نهایی گردید ✓'
+            : 'پرداخت بیعانه تایید شد، نوبت شما ثبت گردید و برای تایید به مدیر سالن ارسال شد ✓'
         );
-        const finalAptPriceToman =
-          typeof res.item.priceToman === 'number' && res.item.priceToman >= 0
-            ? res.item.priceToman
-            : resolvedSubmitServicePrice;
-        const pendingItem: AppointmentItem = {
-          ...res.item,
-          priceToman: finalAptPriceToman,
-          originalPriceToman:
-            res.item.originalPriceToman ??
-            (submitDiscountAmountToman > 0 ? resolvedSubmitRawPrice : undefined),
-          discountCode: res.item.discountCode ?? (submitDiscountCode || undefined),
-          discountAmountToman:
-            res.item.discountAmountToman ??
-            (submitDiscountAmountToman > 0 ? submitDiscountAmountToman : undefined),
-          customerPhone: cleanSubmitPhone || res.item.customerPhone,
-          specialistName:
-            res.item.specialistName &&
-            res.item.specialistName.trim() !== 'مریم فرهادی'
-              ? res.item.specialistName
-              : resolvedSpecialistName,
-          depositPaidToman: resolvedSubmitDeposit,
-          platformCommissionToman: submitBreakdown.platformCommissionToman,
-          customerGatewayAndTaxFeeToman:
-            submitBreakdown.customerGatewayAndTaxFeeToman,
-          salonNetDepositCreditedToman:
-            submitBreakdown.salonNetDepositCreditedToman,
-          paymentMethod: paymentMeta?.paymentMethod,
-          paymentTrackingCode: paymentMeta?.paymentTrackingCode,
-          createdAtMs: Date.now(),
-          status: AppointmentStatus.Pending,
-        };
-        if (pendingItem.discountCode && (pendingItem.discountAmountToman ?? 0) > 0) {
-          recordDiscountCodeUsage(
-            effectiveDraft.discountCodeId || pendingItem.discountCode,
-            resolvedBizId
+      } catch (err) {
+        if (paymentMeta?.prePersistedAppointment?.id) {
+          return finalizePersistedAppointmentLocally(
+            paymentMeta.prePersistedAppointment,
+            'پرداخت بیعانه تایید شد و نوبت شما روی سرور ثبت گردید (در انتظار تایید سالن) ✓'
           );
         }
-        try {
-          const raw =
-            window.localStorage.getItem('timeto_my_booked_apt_ids_v1') || '[]';
-          const list: string[] = JSON.parse(raw);
-          const set = new Set<string>(Array.isArray(list) ? list : []);
-          if (pendingItem.id) set.add(pendingItem.id);
-          if (pendingItem.referenceCode) set.add(pendingItem.referenceCode);
-          window.localStorage.setItem(
-            'timeto_my_booked_apt_ids_v1',
-            JSON.stringify(Array.from(set))
-          );
-        } catch {
-          // ignore
+        if (resolvedBizId === 'biz-owner-zero') {
+          return completeSimulatedBooking(paymentMeta, overrideDraft);
         }
-        setAppointments((prev) => {
-          const next = [
-            pendingItem,
-            ...prev.filter((a) => a.id !== pendingItem.id),
-          ];
-          persistSavedAppointments(next);
-          return next;
-        });
-        setBookingDraft((prev) => ({
-          ...prev,
-          lastReferenceCode: res.item.referenceCode,
-          discountCode: undefined,
-          discountCodeId: undefined,
-          discountAmountToman: undefined,
-        }));
-        showToast(
-          'پرداخت بیعانه تایید شد، نوبت شما ثبت گردید و پیامک اطلاع‌رسانی برای تایید به مدیر سالن ارسال شد ✓'
-        );
-        return pendingItem;
-      } catch {
-        // اگر سالن تازه ثبت شده و در حافظه محلی است، نوبت به صورت محلی روی همان سالن ثبت و برای سالن‌دار ارسال شود
-        return completeSimulatedBooking(paymentMeta, overrideDraft);
+        const errMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'خطا در ثبت نهایی نوبت روی سرور. لطفاً دوباره تلاش کنید.';
+        showToast(errMsg, 'danger');
+        throw err instanceof Error ? err : new Error(errMsg);
+      } finally {
+        endServerMutation();
       }
     }
 

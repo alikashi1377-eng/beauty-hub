@@ -369,8 +369,7 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
     {
       id: 'storyMaker',
       label: 'استوری‌ساز',
-      highlightTag: 'به زودی',
-      disabled: true,
+      to: '/app/story-maker',
     },
     {
       id: 'discounts',
@@ -496,7 +495,11 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
                 key={tile.id}
                 to={tile.to}
                 data-testid={`quick-tile-${tile.id}`}
-                className={activeTileClasses}
+                className={
+                  tile.id === 'storyMaker'
+                    ? `${activeTileClasses} timeto-story-aura-tile`
+                    : activeTileClasses
+                }
               >
                 {inner}
               </Link>

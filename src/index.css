@@ -737,5 +737,80 @@ html.dark [data-timeto-business-panel="true"] select option {
   color: #f1f5f9;
 }
 
+@keyframes timeto-aura-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 
+.timeto-story-aura-tile {
+  position: relative;
+  overflow: hidden;
+  border-color: transparent !important;
+  box-shadow:
+    0 0 0 1px rgba(0, 87, 255, 0.14),
+    0 10px 24px -14px rgba(0, 87, 255, 0.32);
+}
 
+.timeto-story-aura-tile:hover {
+  border-color: transparent !important;
+  box-shadow:
+    0 0 0 1px rgba(0, 87, 255, 0.26),
+    0 14px 30px -12px rgba(0, 87, 255, 0.45);
+}
+
+.timeto-story-aura-tile::before {
+  content: "";
+  position: absolute;
+  inset: -65%;
+  z-index: 0;
+  pointer-events: none;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 185deg,
+    rgba(56, 189, 248, 0.16) 230deg,
+    rgba(0, 198, 255, 0.62) 275deg,
+    #0057ff 306deg,
+    rgba(96, 165, 250, 0.48) 334deg,
+    transparent 360deg
+  );
+  animation: timeto-aura-spin 4.2s linear infinite;
+}
+
+.timeto-story-aura-tile::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  border-radius: 14.5px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+  z-index: 0;
+  pointer-events: none;
+}
+
+html.dark [data-timeto-business-panel="true"] .timeto-story-aura-tile {
+  box-shadow:
+    0 0 0 1px rgba(56, 189, 248, 0.2),
+    0 12px 26px -14px rgba(0, 198, 255, 0.34);
+}
+
+html.dark [data-timeto-business-panel="true"] .timeto-story-aura-tile::after {
+  background: linear-gradient(180deg, #0f172a 0%, #101d38 100%);
+}
+
+.timeto-story-aura-tile > * {
+  position: relative;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timeto-story-aura-tile::before {
+    animation: none;
+    background: conic-gradient(
+      from 45deg,
+      rgba(0, 87, 255, 0.25),
+      rgba(0, 198, 255, 0.45),
+      rgba(0, 87, 255, 0.25)
+    );
+  }
+}

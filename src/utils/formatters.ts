@@ -1143,6 +1143,7 @@ export interface JalaliMonthCalendarDay {
   jalaliWeekdayIndex: number;
   isToday: boolean;
   isPast: boolean;
+  epochMs?: number;
 }
 
 export interface JalaliMonthCalendarGrid {
@@ -1264,6 +1265,7 @@ export function getJalaliMonthCalendarGrid(
       jalaliWeekdayIndex,
       isToday: comparable === todayComparable,
       isPast: comparable < todayComparable,
+      epochMs: dObj.getTime(),
     });
   }
 

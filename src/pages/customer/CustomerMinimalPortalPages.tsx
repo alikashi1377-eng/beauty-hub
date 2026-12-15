@@ -65,6 +65,7 @@ import {
 import { CUSTOMER_TOUR_PENDING_KEY } from './CustomerAuthFlowPage';
 import { formatPriceToman, toPersianDigits } from '../../utils/formatters';
 import { AppointmentStatus } from '../../types';
+import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import { isAutoPreviewDemoUser } from '../../utils/landingRedirectLogic';
 import { useCustomerTheme } from '../../utils/customerTheme';
 
@@ -966,12 +967,15 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { theme } = useCustomerTheme();
   const {
+    dataMode,
     authUser,
     appointments,
     businesses,
+    bookingDraft,
     workshops,
     workshopRegistrations,
     updateAppointmentStatus,
+    syncAdminLiveNow,
     showToast,
   } = usePrototypeData();
 
@@ -989,6 +993,12 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
     );
   }, [requestedTabParam]);
 
+  useEffect(() => {
+    if (dataMode === 'real' && isRegisteredCustomerUser(authUser)) {
+      void syncAdminLiveNow();
+    }
+  }, [dataMode, authUser?.userId]);
+
   const handleSwitchSectionMode = (nextMode: CustomerBookingsSectionMode) => {
     setSectionMode(nextMode);
     if (nextMode === 'workshops') {
@@ -998,21 +1008,33 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
     }
   };
 
+  const localBookedIds = useMemo(() => {
+    try {
+      const raw =
+        window.localStorage.getItem('timeto_my_booked_apt_ids_v1') || '[]';
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as string[]) : [];
+    } catch {
+      return [];
+    }
+  }, [appointments.length]);
+
   const myAppointments = useMemo(() => {
     const normalizedUserPhone = normalizeIranianCustomerPhone(
       authUser?.phone || ''
     );
-    const list = appointments.filter((apt) => {
+    return appointments.filter((apt) => {
       if (!normalizedUserPhone || isAutoPreviewDemoUser(authUser)) {
         return true;
       }
-      return (
-        normalizeIranianCustomerPhone(apt.customerPhone || '') ===
-        normalizedUserPhone
+      return matchAppointmentOwnedByCustomer(
+        apt,
+        authUser,
+        bookingDraft,
+        localBookedIds
       );
     });
-    return list;
-  }, [appointments, authUser]);
+  }, [appointments, authUser, bookingDraft, localBookedIds]);
 
   const filteredAppointments = useMemo(
     () =>
@@ -1228,9 +1250,40 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                 {filteredAppointments.map((apt) => {
                   const biz = businesses.find((b) => b.id === apt.businessId);
                   const targetSlug = biz?.slug || apt.businessSlug || '';
+                  const statusMeta: Record<
+                    AppointmentStatus,
+                    { label: string; colorClass: string }
+                  > = {
+                    [AppointmentStatus.Pending]: {
+                      label: 'در انتظار تایید سالن',
+                      colorClass: 'text-[#B45309] dark:text-amber-400',
+                    },
+                    [AppointmentStatus.Confirmed]: {
+                      label: 'تایید نهایی سالن',
+                      colorClass: 'text-[#059669] dark:text-emerald-400',
+                    },
+                    [AppointmentStatus.Completed]: {
+                      label: 'انجام شده',
+                      colorClass: 'text-[#0057FF] dark:text-[#38BDF8]',
+                    },
+                    [AppointmentStatus.Cancelled]: {
+                      label: 'لغو شده',
+                      colorClass: 'text-[#E11D48] dark:text-rose-400',
+                    },
+                    [AppointmentStatus.NoShow]: {
+                      label: 'عدم حضور',
+                      colorClass: 'text-[#64748B] dark:text-slate-400',
+                    },
+                  };
+                  const currentStatusMeta =
+                    statusMeta[apt.status] ?? {
+                      label: String(apt.status),
+                      colorClass: 'text-[#0057FF] dark:text-[#38BDF8]',
+                    };
                   return (
                     <article
                       key={apt.id}
+                      data-testid={`customer-appointment-card-${apt.referenceCode}`}
                       className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3 shadow-[0_6px_18px_-14px_rgba(6,17,56,0.08)]"
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -1243,8 +1296,10 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                             {apt.specialistName ? ` · ${apt.specialistName}` : ''}
                           </p>
                         </div>
-                        <span className="text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] shrink-0">
-                          {apt.status}
+                        <span
+                          className={`text-[11px] font-extrabold shrink-0 ${currentStatusMeta.colorClass}`}
+                        >
+                          {currentStatusMeta.label}
                         </span>
                       </div>
 
@@ -1257,6 +1312,11 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                           <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
                           ساعت {toPersianDigits(apt.timeSlot)}
                         </span>
+                        {apt.depositPaidToman && apt.depositPaidToman > 0 ? (
+                          <span className="text-[11px] font-bold text-[#059669] dark:text-emerald-400">
+                            بیعانه: {formatPriceToman(apt.depositPaidToman)}
+                          </span>
+                        ) : null}
                         {apt.priceToman > 0 ? (
                           <span className="mr-auto font-extrabold text-[#061138] dark:text-white">
                             {formatPriceToman(apt.priceToman)}

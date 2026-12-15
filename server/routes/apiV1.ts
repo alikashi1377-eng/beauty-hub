@@ -53,6 +53,7 @@ import {
   deleteGalleryItemInDb,
   deleteReviewInDb,
   ensureAppointmentFromNotifyBookingInDb,
+  type EnsureNotifyBookingResult,
   fulfillVerifiedZibalBusinessOrderInDb,
   getAdminOverviewPayloadInDb,
   getAppointmentPaymentMetaMapInDb,
@@ -111,7 +112,12 @@ import {
   releaseReminderDeliveryClaim,
   type AppointmentReminderStage,
 } from '../services/appointmentReminderScheduler';
-import { AppointmentStatus, ApprovalStatus, SubscriptionStatus } from '../../src/types';
+import {
+  type AppointmentItem,
+  AppointmentStatus,
+  ApprovalStatus,
+  SubscriptionStatus,
+} from '../../src/types';
 import { doesBusinessMatchCategorySlug } from '../../src/utils/clinicAffiliationLogic';
 import {
   computeSmsDeduction,
@@ -1639,11 +1645,14 @@ export function createApiV1Router(
       .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
       .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
       .replace(/\D/g, '');
-    if (digits.length === 10 && digits.startsWith('9')) {
-      return `0${digits}`;
+    if (digits.length === 14 && digits.startsWith('00989')) {
+      return `0${digits.slice(4)}`;
     }
     if (digits.length === 12 && digits.startsWith('989')) {
       return `0${digits.slice(2)}`;
+    }
+    if (digits.length === 10 && digits.startsWith('9')) {
+      return `0${digits}`;
     }
     return digits;
   };
@@ -1668,15 +1677,23 @@ export function createApiV1Router(
     zibalTrackId?: string;
     referenceCode?: string;
     dedupKey?: string;
-  }): Promise<{ ownerSmsSent: boolean; customerSmsSent: boolean }> => {
+  }): Promise<{
+    ownerSmsSent: boolean;
+    customerSmsSent: boolean;
+    ensureResult?: EnsureNotifyBookingResult;
+  }> => {
     const cleanCustPhone = normalizeIranMobile(params.customerPhone);
     const slugOrId = String(
       params.businessSlug || params.businessId || ''
     ).trim();
     const dateStr = String(params.dateJalali || '').trim();
     const timeStr = String(params.timeSlot || '').trim();
-    const dedupKey =
-      params.dedupKey || `${slugOrId}|${cleanCustPhone}|${dateStr}|${timeStr}`;
+    const baseDedupKey =
+      params.dedupKey ||
+      (slugOrId && (cleanCustPhone || params.referenceCode)
+        ? `${slugOrId}|${cleanCustPhone || params.referenceCode}|${dateStr}|${timeStr}`
+        : '');
+    const smsDedupKey = baseDedupKey ? `sms:${baseDedupKey}` : '';
 
     const now = Date.now();
     for (const [k, ts] of recentBookingDispatchMap.entries()) {
@@ -1684,15 +1701,10 @@ export function createApiV1Router(
         recentBookingDispatchMap.delete(k);
       }
     }
-    if (dedupKey && recentBookingDispatchMap.has(dedupKey)) {
-      return { ownerSmsSent: true, customerSmsSent: false };
-    }
-    if (dedupKey) {
-      recentBookingDispatchMap.set(dedupKey, now);
-    }
 
     let resolvedOwnerPhone = normalizeIranMobile(params.ownerPhone);
     let resolvedBizName = String(params.businessName || 'سالن زیبایی').trim();
+    let ensureResult: EnsureNotifyBookingResult | undefined;
 
     try {
       const config = customEnv ?? loadServerEnv();
@@ -1700,7 +1712,7 @@ export function createApiV1Router(
         customPool ??
         (config.dataMode === 'real' ? getOrCreatePool(config) : null);
       if (dbPool && (slugOrId || params.businessName || params.ownerPhone)) {
-        await ensureAppointmentFromNotifyBookingInDb(dbPool, {
+        ensureResult = await ensureAppointmentFromNotifyBookingInDb(dbPool, {
           businessSlug: params.businessSlug,
           businessId: params.businessId,
           businessName: params.businessName,
@@ -1721,80 +1733,96 @@ export function createApiV1Router(
           referenceCode: params.referenceCode,
         });
 
-        const bizNameParam = String(params.businessName || '').trim();
-        const bizRes = await dbPool.query(
-          `
-          SELECT
-            b.id,
-            b.name,
-            b.slug,
-            b.phone_display,
-            u.phone AS owner_user_phone,
-            bme.extra_json
-          FROM businesses b
-          LEFT JOIN users u ON u.id = b.owner_user_id
-          LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
-          WHERE ($1 <> '' AND (b.slug = $1 OR b.id::text = $1 OR b.legacy_demo_id = $1))
-             OR ($2 <> '' AND (b.name = $2 OR b.name ILIKE '%' || $2 || '%'))
-          ORDER BY
-            CASE
-              WHEN $1 <> '' AND (b.slug = $1 OR b.id::text = $1 OR b.legacy_demo_id = $1) THEN 0
-              WHEN $2 <> '' AND b.name = $2 THEN 1
-              ELSE 2
-            END ASC
-          LIMIT 1
-          `,
-          [slugOrId, bizNameParam]
+        const ensureOwnerCandidate = normalizeIranMobile(
+          ensureResult?.ownerPhone
         );
-        const row = bizRes.rows[0];
-        const extra =
-          row?.extra_json && typeof row.extra_json === 'object'
-            ? { ...(row.extra_json as Record<string, unknown>) }
-            : {};
-
-        if (row?.name) {
-          resolvedBizName = String(row.name);
+        if (/^09\d{9}$/.test(ensureOwnerCandidate)) {
+          resolvedOwnerPhone = ensureOwnerCandidate;
         }
-
-        const dbOwnerCandidate =
-          normalizeIranMobile(extra.ownerPhone) ||
-          normalizeIranMobile(row?.owner_user_phone) ||
-          normalizeIranMobile(row?.phone_display);
-        if (/^09\d{9}$/.test(dbOwnerCandidate)) {
-          resolvedOwnerPhone = dbOwnerCandidate;
+        if (ensureResult?.appointment?.businessName) {
+          resolvedBizName = ensureResult.appointment.businessName;
         }
 
         if (!/^09\d{9}$/.test(resolvedOwnerPhone)) {
-          const kvRes = await dbPool
-            .query(
-              `SELECT value_json FROM platform_kv_store WHERE key = 'registered_accounts_registry' LIMIT 1`
-            )
-            .catch(() => ({ rows: [] as Array<{ value_json?: unknown }> }));
-          const accountsArr = Array.isArray(kvRes.rows[0]?.value_json)
-            ? (kvRes.rows[0].value_json as Array<Record<string, unknown>>)
-            : [];
-          const matchedAcc = accountsArr.find((acc) => {
-            const accBizId = String(acc.businessId || '').trim();
-            const accBizSlug = String(acc.businessSlug || '').trim();
-            const accSalonName = String(acc.salonName || '').trim();
-            return (
-              (slugOrId && (accBizId === slugOrId || accBizSlug === slugOrId)) ||
-              (row?.id && accBizId === String(row.id)) ||
-              (resolvedBizName &&
-                accSalonName &&
-                (accSalonName === resolvedBizName ||
-                  accSalonName.includes(resolvedBizName) ||
-                  resolvedBizName.includes(accSalonName)))
-            );
-          });
-          const regPhone = normalizeIranMobile(matchedAcc?.phone);
-          if (/^09\d{9}$/.test(regPhone)) {
-            resolvedOwnerPhone = regPhone;
+          const bizNameParam = String(params.businessName || '').trim();
+          const bizRes = await dbPool.query(
+            `
+            SELECT
+              b.id,
+              b.name,
+              b.slug,
+              b.phone_display,
+              u.phone AS owner_user_phone,
+              bme.extra_json
+            FROM businesses b
+            LEFT JOIN users u ON u.id = b.owner_user_id
+            LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
+            WHERE ($1 <> '' AND (b.slug = $1 OR b.id::text = $1 OR b.legacy_demo_id = $1))
+               OR ($2 <> '' AND (b.name = $2 OR b.name ILIKE '%' || $2 || '%'))
+            ORDER BY
+              CASE
+                WHEN $1 <> '' AND (b.slug = $1 OR b.id::text = $1 OR b.legacy_demo_id = $1) THEN 0
+                WHEN $2 <> '' AND b.name = $2 THEN 1
+                ELSE 2
+              END ASC
+            LIMIT 1
+            `,
+            [slugOrId, bizNameParam]
+          );
+          const row = bizRes.rows[0];
+          const extra =
+            row?.extra_json && typeof row.extra_json === 'object'
+              ? { ...(row.extra_json as Record<string, unknown>) }
+              : {};
+
+          if (row?.name) {
+            resolvedBizName = String(row.name);
+          }
+
+          const dbOwnerCandidate =
+            normalizeIranMobile(extra.ownerPhone) ||
+            normalizeIranMobile(row?.owner_user_phone) ||
+            normalizeIranMobile(row?.phone_display);
+          if (/^09\d{9}$/.test(dbOwnerCandidate)) {
+            resolvedOwnerPhone = dbOwnerCandidate;
+          }
+
+          if (!/^09\d{9}$/.test(resolvedOwnerPhone)) {
+            const kvRes = await dbPool
+              .query(
+                `SELECT value_json FROM platform_kv_store WHERE key = 'registered_accounts_registry' LIMIT 1`
+              )
+              .catch(() => ({ rows: [] as Array<{ value_json?: unknown }> }));
+            const accountsArr = Array.isArray(kvRes.rows[0]?.value_json)
+              ? (kvRes.rows[0].value_json as Array<Record<string, unknown>>)
+              : [];
+            const matchedAcc = accountsArr.find((acc) => {
+              const accBizId = String(acc.businessId || '').trim();
+              const accBizSlug = String(acc.businessSlug || '').trim();
+              const accSalonName = String(acc.salonName || '').trim();
+              return (
+                (slugOrId && (accBizId === slugOrId || accBizSlug === slugOrId)) ||
+                (row?.id && accBizId === String(row.id)) ||
+                (resolvedBizName &&
+                  accSalonName &&
+                  (accSalonName === resolvedBizName ||
+                    accSalonName.includes(resolvedBizName) ||
+                    resolvedBizName.includes(accSalonName)))
+              );
+            });
+            const regPhone = normalizeIranMobile(matchedAcc?.phone);
+            if (/^09\d{9}$/.test(regPhone)) {
+              resolvedOwnerPhone = regPhone;
+            }
           }
         }
       }
-    } catch {
-      // خطای دیتابیس مانع ارسال پیامک نشود
+    } catch (err) {
+      console.error('[booking-dispatch] db sync error:', err);
+    }
+
+    if (smsDedupKey && recentBookingDispatchMap.has(smsDedupKey)) {
+      return { ownerSmsSent: true, customerSmsSent: false, ensureResult };
     }
 
     let ownerSmsSent = false;
@@ -1827,13 +1855,16 @@ export function createApiV1Router(
             nodeEnv: config.nodeEnv,
           }).catch(() => ({ sent: false }));
           ownerSmsSent = Boolean(ownerDelivery.sent);
+          if (ownerSmsSent && smsDedupKey) {
+            recentBookingDispatchMap.set(smsDedupKey, Date.now());
+          }
         }
       }
     } catch {
       // خطای ارسال پیامک جانبی مانع ثبت نوبت نشود
     }
 
-    return { ownerSmsSent, customerSmsSent };
+    return { ownerSmsSent, customerSmsSent, ensureResult };
   };
 
   const recentStatusSmsDispatchMap = new Map<string, number>();
@@ -1975,17 +2006,27 @@ export function createApiV1Router(
           ownerPhone: req.body?.ownerPhone,
           customerName: req.body?.customerName,
           customerPhone: req.body?.customerPhone || req.authUser?.phone,
+          serviceId: req.body?.serviceId,
           serviceTitle: req.body?.serviceTitle,
+          specialistId: req.body?.specialistId,
           priceToman: Number(req.body?.priceToman) || 0,
           durationMinutes: Number(req.body?.durationMinutes) || 0,
           dateJalali: req.body?.dateJalali,
           timeSlot: req.body?.timeSlot,
           depositPaidToman: Number(req.body?.depositPaidToman) || 0,
+          paymentMethod: req.body?.paymentMethod,
+          paymentTrackingCode: req.body?.paymentTrackingCode,
+          zibalTrackId: req.body?.zibalTrackId,
           referenceCode: req.body?.referenceCode,
         });
         res.status(200).json({
           ok: true,
-          ...result,
+          ownerSmsSent: result.ownerSmsSent,
+          customerSmsSent: result.customerSmsSent,
+          persisted: Boolean(result.ensureResult?.persisted),
+          ...(result.ensureResult?.appointment
+            ? { item: result.ensureResult.appointment }
+            : {}),
         });
       } catch {
         res.status(200).json({
@@ -2105,13 +2146,17 @@ export function createApiV1Router(
             ownerPhone: req.body?.ownerPhone,
             customerName: item.customerName || req.body?.customerName,
             customerPhone: req.body?.customerPhone || req.authUser?.phone,
+            serviceId: item.serviceId || req.body?.serviceId,
             serviceTitle: item.serviceTitle || req.body?.serviceTitle,
+            specialistId: item.specialistId || req.body?.specialistId,
             priceToman: item.priceToman || Number(req.body?.priceToman) || 0,
             durationMinutes:
               item.durationMinutes || Number(req.body?.durationMinutes) || 0,
             dateJalali: item.dateJalali,
             timeSlot: item.timeSlot,
             depositPaidToman: Number(req.body?.depositPaidToman) || 0,
+            paymentMethod: req.body?.paymentMethod,
+            paymentTrackingCode: req.body?.paymentTrackingCode,
             referenceCode: item.referenceCode,
           });
         }
@@ -4064,6 +4109,15 @@ export function createApiV1Router(
                 WHERE (
                     a.customer_user_id = $1::uuid
                     OR a.customer_phone = $2
+                    OR (
+                      $2 <> ''
+                      AND regexp_replace(
+                        translate(COALESCE(a.customer_phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'),
+                        '\\D',
+                        '',
+                        'g'
+                      ) = $2
+                    )
                     OR ($3::text[] IS NOT NULL AND array_length($3::text[], 1) > 0 AND a.business_id::text = ANY($3::text[]))
                   )
                   AND COALESCE(b.approval_status, 'APPROVED') <> 'REJECTED'
@@ -4634,8 +4688,10 @@ export function createApiV1Router(
     storedOrder: ZibalStoredOrder,
     refNumStr: string,
     trackId: string
-  ): Promise<boolean> => {
-    if (storedOrder.purpose !== 'booking') return false;
+  ): Promise<{ persisted: boolean; appointment?: AppointmentItem }> => {
+    if (storedOrder.purpose !== 'booking') {
+      return { persisted: false };
+    }
     const draftObj =
       storedOrder.bookingDraft && typeof storedOrder.bookingDraft === 'object'
         ? storedOrder.bookingDraft
@@ -4652,7 +4708,7 @@ export function createApiV1Router(
           ? draftObj.priceToman
           : undefined;
 
-    await dispatchBookingSmsAndWalletCredit({
+    const dispatchRes = await dispatchBookingSmsAndWalletCredit({
       businessId:
         storedOrder.businessId ||
         (typeof draftObj.businessId === 'string'
@@ -4668,6 +4724,10 @@ export function createApiV1Router(
         (typeof draftObj.businessName === 'string'
           ? draftObj.businessName
           : undefined),
+      ownerPhone:
+        typeof draftObj.ownerPhone === 'string'
+          ? draftObj.ownerPhone
+          : undefined,
       customerName:
         storedOrder.customerName ||
         (typeof draftObj.customerName === 'string'
@@ -4705,7 +4765,10 @@ export function createApiV1Router(
       paymentTrackingCode: refNumStr,
       zibalTrackId: trackId,
     });
-    return true;
+    return {
+      persisted: Boolean(dispatchRes.ensureResult?.persisted),
+      appointment: dispatchRes.ensureResult?.appointment,
+    };
   };
 
   const persistVerifiedZibalBusinessOrder = async (
@@ -5020,15 +5083,16 @@ export function createApiV1Router(
       if (storedOrder?.verifiedAt) {
         const existingRef = storedOrder.refNumber || trackId;
         let syncedBookingInDb = false;
+        let persistedAppointment: AppointmentItem | null = null;
         let businessOrderFulfilled = false;
         if (storedOrder.purpose === 'booking' && dbPool) {
-          syncedBookingInDb = await persistVerifiedZibalBooking(
+          const bookingRes = await persistVerifiedZibalBooking(
             storedOrder,
             existingRef,
             trackId
-          )
-            .then(() => true)
-            .catch(() => false);
+          ).catch(() => ({ persisted: false, appointment: undefined }));
+          syncedBookingInDb = Boolean(bookingRes.persisted);
+          persistedAppointment = bookingRes.appointment ?? null;
         } else if (
           storedOrder.purpose === 'sms_pack' ||
           storedOrder.purpose === 'subscription_plan' ||
@@ -5047,6 +5111,7 @@ export function createApiV1Router(
           verified: true,
           alreadyVerified: true,
           bookingSyncedOnServer: syncedBookingInDb,
+          persistedAppointment,
           businessOrderFulfilled,
           refNumber: existingRef,
           trackId,
@@ -5092,6 +5157,7 @@ export function createApiV1Router(
       const verified = data?.result === 100 || data?.result === 201;
       const refNumStr = data?.refNumber ? String(data.refNumber) : trackId;
       let bookingSyncedOnServer = false;
+      let persistedAppointment: AppointmentItem | null = null;
       let businessOrderFulfilled = false;
       if (verified && storedOrder) {
         storedOrder.verifiedAt = new Date().toISOString();
@@ -5110,13 +5176,13 @@ export function createApiV1Router(
 
         // اگر تراکنش مربوط به بیعانه نوبت (purpose === 'booking') است، بلافاصله در سرور نوبت را ثبت و فقط به سالن‌دار پیامک بفرست
         if (storedOrder.purpose === 'booking') {
-          bookingSyncedOnServer = await persistVerifiedZibalBooking(
+          const bookingRes = await persistVerifiedZibalBooking(
             storedOrder,
             refNumStr,
             trackId
-          )
-            .then(() => Boolean(dbPool))
-            .catch(() => false);
+          ).catch(() => ({ persisted: false, appointment: undefined }));
+          bookingSyncedOnServer = Boolean(dbPool && bookingRes.persisted);
+          persistedAppointment = bookingRes.appointment ?? null;
         } else if (
           storedOrder.purpose === 'sms_pack' ||
           storedOrder.purpose === 'subscription_plan' ||
@@ -5137,6 +5203,7 @@ export function createApiV1Router(
         verified,
         alreadyVerified: false,
         bookingSyncedOnServer,
+        persistedAppointment,
         businessOrderFulfilled,
         refNumber: refNumStr,
         trackId,

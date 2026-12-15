@@ -213,10 +213,9 @@ export const BusinessSettingsHubPage: React.FC = () => {
         {
           id: 'brand-stories',
           to: '/app/story-maker',
-          label: 'استوری‌های پروفایل و استوری‌ساز',
-          icon: <Wand2 className="w-[18px] h-[18px] text-[#94A3B8]" />,
-          disabled: true,
-          disabledBadge: 'به زودی',
+          label: 'استوری‌ساز و کمپین‌های ویژه',
+          icon: <Wand2 className="w-[18px] h-[18px] text-[#0057FF]" />,
+          metric: '۵ قالب آماده',
         },
         {
           id: 'discounts',

@@ -79,6 +79,7 @@ import {
   resolveInitialBookingStep,
 } from '../../utils/panelBusinessLogic';
 import { BecomeProviderCard } from '../../components/customer/BecomeProviderCard';
+import { BookingPendingApprovalModal } from '../../components/customer/BookingPendingApprovalModal';
 import {
   getMeaningfulServiceDescription,
   makeServiceAddonKey,
@@ -2392,6 +2393,8 @@ export const BookingConfirmPage: React.FC = () => {
           ok?: boolean;
           verified?: boolean;
           alreadyVerified?: boolean;
+          bookingSyncedOnServer?: boolean;
+          persistedAppointment?: AppointmentItem | null;
           refNumber?: string;
           message?: string;
           orderMeta?: {
@@ -2429,11 +2432,8 @@ export const BookingConfirmPage: React.FC = () => {
           return;
         }
 
-        if (data?.alreadyVerified) {
+        if (data?.alreadyVerified && !isZibalBookingCallback) {
           await syncAdminLiveNow().catch(() => undefined);
-          if (isZibalBookingCallback) {
-            navigate('/booking/result');
-          }
           return;
         }
 
@@ -2549,6 +2549,7 @@ export const BookingConfirmPage: React.FC = () => {
             depositPaidToman: resolvedDeposit,
             paymentMethod: 'GATEWAY',
             paymentTrackingCode: trackingRef,
+            prePersistedAppointment: data?.persistedAppointment ?? undefined,
           },
           {
             ...savedDraft,
@@ -2557,16 +2558,18 @@ export const BookingConfirmPage: React.FC = () => {
             businessName: resolvedBizName,
           }
         );
-        await syncAdminLiveNow().catch(() => undefined);
+        void syncAdminLiveNow().catch(() => undefined);
 
         void resolvedBizId;
         void resolvedBizSlug;
         void resolvedBizName;
         navigate('/booking/result');
-      } catch {
+      } catch (err) {
         if (!cancelled) {
           setFormError(
-            'خطا در استعلام تاییدیه پرداخت از درگاه زیبال. در صورت کسر وجه، تا ۷۲ ساعت به حساب شما بازمی‌گردد.'
+            err instanceof Error && err.message
+              ? err.message
+              : 'خطا در استعلام تاییدیه پرداخت از درگاه زیبال. در صورت کسر وجه، تا ۷۲ ساعت به حساب شما بازمی‌گردد.'
           );
         }
       } finally {
@@ -2840,6 +2843,7 @@ export const BookingConfirmPage: React.FC = () => {
             businessId: business.id,
             businessSlug: business.slug,
             businessName: business.name,
+            ownerPhone: business.ownerPhone || business.phoneDisplay || '',
             serviceId: bookingDraft.serviceId || service?.id,
             serviceIds:
               bookingDraft.serviceIds && bookingDraft.serviceIds.length > 0
@@ -3658,9 +3662,33 @@ export const BookingConfirmPage: React.FC = () => {
 
 /** ۴. نتیجه رزرو (/booking/result) */
 export const BookingResultPage: React.FC = () => {
+  const navigate = useNavigate();
   const { bookingDraft, businesses, services, specialists, appointments } =
     usePrototypeData();
-  const latestAppointment = appointments[0];
+  const latestAppointment =
+    (bookingDraft.lastReferenceCode
+      ? appointments.find(
+          (a) => a.referenceCode === bookingDraft.lastReferenceCode
+        )
+      : undefined) || appointments[0];
+  const isConfirmedBooking =
+    latestAppointment?.status === AppointmentStatus.Confirmed;
+  const shownPendingPopupKeyRef = useRef<string | null>(null);
+  const [isPendingApprovalModalOpen, setIsPendingApprovalModalOpen] =
+    useState(false);
+
+  useEffect(() => {
+    const popupKey = latestAppointment?.referenceCode || 'latest-result';
+    if (
+      latestAppointment &&
+      !isConfirmedBooking &&
+      shownPendingPopupKeyRef.current !== popupKey
+    ) {
+      shownPendingPopupKeyRef.current = popupKey;
+      setIsPendingApprovalModalOpen(true);
+    }
+  }, [latestAppointment?.referenceCode, isConfirmedBooking]);
+
   const business = businesses.find(
     (b) =>
       (bookingDraft.businessSlug &&
@@ -3698,7 +3726,9 @@ export const BookingResultPage: React.FC = () => {
     latestAppointment?.depositPaidToman ??
     Math.round((selectedServicesSummary.totalPriceToman * depositPercent) / 100);
   const trackingCode =
-    latestAppointment?.paymentTrackingCode || 'ZBL-84920144';
+    latestAppointment?.paymentTrackingCode ||
+    latestAppointment?.referenceCode ||
+    'ZBL-84920144';
   const paymentMethodLabel =
     latestAppointment?.paymentMethod === 'WALLET'
       ? 'کیف پول تایم تو'
@@ -3712,8 +3742,16 @@ export const BookingResultPage: React.FC = () => {
     <div>
       <PageHeader
         kicker="رزرو آنلاین نوبت · رسید پرداخت و نوبت"
-        title="پرداخت بیعانه و ثبت نوبت با موفقیت انجام شد"
-        subtitle="درخواست نوبت شما به همراه رسید بیعانه بلافاصله برای صاحب کسب‌وکار ارسال شد و از طریق بخش «نوبت‌های من» قابل پیگیری است."
+        title={
+          isConfirmedBooking
+            ? 'پرداخت بیعانه و تایید نهایی نوبت انجام شد'
+            : 'پرداخت بیعانه و ثبت اولیه نوبت انجام شد'
+        }
+        subtitle={
+          isConfirmedBooking
+            ? 'نوبت شما در تقویم سالن نهایی شده است و از بخش «نوبت‌های من» قابل پیگیری است.'
+            : 'درخواست نوبت شما در حالت در انتظار تایید صاحب سالن ثبت شد و پس از تایید سالن، پیامک نهایی برایتان ارسال می‌شود.'
+        }
         breadcrumbs={[
           { label: 'تایید نوبت', href: '/booking/confirm' },
           { label: 'رسید رزرو' },
@@ -3722,20 +3760,38 @@ export const BookingResultPage: React.FC = () => {
 
       <Card padding="lg" className="max-w-2xl mx-auto rounded-3xl space-y-6">
         <div className="text-center space-y-2.5 pb-4 border-b border-[#CBD5E1]">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-[#ECFDF5] border border-[#BBF7D0] text-[#10B981] mb-1">
-            <CalendarCheck className="w-7 h-7" />
+          <div
+            className={`inline-flex items-center justify-center w-14 h-14 rounded-2xl mb-1 border ${
+              isConfirmedBooking
+                ? 'bg-[#ECFDF5] border-[#BBF7D0] text-[#10B981]'
+                : 'bg-[#FFFBEB] border-[#FDE68A] text-[#D97706]'
+            }`}
+          >
+            {isConfirmedBooking ? (
+              <CalendarCheck className="w-7 h-7" />
+            ) : (
+              <Clock className="w-7 h-7" />
+            )}
           </div>
           <div>
             <StatusBadge
-              label="پرداخت موفق · ثبت‌شده در تقویم سالن"
-              tone="success"
+              label={
+                isConfirmedBooking
+                  ? 'پرداخت موفق · تایید نهایی‌شده'
+                  : 'پرداخت موفق · در انتظار تایید سالن'
+              }
+              tone={isConfirmedBooking ? 'success' : 'warning'}
             />
           </div>
           <h2 className="text-base sm:text-lg font-extrabold text-[#061138] pt-1">
-            نوبت شما در تقویم «{business?.name ?? 'سالن'}» ثبت گردید
+            {isConfirmedBooking
+              ? `نوبت شما در «${business?.name ?? 'سالن'}» تایید نهایی شد`
+              : `نوبت شما در «${business?.name ?? 'سالن'}» ثبت شد (در انتظار تایید)`}
           </h2>
           <p className="text-xs text-[#475569] max-w-md mx-auto leading-relaxed">
-            درخواست نوبت و رسید بیعانه به مدیر سالن پیامک شد؛ پس از تایید نوبت توسط سالن، پیامک تایید نهایی برای شما ارسال می‌گردد.
+            {isConfirmedBooking
+              ? 'نوبت شما تایید نهایی شده و در زمان مقرر منتظر حضور شما هستیم.'
+              : 'درخواست نوبت و رسید بیعانه به مدیر سالن ارسال شد؛ پس از تایید نوبت توسط صاحب سالن، وضعیت آن تکمیل و پیامک تایید نهایی برایتان ارسال می‌گردد.'}
           </p>
         </div>
 
@@ -3855,6 +3911,28 @@ export const BookingResultPage: React.FC = () => {
           </Link>
         </div>
       </Card>
+
+      <BookingPendingApprovalModal
+        isOpen={isPendingApprovalModalOpen && !isConfirmedBooking}
+        businessName={
+          latestAppointment?.businessName || business?.name || 'سالن زیبایی'
+        }
+        serviceTitle={
+          latestAppointment?.serviceTitle ||
+          selectedServicesSummary.combinedTitle ||
+          'خدمات زیبایی'
+        }
+        dateJalali={
+          latestAppointment?.dateJalali || bookingDraft.dateJalali || '—'
+        }
+        timeSlot={latestAppointment?.timeSlot || bookingDraft.timeSlot || '—'}
+        referenceCode={latestAppointment?.referenceCode}
+        onClose={() => setIsPendingApprovalModalOpen(false)}
+        onViewAppointments={() => {
+          setIsPendingApprovalModalOpen(false);
+          navigate('/me/appointments');
+        }}
+      />
     </div>
   );
 };

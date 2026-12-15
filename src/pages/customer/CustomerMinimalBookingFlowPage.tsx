@@ -41,6 +41,7 @@ import QRCode from 'qrcode';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { CustomerMinimalSubHeader } from './CustomerAccountSubPages';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
+import { BookingPendingApprovalModal } from '../../components/customer/BookingPendingApprovalModal';
 import {
   buildGuestLoginRedirectUrl,
   GuestRegistrationGateModal,
@@ -141,6 +142,7 @@ interface CompletedMinimalReceipt {
   remainingInSalonToman: number;
   paymentMethod: 'GATEWAY' | 'WALLET';
   paymentTrackingCode: string;
+  status: AppointmentStatus;
 }
 
 const PENDING_MINIMAL_BOOKING_KEY = 'timeto_pending_minimal_zibal_booking_v1';
@@ -381,6 +383,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     amountToman: number;
   } | null>(null);
   const [receipt, setReceipt] = useState<CompletedMinimalReceipt | null>(null);
+  const [isPendingApprovalModalOpen, setIsPendingApprovalModalOpen] =
+    useState(false);
 
   const business: BusinessItem | undefined = useMemo(
     () =>
@@ -1138,6 +1142,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         const data = (await res.json()) as {
           verified?: boolean;
           alreadyVerified?: boolean;
+          bookingSyncedOnServer?: boolean;
+          persistedAppointment?: AppointmentItem | null;
           refNumber?: string;
           orderMeta?: {
             amountToman?: number;
@@ -1224,7 +1230,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
               depositAmountToman?: number;
               bookingDraft?: Partial<typeof bookingDraft>;
             };
-            if (parsed?.depositAmountToman) {
+            if (typeof parsed?.depositAmountToman === 'number') {
               resolvedDeposit = parsed.depositAmountToman;
             }
             if (parsed?.bookingDraft) {
@@ -1241,6 +1247,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             depositPaidToman: resolvedDeposit,
             paymentMethod: 'GATEWAY',
             paymentTrackingCode: trackingRef,
+            prePersistedAppointment: data?.persistedAppointment ?? undefined,
           },
           {
             ...savedDraft,
@@ -1249,7 +1256,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             businessName: business.name,
           }
         );
-        await syncAdminLiveNow().catch(() => undefined);
+        void syncAdminLiveNow().catch(() => undefined);
+        const resolvedStatus = createdApt.status || AppointmentStatus.Pending;
         setReceipt({
           appointmentId: createdApt.id,
           referenceCode: createdApt.referenceCode,
@@ -1267,10 +1275,14 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           ),
           paymentMethod: 'GATEWAY',
           paymentTrackingCode: trackingRef,
+          status: resolvedStatus,
         });
+        setIsPendingApprovalModalOpen(
+          resolvedStatus !== AppointmentStatus.Confirmed
+        );
         setStep(4);
         applyCleanStepUrl(4);
-      } catch {
+      } catch (err) {
         if (!cancelled) {
           setStep(3);
           const cleanParams = new URLSearchParams(searchParams);
@@ -1285,7 +1297,9 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             replace: true,
           });
           setFormError(
-            'خطا در استعلام تاییدیه پرداخت از درگاه زیبال. لطفاً دوباره بررسی کنید.'
+            err instanceof Error && err.message
+              ? err.message
+              : 'خطا در استعلام تاییدیه پرداخت از درگاه زیبال. لطفاً دوباره بررسی کنید.'
           );
         }
       } finally {
@@ -1821,6 +1835,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     method: 'GATEWAY' | 'WALLET',
     tracking: string
   ) => {
+    const resolvedStatus = apt.status || AppointmentStatus.Pending;
     setReceipt({
       appointmentId: apt.id,
       referenceCode: apt.referenceCode,
@@ -1835,7 +1850,11 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       remainingInSalonToman: Math.max(0, apt.priceToman - paidDeposit),
       paymentMethod: method,
       paymentTrackingCode: tracking,
+      status: resolvedStatus,
     });
+    setIsPendingApprovalModalOpen(
+      resolvedStatus !== AppointmentStatus.Confirmed
+    );
     goToStep(4);
   };
 
@@ -2001,6 +2020,24 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             businessId: business.id,
             businessSlug: business.slug,
             businessName: business.name,
+            ownerPhone: business.ownerPhone || business.phoneDisplay || '',
+            serviceId: bookingDraft.serviceId || primaryService?.id,
+            serviceIds:
+              bookingDraft.serviceIds && bookingDraft.serviceIds.length > 0
+                ? bookingDraft.serviceIds
+                : primaryService?.id
+                  ? [primaryService.id]
+                  : [],
+            specialistId:
+              bookingDraft.specialistId || selectedDraftSpecialist?.id,
+            serviceTitle:
+              selectedServicesSummary.combinedTitle ||
+              primaryService?.title ||
+              'خدمات زیبایی',
+            durationMinutes:
+              selectedServicesSummary.totalDurationMinutes ||
+              primaryService?.durationMinutes ||
+              60,
             servicePriceToman: netServicePriceAfterDiscountToman,
             depositAmountToman,
           },
@@ -3717,16 +3754,37 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             className={`space-y-4 ${stepAnimClass}`}
           >
             <div className="bg-white dark:bg-slate-900 rounded-[26px] border border-[#E8EEF6] dark:border-slate-800 p-6 text-center space-y-4 shadow-[0_14px_34px_-16px_rgba(6,17,56,0.12)]">
-              <div className="w-16 h-16 mx-auto rounded-full bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#10B981] flex items-center justify-center">
-                <Check className="w-8 h-8" strokeWidth={3} />
-              </div>
+              {receipt.status === AppointmentStatus.Confirmed ? (
+                <div className="w-16 h-16 mx-auto rounded-full bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#10B981] flex items-center justify-center">
+                  <Check className="w-8 h-8" strokeWidth={3} />
+                </div>
+              ) : (
+                <div className="w-16 h-16 mx-auto rounded-full bg-[#FFFBEB] dark:bg-amber-950/50 border border-[#FDE68A] dark:border-amber-800/60 text-[#D97706] dark:text-amber-400 flex items-center justify-center">
+                  <Clock className="w-8 h-8" strokeWidth={2.5} />
+                </div>
+              )}
 
-              <div className="space-y-1">
+              <div className="space-y-1.5">
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-extrabold ${
+                    receipt.status === AppointmentStatus.Confirmed
+                      ? 'text-[#059669] dark:text-emerald-400'
+                      : 'text-[#B45309] dark:text-amber-400'
+                  }`}
+                >
+                  {receipt.status === AppointmentStatus.Confirmed
+                    ? 'تایید نهایی توسط سالن'
+                    : 'وضعیت: در انتظار تایید صاحب سالن'}
+                </span>
                 <h2 className="text-base font-black text-[#061138] dark:text-white">
-                  نوبت شما با موفقیت ثبت شد!
+                  {receipt.status === AppointmentStatus.Confirmed
+                    ? 'نوبت شما با موفقیت ثبت و تایید شد!'
+                    : 'پرداخت انجام شد و درخواست نوبت ثبت گردید'}
                 </h2>
-                <p className="text-xs text-[#64748B] dark:text-slate-400">
-                  جزئیات نوبت در بخش «رزروهای قبلی» نیز همیشه در دسترس شماست.
+                <p className="text-xs text-[#64748B] dark:text-slate-400 leading-6">
+                  {receipt.status === AppointmentStatus.Confirmed
+                    ? 'جزئیات نوبت در بخش «رزروهای قبلی» نیز همیشه در دسترس شماست.'
+                    : 'نوبت شما پس از تایید صاحب سالن تکمیل می‌شود و پیامک تایید برایتان ارسال خواهد شد.'}
                 </p>
               </div>
 
@@ -3775,7 +3833,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                   data-testid="minimal-receipt-appointments-link"
                   className="w-full h-11 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold flex items-center justify-center transition-colors"
                 >
-                  مشاهده رزروهای قبلی
+                  مشاهده نوبت‌های من
                 </Link>
                 <Link
                   to="/me"
@@ -3785,6 +3843,23 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 </Link>
               </div>
             </div>
+
+            <BookingPendingApprovalModal
+              isOpen={
+                isPendingApprovalModalOpen &&
+                receipt.status !== AppointmentStatus.Confirmed
+              }
+              businessName={receipt.businessName}
+              serviceTitle={receipt.serviceTitle}
+              dateJalali={receipt.dateJalali}
+              timeSlot={receipt.timeSlot}
+              referenceCode={receipt.referenceCode}
+              onClose={() => setIsPendingApprovalModalOpen(false)}
+              onViewAppointments={() => {
+                setIsPendingApprovalModalOpen(false);
+                navigate('/me/appointments');
+              }}
+            />
           </div>
         ) : null}
       </div>
