@@ -493,16 +493,28 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
     businesses,
   } = usePrototypeData();
 
-  if (isLoadingInitialData) {
+  const hasCachedBusinessContext = Boolean(
+    authUser &&
+      (Boolean(authUser.isPlatformAdmin && authUser.roles.includes('PLATFORM_ADMIN')) ||
+        Boolean(currentBusiness && doesBusinessBelongToUser(currentBusiness, authUser)) ||
+        businesses.some((b) => doesBusinessBelongToUser(b, authUser)))
+  );
+
+  if (isLoadingInitialData && !hasCachedBusinessContext) {
     return (
       <div
         role="status"
-        className="max-w-md mx-auto my-16 p-8 rounded-3xl bg-white border border-[#E6E0F5] text-center space-y-3"
+        aria-label="در حال آماده‌سازی پیشخوان"
+        className="w-full max-w-5xl mx-auto p-4 sm:p-6 space-y-4 animate-pulse"
       >
-        <p className="text-sm font-bold text-[#1E1B2E]">
-          در حال بررسی اعتبار نشست و دسترسی پنل کسب‌وکار...
-        </p>
-        <p className="text-xs text-[#6B6480]">لطفاً چند لحظه صبر کنید.</p>
+        <div className="h-9 w-48 rounded-2xl bg-[#E8EEF6]" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="h-24 rounded-2xl bg-[#F1F5F9]" />
+          <div className="h-24 rounded-2xl bg-[#F1F5F9]" />
+          <div className="h-24 rounded-2xl bg-[#F1F5F9]" />
+          <div className="h-24 rounded-2xl bg-[#F1F5F9]" />
+        </div>
+        <div className="h-44 rounded-3xl bg-[#F1F5F9]" />
       </div>
     );
   }
@@ -569,16 +581,27 @@ const RequirePlatformAdmin: React.FC<{ children: React.ReactNode }> = ({
     return <>{children}</>;
   }
 
-  if (isLoadingInitialData) {
+  const hasCachedAdminSession = Boolean(
+    authUser &&
+      authUser.isPlatformAdmin &&
+      authUser.roles.includes('PLATFORM_ADMIN')
+  );
+
+  if (isLoadingInitialData && !hasCachedAdminSession) {
     return (
       <div
         role="status"
-        className="max-w-md mx-auto my-16 p-8 rounded-3xl bg-white border border-[#E6E0F5] text-center space-y-3"
+        aria-label="در حال آماده‌سازی پنل مدیریت"
+        className="w-full max-w-5xl mx-auto p-4 sm:p-6 space-y-4 animate-pulse"
       >
-        <p className="text-sm font-bold text-[#1E1B2E]">
-          در حال بررسی اعتبار نشست و مجوز دسترسی...
-        </p>
-        <p className="text-xs text-[#6B6480]">لطفاً چند لحظه صبر کنید.</p>
+        <div className="h-9 w-56 rounded-2xl bg-[#E8EEF6]" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="h-24 rounded-2xl bg-[#F1F5F9]" />
+          <div className="h-24 rounded-2xl bg-[#F1F5F9]" />
+          <div className="h-24 rounded-2xl bg-[#F1F5F9]" />
+          <div className="h-24 rounded-2xl bg-[#F1F5F9]" />
+        </div>
+        <div className="h-52 rounded-3xl bg-[#F1F5F9]" />
       </div>
     );
   }
@@ -653,10 +676,12 @@ export default function App() {
             fallback={
               <div
                 role="status"
-                aria-label="در حال بارگذاری صفحه"
-                className="min-h-screen flex items-center justify-center bg-white text-xs font-bold text-[#475569]"
+                aria-label="در حال آماده‌سازی صفحه"
+                className="w-full min-h-[40vh]"
               >
-                در حال بارگذاری...
+                <div className="h-1 w-full bg-[#E0ECFF] overflow-hidden">
+                  <div className="h-full w-1/2 bg-[#0057FF] animate-pulse rounded-full" />
+                </div>
               </div>
             }
           >

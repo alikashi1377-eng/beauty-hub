@@ -283,6 +283,14 @@ export const BusinessSidebar: React.FC = () => {
           <span>ثبت نوبت و تقویم</span>
         </Link>
         <Link
+          to="/me"
+          data-testid="business-sidebar-switch-customer"
+          className="w-full py-2 px-3.5 rounded-full bg-white dark:bg-slate-900 hover:bg-[#E0ECFF] dark:hover:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 text-[#061138] dark:text-slate-100 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <UserCircle2 className="w-3.5 h-3.5 text-[#0057FF]" />
+          <span>بخش مشتریان و رزرو نوبت</span>
+        </Link>
+        <Link
           to="/intro"
           className="w-full py-2 px-3.5 rounded-full bg-white dark:bg-slate-900 hover:bg-[#E0ECFF] dark:hover:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 text-[#0057FF] dark:text-[#38BDF8] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
         >

@@ -120,21 +120,59 @@ export function saveSessionTokenToStorage(token?: string | null): void {
   }
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 15000
+): Promise<Response> {
+  if (typeof AbortController === 'undefined' || init?.signal) {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new ApiClientError(
+        'پاسخ سرور با تاخیر مواجه شد؛ لطفاً اتصال اینترنت یا فیلترشکن را بررسی کنید.',
+        408,
+        'REQUEST_TIMEOUT',
+        'real'
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
+async function requestJson<T>(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 15000
+): Promise<T> {
   const savedToken = getSavedSessionToken();
   const authHeaders: Record<string, string> = savedToken
     ? { Authorization: `Bearer ${savedToken}` }
     : {};
 
-  const response = await fetch(url, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders,
-      ...(init?.headers ?? {}),
+  const response = await fetchWithTimeout(
+    url,
+    {
+      ...init,
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+        ...(init?.headers ?? {}),
+      },
     },
-  });
+    timeoutMs
+  );
 
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body?.ok === false) {
@@ -156,13 +194,17 @@ export const realApiClient = {
   async fetchBootstrap(): Promise<ApiBootstrapResponse> {
     const savedToken = getSavedSessionToken();
     const doFetch = () =>
-      fetch('/api/v1/bootstrap', {
-        credentials: 'include',
-        headers: {
-          Accept: 'application/json',
-          ...(savedToken ? { Authorization: `Bearer ${savedToken}` } : {}),
+      fetchWithTimeout(
+        '/api/v1/bootstrap',
+        {
+          credentials: 'include',
+          headers: {
+            Accept: 'application/json',
+            ...(savedToken ? { Authorization: `Bearer ${savedToken}` } : {}),
+          },
         },
-      });
+        12000
+      );
     const win =
       typeof window !== 'undefined'
         ? (window as Window & {
@@ -174,7 +216,23 @@ export const realApiClient = {
       win.__timetoEarlyBootstrap = null;
     }
     const res = earlyPromise
-      ? await earlyPromise.catch(() => doFetch())
+      ? await Promise.race([
+          earlyPromise.catch(() => doFetch()),
+          new Promise<Response>((_, reject) =>
+            setTimeout(
+              () =>
+                reject(
+                  new ApiClientError(
+                    'دریافت اطلاعات اولیه با تاخیر مواجه شد.',
+                    408,
+                    'REQUEST_TIMEOUT',
+                    'real'
+                  )
+                ),
+              12000
+            )
+          ),
+        ])
       : await doFetch();
     const body = (await res.json().catch(() => ({}))) as ApiBootstrapResponse;
     if (!res.ok || body.ok === false) {
@@ -190,7 +248,9 @@ export const realApiClient = {
 
   async getCurrentUser(): Promise<{ user: AuthenticatedSessionUser }> {
     return requestJson<{ ok: boolean; user: AuthenticatedSessionUser }>(
-      '/api/v1/auth/me'
+      '/api/v1/auth/me',
+      undefined,
+      10000
     );
   },
 
@@ -199,12 +259,40 @@ export const realApiClient = {
     authenticated: boolean;
     user: AuthenticatedSessionUser | null;
   }> {
+    const win =
+      typeof window !== 'undefined'
+        ? (window as Window & {
+            __timetoEarlySession?: Promise<Response> | null;
+          })
+        : null;
+    const earlyPromise = win?.__timetoEarlySession ?? null;
+    if (win && earlyPromise) {
+      win.__timetoEarlySession = null;
+      try {
+        const res = await Promise.race([
+          earlyPromise,
+          new Promise<Response>((_, reject) =>
+            setTimeout(() => reject(new Error('timeout')), 8000)
+          ),
+        ]);
+        const body = await res.json().catch(() => ({}));
+        if (res.ok && body?.ok !== false) {
+          return body as {
+            mode: 'mock' | 'real';
+            authenticated: boolean;
+            user: AuthenticatedSessionUser | null;
+          };
+        }
+      } catch {
+        // fallback to normal request
+      }
+    }
     return requestJson<{
       ok: boolean;
       mode: 'mock' | 'real';
       authenticated: boolean;
       user: AuthenticatedSessionUser | null;
-    }>('/api/v1/auth/session');
+    }>('/api/v1/auth/session', undefined, 10000);
   },
 
   async checkPhoneStatus(phone: string): Promise<{
@@ -221,10 +309,14 @@ export const realApiClient = {
       hasBusiness: boolean;
       hasCompletedOnboarding: boolean;
       hasPassword?: boolean;
-    }>('/api/v1/auth/phone-status', {
-      method: 'POST',
-      body: JSON.stringify({ phone }),
-    });
+    }>(
+      '/api/v1/auth/phone-status',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone }),
+      },
+      8000
+    );
   },
 
   async requestOtp(phone: string): Promise<{
@@ -333,18 +425,34 @@ export const realApiClient = {
     return res;
   },
 
-  async logout(): Promise<void> {
+  async logout(tokenOverride?: string | null): Promise<void> {
+    const tokenToRevoke = tokenOverride ?? getSavedSessionToken();
     saveSessionTokenToStorage(null);
-    await requestJson('/api/v1/auth/logout', {
-      method: 'POST',
-    });
+    await requestJson(
+      '/api/v1/auth/logout',
+      {
+        method: 'POST',
+        headers: tokenToRevoke
+          ? { Authorization: `Bearer ${tokenToRevoke}` }
+          : undefined,
+      },
+      8000
+    );
   },
 
-  async logoutAll(): Promise<void> {
+  async logoutAll(tokenOverride?: string | null): Promise<void> {
+    const tokenToRevoke = tokenOverride ?? getSavedSessionToken();
     saveSessionTokenToStorage(null);
-    await requestJson('/api/v1/auth/logout-all', {
-      method: 'POST',
-    });
+    await requestJson(
+      '/api/v1/auth/logout-all',
+      {
+        method: 'POST',
+        headers: tokenToRevoke
+          ? { Authorization: `Bearer ${tokenToRevoke}` }
+          : undefined,
+      },
+      8000
+    );
   },
 
   async fetchCustomerBootstrap(): Promise<{

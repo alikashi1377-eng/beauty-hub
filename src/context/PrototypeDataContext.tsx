@@ -773,11 +773,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
     return true;
   };
+  const hasWarmBootCache = Boolean(
+    initialRealSnapshot && initialRealSnapshot.businesses.length > 0
+  );
   const [isLoadingInitialData, setIsLoadingInitialData] = useState<boolean>(
-    () => !shouldSkipInitialBootstrapAtBoot()
+    () => !shouldSkipInitialBootstrapAtBoot() && !hasWarmBootCache
   );
   const hasHydratedFullDataRef = useRef<boolean>(false);
   const isHydratingFullDataRef = useRef<boolean>(false);
+  const logoutEpochRef = useRef<number>(0);
   const mutationEpochRef = useRef<number>(0);
   const inFlightMutationsRef = useRef<number>(0);
   const lastMutationCompletedAtRef = useRef<number>(0);
@@ -2589,7 +2593,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const refreshRealData = async () => {
     hasHydratedFullDataRef.current = true;
     isHydratingFullDataRef.current = true;
-    setIsLoadingInitialData(true);
+    const logoutEpochAtStart = logoutEpochRef.current;
+    const hasWarmCache = Boolean(
+      initialRealSnapshot && initialRealSnapshot.businesses.length > 0
+    );
+    if (!hasWarmCache) {
+      setIsLoadingInitialData(true);
+    }
     const localPersistedUser = getPersistedSessionUser();
     const localOwnedBizId = (() => {
       try {
@@ -2603,38 +2613,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     );
 
     try {
-      // موج اول: دریافت همزمان بوت‌استرپ و تنظیمات مشترک (و همگام‌سازی حساب فقط در صورت وجود نشست/کاربر ذخیره‌شده تا خطای 401 رخ ندهد)
-      const shouldSpeculativelySync = Boolean(
-        initialRealSnapshot && hasSessionCredentials
-      );
-      const [response, sharedRes, speculativeSyncRes] = await Promise.all([
-        realApiClient.fetchBootstrap(),
-        realApiClient
-          .fetchPlatformSharedState()
-          .catch(() => ({ data: undefined })),
-        shouldSpeculativelySync
-          ? realApiClient
-              .syncRegisteredAccounts({
-                accounts: [],
-                issueSessionForPhone: localPersistedUser?.phone || undefined,
-                appointments: [],
-              })
-              .catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      const sharedData = sharedRes?.data;
-      if (response.mode === 'real' && response.data) {
-        const syncRes =
-          speculativeSyncRes ??
-          (hasSessionCredentials
-            ? await realApiClient
+      // موج اول یکپارچه و موازی: بوت‌استرپ، تنظیمات مشترک، همگام‌سازی حساب و وضعیت نشست هم‌زمان ارسال می‌شوند
+      // تا در شبکه‌های با تاخیر بالا (با یا بدون VPN) تنها یک رفت‌وبرگشت شبکه‌ای داشته باشیم
+      const [response, sharedRes, syncRes, sessionStatusResult] =
+        await Promise.all([
+          realApiClient.fetchBootstrap(),
+          realApiClient
+            .fetchPlatformSharedState()
+            .catch(() => ({ data: undefined })),
+          hasSessionCredentials
+            ? realApiClient
                 .syncRegisteredAccounts({
                   accounts: [],
                   issueSessionForPhone: localPersistedUser?.phone || undefined,
                   appointments: [],
                 })
                 .catch(() => null)
-            : null);
+            : Promise.resolve(null),
+          realApiClient
+            .getSessionStatus()
+            .then((data) => ({ ok: true as const, data }))
+            .catch((error: unknown) => ({ ok: false as const, error })),
+        ]);
+      const sharedData = sharedRes?.data;
+      if (response.mode === 'real' && response.data) {
         setDataMode('real');
         setDatabaseError(null);
 
@@ -3032,9 +3034,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           lastReferenceCode: undefined,
         }));
 
-        // بررسی دائمی نشست فعال سرور بدون خطای 401 کنسول برای کاربران مهمان
-        try {
-          const sessionStatus = await realApiClient.getSessionStatus();
+        // اگر کاربر حین دریافت پاسخ اولیه دکمه خروج را زده باشد، هرگز نشست قبلی را بازگردانی نکن
+        if (logoutEpochRef.current !== logoutEpochAtStart) {
+          return;
+        }
+
+        // بررسی دائمی نشست فعال سرور بدون خطای 401 کنسول و بدون معطلی اضافه روی رندر اولیه
+        if (sessionStatusResult.ok) {
+          const sessionStatus = sessionStatusResult.data;
           if (sessionStatus.authenticated && sessionStatus.user) {
             const sessionUser = sessionStatus.user;
             const effectiveUser =
@@ -3067,22 +3074,45 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               customerName: effectiveUser.fullName || prev.customerName,
               customerPhone: effectiveUser.phone || prev.customerPhone,
             }));
-            await loadAuthenticatedRoleData(effectiveUser, nextServices);
+            // رندر صفحه را معطل دریافت داده‌های ثانویه (نوبت‌ها/کیف پول) نکنیم
+            setIsLoadingInitialData(false);
+            void loadAuthenticatedRoleData(effectiveUser, nextServices);
           } else {
             if (getSavedSessionToken()) {
               saveSessionTokenToStorage(null);
             }
+            if (localPersistedUser) {
+              try {
+                window.localStorage.removeItem(PERSISTED_SESSION_USER_KEY);
+                window.localStorage.removeItem('timeto_owned_business_id_v1');
+              } catch {
+                // ignore
+              }
+              showToast(
+                'نشست کاربری شما منقضی شده است؛ لطفاً مجدداً وارد شوید.',
+                'warning'
+              );
+            }
             setAuthUser(null);
+            setOwnedBusinessId(null);
           }
-        } catch (err) {
+        } else {
+          const err = sessionStatusResult.error;
           if (isUnauthorizedSessionError(err) || !localPersistedUser) {
             if (isUnauthorizedSessionError(err)) {
               saveSessionTokenToStorage(null);
+              try {
+                window.localStorage.removeItem(PERSISTED_SESSION_USER_KEY);
+                window.localStorage.removeItem('timeto_owned_business_id_v1');
+              } catch {
+                // ignore
+              }
             }
             setAuthUser(null);
           } else {
             setAuthUser(localPersistedUser);
-            await loadAuthenticatedRoleData(localPersistedUser, nextServices);
+            setIsLoadingInitialData(false);
+            void loadAuthenticatedRoleData(localPersistedUser, nextServices);
           }
         }
       } else if (response.mode === 'mock') {
@@ -3194,8 +3224,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ? err.message
           : 'ارتباط با سرور یا پایگاه داده PostgreSQL برقرار نشد؛ به داده‌های آزمایشی (Mock) بازگشت داده نمی‌شود.';
       setDataMode('real');
-      setDatabaseError(errorMessage);
-      showToast(errorMessage, 'danger');
+      // اگر نسخه کش‌شده روی دستگاه نمایش داده شده، خطای موقت شبکه یا تاخیر VPN نباید صفحه را قفل کند
+      if (!hasWarmCache) {
+        setDatabaseError(errorMessage);
+        showToast(errorMessage, 'danger');
+      }
     } finally {
       isHydratingFullDataRef.current = false;
       setIsLoadingInitialData(false);
@@ -4481,6 +4514,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         ? payload.password.trim()
         : undefined;
 
+    const existingMemoryAccountsForPreserve = getSavedMemoryAccounts();
+    const prevMemForPreserve = existingMemoryAccountsForPreserve[payload.phone];
+    const cleanPhoneForPreserve = normalizeIranMobile(payload.phone);
+    const sameActiveAuthUser =
+      authUser && normalizeIranMobile(authUser.phone) === cleanPhoneForPreserve
+        ? authUser
+        : null;
+    const preserveOwnerRole =
+      payload.role === 'BUSINESS_OWNER' ||
+      prevMemForPreserve?.role === 'BUSINESS_OWNER' ||
+      Boolean(sameActiveAuthUser?.roles.includes('BUSINESS_OWNER')) ||
+      Boolean((sameActiveAuthUser?.businessMemberships || []).length > 0);
+    const effectiveStoredRole: AccountRoleChoice = preserveOwnerRole
+      ? 'BUSINESS_OWNER'
+      : payload.role;
+    const preservedBusinessId =
+      createdBusinessId ||
+      prevMemForPreserve?.businessId ||
+      sameActiveAuthUser?.businessMemberships?.[0]?.businessId;
+    const preservedBusinessSlug =
+      createdBusinessSlug ||
+      prevMemForPreserve?.slug ||
+      sameActiveAuthUser?.businessMemberships?.[0]?.businessSlug;
+
     saveMemoryAccount({
       phone: payload.phone,
       ...(explicitPassword ? { password: explicitPassword } : {}),
@@ -4491,16 +4548,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         '',
       fullName: payload.fullName,
       gender: payload.gender,
-      role: payload.role,
+      role: effectiveStoredRole,
       avatarUrl: payload.avatarUrl,
-      businessId: createdBusinessId,
-      businessName: payload.salonInfo?.businessName,
-      businessType: payload.salonInfo?.businessType,
-      categorySlug: resolvedCategorySlug,
-      typeLabel: payload.salonInfo?.typeLabel,
-      slug: createdBusinessSlug,
-      city: payload.salonInfo?.city || 'اصفهان',
-      neighborhood: payload.salonInfo?.neighborhood,
+      businessId: preservedBusinessId,
+      businessName:
+        payload.salonInfo?.businessName || prevMemForPreserve?.businessName,
+      businessType:
+        payload.salonInfo?.businessType || prevMemForPreserve?.businessType,
+      categorySlug: resolvedCategorySlug || prevMemForPreserve?.categorySlug,
+      typeLabel: payload.salonInfo?.typeLabel || prevMemForPreserve?.typeLabel,
+      slug: preservedBusinessSlug,
+      city: payload.salonInfo?.city || prevMemForPreserve?.city || 'اصفهان',
+      neighborhood:
+        payload.salonInfo?.neighborhood || prevMemForPreserve?.neighborhood,
       updatedAt: Date.now(),
     });
     setAccountsRevision((r) => r + 1);
@@ -4512,8 +4572,25 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     let sessionUser = buildSessionUserFromMemory(
       payload.phone,
       payload.fullName,
-      payload.role
+      effectiveStoredRole
     );
+    if (sameActiveAuthUser) {
+      sessionUser = {
+        ...sessionUser,
+        userId: sameActiveAuthUser.userId || sessionUser.userId,
+        sessionId: sameActiveAuthUser.sessionId || sessionUser.sessionId,
+        roles: Array.from(
+          new Set([...sameActiveAuthUser.roles, ...sessionUser.roles])
+        ),
+        isPlatformAdmin: Boolean(
+          sameActiveAuthUser.isPlatformAdmin || sessionUser.isPlatformAdmin
+        ),
+        businessMemberships:
+          sameActiveAuthUser.businessMemberships.length > 0
+            ? sameActiveAuthUser.businessMemberships
+            : sessionUser.businessMemberships,
+      };
+    }
     if (payload.gender) {
       sessionUser = { ...sessionUser, gender: payload.gender };
     }
@@ -4787,6 +4864,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const logoutUser = async (): Promise<void> => {
     // پاک‌سازی هم‌زمان (Synchronous) وضعیت نشست و پیش‌نویس‌های ثبت‌نام قبل از ناوبری
     // تا کاربر بلافاصله پس از زدن دکمه خروج، دوباره به پنل یا مرحله نیمه‌کاره برنگردد
+    const tokenToRevoke = getSavedSessionToken();
+    logoutEpochRef.current += 1;
+    mutationEpochRef.current += 1;
+    if (typeof window !== 'undefined') {
+      const win = window as Window & {
+        __timetoEarlySession?: Promise<Response> | null;
+      };
+      win.__timetoEarlySession = null;
+    }
     saveSessionTokenToStorage(null);
     setAuthUser(null);
     setOwnedBusinessId(null);
@@ -4805,7 +4891,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
     if (dataMode === 'real') {
       try {
-        await realApiClient.logout();
+        await realApiClient.logout(tokenToRevoke);
       } catch {
         // نادیده گرفتن خطا در صورت انقضای قبلی نشست
       }

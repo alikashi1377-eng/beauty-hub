@@ -60,60 +60,6 @@
         color: #061138;
         -webkit-font-smoothing: antialiased;
       }
-      #timeto-initial-splash {
-        min-height: 100vh;
-        width: 100%;
-        background-color: #FFFFFF;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 14px;
-      }
-      .tt-splash-mark {
-        width: 58px;
-        height: 58px;
-        border-radius: 18px;
-        background: linear-gradient(135deg, #0057FF 0%, #00E5FF 100%);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        box-shadow: 0 14px 32px -12px rgba(0, 87, 255, 0.35);
-        animation: ttSplashPulse 1.4s ease-in-out infinite;
-      }
-      .tt-splash-title {
-        font-size: 16px;
-        font-weight: 900;
-        letter-spacing: -0.02em;
-        color: #061138;
-      }
-      .tt-splash-dots {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .tt-splash-dots span {
-        width: 6px;
-        height: 6px;
-        border-radius: 9999px;
-        background-color: #0057FF;
-        opacity: 0.28;
-        animation: ttDotBounce 1.1s ease-in-out infinite;
-      }
-      .tt-splash-dots span:nth-child(2) {
-        animation-delay: 0.16s;
-      }
-      .tt-splash-dots span:nth-child(3) {
-        animation-delay: 0.32s;
-      }
-      @keyframes ttSplashPulse {
-        0%, 100% { transform: scale(1); }
-        50% { transform: scale(1.05); }
-      }
-      @keyframes ttDotBounce {
-        0%, 100% { opacity: 0.25; transform: translateY(0); }
-        50% { opacity: 1; transform: translateY(-3px); }
-      }
     </style>
     <script>
       window.__deferredPwaPrompt = null;
@@ -135,40 +81,39 @@
             p === '/guides' ||
             p.indexOf('/guides/') === 0 ||
             p === '/3d-icons';
+          var savedToken = null;
           var hasLocalSession = false;
           try {
+            savedToken = window.localStorage.getItem('timeto_session_token_v1');
             hasLocalSession = Boolean(
-              window.localStorage.getItem('timeto_session_token_v1') ||
+              savedToken ||
                 window.localStorage.getItem('timeto_session_user_v1') ||
                 window.localStorage.getItem('timeto_owned_business_id_v1')
             );
           } catch (storageErr) {}
+          var earlyHeaders = { Accept: 'application/json' };
+          if (savedToken) {
+            earlyHeaders.Authorization = 'Bearer ' + savedToken;
+          }
           var hasZibalReturn = window.location.search.indexOf('zibal_order=') !== -1;
           if (!isPublicLanding || hasLocalSession || hasZibalReturn) {
             window.__timetoEarlyBootstrap = window.fetch('/api/v1/bootstrap', {
               credentials: 'include',
-              headers: { Accept: 'application/json' },
+              headers: earlyHeaders,
             });
+            if (hasLocalSession) {
+              window.__timetoEarlySession = window.fetch('/api/v1/auth/session', {
+                credentials: 'include',
+                headers: earlyHeaders,
+              });
+            }
           }
         } catch (e) {}
       }
     </script>
   </head>
   <body class="bg-white text-[#061138] antialiased selection:bg-[#0057FF] selection:text-white">
-    <div id="root">
-      <div id="timeto-initial-splash" role="status" aria-label="در حال بارگذاری تایم‌تو">
-        <div class="tt-splash-mark">
-          <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <circle cx="16" cy="16" r="11" stroke="#FFFFFF" stroke-width="2.6" stroke-opacity="0.92" />
-            <path d="M16 10V16.4L20.2 19" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </div>
-        <div class="tt-splash-title">تایم‌تو</div>
-        <div class="tt-splash-dots" aria-hidden="true">
-          <span></span><span></span><span></span>
-        </div>
-      </div>
-    </div>
+    <div id="root"></div>
     <noscript id="timeto-seo-noscript">
       <main dir="rtl" style="max-width:720px;margin:24px auto;padding:16px;font-family:Estedad,sans-serif;color:#061138;line-height:1.8;">
         <h1>تایم تو (Timeto) | رزرو آنلاین سالن زیبایی، لیزر و متخصصان اصفهان</h1>

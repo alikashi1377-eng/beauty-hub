@@ -569,6 +569,16 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
 
                 <div className="pt-1.5 border-t border-[#E2E8F0] space-y-1">
                   <Link
+                    to="/me"
+                    onClick={closeMenu}
+                    data-testid="business-mobile-switch-customer"
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-extrabold text-[#061138] bg-[#EEF6FF] hover:bg-[#E0ECFF] transition-colors"
+                  >
+                    <Sparkles className="w-4 h-4 text-[#0057FF]" />
+                    <span>بخش مشتریان و رزرو نوبت</span>
+                  </Link>
+
+                  <Link
                     to="/intro"
                     onClick={closeMenu}
                     className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-extrabold text-[#0057FF] bg-[#F3F6FC] hover:bg-[#E0ECFF] transition-colors"

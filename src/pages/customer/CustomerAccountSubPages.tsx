@@ -993,7 +993,8 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
 
           <div className="space-y-1.5">
             <label className="block text-xs font-bold text-[#334155] dark:text-slate-300">
-              تاریخ تولد
+              تاریخ تولد{' '}
+              <span className="font-semibold text-[#94A3B8]">(اختیاری)</span>
             </label>
             <div className="grid grid-cols-3 gap-2">
               <select

@@ -36,35 +36,30 @@ test('normalizes Persian and +98 phone formats cleanly', () => {
   assert.equal(validateIranianCustomerPhone('0912').valid, false);
 });
 
-test('validates customer profile names and mandatory empty-default birth date', () => {
-  const ok = validateCustomerProfileStep({
+test('validates customer profile names with optional birth date during registration', () => {
+  const okWithoutBirthDate = validateCustomerProfileStep({
     firstName: 'علی',
     lastName: 'علوی',
     gender: 'MALE',
-    birthDay: '4',
-    birthMonth: 'بهمن',
-    birthYear: '1377',
   });
-  assert.equal(ok.valid, true);
-  assert.equal(ok.fullName, 'علی علوی');
+  assert.equal(okWithoutBirthDate.valid, true);
+  assert.equal(okWithoutBirthDate.fullName, 'علی علوی');
 
-  const missingBirthDate = validateCustomerProfileStep({
-    firstName: 'علی',
-    lastName: 'علوی',
-    gender: 'MALE',
+  const okWithEmptyBirthDate = validateCustomerProfileStep({
+    firstName: 'سارا',
+    lastName: 'محمدی',
+    gender: 'FEMALE',
     birthDay: '',
-    birthMonth: 'بهمن',
-    birthYear: '1377',
+    birthMonth: '',
+    birthYear: '',
   });
-  assert.equal(missingBirthDate.valid, false);
+  assert.equal(okWithEmptyBirthDate.valid, true);
+  assert.equal(okWithEmptyBirthDate.fullName, 'سارا محمدی');
 
   const missingLast = validateCustomerProfileStep({
     firstName: 'علی',
     lastName: ' ',
     gender: 'MALE',
-    birthDay: '4',
-    birthMonth: 'بهمن',
-    birthYear: '1377',
   });
   assert.equal(missingLast.valid, false);
 });

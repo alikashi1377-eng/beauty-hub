@@ -11,7 +11,6 @@ import {
   clearCustomerAuthDraftStorage,
   CustomerAuthProgressStep,
   CustomerGenderChoice,
-  JALALI_MONTH_NAMES,
   normalizeIranianCustomerPhone,
   normalizeOtpCodeDigits,
   readCustomerAuthDraftFromStorage,
@@ -28,6 +27,7 @@ import { toPersianDigits } from '../../utils/formatters';
 import { useCustomerTheme } from '../../utils/customerTheme';
 import { realApiClient } from '../../services/apiClient';
 import {
+  doesBusinessBelongToUser,
   isBusinessOnboardingComplete,
   isSampleBusiness,
 } from '../../utils/businessResolution';
@@ -40,8 +40,6 @@ type CustomerAuthStep = CustomerAuthProgressStep;
 
 const OTP_LENGTH = 6;
 const OTP_RESEND_SECONDS = 60;
-const BIRTH_YEARS = Array.from({ length: 65 }, (_, i) => String(1390 - i));
-const BIRTH_DAYS = Array.from({ length: 31 }, (_, i) => String(i + 1));
 
 export const CUSTOMER_TOUR_PENDING_KEY = 'timeto_customer_tour_pending_v1';
 export const CUSTOMER_EXTRA_PROFILE_PREFIX = 'timeto_customer_extra_profile_v1_';
@@ -96,6 +94,17 @@ export const CustomerAuthFlowPage: React.FC = () => {
       ? rawRedirect
       : '/me';
 
+  const isBusinessEntryIntent = useMemo(
+    () =>
+      isBusinessAuthRoute ||
+      searchParams.get('role') === 'BUSINESS_OWNER' ||
+      Boolean(inviteHostSlug) ||
+      safeRedirectPath.startsWith('/app') ||
+      safeRedirectPath.startsWith('/business') ||
+      safeRedirectPath.startsWith('/admin'),
+    [isBusinessAuthRoute, searchParams, inviteHostSlug, safeRedirectPath]
+  );
+
   const initialSavedDraft = useMemo(() => {
     if (isBusinessAuthRoute) return null;
     if (searchParams.get('restart') === '1') {
@@ -135,15 +144,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
   );
   const [gender, setGender] = useState<CustomerGenderChoice>(
     () => initialSavedDraft?.gender || 'FEMALE'
-  );
-  const [birthDay, setBirthDay] = useState(
-    () => initialSavedDraft?.birthDay || ''
-  );
-  const [birthMonth, setBirthMonth] = useState(
-    () => initialSavedDraft?.birthMonth || ''
-  );
-  const [birthYear, setBirthYear] = useState(
-    () => initialSavedDraft?.birthYear || ''
   );
 
   const [otpDigits, setOtpDigits] = useState<string[]>(
@@ -187,9 +187,9 @@ export const CustomerAuthFlowPage: React.FC = () => {
     };
   }, []);
 
-  // اگر کاربر واقعی قبلاً وارد شده، بدون نمایش فرم ورود مستقیماً به پیشخوان خودش هدایت شود
+  // اگر کاربر واقعی قبلاً وارد شده، بدون نمایش فرم ورود مستقیماً به مقصد متناسب با درگاه ورود هدایت شود
   useEffect(() => {
-    if (isMidNewRegistrationRef.current || otpVerified || step === 'AVATAR') return;
+    if (isMidNewRegistrationRef.current || otpVerified || step !== 'PHONE') return;
     if (!authUser || isAutoPreviewDemoUser(authUser)) return;
     const isSuperAdmin = Boolean(
       authUser.isPlatformAdmin && authUser.roles.includes('PLATFORM_ADMIN')
@@ -197,8 +197,31 @@ export const CustomerAuthFlowPage: React.FC = () => {
     const isBizOwner =
       authUser.roles.includes('BUSINESS_OWNER') ||
       (authUser.businessMemberships || []).length > 0;
-    if (isBizOwner && !isSuperAdmin && !isBusinessOnboardingComplete(currentBusiness)) {
+
+    if (!isBusinessEntryIntent) {
+      navigate(safeRedirectPath, { replace: true });
+      return;
+    }
+
+    const ownsCompletedBusiness =
+      isBusinessOnboardingComplete(currentBusiness) ||
+      businesses.some(
+        (b) =>
+          doesBusinessBelongToUser(b, authUser) &&
+          isBusinessOnboardingComplete(b)
+      );
+
+    if (isBizOwner && !isSuperAdmin && !ownsCompletedBusiness) {
       navigate('/business/onboarding', { replace: true });
+      return;
+    }
+    if (!isBizOwner && !isSuperAdmin) {
+      navigate(
+        inviteHostSlug
+          ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
+          : '/business/register',
+        { replace: true }
+      );
       return;
     }
     const dest =
@@ -206,12 +229,20 @@ export const CustomerAuthFlowPage: React.FC = () => {
         redirectTo: safeRedirectPath !== '/me' ? safeRedirectPath : undefined,
         isPlatformAdmin: isSuperAdmin,
         isBusinessOwner: isBizOwner,
-        defaultFallback: inviteHostSlug
-          ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
-          : '/me',
-      }) || '/me';
+        defaultFallback: '/app',
+      }) || '/app';
     navigate(dest, { replace: true });
-  }, [authUser, currentBusiness, safeRedirectPath, inviteHostSlug, navigate, step, otpVerified]);
+  }, [
+    authUser,
+    businesses,
+    currentBusiness,
+    isBusinessEntryIntent,
+    safeRedirectPath,
+    inviteHostSlug,
+    navigate,
+    step,
+    otpVerified,
+  ]);
 
   // ذخیره خودکار مراحل و اطلاعات ثبت‌نام مشتری برای ادامه مسیر در مراجعات بعدی
   useEffect(() => {
@@ -222,10 +253,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
       !phoneInput &&
       !normalizedPhone &&
       !firstName &&
-      !lastName &&
-      !birthDay &&
-      !birthMonth &&
-      !birthYear
+      !lastName
     ) {
       return;
     }
@@ -236,9 +264,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
       firstName,
       lastName,
       gender,
-      birthDay,
-      birthMonth,
-      birthYear,
       selectedAvatarId,
     });
   }, [
@@ -250,9 +275,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
     firstName,
     lastName,
     gender,
-    birthDay,
-    birthMonth,
-    birthYear,
     selectedAvatarId,
   ]);
 
@@ -297,9 +319,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
     setFirstName('');
     setLastName('');
     setGender('FEMALE');
-    setBirthDay('');
-    setBirthMonth('');
-    setBirthYear('');
     setOtpDigits(Array(OTP_LENGTH).fill(''));
     setStep('PHONE');
   };
@@ -345,6 +364,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
     meta: { hasBusiness: boolean; hasCompletedOnboarding: boolean }
   ) => {
     clearCustomerAuthDraftStorage();
+    isMidNewRegistrationRef.current = false;
     const roles = Array.isArray(loggedInUser.roles) ? loggedInUser.roles : [];
     const isSuperAdmin = Boolean(
       loggedInUser.isPlatformAdmin && roles.includes('PLATFORM_ADMIN')
@@ -353,18 +373,48 @@ export const CustomerAuthFlowPage: React.FC = () => {
       meta.hasBusiness ||
       roles.includes('BUSINESS_OWNER') ||
       (loggedInUser.businessMemberships || []).length > 0;
-    if (isBizAccount && !isSuperAdmin && !meta.hasCompletedOnboarding) {
-      navigate('/business/onboarding', { replace: true });
+
+    // اگر کاربر از درگاه ورود مشتری (/login) وارد شده، حتی اگر صاحب کسب‌وکار هم باشد
+    // مستقیم وارد بخش مشتری (/me یا مسیر درخواستی) می‌شود و از حساب کاربری می‌تواند به پنل سالن جابه‌جا شود.
+    if (!isBusinessEntryIntent) {
+      if (isSuperAdmin && safeRedirectPath.startsWith('/admin')) {
+        navigate(safeRedirectPath, { replace: true });
+        return;
+      }
+      navigate(safeRedirectPath, { replace: true });
       return;
     }
-    const dest =
-      resolvePostAuthDestination({
-        redirectTo: safeRedirectPath !== '/me' ? safeRedirectPath : undefined,
-        isPlatformAdmin: isSuperAdmin,
-        isBusinessOwner: isBizAccount,
-        defaultFallback: '/me',
-      }) || '/me';
-    navigate(dest, { replace: true });
+
+    if (isSuperAdmin) {
+      navigate(
+        safeRedirectPath.startsWith('/admin') ? safeRedirectPath : '/admin',
+        { replace: true }
+      );
+      return;
+    }
+
+    if (isBizAccount) {
+      if (!meta.hasCompletedOnboarding) {
+        navigate('/business/onboarding', { replace: true });
+        return;
+      }
+      const dest =
+        resolvePostAuthDestination({
+          redirectTo: safeRedirectPath !== '/me' ? safeRedirectPath : undefined,
+          isPlatformAdmin: false,
+          isBusinessOwner: true,
+          defaultFallback: '/app',
+        }) || '/app';
+      navigate(dest, { replace: true });
+      return;
+    }
+
+    navigate(
+      inviteHostSlug
+        ? `/business/register?inviteHost=${encodeURIComponent(inviteHostSlug)}`
+        : '/business/register',
+      { replace: true }
+    );
   };
 
   const checkLocalRegisteredPhoneStatus = (phone: string) => {
@@ -634,9 +684,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
       firstName,
       lastName,
       gender,
-      birthDay,
-      birthMonth,
-      birthYear,
     });
     if (!check.valid) {
       setErrorText(check.error || 'لطفاً مشخصات خود را کامل وارد کنید.');
@@ -655,9 +702,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
         firstName,
         lastName,
         gender,
-        birthDay,
-        birthMonth,
-        birthYear,
       });
       setStep('OTP');
       window.setTimeout(() => {
@@ -700,9 +744,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
     }
     setErrorText('');
     setIsSubmitting(true);
-    if (!isReturningUser) {
-      isMidNewRegistrationRef.current = true;
-    }
+    isMidNewRegistrationRef.current = true;
 
     try {
       const loggedInUser = await verifyOtpLogin(normalizedPhone, code);
@@ -724,7 +766,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
         saveCustomerAuthDraftToStorage({ step: 'AVATAR' });
         setOtpVerified(false);
         setStep('AVATAR');
-      }, 480);
+      }, 360);
     } catch (err) {
       isMidNewRegistrationRef.current = false;
       setOtpVerified(false);
@@ -800,16 +842,23 @@ export const CustomerAuthFlowPage: React.FC = () => {
 
       clearCustomerAuthDraftStorage();
       try {
+        const extraKey = `${CUSTOMER_EXTRA_PROFILE_PREFIX}${normalizedPhone}`;
+        let prevExtra: Record<string, unknown> = {};
+        try {
+          const existingRaw = window.localStorage.getItem(extraKey);
+          if (existingRaw) {
+            prevExtra = JSON.parse(existingRaw) as Record<string, unknown>;
+          }
+        } catch {
+          // ignore
+        }
         window.localStorage.setItem(
-          `${CUSTOMER_EXTRA_PROFILE_PREFIX}${normalizedPhone}`,
+          extraKey,
           JSON.stringify({
+            ...prevExtra,
             firstName: firstName.trim(),
             lastName: lastName.trim(),
             gender,
-            birthDay,
-            birthMonth,
-            birthYear,
-            birthDateJalali: `${birthDay} ${birthMonth} ${birthYear}`,
             avatarId: selectedAvatar.id,
             avatarUrl: selectedAvatar.src,
           })
@@ -989,10 +1038,14 @@ export const CustomerAuthFlowPage: React.FC = () => {
                     <Info className="w-4 h-4 text-[#0057FF] shrink-0 mt-0.5" />
                     <div className="space-y-1">
                       <p className="text-xs font-black text-[#061138] dark:text-white">
-                        این شماره موبایل قبلاً ثبت‌نام شده است
+                        {existingAccountNotice.hasBusiness && !isBusinessEntryIntent
+                          ? 'این شماره قبلاً در تایم‌تو ثبت شده است'
+                          : 'این شماره موبایل قبلاً ثبت‌نام شده است'}
                       </p>
                       <p className="text-[11px] font-semibold text-[#334155] dark:text-slate-300 leading-relaxed">
-                        هر شماره فقط یک حساب کاربری دارد. برای ورود به حسابتان از کد پیامکی یا رمز عبور استفاده کنید، یا با شماره جدید ثبت‌نام نمایید.
+                        {existingAccountNotice.hasBusiness && !isBusinessEntryIntent
+                          ? 'با همین شماره می‌توانید مستقیم وارد بخش مشتری شوید و هر زمان خواستید از حساب کاربری بین بخش مشتری و پنل کسب‌وکار جابه‌جا شوید.'
+                          : 'هر شماره فقط یک حساب کاربری دارد. برای ورود به حسابتان از کد پیامکی یا رمز عبور استفاده کنید، یا با شماره جدید ثبت‌نام نمایید.'}
                       </p>
                     </div>
                   </div>
@@ -1236,74 +1289,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
                   >
                     آقا
                   </button>
-                </div>
-              </div>
-
-              {/* تاریخ تولد شمسی (خالی در شروع و اجباری) */}
-              <div className="space-y-1.5">
-                <span className="block text-xs font-bold text-[#334155] dark:text-slate-300">
-                  تاریخ تولد <span className="text-[#EF4444]">*</span>
-                </span>
-                <div className="grid grid-cols-3 gap-2">
-                  <select
-                    aria-label="روز تولد"
-                    data-testid="customer-birth-day"
-                    value={birthDay}
-                    onChange={(e) => {
-                      setBirthDay(e.target.value);
-                      if (errorText) setErrorText('');
-                    }}
-                    className={`h-11 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-xs font-bold tabular-nums focus:outline-none cursor-pointer ${
-                      birthDay ? 'text-[#061138] dark:text-white' : 'text-[#94A3B8]'
-                    }`}
-                  >
-                    <option value="">روز</option>
-                    {BIRTH_DAYS.map((day) => (
-                      <option key={day} value={day}>
-                        {toPersianDigits(day)}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    aria-label="ماه تولد"
-                    data-testid="customer-birth-month"
-                    value={birthMonth}
-                    onChange={(e) => {
-                      setBirthMonth(e.target.value);
-                      if (errorText) setErrorText('');
-                    }}
-                    className={`h-11 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-xs font-bold focus:outline-none cursor-pointer ${
-                      birthMonth ? 'text-[#061138] dark:text-white' : 'text-[#94A3B8]'
-                    }`}
-                  >
-                    <option value="">ماه</option>
-                    {JALALI_MONTH_NAMES.map((month) => (
-                      <option key={month} value={month}>
-                        {month}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    aria-label="سال تولد"
-                    data-testid="customer-birth-year"
-                    value={birthYear}
-                    onChange={(e) => {
-                      setBirthYear(e.target.value);
-                      if (errorText) setErrorText('');
-                    }}
-                    className={`h-11 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 border border-transparent focus:bg-white dark:focus:bg-slate-900 focus:border-[#0057FF] text-xs font-bold tabular-nums focus:outline-none cursor-pointer ${
-                      birthYear ? 'text-[#061138] dark:text-white' : 'text-[#94A3B8]'
-                    }`}
-                  >
-                    <option value="">سال</option>
-                    {BIRTH_YEARS.map((year) => (
-                      <option key={year} value={year}>
-                        {toPersianDigits(year)}
-                      </option>
-                    ))}
-                  </select>
                 </div>
               </div>
 

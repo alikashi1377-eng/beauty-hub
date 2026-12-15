@@ -485,15 +485,17 @@ export const BusinessRegisterPage: React.FC = () => {
 
   const routeLoggedInReturningUser = (
     user: {
+      phone?: string;
+      fullName?: string;
       isPlatformAdmin?: boolean;
       roles?: string[];
       businessMemberships?: ReadonlyArray<unknown>;
     },
     meta: { hasBusiness: boolean; hasCompletedOnboarding: boolean } | null
   ) => {
-    clearOnboardingProgressStorage();
     const roles = Array.isArray(user.roles) ? user.roles : [];
     if (user.isPlatformAdmin && roles.includes('PLATFORM_ADMIN')) {
+      clearOnboardingProgressStorage();
       navigate('/admin', { replace: true });
       return;
     }
@@ -502,13 +504,36 @@ export const BusinessRegisterPage: React.FC = () => {
       roles.includes('BUSINESS_OWNER') ||
       (user.businessMemberships || []).length > 0;
     if (isBiz) {
+      clearOnboardingProgressStorage();
       navigate(
         meta?.hasCompletedOnboarding ? '/app' : '/business/onboarding',
         { replace: true }
       );
       return;
     }
-    navigate('/me', { replace: true });
+
+    // مشتری فعلی که قصد راه‌اندازی کسب‌وکار با همان شماره خود را دارد، مستقیم وارد مرحله معرفی کسب‌وکار می‌شود
+    const cleanPhone =
+      normalizeIranMobileInput(user.phone || phoneInput || onboardingDraft.phone || '') || '';
+    const cleanName = (user.fullName || '').trim();
+    if (cleanName && !ownerName.trim()) {
+      setOwnerName(cleanName);
+    }
+    isMidRegisterFlowRef.current = true;
+    setExistingAccountNotice(null);
+    setReturningBizStatus(null);
+    updateOnboardingDraft({
+      phone: cleanPhone,
+      ...(cleanName ? { ownerName: cleanName } : {}),
+    });
+    saveOnboardingProgressToStorage({
+      phase: 'REGISTER',
+      registerStep: 'INTRO',
+      phone: cleanPhone,
+      selectedPillId,
+    });
+    setOtpVerified(false);
+    goToRegisterStep('INTRO', { replaceHistory: true });
   };
 
   const checkLocalRegisteredAccountStatus = (normalized: string) => {
@@ -1065,10 +1090,14 @@ export const BusinessRegisterPage: React.FC = () => {
                   <Info className="w-4 h-4 text-[#0057FF] shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <p className="text-xs font-black text-[#061138]">
-                      این شماره موبایل قبلاً در تایم‌تو ثبت‌نام شده است
+                      {existingAccountNotice.hasBusiness
+                        ? 'این شماره موبایل قبلاً در تایم‌تو ثبت‌نام شده است'
+                        : 'این شماره قبلاً به‌عنوان مشتری ثبت شده است'}
                     </p>
                     <p className="text-[11px] font-semibold text-[#334155] leading-relaxed">
-                      هر کاربر تنها با یک شماره می‌تواند ثبت‌نام کند. برای ورود به حساب قبلی خود از کد پیامکی یا رمز عبور استفاده کنید، یا یک شماره موبایل جدید وارد نمایید.
+                      {existingAccountNotice.hasBusiness
+                        ? 'هر کاربر تنها با یک شماره می‌تواند ثبت‌نام کند. برای ورود به حساب قبلی خود از کد پیامکی یا رمز عبور استفاده کنید، یا یک شماره موبایل جدید وارد نمایید.'
+                        : 'با تایید کد پیامکی یا رمز عبور می‌توانید با همین شماره کسب‌وکار خود را راه‌اندازی کنید و هم‌زمان به بخش مشتری و پنل کسب‌وکار دسترسی داشته باشید.'}
                     </p>
                   </div>
                 </div>

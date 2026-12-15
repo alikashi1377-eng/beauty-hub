@@ -863,8 +863,8 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
 
         const dest = resolvePostAuthDestination({
           redirectTo,
-          isPlatformAdmin: isSuperAdmin,
-          isBusinessOwner: isBiz,
+          isPlatformAdmin: roleChoice === 'CUSTOMER' ? false : isSuperAdmin,
+          isBusinessOwner: roleChoice === 'CUSTOMER' ? false : isBiz,
         });
         finishWithWelcomeRedirect(dest);
         return;

@@ -352,9 +352,9 @@ export function validateCustomerProfileStep(input: {
   firstName: string;
   lastName: string;
   gender: CustomerGenderChoice;
-  birthDay: string;
-  birthMonth: string;
-  birthYear: string;
+  birthDay?: string;
+  birthMonth?: string;
+  birthYear?: string;
 }): { valid: boolean; fullName: string; error?: string } {
   const first = input.firstName.trim();
   const last = input.lastName.trim();
@@ -366,17 +366,6 @@ export function validateCustomerProfileStep(input: {
       valid: false,
       fullName: '',
       error: 'لطفاً نام خانوادگی خود را وارد کنید.',
-    };
-  }
-  if (
-    !input.birthDay.trim() ||
-    !input.birthMonth.trim() ||
-    !input.birthYear.trim()
-  ) {
-    return {
-      valid: false,
-      fullName: '',
-      error: 'لطفاً روز، ماه و سال تولد خود را انتخاب کنید.',
     };
   }
   return {
