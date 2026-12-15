@@ -288,7 +288,10 @@ export const BusinessRegisterPage: React.FC = () => {
       navigate('/app', { replace: true });
       return;
     }
-    if (savedProgress?.phase === 'ONBOARDING') {
+    if (
+      savedProgress?.phase === 'ONBOARDING' &&
+      isBusinessAccountUser(authUser, currentBusiness?.id)
+    ) {
       if (navigationType === 'POP') {
         navigate('/intro', { replace: true });
         return;

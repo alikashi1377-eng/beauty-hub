@@ -174,8 +174,8 @@ test('resolveLandingPanelShortcut returns accurate label and destination', () =>
   assert.equal(isBusinessAccountUser(null, 'biz-1'), false);
 });
 
-test('half-completed customer registration on / redirects straight to /login to resume', () => {
-  for (const step of ['PROFILE', 'OTP', 'AVATAR'] as const) {
+test('guest visitor on / stays on intro even when stale customer registration drafts exist', () => {
+  for (const step of ['PHONE', 'PROFILE', 'OTP', 'AVATAR'] as const) {
     const target = resolveHomeLandingRedirect({
       pathname: '/',
       search: '',
@@ -188,27 +188,12 @@ test('half-completed customer registration on / redirects straight to /login to 
         updatedAtMs: 1000,
       },
     });
-    assert.equal(target, '/login');
+    assert.equal(target, null);
   }
-
-  // Mere untouched PHONE step does NOT hijack guest visitors on /
-  const phoneOnlyTarget = resolveHomeLandingRedirect({
-    pathname: '/',
-    search: '',
-    authUser: null,
-    isLoadingInitialData: false,
-    customerAuthDraft: {
-      step: 'PHONE',
-      phoneInput: '0912',
-      normalizedPhone: '',
-      updatedAtMs: 1000,
-    },
-  });
-  assert.equal(phoneOnlyTarget, null);
 });
 
-test('half-completed business registration at OTP or INTRO redirects straight to /business/register', () => {
-  for (const registerStep of ['OTP', 'INTRO'] as const) {
+test('guest or logged-out user on / stays on intro even when stale business registration or onboarding progress exists', () => {
+  for (const registerStep of ['PHONE', 'OTP', 'INTRO'] as const) {
     const target = resolveHomeLandingRedirect({
       pathname: '/',
       search: '',
@@ -222,12 +207,50 @@ test('half-completed business registration at OTP or INTRO redirects straight to
         updatedAtMs: 2000,
       },
     });
-    assert.equal(target, '/business/register');
+    assert.equal(target, null);
   }
+
+  const onboardingDraftTarget = resolveHomeLandingRedirect({
+    pathname: '/',
+    search: '',
+    authUser: null,
+    isLoadingInitialData: false,
+    onboardingProgress: {
+      phase: 'ONBOARDING',
+      registerStep: 'INTRO',
+      wizardStage: 'STEP_2_SERVICES',
+      phone: '09131112233',
+      updatedAtMs: 3000,
+    },
+  });
+  assert.equal(onboardingDraftTarget, null);
 });
 
-test('logged-in business owner mid-onboarding resumes /business/onboarding instead of jumping prematurely to /app', () => {
+test('logged-in regular customer on / always goes to /me even if stale business onboarding progress exists', () => {
   const target = resolveHomeLandingRedirect({
+    pathname: '/',
+    search: '',
+    authUser: {
+      sessionId: 'sess-cust-2',
+      userId: 'usr-cust-2',
+      phone: '09131112233',
+      roles: ['CUSTOMER'],
+    },
+    ownedBusinessId: null,
+    isLoadingInitialData: false,
+    onboardingProgress: {
+      phase: 'REGISTER',
+      registerStep: 'OTP',
+      wizardStage: 'WELCOME',
+      phone: '09131112233',
+      updatedAtMs: 3000,
+    },
+  });
+  assert.equal(target, '/me');
+});
+
+test('logged-in business owner mid-onboarding resumes /business/onboarding on / but can freely view /intro', () => {
+  const rootTarget = resolveHomeLandingRedirect({
     pathname: '/',
     search: '',
     authUser: {
@@ -247,7 +270,22 @@ test('logged-in business owner mid-onboarding resumes /business/onboarding inste
       updatedAtMs: 3000,
     },
   });
-  assert.equal(target, '/business/onboarding');
+  assert.equal(rootTarget, '/business/onboarding');
+
+  const introTarget = resolveHomeLandingRedirect({
+    pathname: '/intro',
+    search: '',
+    authUser: {
+      sessionId: 'sess-biz-1',
+      userId: 'usr-biz-1',
+      phone: '09131112233',
+      roles: ['CUSTOMER', 'BUSINESS_OWNER'],
+    },
+    ownedBusinessId: 'biz-owner-09131112233',
+    ownedBusinessIsCompleted: false,
+    isLoadingInitialData: false,
+  });
+  assert.equal(introTarget, null);
 });
 
 test('logged-in business owner after finishing celebration redirects directly to /app', () => {
@@ -274,7 +312,7 @@ test('logged-in business owner after finishing celebration redirects directly to
   assert.equal(target, '/app');
 });
 
-test('already-completed business owner ignores stale onboarding progress from a different phone', () => {
+test('already-completed business owner ignores stale onboarding progress from any phone', () => {
   const target = resolveHomeLandingRedirect({
     pathname: '/',
     search: '',
@@ -291,15 +329,15 @@ test('already-completed business owner ignores stale onboarding progress from a 
       phase: 'ONBOARDING',
       registerStep: 'INTRO',
       wizardStage: 'STEP_1_ENVIRONMENT',
-      phone: '09131112233',
+      phone: '09139998877',
       updatedAtMs: 2500,
     },
   });
   assert.equal(target, '/app');
 });
 
-test('picks most recent unfinished flow when both customer and business drafts exist', () => {
-  const targetCustNewer = resolveHomeLandingRedirect({
+test('guest with both stale customer and business drafts still stays on intro', () => {
+  const target = resolveHomeLandingRedirect({
     pathname: '/',
     search: '',
     authUser: null,
@@ -316,7 +354,7 @@ test('picks most recent unfinished flow when both customer and business drafts e
       updatedAtMs: 5000,
     },
   });
-  assert.equal(targetCustNewer, '/login');
+  assert.equal(target, null);
 });
 
 test('shouldDelegateToUnifiedAuthCard routes /admin, /app, mode=login, and business routes to unified auth card', () => {

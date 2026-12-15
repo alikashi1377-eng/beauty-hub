@@ -42,58 +42,6 @@ export interface LandingPanelShortcut {
 export const PREVIEW_AUTO_DEMO_SESSION_ID = 'sess-preview-admin';
 export const PREVIEW_AUTO_DEMO_USER_ID = 'usr-preview-admin';
 
-function normalizeRedirectPhoneDigits(raw?: string | null): string {
-  const ascii = String(raw || '')
-    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
-  const digits = ascii.replace(/\D/g, '');
-  if (digits.startsWith('98') && digits.length === 12) {
-    return `0${digits.slice(2)}`;
-  }
-  if (digits.startsWith('9') && digits.length === 10) {
-    return `0${digits}`;
-  }
-  return digits.slice(0, 11);
-}
-
-function doPhonesConflict(
-  phoneA?: string | null,
-  phoneB?: string | null
-): boolean {
-  const a = normalizeRedirectPhoneDigits(phoneA);
-  const b = normalizeRedirectPhoneDigits(phoneB);
-  if (!a || !b) return false;
-  return a !== b;
-}
-
-function hasResumableBusinessRegisterProgress(
-  progress?: LandingOnboardingProgressLike | null
-): boolean {
-  if (!progress || progress.phase !== 'REGISTER') {
-    return false;
-  }
-  return progress.registerStep === 'OTP' || progress.registerStep === 'INTRO';
-}
-
-function hasResumableCustomerRegistrationDraft(
-  draft?: LandingCustomerAuthDraftLike | null
-): boolean {
-  if (!draft || typeof draft !== 'object') {
-    return false;
-  }
-  if (
-    draft.step !== 'PROFILE' &&
-    draft.step !== 'OTP' &&
-    draft.step !== 'AVATAR'
-  ) {
-    return false;
-  }
-  const phone = normalizeRedirectPhoneDigits(
-    draft.normalizedPhone || draft.phoneInput || ''
-  );
-  return /^09\d{9}$/.test(phone);
-}
-
 /**
  * In AI Studio preview mode (mock fallback without an explicit login),
  * the context seeds a synthetic demo admin session (`sess-preview-admin`) so
@@ -117,7 +65,8 @@ export function isExplicitLandingBypass(
   pathname: string,
   search = ''
 ): boolean {
-  if (pathname === '/intro') {
+  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  if (cleanPath === '/intro') {
     return true;
   }
   const normalizedSearch = search.startsWith('?') ? search.slice(1) : search;
@@ -202,20 +151,17 @@ export function resolveLandingPanelShortcut(
 }
 
 /**
- * Returning-user & half-completed registration smart redirect on `/`:
- * - Visiting `/intro` or `/?landing=1` explicitly bypasses redirect so anyone can view the landing page.
+ * Returning-user smart redirect on `/`:
+ * - Visiting `/intro` or `/?landing=1` explicitly bypasses redirect so anyone can view the intro page freely.
  * - While initial bootstrap data is loading, wait before redirecting.
  * - Logged-in business owner / staff:
- *   - If they stopped mid-way in the onboarding wizard -> `/business/onboarding`.
- *   - Otherwise (completed registration/onboarding) -> `/app`.
+ *   - If their owned business has not finished onboarding -> `/business/onboarding`.
+ *   - Otherwise -> `/app`.
  * - Logged-in platform admin (without business) -> `/admin`.
- * - Logged-in regular customer:
- *   - If actively mid-upgrade to business (`/business/register` OTP/INTRO) -> `/business/register`.
- *   - Otherwise -> `/me`.
- * - Guest visitor or synthetic AI Studio preview user:
- *   - If an unfinished customer registration draft exists (`PROFILE` / `OTP` / `AVATAR`) -> `/login`.
- *   - If an unfinished business registration/onboarding progress exists (`REGISTER` at `OTP`/`INTRO` or `ONBOARDING`) -> `/business/register` or `/business/onboarding`.
- *   - Otherwise (or after explicit logout) -> stays on landing page (`null`).
+ * - Logged-in regular customer -> `/me` (never hijacked by stale business registration drafts).
+ * - Guest, unregistered, logged-out, or synthetic AI Studio preview user:
+ *   - ALWAYS stays on the intro landing page (`null`), even if stale registration drafts exist in localStorage.
+ *   - Registration or login only starts when the user explicitly clicks a CTA.
  */
 export function resolveHomeLandingRedirect(
   input: ResolveHomeLandingRedirectInput
@@ -226,15 +172,14 @@ export function resolveHomeLandingRedirect(
     authUser,
     ownedBusinessId = null,
     isLoadingInitialData = false,
-    onboardingProgress = null,
-    customerAuthDraft = null,
     ownedBusinessIsCompleted = null,
   } = input;
 
-  if (pathname !== '/') {
+  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  if (cleanPath !== '/') {
     return null;
   }
-  if (isExplicitLandingBypass(pathname, search)) {
+  if (isExplicitLandingBypass(cleanPath, search)) {
     return null;
   }
   if (isLoadingInitialData) {
@@ -242,55 +187,18 @@ export function resolveHomeLandingRedirect(
   }
 
   if (authUser && !isAutoPreviewDemoUser(authUser)) {
-    const phoneConflict = doPhonesConflict(
-      authUser.phone,
-      onboardingProgress?.phone
-    );
-
     if (isBusinessAccountUser(authUser, ownedBusinessId)) {
       if (ownedBusinessIsCompleted === false) {
         return '/business/onboarding';
       }
-      if (onboardingProgress?.phase === 'ONBOARDING' && !phoneConflict) {
-        const shouldBypassStaleWizard =
-          ownedBusinessIsCompleted === true &&
-          onboardingProgress.wizardStage !== 'CELEBRATION';
-        if (!shouldBypassStaleWizard) {
-          return '/business/onboarding';
-        }
-      }
       return '/app';
-    }
-
-    if (!phoneConflict && onboardingProgress?.phase === 'ONBOARDING') {
-      return '/business/onboarding';
-    }
-    if (!phoneConflict && hasResumableBusinessRegisterProgress(onboardingProgress)) {
-      return '/business/register';
     }
 
     const shortcut = resolveLandingPanelShortcut(authUser, ownedBusinessId);
     return shortcut ? shortcut.to : null;
   }
 
-  const businessTarget =
-    onboardingProgress?.phase === 'ONBOARDING'
-      ? '/business/onboarding'
-      : hasResumableBusinessRegisterProgress(onboardingProgress)
-        ? '/business/register'
-        : null;
-
-  const customerTarget = hasResumableCustomerRegistrationDraft(customerAuthDraft)
-    ? '/login'
-    : null;
-
-  if (businessTarget && customerTarget) {
-    const bizTime = onboardingProgress?.updatedAtMs ?? 0;
-    const custTime = customerAuthDraft?.updatedAtMs ?? 0;
-    return custTime > bizTime ? customerTarget : businessTarget;
-  }
-
-  return businessTarget || customerTarget || null;
+  return null;
 }
 
 /**

@@ -6,20 +6,22 @@ import {
   X,
   CheckCircle2,
   Smartphone,
+  ChevronLeft,
 } from 'lucide-react';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
+
 const PWA_INSTALL_ICON_SRC = '/pwa-512x512.png?v=6';
 
 /**
- * دکمه نصب اپلیکیشن
+ * دکمه نصب اپلیکیشن (فقط وقتی اپ در حالت نصب‌شده اجرا نمی‌شود نمایش داده می‌شود)
  */
 export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({
   compact = false,
 }) => {
-  const { isInstalled, install, confirmInstalled } = usePWAInstall();
+  const { isStandalone, install, confirmInstalled } = usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
 
-  if (isInstalled) return null;
+  if (isStandalone) return null;
 
   const handleInstallClick = async () => {
     const result = await install();
@@ -33,7 +35,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({
       <button
         type="button"
         onClick={() => void handleInstallClick()}
-        className={`inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#061138] to-[#0057FF] hover:from-[#0A1D56] hover:to-[#0044CC] text-white font-bold transition-all cursor-pointer shadow-[0_6px_16px_-4px_rgba(0,87,255,0.45)] whitespace-nowrap shrink-0 ${
+        className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#061138] hover:bg-[#0057FF] text-white font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
           compact ? 'px-3 py-1.5 text-xs' : 'px-3.5 py-2 text-xs'
         }`}
         aria-label="نصب اپلیکیشن تایم تو روی گوشی"
@@ -55,24 +57,19 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({
 };
 
 /**
- * آیتم کوچک و خلوت «نصب اپ» مخصوص داخل پروفایل و منوی حساب کاربری
- * در صورتی که اپ نصب شده باشد، به‌طور کامل مخفی می‌شود (return null).
+ * ردیف دائمی و خلوت «نصب اپلیکیشن» برای پروفایل مشتری، تنظیمات کسب‌وکار و منوی کاربری.
+ * هیچ دکمه حذف دائمی ندارد تا اگر کاربر قبلاً اعلان را بسته یا اپلیکیشن را از گوشی حذف کرده باشد،
+ * همیشه بتواند از اینجا دوباره آن را نصب کند.
+ * فقط زمانی مخفی می‌شود که کاربر واقعاً داخل اپلیکیشن نصب‌شده (Standalone) باشد.
  */
 export const PWAProfileInstallRow: React.FC<{
   variant?: 'card' | 'menu-row';
 }> = ({ variant = 'card' }) => {
-  const {
-    isInstalled,
-    isCardDismissed,
-    install,
-    dismissCard,
-    confirmInstalled,
-  } = usePWAInstall();
+  const { isStandalone, install, confirmInstalled } = usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  if (isInstalled) return null;
-  if (variant === 'card' && isCardDismissed) return null;
+  if (isStandalone) return null;
 
   const handleAction = async () => {
     setStatusMessage(null);
@@ -83,7 +80,7 @@ export const PWAProfileInstallRow: React.FC<{
       setGuideOpen(true);
     } else if (res === 'dismissed') {
       setStatusMessage(
-        'نصب لغو شد. هر زمان خواستید دوباره دکمه نصب اپ را بزنید یا از منوی مرورگر نصب کنید.'
+        'نصب لغو شد. هر زمان خواستید دوباره از همین بخش برای نصب اقدام کنید.'
       );
     }
   };
@@ -95,64 +92,56 @@ export const PWAProfileInstallRow: React.FC<{
           type="button"
           data-testid="pwa-profile-install-row"
           onClick={() => void handleAction()}
-          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-[#EFF6FF] dark:bg-slate-800 hover:bg-[#E0ECFF] dark:hover:bg-slate-700 border border-[#0057FF]/25 dark:border-slate-700 text-right transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/80 hover:bg-[#EFF6FF] dark:hover:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-right transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-2 min-w-0">
             <img
               src={PWA_INSTALL_ICON_SRC}
               alt="آیکون اپ تایم تو"
-              className="w-7 h-7 rounded-lg object-cover bg-[#010414] shrink-0"
+              className="w-6 h-6 rounded-lg object-cover bg-[#010414] shrink-0"
             />
-            <span className="text-xs font-extrabold text-[#061138] dark:text-white truncate">
-              نصب وب‌اپلیکیشن
+            <span className="text-xs font-bold text-[#061138] dark:text-slate-100 truncate">
+              نصب اپلیکیشن تایم تو
             </span>
           </div>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0057FF] text-white text-[11px] font-extrabold shrink-0">
-            <Download className="w-3 h-3" />
+          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] shrink-0">
+            <Download className="w-3.5 h-3.5" />
             <span>نصب</span>
           </span>
         </button>
       ) : (
         <div className="space-y-2" data-testid="pwa-profile-install-row">
-          <div className="flex items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-gradient-to-l from-[#061138] to-[#0B1E5B] text-white border border-[#00E5FF]/30 shadow-xs">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => void handleAction()}
+            className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl bg-white dark:bg-slate-900 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70 border border-[#E8EEF6] dark:border-slate-800 text-right transition-colors cursor-pointer shadow-2xs"
+          >
+            <div className="flex items-center gap-3 min-w-0">
               <img
                 src={PWA_INSTALL_ICON_SRC}
-                alt="Timeto App"
-                className="w-9 h-9 rounded-xl object-cover bg-[#010414] border border-[#00E5FF]/35 shrink-0"
+                alt="اپلیکیشن تایم تو"
+                className="w-9 h-9 rounded-xl object-cover bg-[#010414] border border-[#E2E8F0] dark:border-slate-700 shrink-0"
               />
               <div className="min-w-0">
-                <p className="text-xs font-extrabold text-white truncate">
+                <p className="text-xs sm:text-[13px] font-extrabold text-[#061138] dark:text-white truncate">
                   نصب اپلیکیشن تایم تو
                 </p>
-                <p className="text-[11px] text-slate-300 truncate">
-                  اجرای سریع و تمام‌صفحه روی گوشی
+                <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
+                  دسترسی سریع‌تر از صفحه اصلی گوشی (نصب یا نصب مجدد)
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleAction()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#00E5FF] hover:bg-[#38BDF8] text-[#061138] text-xs font-extrabold shrink-0 cursor-pointer transition-colors"
-              >
+            <div className="flex items-center gap-1.5 shrink-0 text-[#0057FF] dark:text-[#38BDF8]">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#EFF6FF] dark:bg-slate-800 text-[11px] font-extrabold">
                 <Download className="w-3.5 h-3.5" />
-                <span>نصب اپ</span>
-              </button>
-              <button
-                type="button"
-                onClick={dismissCard}
-                data-testid="pwa-profile-install-close"
-                aria-label="بستن پیشنهاد نصب اپلیکیشن"
-                title="بستن"
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
+                <span>نصب</span>
+              </span>
+              <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
             </div>
-          </div>
+          </button>
+
           {statusMessage ? (
-            <p className="text-[11px] font-bold text-[#0F172A] dark:text-slate-100 bg-[#EFF6FF] dark:bg-slate-800 border border-[#BFDBFE] dark:border-slate-700 rounded-xl px-3 py-2">
+            <p className="text-[11px] font-semibold text-[#334155] dark:text-slate-200 bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 rounded-xl px-3 py-2">
               {statusMessage}
             </p>
           ) : null}
@@ -171,9 +160,15 @@ export const PWAProfileInstallRow: React.FC<{
   );
 };
 
-export const PWAMobileInstallBanner: React.FC = () => {
+/**
+ * نوار کوچک، ملایم و غیرمزاحم پایین صفحه فقط در بازدید اول.
+ * پس از بستن یا اقدام برای نصب، به‌صورت دائمی در localStorage ثبت می‌شود تا دیگر کاربر را آزار ندهد.
+ */
+export const PWAMobileInstallBanner: React.FC<{ hasBottomNav?: boolean }> = ({
+  hasBottomNav = false,
+}) => {
   const {
-    isInstalled,
+    isStandalone,
     justInstalled,
     isBannerDismissed,
     install,
@@ -182,64 +177,62 @@ export const PWAMobileInstallBanner: React.FC = () => {
     dismissJustInstalled,
   } = usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
-  const [hasTriggeredByScrollOrDelay, setHasTriggeredByScrollOrDelay] =
-    useState(false);
+  const [isReadyToShow, setIsReadyToShow] = useState(false);
 
   useEffect(() => {
     if (!justInstalled) return;
     const timer = window.setTimeout(() => {
       dismissJustInstalled();
-    }, 6500);
+    }, 5500);
     return () => window.clearTimeout(timer);
   }, [justInstalled, dismissJustInstalled]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || isInstalled || isBannerDismissed) {
+    if (typeof window === 'undefined' || isStandalone || isBannerDismissed) {
       return;
     }
 
     const handleScroll = () => {
-      if (window.scrollY > 40) {
-        setHasTriggeredByScrollOrDelay(true);
+      if (window.scrollY > 36) {
+        setIsReadyToShow(true);
       }
     };
 
     const timer = window.setTimeout(() => {
-      setHasTriggeredByScrollOrDelay(true);
-    }, 6000);
+      setIsReadyToShow(true);
+    }, 2800);
 
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('scroll', handleScroll);
     };
-  }, [isInstalled, isBannerDismissed]);
+  }, [isStandalone, isBannerDismissed]);
+
+  const bottomOffsetClass = hasBottomNav
+    ? 'bottom-22 sm:bottom-5'
+    : 'bottom-4 sm:bottom-5';
 
   if (justInstalled) {
     return (
       <div
         role="status"
         aria-live="polite"
-        className="fixed bottom-22 sm:bottom-6 inset-x-3 sm:inset-x-auto sm:left-5 sm:w-96 z-50 rounded-2xl bg-[#065F46] text-white px-4 py-3.5 shadow-2xl border-2 border-[#34D399] flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-4 duration-300"
+        className={`fixed ${bottomOffsetClass} inset-x-3 sm:inset-x-auto sm:left-5 sm:w-88 z-50 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md text-[#061138] dark:text-white px-3.5 py-2.5 shadow-[0_12px_32px_-12px_rgba(6,17,56,0.25)] border border-[#A7F3D0] dark:border-emerald-800/80 flex items-center justify-between gap-2.5 animate-in fade-in slide-in-from-bottom-3 duration-300`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-[#10B981] text-white flex items-center justify-center shrink-0">
-            <CheckCircle2 className="w-5 h-5" />
+          <div className="w-7 h-7 rounded-lg bg-[#ECFDF5] dark:bg-emerald-950/70 text-[#059669] dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-4 h-4" />
           </div>
-          <div className="min-w-0">
-            <p className="text-xs font-extrabold text-white">
-              اپلیکیشن تایم تو روی گوشی شما نصب شد!
-            </p>
-            <p className="text-[11px] text-[#A7F3D0] mt-0.5">
-              از این پس از آیکون تایم تو در صفحه اصلی گوشی وارد شوید.
-            </p>
-          </div>
+          <p className="text-xs font-bold text-[#065F46] dark:text-emerald-300 truncate">
+            اپلیکیشن تایم تو به صفحه اصلی اضافه شد
+          </p>
         </div>
         <button
           type="button"
           onClick={dismissJustInstalled}
           aria-label="بستن"
-          className="w-7 h-7 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer shrink-0"
+          className="w-6 h-6 rounded-lg hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[#64748B] flex items-center justify-center cursor-pointer shrink-0"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -247,7 +240,7 @@ export const PWAMobileInstallBanner: React.FC = () => {
     );
   }
 
-  if (isInstalled || isBannerDismissed || !hasTriggeredByScrollOrDelay) {
+  if (isStandalone || (isBannerDismissed && !guideOpen) || (!isReadyToShow && !guideOpen)) {
     return null;
   }
 
@@ -255,46 +248,57 @@ export const PWAMobileInstallBanner: React.FC = () => {
     const res = await install();
     if (res === 'manual_guide') {
       setGuideOpen(true);
+      dismissBanner();
+    } else {
+      dismissBanner();
     }
   };
 
   return (
     <>
-      <div
-        role="region"
-        data-testid="pwa-mobile-install-banner"
-        aria-label="پاپ‌آپ نصب وب‌اپلیکیشن تایم تو"
-        className="fixed bottom-22 sm:bottom-6 inset-x-3 sm:inset-x-auto sm:left-5 sm:w-88 z-40 rounded-2xl bg-[#061138] text-white px-3.5 py-3 shadow-[0_16px_40px_-8px_rgba(6,17,56,0.85)] border border-[#00E5FF]/45 flex items-center justify-between gap-2.5 animate-in fade-in slide-in-from-bottom-4 duration-300"
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <img
-            src={PWA_INSTALL_ICON_SRC}
-            alt="Timeto"
-            className="w-9 h-9 rounded-xl object-cover bg-[#010414] border border-[#00E5FF]/40 shrink-0"
-          />
-          <p className="text-xs font-extrabold text-white truncate">
-            نصب اپلیکیشن تایم تو
-          </p>
-        </div>
+      {!isBannerDismissed && isReadyToShow ? (
+        <div
+          role="region"
+          data-testid="pwa-mobile-install-banner"
+          aria-label="پیشنهاد نصب اپلیکیشن تایم تو"
+          className={`fixed ${bottomOffsetClass} inset-x-3 sm:inset-x-auto sm:left-5 sm:w-[330px] z-40 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md text-[#061138] dark:text-white px-3 py-2.5 shadow-[0_12px_32px_-12px_rgba(6,17,56,0.22)] border border-[#E2E8F0] dark:border-slate-700/80 flex items-center justify-between gap-2.5 animate-in fade-in slide-in-from-bottom-3 duration-300`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={PWA_INSTALL_ICON_SRC}
+              alt="Timeto"
+              className="w-7 h-7 rounded-lg object-cover bg-[#010414] border border-[#E2E8F0] dark:border-slate-700 shrink-0"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-[#061138] dark:text-white truncate leading-tight">
+                نصب اپلیکیشن تایم تو
+              </p>
+              <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
+                دسترسی سریع‌تر روی گوشی
+              </p>
+            </div>
+          </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => void handleAction()}
-            className="px-4 py-1.5 rounded-full bg-[#00E5FF] hover:bg-[#38BDF8] text-[#061138] text-xs font-extrabold cursor-pointer transition-colors shadow-xs"
-          >
-            نصب
-          </button>
-          <button
-            type="button"
-            onClick={dismissBanner}
-            aria-label="بستن"
-            className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-white/80 flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleAction()}
+              className="px-3 py-1.5 rounded-xl bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] dark:hover:bg-[#0044CC] text-white text-[11px] font-bold cursor-pointer transition-colors"
+            >
+              نصب
+            </button>
+            <button
+              type="button"
+              onClick={dismissBanner}
+              data-testid="pwa-banner-dismiss-btn"
+              aria-label="بستن پیشنهاد نصب"
+              className="w-7 h-7 rounded-xl hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[#64748B] dark:text-slate-400 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <PWAInstallGuideModal
         isOpen={guideOpen}
@@ -337,7 +341,7 @@ export const PWAInstallGuideModal: React.FC<{
           <img
             src={PWA_INSTALL_ICON_SRC}
             alt="Timeto Mobile App Icon"
-            className="w-16 h-16 rounded-2xl object-cover bg-[#010414] border border-[#00E5FF]/40 shadow-[0_0_28px_rgba(0,212,255,0.35)]"
+            className="w-14 h-14 rounded-2xl object-cover bg-[#010414] border border-[#00E5FF]/40 shadow-[0_0_24px_rgba(0,212,255,0.28)]"
           />
           <div className="text-white space-y-1">
             <span className="text-[11px] font-bold text-[#00E5FF] inline-flex items-center gap-1">
@@ -366,7 +370,7 @@ export const PWAInstallGuideModal: React.FC<{
                   }
                 });
               }}
-              className="w-full py-3 px-4 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-md"
+              className="w-full py-3 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-md"
             >
               <Download className="w-4 h-4" />
               <span>نصب خودکار اپلیکیشن Timeto</span>
@@ -376,7 +380,7 @@ export const PWAInstallGuideModal: React.FC<{
           {isInAppBrowser ? (
             <div className="p-3 rounded-2xl bg-[#FFFBEB] dark:bg-amber-950/50 border border-[#FCD34D] dark:border-amber-700 text-[#92400E] dark:text-amber-200 text-xs space-y-1">
               <p className="font-extrabold">
-                ⚠️ شما داخل مرورگر اینستاگرام یا تلگرام هستید
+                شما داخل مرورگر اینستاگرام یا تلگرام هستید
               </p>
               <p className="text-[11px] leading-relaxed font-semibold">
                 ابتدا روی منوی سه نقطه <strong>(•••)</strong> بالای صفحه بزنید و
@@ -388,9 +392,8 @@ export const PWAInstallGuideModal: React.FC<{
 
           {isIOS ? (
             <p className="text-[11px] text-[#475569] dark:text-slate-300 font-semibold leading-relaxed">
-              در گوشی‌های آیفون (به‌دلیل محدودیت امنیتی سیستم‌عامل iOS اپل)، نصب
-              برنامه در ۲ ثانیه از طریق منوی پایین مرورگر <strong>Safari</strong>{' '}
-              انجام می‌شود:
+              در گوشی‌های آیفون، نصب برنامه از طریق منوی پایین مرورگر{' '}
+              <strong>Safari</strong> در چند ثانیه انجام می‌شود:
             </p>
           ) : null}
 
@@ -433,14 +436,14 @@ export const PWAInstallGuideModal: React.FC<{
             <button
               type="button"
               onClick={onConfirmInstalled}
-              className="flex-1 py-2.5 px-4 rounded-full bg-[#10B981] hover:bg-[#059669] text-white text-xs font-extrabold cursor-pointer transition-colors"
+              className="flex-1 py-2.5 px-4 rounded-xl bg-[#061138] hover:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer transition-colors"
             >
               نصب کردم ✓
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="px-5 py-2.5 rounded-full bg-[#F1F5F9] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 text-[#061138] dark:text-slate-200 text-xs font-extrabold cursor-pointer transition-colors"
+              className="px-5 py-2.5 rounded-xl bg-[#F1F5F9] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 text-[#061138] dark:text-slate-200 text-xs font-extrabold cursor-pointer transition-colors"
             >
               بستن
             </button>
@@ -450,4 +453,3 @@ export const PWAInstallGuideModal: React.FC<{
     </div>
   );
 };
-

@@ -1,13 +1,17 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Headphones, Instagram } from 'lucide-react';
+import { Download, Headphones, Instagram } from 'lucide-react';
 import { TimetoLogo } from '../ui/TimetoLogo';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { isAutoPreviewDemoUser } from '../../utils/landingRedirectLogic';
 import { isBusinessOnboardingComplete } from '../../utils/businessResolution';
+import { usePWAInstall } from '../../hooks/usePWAInstall';
+import { PWAInstallGuideModal } from '../ui/PWAInstallPrompt';
 
 export const LandingFooter: React.FC = () => {
   const { authUser, ownedBusinessId, currentBusiness } = usePrototypeData();
+  const { isStandalone, install, confirmInstalled } = usePWAInstall();
+  const [pwaGuideOpen, setPwaGuideOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -37,6 +41,13 @@ export const LandingFooter: React.FC = () => {
     navigate('/login');
   };
 
+  const handleInstallApp = async () => {
+    const result = await install();
+    if (result === 'manual_guide') {
+      setPwaGuideOpen(true);
+    }
+  };
+
   const handleIntroAnchor = (sectionId: string) => {
     if (isOnIntroPage) {
       const target = document.getElementById(sectionId);
@@ -52,7 +63,7 @@ export const LandingFooter: React.FC = () => {
     <footer className="bg-[#050B24] text-white pt-14 pb-8 px-4 sm:px-6 lg:px-8 border-t border-white/10">
       <div className="max-w-5xl mx-auto">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-10 pb-10 border-b border-white/10">
-          {/* ستون برند و دکمه وب‌اپ */}
+          {/* ستون برند و گزینه دائمی نصب / نصب مجدد اپلیکیشن */}
           <div className="space-y-4">
             <Link
               to={isRealLoggedInUser ? '/intro' : '/'}
@@ -69,13 +80,17 @@ export const LandingFooter: React.FC = () => {
               پلتفرم هوشمند رزرو آنلاین نوبت و مدیریت سالن‌های زیبایی و
               متخصصان مستقل در سراسر ایران.
             </p>
-            <button
-              type="button"
-              onClick={handleBusinessStart}
-              className="px-4 py-2 rounded-[9px] bg-white hover:bg-[#E2E8F0] text-[#061138] text-xs font-extrabold transition-colors cursor-pointer"
-            >
-              نسخه وب اپلیکیشن
-            </button>
+            {!isStandalone ? (
+              <button
+                type="button"
+                data-testid="landing-footer-pwa-install-btn"
+                onClick={() => void handleInstallApp()}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] bg-white/10 hover:bg-white/16 border border-white/15 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#00E5FF]" />
+                <span>نصب اپلیکیشن تایم تو</span>
+              </button>
+            ) : null}
           </div>
 
           {/* ستون دسته‌بندی خدمت‌دهنده‌ها */}
@@ -230,6 +245,15 @@ export const LandingFooter: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <PWAInstallGuideModal
+        isOpen={pwaGuideOpen}
+        onClose={() => setPwaGuideOpen(false)}
+        onConfirmInstalled={() => {
+          confirmInstalled();
+          setPwaGuideOpen(false);
+        }}
+      />
     </footer>
   );
 };

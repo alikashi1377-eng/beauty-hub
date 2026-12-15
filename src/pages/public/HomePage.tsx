@@ -20,10 +20,9 @@ import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../../components/ui/TimetoLogo';
 import {
   isAutoPreviewDemoUser,
+  isExplicitLandingBypass,
   resolveHomeLandingRedirect,
 } from '../../utils/landingRedirectLogic';
-import { readOnboardingProgressFromStorage } from '../../utils/businessOnboardingCatalog';
-import { readCustomerAuthDraftFromStorage } from '../../utils/customerPortalLogic';
 import { isBusinessOnboardingComplete } from '../../utils/businessResolution';
 import { getSavedSessionToken } from '../../services/apiClient';
 import {
@@ -297,8 +296,6 @@ export const HomePage: React.FC = () => {
   const testimonialsRef = useRef<HTMLDivElement | null>(null);
   const kpiRef = useRef<HTMLDivElement | null>(null);
 
-  const onboardingProgress = readOnboardingProgressFromStorage();
-  const customerAuthDraft = readCustomerAuthDraftFromStorage();
   const ownedBusinessIsCompleted = isBusinessOnboardingComplete(currentBusiness);
 
   const redirectTarget = resolveHomeLandingRedirect({
@@ -307,8 +304,6 @@ export const HomePage: React.FC = () => {
     authUser,
     ownedBusinessId,
     isLoadingInitialData,
-    onboardingProgress,
-    customerAuthDraft,
     ownedBusinessIsCompleted,
   });
 
@@ -327,17 +322,18 @@ export const HomePage: React.FC = () => {
     }
   }, [location.hash]);
 
-  const isRootPath = location.pathname === '/' || location.pathname === '';
-  const wantsExplicitLanding =
-    location.pathname === '/intro' ||
-    new URLSearchParams(location.search).get('landing') === '1';
+  const normalizedPath = (location.pathname || '/').replace(/\/+$/, '') || '/';
+  const isRootPath = normalizedPath === '/';
+  const wantsExplicitLanding = isExplicitLandingBypass(
+    normalizedPath,
+    location.search
+  );
   const hasPendingSessionRestore = Boolean(
     isRootPath &&
       !wantsExplicitLanding &&
       isLoadingInitialData &&
       ((authUser && !isAutoPreviewDemoUser(authUser)) ||
-        getSavedSessionToken() ||
-        onboardingProgress?.phase === 'ONBOARDING')
+        getSavedSessionToken())
   );
 
   if (redirectTarget || hasPendingSessionRestore) {

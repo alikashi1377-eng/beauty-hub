@@ -719,12 +719,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       )}
 
       {!isAdminPanel &&
-      !isLandingPage &&
       !isBusinessOnboardingShell &&
       pathname !== '/login' &&
       !pathname.startsWith('/booking') &&
       !pathname.startsWith('/me/book') ? (
-        <PWAMobileInstallBanner />
+        <PWAMobileInstallBanner hasBottomNav={!isLandingPage} />
       ) : null}
       {isAuthModalOpen ? (
         <React.Suspense fallback={null}>

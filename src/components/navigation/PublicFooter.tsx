@@ -107,7 +107,10 @@ export const PublicFooter: React.FC = () => {
           {/* ستون برند، نصب تعاملی اپلیکیشن و راه‌های ارتباطی */}
           <div className="lg:col-span-4 space-y-4">
             <div className="space-y-2.5">
-              <Link to="/" className="inline-flex items-center">
+              <Link
+                to={authUser ? '/intro' : '/'}
+                className="inline-flex items-center"
+              >
                 <TimetoLogo
                   size="md"
                   theme="dark"
