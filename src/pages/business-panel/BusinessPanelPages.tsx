@@ -186,6 +186,8 @@ import {
   LATE_CANCEL_PENALTY_OPTIONS,
 } from '../../utils/businessOnboardingCatalog';
 import {
+  buildUnifiedSalonCustomers,
+  extractCustomerMobile11,
   normalizeIranPhone11,
   resolveOnboardingGateState,
 } from '../../utils/panelBusinessLogic';
@@ -668,13 +670,15 @@ export const BusinessDashboardPage: React.FC = () => {
           a.businessName === currentBiz.name
       )
     : [];
-  const bizCustomersList = currentBiz
-    ? customers.filter(
-        (c) =>
-          Boolean(c.businessId) &&
-          (c.businessId === currentBiz.id || c.businessId === currentBiz.slug)
-      )
-    : [];
+  const bizCustomersList = useMemo(
+    () =>
+      buildUnifiedSalonCustomers({
+        business: currentBiz,
+        customers,
+        appointments,
+      }),
+    [currentBiz, customers, appointments]
+  );
 
   const profileCompletion = computeBusinessProfileCompletion({
     business: currentBiz,
@@ -861,10 +865,12 @@ export const BusinessCalendarPage: React.FC = () => {
     : [];
   const bizCustomersList = useMemo(
     () =>
-      currentBiz
-        ? customers.filter((c) => !c.businessId || c.businessId === currentBiz.id)
-        : [],
-    [customers, currentBiz]
+      buildUnifiedSalonCustomers({
+        business: currentBiz,
+        customers,
+        appointments,
+      }),
+    [currentBiz, customers, appointments]
   );
 
   const activeHostAffiliations = useMemo(
@@ -1610,10 +1616,12 @@ export const BusinessAppointmentsPage: React.FC = () => {
     : [];
   const bizCustomersList = useMemo(
     () =>
-      currentBiz
-        ? customers.filter((c) => !c.businessId || c.businessId === currentBiz.id)
-        : [],
-    [customers, currentBiz]
+      buildUnifiedSalonCustomers({
+        business: currentBiz,
+        customers,
+        appointments,
+      }),
+    [currentBiz, customers, appointments]
   );
 
   const activeHostAffs = useMemo(
@@ -5975,6 +5983,7 @@ export const BusinessCustomersPage: React.FC = () => {
     customers,
     appointments,
     services,
+    specialists,
     currentBusiness,
     activePlanId,
     businesses,
@@ -5982,6 +5991,7 @@ export const BusinessCustomersPage: React.FC = () => {
     addCustomersBulk,
     updateCustomer,
     deleteCustomer,
+    createManualAppointment,
     sendBusinessCustomerSms,
     showToast,
   } = usePrototypeData();
@@ -5996,6 +6006,47 @@ export const BusinessCustomersPage: React.FC = () => {
       : [];
     return list.length > 0 ? list : services.slice(0, 6);
   }, [currentBiz, services]);
+
+  const bizSpecialistsList = React.useMemo(() => {
+    const list = currentBiz
+      ? specialists.filter(
+          (sp) =>
+            (sp.businessId === currentBiz.id ||
+              sp.businessId === currentBiz.slug) &&
+            sp.isActive !== false
+        )
+      : [];
+    if (list.length > 0) return list;
+    return [
+      {
+        id: 'owner-default-col',
+        businessId: currentBiz?.id || 'biz-owner-zero',
+        slug: 'owner-col',
+        fullName: currentBiz?.ownerName || currentBiz?.name || 'مدیر سالن',
+        roleTitle: 'پذیرش اصلی سالن',
+        experienceYears: 1,
+        rating: 5.0,
+        reviewCount: 0,
+        specialties: [],
+        bio: '',
+        isIndependent: false,
+        isActive: true,
+      },
+    ];
+  }, [currentBiz, specialists]);
+
+  const bizAppointmentsList = React.useMemo(
+    () =>
+      currentBiz
+        ? appointments.filter(
+            (a) =>
+              a.businessId === currentBiz.id ||
+              a.businessSlug === currentBiz.slug ||
+              (currentBiz.name && a.businessName === currentBiz.name)
+          )
+        : [],
+    [appointments, currentBiz]
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCustomer, setSelectedCustomer] =
@@ -6015,117 +6066,28 @@ export const BusinessCustomersPage: React.FC = () => {
   const [isTierSmsModalOpen, setIsTierSmsModalOpen] = useState(false);
   const [tierSmsText, setTierSmsText] = useState('');
   const [isSendingTierSms, setIsSendingTierSms] = useState(false);
+  const [manualBookingCustomerPrefill, setManualBookingCustomerPrefill] =
+    useState<ManualAppointmentPrefill | null>(null);
 
-  // تجمیع خودکار مشتریان ثبت‌شده دستی همین کسب‌وکار + مشتریانی که آنلاین از همین سالن نوبت گرفته‌اند (با اولویت شماره کامل ۱۱ رقمی و شمارش دقیق مراجعات)
-  const mergedBusinessCustomers = React.useMemo(() => {
-    const byKey = new Map<string, CustomerRecord>();
-    const manualKeys = new Set<string>();
-    const bookingVisitsByKey = new Map<string, number>();
-    const bookingSpentByKey = new Map<string, number>();
+  const openManualBookingForCustomer = (r: CustomerRecord) => {
+    const cleanPhone11 = extractCustomerMobile11(r.phone, r.phoneMasked);
+    setManualBookingCustomerPrefill({
+      customerName: r.fullName,
+      customerPhone: cleanPhone11 || undefined,
+      modeTitle: `ثبت نوبت دستی برای ${r.fullName}`,
+    });
+  };
 
-    const isJaziniBiz =
-      currentBiz?.id === 'biz-real-jazini' ||
-      currentBiz?.slug === 'amirhossein-jazini-barber' ||
-      (currentBiz?.name || '').includes('جزینی');
-
-    const ownBusinessCustomers = currentBiz
-      ? customers.filter((c) => {
-          if (
-            !isJaziniBiz &&
-            (c.fullName.includes('معید پناهی') || c.businessId === 'biz-real-jazini')
-          ) {
-            return false;
-          }
-          if (!c.businessId) {
-            return false;
-          }
-          return (
-            c.businessId === currentBiz.id || c.businessId === currentBiz.slug
-          );
-        })
-      : [];
-
-    for (const c of ownBusinessCustomers) {
-      const full11 = normalizeIranPhone11(c.phone || '');
-      const hasFull11 = /^09\d{9}$/.test(full11);
-      const key = hasFull11
-        ? `phone:${full11}`
-        : `manual:${(c.fullName || '').trim().toLowerCase()}|${c.id}`;
-      manualKeys.add(key);
-      byKey.set(key, {
-        ...c,
-        phone: hasFull11 ? full11 : c.phone,
-        phoneMasked: hasFull11 ? toPersianDigits(full11) : c.phoneMasked,
-      });
-    }
-
-    const bizAppointments = currentBiz
-      ? appointments.filter(
-          (a) =>
-            a.businessId === currentBiz.id ||
-            a.businessSlug === currentBiz.slug ||
-            (currentBiz.name && a.businessName === currentBiz.name)
-        )
-      : appointments;
-
-    for (const apt of bizAppointments) {
-      const full11 = normalizeIranPhone11(apt.customerPhone || '');
-      const hasFull11 = /^09\d{9}$/.test(full11);
-      const fallbackDisplay =
-        apt.customerPhone && !apt.customerPhone.includes('*')
-          ? apt.customerPhone.trim()
-          : (apt.customerPhoneMasked || '').trim();
-      const key = hasFull11
-        ? `phone:${full11}`
-        : `name:${(apt.customerName || 'مشتری').trim().toLowerCase()}|${fallbackDisplay}`;
-
-      const isActiveBooking = apt.status !== AppointmentStatus.Cancelled;
-      const nextBookingVisits =
-        (bookingVisitsByKey.get(key) || 0) + (isActiveBooking ? 1 : 0);
-      const nextBookingSpent =
-        (bookingSpentByKey.get(key) || 0) +
-        (isActiveBooking ? Math.max(0, Number(apt.priceToman) || 0) : 0);
-      bookingVisitsByKey.set(key, nextBookingVisits);
-      bookingSpentByKey.set(key, nextBookingSpent);
-
-      const existing = byKey.get(key);
-      if (existing) {
-        const isManual = manualKeys.has(key);
-        byKey.set(key, {
-          ...existing,
-          phone: hasFull11 ? full11 : existing.phone,
-          phoneMasked: hasFull11
-            ? toPersianDigits(full11)
-            : existing.phoneMasked || fallbackDisplay,
-          totalVisits: isManual
-            ? Math.max(existing.totalVisits || 0, nextBookingVisits)
-            : nextBookingVisits,
-          totalSpentToman: isManual
-            ? Math.max(existing.totalSpentToman || 0, nextBookingSpent)
-            : nextBookingSpent,
-          lastVisitJalali: apt.dateJalali || existing.lastVisitJalali,
-          favoriteService: existing.favoriteService || apt.serviceTitle,
-        });
-      } else {
-        byKey.set(key, {
-          id: `cust-apt-${apt.id}`,
-          fullName: apt.customerName || 'مشتری نوبت آنلاین',
-          phone: hasFull11 ? full11 : undefined,
-          phoneMasked: hasFull11
-            ? toPersianDigits(full11)
-            : fallbackDisplay || 'ثبت نشده',
-          city: currentBiz?.city || 'اصفهان',
-          totalVisits: nextBookingVisits,
-          lastVisitJalali: apt.dateJalali,
-          totalSpentToman: nextBookingSpent,
-          favoriteService: apt.serviceTitle || 'خدمات سالن',
-          notes: apt.notes || 'ثبت‌شده از طریق رزرو آنلاین نوبت',
-        });
-      }
-    }
-
-    return Array.from(byKey.values());
-  }, [customers, appointments, currentBiz]);
+  // تجمیع یکتا و بدون تکرار مشتریان دستی + رزرو آنلاین فقط بر اساس شماره موبایل ۱۱ رقمی یکسان
+  const mergedBusinessCustomers = React.useMemo(
+    () =>
+      buildUnifiedSalonCustomers({
+        business: currentBiz,
+        customers,
+        appointments,
+      }),
+    [customers, appointments, currentBiz]
+  );
 
   // مودال افزودن / ویرایش تکی مشتری
   const [isSingleModalOpen, setIsSingleModalOpen] = useState(false);
@@ -6923,60 +6885,72 @@ export const BusinessCustomersPage: React.FC = () => {
                   isExpanded ? 'bg-[#F8FAFF]' : 'bg-white hover:bg-[#FAF8FF]'
                 }`}
               >
-                <button
-                  type="button"
-                  aria-expanded={isExpanded}
-                  onClick={() =>
-                    setExpandedCustomerId((prev) => (prev === r.id ? null : r.id))
-                  }
-                  className="w-full px-3.5 py-3 sm:px-4 sm:py-3.5 flex items-center justify-between gap-2.5 text-right cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Avatar
-                      name={r.fullName}
-                      size="sm"
-                      tone="slate"
-                      showPhoto={false}
-                      fallbackIcon="user"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] truncate">
-                          {r.fullName}
-                        </span>
-                        {r.sourceLabel === 'MANUAL' ||
-                        r.sourceLabel === 'BULK_IMPORT' ? (
-                          <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
-                            ثبت دستی
+                <div className="px-3.5 py-3 sm:px-4 sm:py-3.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() =>
+                      setExpandedCustomerId((prev) => (prev === r.id ? null : r.id))
+                    }
+                    className="flex-1 min-w-0 flex items-center justify-between gap-2.5 text-right cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Avatar
+                        name={r.fullName}
+                        size="sm"
+                        tone="slate"
+                        showPhoto={false}
+                        fallbackIcon="user"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs sm:text-sm font-extrabold text-[#1E1B2E] truncate">
+                            {r.fullName}
                           </span>
-                        ) : null}
-                        {r.isBlocked ? (
-                          <span className="rounded-md bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-700 shrink-0 inline-flex items-center gap-1">
-                            <Ban className="w-3 h-3" />
-                            مسدودشده
+                          {r.sourceLabel === 'MANUAL' ||
+                          r.sourceLabel === 'BULK_IMPORT' ? (
+                            <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
+                              ثبت دستی
+                            </span>
+                          ) : null}
+                          {r.isBlocked ? (
+                            <span className="rounded-md bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-700 shrink-0 inline-flex items-center gap-1">
+                              <Ban className="w-3 h-3" />
+                              مسدودشده
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#64748B] mt-0.5 tabular-nums">
+                          <span dir="ltr" className="font-mono">
+                            {displayPhone}
                           </span>
-                        ) : null}
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#0057FF]">
+                            {toPersianDigits(r.totalVisits)} مراجعه
+                          </span>
+                        </div>
                       </div>
-                      <span
-                        dir="ltr"
-                        className="text-[11px] font-mono font-bold text-[#64748B] tabular-nums block text-right mt-0.5"
-                      >
-                        {displayPhone}
-                      </span>
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-0.5 text-[11px] font-extrabold text-[#0057FF] tabular-nums whitespace-nowrap">
-                      {toPersianDigits(r.totalVisits)} مراجعه
-                    </span>
                     <ChevronDown
-                      className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                      className={`w-4 h-4 text-[#64748B] shrink-0 transition-transform duration-200 ${
                         isExpanded ? 'rotate-180 text-[#0057FF]' : ''
                       }`}
                     />
-                  </div>
-                </button>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid={`customer-quick-book-${r.id}`}
+                    title={`ثبت نوبت جدید برای ${r.fullName}`}
+                    aria-label={`ثبت نوبت جدید برای ${r.fullName}`}
+                    onClick={() => openManualBookingForCustomer(r)}
+                    className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#0057FF] text-[#0057FF] hover:text-white hover:border-[#0057FF] text-[11px] font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">ثبت نوبت</span>
+                  </button>
+                </div>
 
                 {isExpanded ? (
                   <div className="px-3.5 pb-3.5 sm:px-4 sm:pb-4 pt-1 border-t border-[#E6E0F5]/80 space-y-3">
@@ -7047,6 +7021,14 @@ export const BusinessCustomersPage: React.FC = () => {
                     ) : null}
 
                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => openManualBookingForCustomer(r)}
+                      >
+                        <CalendarPlus className="w-3.5 h-3.5" />
+                        <span>ثبت نوبت</span>
+                      </Button>
                       <Button
                         variant="outline"
                         size="sm"
@@ -7574,14 +7556,28 @@ export const BusinessCustomersPage: React.FC = () => {
                     ) : null}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => openEditSingleModal(selectedCustomer)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-bold text-[#334155] hover:border-[#0057FF] hover:text-[#0057FF] transition-colors cursor-pointer shrink-0"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>ویرایش</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedCustomer;
+                      setSelectedCustomer(null);
+                      openManualBookingForCustomer(target);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-extrabold text-[#0057FF] hover:bg-[#0057FF] hover:text-white transition-colors cursor-pointer shrink-0"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5" />
+                    <span>ثبت نوبت</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditSingleModal(selectedCustomer)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-bold text-[#334155] hover:border-[#0057FF] hover:text-[#0057FF] transition-colors cursor-pointer shrink-0"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>ویرایش</span>
+                  </button>
+                </div>
               </div>
 
               {/* نوار تب‌های خلوت: پرونده و سوابق / ارسال پیامک */}
@@ -7964,6 +7960,18 @@ export const BusinessCustomersPage: React.FC = () => {
           );
         })() : null}
       </Modal>
+
+      <ManualAppointmentModal
+        isOpen={Boolean(manualBookingCustomerPrefill)}
+        onClose={() => setManualBookingCustomerPrefill(null)}
+        business={currentBiz}
+        services={bizServices}
+        specialists={bizSpecialistsList}
+        customers={mergedBusinessCustomers}
+        appointments={bizAppointmentsList}
+        prefill={manualBookingCustomerPrefill}
+        onCreateManualAppointment={createManualAppointment}
+      />
     </div>
   );
 };

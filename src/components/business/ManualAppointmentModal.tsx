@@ -8,7 +8,10 @@ import {
   ChevronDown,
   Clock,
   Lock,
+  Search,
   UserPlus,
+  Users,
+  X,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -34,6 +37,7 @@ import {
   normalizeJalaliDateKey,
 } from '../../utils/manualBookingEngine';
 import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
+import { extractCustomerMobile11 } from '../../utils/panelBusinessLogic';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { FormField } from '../ui/FormField';
@@ -134,8 +138,11 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [serviceDropdownOpen, setServiceDropdownOpen] = useState(false);
+  const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
+  const [customerPickerSearch, setCustomerPickerSearch] = useState('');
 
   const serviceDropdownRef = useRef<HTMLDivElement | null>(null);
+  const customerPickerRef = useRef<HTMLDivElement | null>(null);
   const dayChipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const activeServices = useMemo(
@@ -184,6 +191,8 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
 
     setFormError('');
     setServiceDropdownOpen(false);
+    setCustomerPickerOpen(false);
+    setCustomerPickerSearch('');
     setShowOptionalExtra(false);
     setInPersonDepositInput('');
     setNotes('');
@@ -193,7 +202,11 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     setSendConfirmationSmsNow(true);
 
     setCustomerName(currentPrefill?.customerName || '');
-    setCustomerPhone(currentPrefill?.customerPhone || '');
+    setCustomerPhone(
+      currentPrefill?.customerPhone
+        ? normalizeIranMobileInput(currentPrefill.customerPhone)
+        : ''
+    );
 
     const matchedService =
       (currentPrefill?.serviceId
@@ -312,6 +325,29 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
   }, [serviceDropdownOpen]);
 
   useEffect(() => {
+    if (!customerPickerOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (
+        customerPickerRef.current &&
+        !customerPickerRef.current.contains(e.target as Node)
+      ) {
+        setCustomerPickerOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCustomerPickerOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [customerPickerOpen]);
+
+  useEffect(() => {
     if (!isOpen || !selectedDateJalali) return;
     const norm = normalizeJalaliDateKey(selectedDateJalali);
     const chip = dayChipRefs.current[norm];
@@ -377,14 +413,52 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     }
   }, [isOpen, slotOptions, selectedTimeSlot]);
 
-  // فیلتر هوشمند مشتریان قبلی همزمان با تایپ در نام یا شماره موبایل (بدون نیاز به فیلد جست‌وجوی اضافی)
-  const suggestedCustomers = useMemo(() => {
+  // فهرست مرتب‌شده مشتریان قبلی سالن (پرونده‌های دارای نام معتبر)
+  const orderedExistingCustomers = useMemo(() => {
     if (customers.length === 0) return [];
+    return [...customers].sort((a, b) => {
+      const aHasPhone = extractCustomerMobile11(a.phone, a.phoneMasked) ? 1 : 0;
+      const bHasPhone = extractCustomerMobile11(b.phone, b.phoneMasked) ? 1 : 0;
+      if (aHasPhone !== bHasPhone) return bHasPhone - aHasPhone;
+      return (b.totalVisits || 0) - (a.totalVisits || 0);
+    });
+  }, [customers]);
+
+  // فیلتر هوشمند مشتریان قبلی در پنل کشویی انتخاب سریع
+  const pickerFilteredCustomers = useMemo(() => {
+    const rawQ = customerPickerSearch.trim();
+    if (!rawQ) return orderedExistingCustomers;
+    const nameQ = rawQ.toLowerCase();
+    const phoneQ = normalizeIranMobileInput(rawQ);
+    return orderedExistingCustomers.filter((c) => {
+      const cPhone = extractCustomerMobile11(c.phone, c.phoneMasked);
+      const matchesName = c.fullName.toLowerCase().includes(nameQ);
+      const matchesPhone = phoneQ ? cPhone.includes(phoneQ) : false;
+      return matchesName || matchesPhone;
+    });
+  }, [orderedExistingCustomers, customerPickerSearch]);
+
+  // تطبیق دقیق مشتری قبلی بر اساس شماره موبایل ۱۱ رقمی یکسان
+  const matchedCustomerByPhone = useMemo(() => {
+    const typed11 = extractCustomerMobile11(customerPhone, '');
+    if (!/^09\d{9}$/.test(typed11)) return null;
+    return (
+      orderedExistingCustomers.find(
+        (c) => extractCustomerMobile11(c.phone, c.phoneMasked) === typed11
+      ) ?? null
+    );
+  }, [orderedExistingCustomers, customerPhone]);
+
+  // پیشنهاد زنده هنگام تایپ در فیلد نام یا موبایل (فقط تا زمان انتخاب قطعی)
+  const suggestedCustomers = useMemo(() => {
+    if (orderedExistingCustomers.length === 0 || matchedCustomerByPhone) {
+      return [];
+    }
     const nameQ = customerName.trim().toLowerCase();
     const phoneQ = normalizeIranMobileInput(customerPhone);
-    const list = customers.filter((c) => {
+    const list = orderedExistingCustomers.filter((c) => {
       if (!nameQ && !phoneQ) return true;
-      const cPhone = normalizeIranMobileInput(c.phone || c.phoneMasked || '');
+      const cPhone = extractCustomerMobile11(c.phone, c.phoneMasked);
       const matchesName = nameQ
         ? c.fullName.toLowerCase().includes(nameQ)
         : false;
@@ -392,7 +466,21 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
       return matchesName || matchesPhone;
     });
     return list.slice(0, 6);
-  }, [customers, customerName, customerPhone]);
+  }, [
+    orderedExistingCustomers,
+    matchedCustomerByPhone,
+    customerName,
+    customerPhone,
+  ]);
+
+  // انتخاب مشتری قبلی: فقط نام و شماره موبایل را پر می‌کند (خدمات، زمان و مالی در اختیار سالن‌دار می‌ماند)
+  const handlePickExistingCustomer = (c: CustomerRecord) => {
+    const cleanPhone11 = extractCustomerMobile11(c.phone, c.phoneMasked);
+    setCustomerName(c.fullName.trim());
+    setCustomerPhone(cleanPhone11 || '');
+    setCustomerPickerOpen(false);
+    setCustomerPickerSearch('');
+  };
 
   const activeReminderPreset =
     REMINDER_PRESETS.find((p) => p.id === reminderPresetId) ??
@@ -623,19 +711,137 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
             </Link>
           </div>
         ) : null}
-        {/* ۱. مشخصات مشتری با پیشنهاد هوشمند مشتریان قبلی (بدون فیلد جست‌وجوی اضافی) */}
-        <section className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-[#1E1B2E] inline-flex items-center gap-1.5">
+        {/* ۱. مشخصات مشتری با انتخاب سریع مشتریان قبلی (پر شدن خودکار فقط نام و موبایل) */}
+        <section ref={customerPickerRef} className="space-y-2.5 relative">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-extrabold text-[#1E1B2E] dark:text-slate-100 inline-flex items-center gap-1.5">
               <UserPlus className="w-3.5 h-3.5 text-[#0057FF]" />
               <span>مشخصات مشتری</span>
             </span>
-            {customers.length > 0 ? (
-              <span className="text-[11px] text-[#64748B]">
-                تایپ کنید یا از مشتریان قبلی انتخاب کنید
-              </span>
-            ) : null}
+
+            <div className="flex items-center gap-2 shrink-0">
+              {customerName.trim() || customerPhone.trim() ? (
+                <button
+                  type="button"
+                  data-testid="manual-apt-reset-customer-btn"
+                  onClick={() => {
+                    setCustomerName('');
+                    setCustomerPhone('');
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-[#64748B] hover:text-[#DC2626] dark:text-slate-400 dark:hover:text-rose-400 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <X className="w-3 h-3" />
+                  <span>پاک کردن</span>
+                </button>
+              ) : null}
+
+              {orderedExistingCustomers.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="manual-apt-open-customer-picker-btn"
+                  aria-expanded={customerPickerOpen}
+                  onClick={() => {
+                    setCustomerPickerOpen((prev) => !prev);
+                    setCustomerPickerSearch('');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    customerPickerOpen
+                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF] dark:bg-[#0057FF]/15 dark:text-[#38BDF8]'
+                      : 'border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#061138] dark:text-slate-100 hover:border-[#0057FF] hover:text-[#0057FF]'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5 text-[#0057FF]" />
+                  <span>
+                    مشتریان قبلی ({toPersianDigits(orderedExistingCustomers.length)})
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                      customerPickerOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              ) : null}
+            </div>
           </div>
+
+          {customerPickerOpen ? (
+            <div
+              data-testid="manual-apt-customer-picker-panel"
+              data-no-swipe="true"
+              className="rounded-xl border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 shadow-[0_12px_28px_-8px_rgba(6,17,56,0.16)] overflow-hidden"
+            >
+              <div className="p-2 border-b border-[#E2E8F0] dark:border-slate-800 flex items-center gap-2 bg-[#F8FAFC] dark:bg-slate-950/60">
+                <Search className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid="manual-apt-customer-picker-search"
+                  value={customerPickerSearch}
+                  onChange={(e) => setCustomerPickerSearch(e.target.value)}
+                  placeholder="جست‌وجوی نام یا شماره موبایل مشتری..."
+                  className="w-full bg-transparent text-xs font-semibold text-[#061138] dark:text-slate-100 placeholder:text-[#94A3B8] focus:outline-none"
+                />
+                {customerPickerSearch ? (
+                  <button
+                    type="button"
+                    aria-label="پاک کردن جست‌وجو"
+                    onClick={() => setCustomerPickerSearch('')}
+                    className="text-[#94A3B8] hover:text-[#061138] dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="max-h-52 overflow-y-auto divide-y divide-[#F1F5F9] dark:divide-slate-800">
+                {pickerFilteredCustomers.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-[11px] text-[#64748B] dark:text-slate-400">
+                    مشتری با این مشخصات پیدا نشد؛ می‌توانید نام و شماره را مستقیم وارد کنید.
+                  </div>
+                ) : (
+                  pickerFilteredCustomers.map((c) => {
+                    const cPhone11 = extractCustomerMobile11(
+                      c.phone,
+                      c.phoneMasked
+                    );
+                    const phoneDisplay = cPhone11
+                      ? toPersianDigits(cPhone11)
+                      : c.phoneMasked || 'بدون شماره';
+                    const isCurrentMatch =
+                      Boolean(cPhone11) &&
+                      extractCustomerMobile11(customerPhone, '') === cPhone11;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        data-testid={`manual-apt-pick-customer-${c.id}`}
+                        onClick={() => handlePickExistingCustomer(c)}
+                        className={`w-full min-h-[42px] px-3 py-2 flex items-center justify-between gap-3 text-right transition-colors cursor-pointer ${
+                          isCurrentMatch
+                            ? 'bg-[#EFF6FF] dark:bg-[#0057FF]/20'
+                            : 'hover:bg-[#F8FAFC] dark:hover:bg-slate-800/80'
+                        }`}
+                      >
+                        <span className="text-xs font-bold text-[#061138] dark:text-slate-100 truncate">
+                          {c.fullName}
+                        </span>
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 shrink-0 tabular-nums">
+                          <span dir="ltr" className="font-mono">
+                            {phoneDisplay}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{toPersianDigits(c.totalVisits || 1)} مراجعه</span>
+                          {isCurrentMatch ? (
+                            <Check className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                          ) : null}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <FormField
@@ -670,7 +876,21 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
             </FormField>
           </div>
 
-          {suggestedCustomers.length > 0 ? (
+          {matchedCustomerByPhone ? (
+            <p
+              data-testid="manual-apt-existing-customer-match"
+              className="flex items-center gap-1.5 text-[11px] font-bold text-[#059669] dark:text-emerald-400"
+            >
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                متصل به پرونده قبلی «{matchedCustomerByPhone.fullName}» ·{' '}
+                <span className="tabular-nums">
+                  {toPersianDigits(matchedCustomerByPhone.totalVisits || 1)} مراجعه قبلی
+                </span>{' '}
+                (بدون ثبت مشتری تکراری)
+              </span>
+            </p>
+          ) : suggestedCustomers.length > 0 ? (
             <div
               data-no-swipe="true"
               className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5"
@@ -679,29 +899,23 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                 انتخاب سریع:
               </span>
               {suggestedCustomers.map((c) => {
-                const cPhone = normalizeIranMobileInput(
-                  c.phone || c.phoneMasked || ''
-                );
-                const isPicked =
-                  customerName.trim() === c.fullName.trim() &&
-                  normalizeIranMobileInput(customerPhone) === cPhone;
+                const cPhone = extractCustomerMobile11(c.phone, c.phoneMasked);
                 return (
                   <button
                     key={c.id}
                     type="button"
-                    onClick={() => {
-                      setCustomerName(c.fullName);
-                      if (isValidIranMobile(cPhone)) {
-                        setCustomerPhone(cPhone);
-                      }
-                    }}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                      isPicked
-                        ? 'bg-[#0057FF] text-white border-[#0057FF]'
-                        : 'bg-[#F8FAFC] text-[#334155] border-[#E2E8F0] hover:border-[#0057FF]/50 hover:bg-white'
-                    }`}
+                    onClick={() => handlePickExistingCustomer(c)}
+                    className="px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border bg-[#F8FAFC] dark:bg-slate-800 text-[#334155] dark:text-slate-200 border-[#E2E8F0] dark:border-slate-700 hover:border-[#0057FF]/60 hover:bg-white dark:hover:bg-slate-700"
                   >
-                    {c.fullName}
+                    <span>{c.fullName}</span>
+                    {cPhone ? (
+                      <span
+                        dir="ltr"
+                        className="mr-1.5 font-mono text-[10px] text-[#64748B] dark:text-slate-400 tabular-nums"
+                      >
+                        {toPersianDigits(cPhone.slice(-4))}***
+                      </span>
+                    ) : null}
                   </button>
                 );
               })}

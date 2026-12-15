@@ -616,6 +616,14 @@ export const BusinessCategorySubTabs: React.FC = () => {
   const activeGroup = resolveActiveBusinessGroup(normalizedPath);
 
   // نوار بازگشت مینیمال برای زیرصفحه‌های داخل بخش «تنظیمات و مدیریت» در موبایل
+  // صفحه استوری‌ساز هدر کپسولی مرحله‌ای اختصاصی خود را دارد؛ پس هدر تکراری بالا را نمایش نمی‌دهیم
+  if (
+    normalizedPath === '/app/story-maker' ||
+    normalizedPath.startsWith('/app/story-maker/')
+  ) {
+    return null;
+  }
+
   if (activeGroup.id === 'more' && normalizedPath !== '/app/more') {
     let meta = SETTINGS_HUB_SUBPAGE_META[normalizedPath];
     if (normalizedPath === '/app/marketing') {

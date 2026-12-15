@@ -170,6 +170,20 @@ export function normalizeIranPhone11(raw?: string | null): string {
   return digits;
 }
 
+export function extractCustomerMobile11(
+  phone?: string | null,
+  phoneMasked?: string | null
+): string {
+  const fromPhone = normalizeIranPhone11(phone);
+  if (/^09\d{9}$/.test(fromPhone)) return fromPhone;
+  const rawMasked = String(phoneMasked || '').trim();
+  if (rawMasked && !rawMasked.includes('*')) {
+    const fromMasked = normalizeIranPhone11(rawMasked);
+    if (/^09\d{9}$/.test(fromMasked)) return fromMasked;
+  }
+  return '';
+}
+
 export interface CustomerDirectoryRecord {
   id: string;
   businessId: string;
@@ -691,8 +705,304 @@ export interface DashboardCustomerLike {
   fullName: string;
   phone?: string;
   phoneMasked?: string;
+  city?: string;
   totalVisits?: number;
+  lastVisitJalali?: string;
   totalSpentToman?: number;
+  favoriteService?: string;
+  notes?: string;
+  sourceLabel?: 'MANUAL' | 'BULK_IMPORT' | 'ONLINE_BOOKING';
+  isBlocked?: boolean;
+  blockedReason?: string;
+  blockedAtJalali?: string;
+}
+
+export interface UnifiedSalonCustomerItem {
+  id: string;
+  businessId?: string;
+  fullName: string;
+  phoneMasked: string;
+  phone?: string;
+  city: string;
+  totalVisits: number;
+  lastVisitJalali: string;
+  totalSpentToman: number;
+  favoriteService: string;
+  notes: string;
+  sourceLabel?: 'MANUAL' | 'BULK_IMPORT' | 'ONLINE_BOOKING';
+  isBlocked?: boolean;
+  blockedReason?: string;
+  blockedAtJalali?: string;
+}
+
+function toPersianDigitsLocal(raw: string): string {
+  return String(raw).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)] || d);
+}
+
+/**
+ * تجمیع یکتا و بدون تکرار مشتریان سالن (پرونده‌های دستی + نوبت‌های آنلاین/دستی)
+ * قاعده قطعی: ادغام فقط و فقط بر اساس شماره موبایل ۱۱ رقمی یکسان (۰۹xxxxxxxxx)
+ */
+export function buildUnifiedSalonCustomers<
+  TCustomer extends DashboardCustomerLike,
+  TApt extends DashboardAppointmentLike & {
+    notes?: string;
+  },
+>(params: {
+  business: (DashboardBusinessRef & { city?: string }) | null | undefined;
+  customers: TCustomer[];
+  appointments: TApt[];
+}): UnifiedSalonCustomerItem[] {
+  const { business, customers, appointments } = params;
+  if (!business) return [];
+
+  const byKey = new Map<string, UnifiedSalonCustomerItem>();
+  const manualKeys = new Set<string>();
+  const bookingVisitsByKey = new Map<string, number>();
+  const bookingSpentByKey = new Map<string, number>();
+
+  const isJaziniBiz =
+    business.id === 'biz-real-jazini' ||
+    business.slug === 'amirhossein-jazini-barber' ||
+    (business.name || '').includes('جزینی');
+
+  const ownBusinessCustomers = customers.filter((c) => {
+    if (
+      !isJaziniBiz &&
+      ((c.fullName || '').includes('معید پناهی') ||
+        c.businessId === 'biz-real-jazini')
+    ) {
+      return false;
+    }
+    if (!c.businessId) return false;
+    return c.businessId === business.id || c.businessId === business.slug;
+  });
+
+  for (const c of ownBusinessCustomers) {
+    const full11 = extractCustomerMobile11(c.phone, c.phoneMasked);
+    const hasFull11 = /^09\d{9}$/.test(full11);
+    const key = hasFull11 ? `phone:${full11}` : `manual:${c.id}`;
+    manualKeys.add(key);
+
+    const existing = byKey.get(key);
+    const cleanPhone = hasFull11 ? full11 : c.phone;
+    const displayMasked = hasFull11
+      ? toPersianDigitsLocal(full11)
+      : (c.phoneMasked || 'ثبت حضوری').trim();
+
+    if (existing) {
+      byKey.set(key, {
+        ...existing,
+        fullName: existing.fullName || c.fullName,
+        phone: cleanPhone || existing.phone,
+        phoneMasked: hasFull11 ? toPersianDigitsLocal(full11) : existing.phoneMasked,
+        totalVisits: Math.max(
+          existing.totalVisits,
+          Math.max(0, Number(c.totalVisits) || 0)
+        ),
+        totalSpentToman: Math.max(
+          existing.totalSpentToman,
+          Math.max(0, Number(c.totalSpentToman) || 0)
+        ),
+        lastVisitJalali: c.lastVisitJalali || existing.lastVisitJalali,
+        favoriteService: existing.favoriteService || c.favoriteService || '',
+        notes: existing.notes || c.notes || '',
+        isBlocked: Boolean(existing.isBlocked || c.isBlocked),
+      });
+    } else {
+      byKey.set(key, {
+        id: c.id,
+        businessId: c.businessId,
+        fullName: c.fullName,
+        phone: cleanPhone,
+        phoneMasked: displayMasked,
+        city: c.city || business.city || 'اصفهان',
+        totalVisits: Math.max(0, Number(c.totalVisits) || 0),
+        lastVisitJalali: c.lastVisitJalali || '',
+        totalSpentToman: Math.max(0, Number(c.totalSpentToman) || 0),
+        favoriteService: c.favoriteService || '',
+        notes: c.notes || '',
+        sourceLabel: c.sourceLabel,
+        isBlocked: c.isBlocked,
+        blockedReason: c.blockedReason,
+        blockedAtJalali: c.blockedAtJalali,
+      });
+    }
+  }
+
+  const bizAppointments = appointments.filter(
+    (a) =>
+      a.businessId === business.id ||
+      (business.slug && a.businessSlug === business.slug) ||
+      (business.name && a.businessName === business.name)
+  );
+
+  for (const apt of bizAppointments) {
+    const full11 = extractCustomerMobile11(
+      apt.customerPhone,
+      apt.customerPhoneMasked
+    );
+    const hasFull11 = /^09\d{9}$/.test(full11);
+    const fallbackDisplay =
+      apt.customerPhone && !apt.customerPhone.includes('*')
+        ? apt.customerPhone.trim()
+        : (apt.customerPhoneMasked || '').trim();
+    const key = hasFull11 ? `phone:${full11}` : `apt:${apt.id}`;
+
+    const isActiveBooking = apt.status !== 'CANCELLED';
+    const nextBookingVisits =
+      (bookingVisitsByKey.get(key) || 0) + (isActiveBooking ? 1 : 0);
+    const nextBookingSpent =
+      (bookingSpentByKey.get(key) || 0) +
+      (isActiveBooking ? Math.max(0, Number(apt.priceToman) || 0) : 0);
+    bookingVisitsByKey.set(key, nextBookingVisits);
+    bookingSpentByKey.set(key, nextBookingSpent);
+
+    const existing = byKey.get(key);
+    if (existing) {
+      const isManual = manualKeys.has(key);
+      byKey.set(key, {
+        ...existing,
+        phone: hasFull11 ? full11 : existing.phone,
+        phoneMasked: hasFull11
+          ? toPersianDigitsLocal(full11)
+          : existing.phoneMasked || fallbackDisplay,
+        totalVisits: isManual
+          ? Math.max(existing.totalVisits || 0, nextBookingVisits)
+          : nextBookingVisits,
+        totalSpentToman: isManual
+          ? Math.max(existing.totalSpentToman || 0, nextBookingSpent)
+          : nextBookingSpent,
+        lastVisitJalali: apt.dateJalali || existing.lastVisitJalali,
+        favoriteService: existing.favoriteService || apt.serviceTitle,
+      });
+    } else {
+      byKey.set(key, {
+        id: `cust-apt-${apt.id}`,
+        businessId: business.id,
+        fullName: apt.customerName || 'مشتری نوبت آنلاین',
+        phone: hasFull11 ? full11 : undefined,
+        phoneMasked: hasFull11
+          ? toPersianDigitsLocal(full11)
+          : fallbackDisplay || 'ثبت نشده',
+        city: business.city || 'اصفهان',
+        totalVisits: nextBookingVisits,
+        lastVisitJalali: apt.dateJalali || '',
+        totalSpentToman: nextBookingSpent,
+        favoriteService: apt.serviceTitle || 'خدمات سالن',
+        notes: apt.notes || 'ثبت‌شده از طریق رزرو آنلاین نوبت',
+        sourceLabel: 'ONLINE_BOOKING',
+      });
+    }
+  }
+
+  return Array.from(byKey.values());
+}
+
+/**
+ * به‌روزرسانی یا ثبت پرونده مشتری هنگام ثبت نوبت دستی:
+ * ادغام منحصراً بر اساس شماره موبایل ۱۱ رقمی یکسان انجام می‌شود و هرگز روی نام مشابه ادغام نمی‌کند.
+ */
+export function upsertCustomerOnManualBooking<
+  TCustomer extends UnifiedSalonCustomerItem,
+>(params: {
+  prevCustomers: TCustomer[];
+  businessId: string;
+  businessSlug?: string;
+  city?: string;
+  customerName: string;
+  cleanPhone: string;
+  serviceTitle: string;
+  priceToman: number;
+  dateJalali: string;
+  notes?: string;
+  nowMs: number;
+}): TCustomer[] {
+  const {
+    prevCustomers,
+    businessId,
+    businessSlug,
+    city,
+    customerName,
+    cleanPhone,
+    serviceTitle,
+    priceToman,
+    dateJalali,
+    notes,
+    nowMs,
+  } = params;
+
+  const cleanName = customerName.trim();
+  const hasValidPhone = /^09\d{9}$/.test(cleanPhone);
+
+  if (hasValidPhone) {
+    const matchingIndices: number[] = [];
+    for (let i = 0; i < prevCustomers.length; i += 1) {
+      const c = prevCustomers[i];
+      const belongsToBiz =
+        c.businessId === businessId ||
+        (businessSlug ? c.businessId === businessSlug : false) ||
+        !c.businessId;
+      if (!belongsToBiz) continue;
+      if (extractCustomerMobile11(c.phone, c.phoneMasked) === cleanPhone) {
+        matchingIndices.push(i);
+      }
+    }
+
+    if (matchingIndices.length > 0) {
+      const primary = prevCustomers[matchingIndices[0]];
+      const mergedMaxVisits = matchingIndices.reduce(
+        (max, idx) => Math.max(max, Number(prevCustomers[idx].totalVisits) || 0),
+        0
+      );
+      const mergedMaxSpent = matchingIndices.reduce(
+        (max, idx) =>
+          Math.max(max, Number(prevCustomers[idx].totalSpentToman) || 0),
+        0
+      );
+
+      const updatedPrimary: TCustomer = {
+        ...primary,
+        businessId,
+        fullName: cleanName || primary.fullName,
+        phone: cleanPhone,
+        phoneMasked: toPersianDigitsLocal(cleanPhone),
+        totalVisits: mergedMaxVisits + 1,
+        lastVisitJalali: dateJalali,
+        favoriteService: serviceTitle || primary.favoriteService,
+        totalSpentToman: mergedMaxSpent + Math.max(0, priceToman || 0),
+        notes: notes?.trim() || primary.notes,
+      };
+
+      const duplicateIndices = new Set(matchingIndices.slice(1));
+      const next: TCustomer[] = [];
+      for (let i = 0; i < prevCustomers.length; i += 1) {
+        if (i === matchingIndices[0]) {
+          next.push(updatedPrimary);
+        } else if (!duplicateIndices.has(i)) {
+          next.push(prevCustomers[i]);
+        }
+      }
+      return next;
+    }
+  }
+
+  const newCustomer: UnifiedSalonCustomerItem = {
+    id: `cust-manual-${nowMs}`,
+    businessId,
+    fullName: cleanName,
+    phone: hasValidPhone ? cleanPhone : undefined,
+    phoneMasked: hasValidPhone ? toPersianDigitsLocal(cleanPhone) : 'ثبت حضوری',
+    city: city || 'اصفهان',
+    notes: notes?.trim() || 'نوبت دستی ثبت‌شده در سالن',
+    totalVisits: 1,
+    lastVisitJalali: dateJalali,
+    favoriteService: serviceTitle,
+    totalSpentToman: Math.max(0, priceToman || 0),
+    sourceLabel: 'MANUAL',
+  };
+
+  return [newCustomer as TCustomer, ...prevCustomers];
 }
 
 export interface DashboardIncomeLogLike {
@@ -1090,25 +1400,21 @@ export function computeBusinessDashboardOverview<
   const bookingVisitsByKey = new Map<string, number>();
 
   for (const c of ownManualCustomers) {
-    const full11 = normalizeIranPhone11(c.phone || '');
+    const full11 = extractCustomerMobile11(c.phone, c.phoneMasked);
     const hasFull11 = /^09\d{9}$/.test(full11);
-    const key = hasFull11
-      ? `phone:${full11}`
-      : `manual:${(c.fullName || '').trim().toLowerCase()}|${c.id}`;
+    const key = hasFull11 ? `phone:${full11}` : `manual:${c.id}`;
     manualKeys.add(key);
-    visitsByKey.set(key, Math.max(0, Number(c.totalVisits) || 0));
+    const prevVisits = visitsByKey.get(key) || 0;
+    visitsByKey.set(key, Math.max(prevVisits, Math.max(0, Number(c.totalVisits) || 0)));
   }
 
   for (const apt of bizAppointments) {
-    const full11 = normalizeIranPhone11(apt.customerPhone || '');
+    const full11 = extractCustomerMobile11(
+      apt.customerPhone,
+      apt.customerPhoneMasked
+    );
     const hasFull11 = /^09\d{9}$/.test(full11);
-    const fallbackDisplay =
-      apt.customerPhone && !apt.customerPhone.includes('*')
-        ? apt.customerPhone.trim()
-        : (apt.customerPhoneMasked || '').trim();
-    const key = hasFull11
-      ? `phone:${full11}`
-      : `name:${(apt.customerName || 'مشتری').trim().toLowerCase()}|${fallbackDisplay}`;
+    const key = hasFull11 ? `phone:${full11}` : `apt:${apt.id}`;
 
     const isActiveBooking = apt.status !== 'CANCELLED';
     const nextBookingVisits =

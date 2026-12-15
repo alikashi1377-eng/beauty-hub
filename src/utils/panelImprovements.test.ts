@@ -30,6 +30,8 @@ import {
   filterAndSortAdminSupportTickets,
   buildAdminReportsBreakdown,
   serializeAdminReportsCsv,
+  buildUnifiedSalonCustomers,
+  upsertCustomerOnManualBooking,
 } from './panelBusinessLogic.ts';
 
 describe('Zibal Business Order Fulfillment (computeNextBusinessMetaForOrder)', () => {
@@ -1516,6 +1518,125 @@ describe('Super Admin Navigation Badges, Tab Filters & Reports Serialization', (
     assert.ok(csv.includes(`"'=سالن ""آیرا"""`));
   });
 });
+
+describe('Manual Booking Customer Merge & Strict Mobile-Only Deduplication', () => {
+  it('merges returning customer ONLY by identical normalized 11-digit mobile and collapses legacy duplicates', () => {
+    const initial = [
+      {
+        id: 'cust-1',
+        businessId: 'biz-1',
+        fullName: 'نیلوفر کاظمی',
+        phone: '۰۹۱۳۱۲۳۴۵۶۷',
+        phoneMasked: '۰۹۱۳***۴۵۶۷',
+        city: 'اصفهان',
+        totalVisits: 2,
+        lastVisitJalali: '۱۴۰۵/۰۸/۱۰',
+        totalSpentToman: 900_000,
+        favoriteService: 'رنگ مو',
+        notes: 'مشتری قدیمی',
+      },
+      {
+        id: 'cust-legacy-dup',
+        businessId: 'biz-1',
+        fullName: 'نیلوفر کاظمی',
+        phoneMasked: '09131234567',
+        city: 'اصفهان',
+        totalVisits: 1,
+        lastVisitJalali: '۱۴۰۵/۰۸/۰۱',
+        totalSpentToman: 300_000,
+        favoriteService: 'براشینگ',
+        notes: '',
+      },
+    ];
+
+    const afterRepeat = upsertCustomerOnManualBooking({
+      prevCustomers: initial,
+      businessId: 'biz-1',
+      city: 'اصفهان',
+      customerName: 'نیلوفر کاظمی',
+      cleanPhone: '09131234567',
+      serviceTitle: 'فیشیال تخصصی',
+      priceToman: 650_000,
+      dateJalali: '۱۴۰۵/۰۹/۲۰',
+      nowMs: 1700000001,
+    });
+
+    assert.equal(afterRepeat.length, 1);
+    assert.equal(afterRepeat[0].id, 'cust-1');
+    assert.equal(afterRepeat[0].phone, '09131234567');
+    assert.equal(afterRepeat[0].totalVisits, 3);
+    assert.equal(afterRepeat[0].totalSpentToman, 1_550_000);
+
+    // Same full name but DIFFERENT mobile must NOT merge
+    const afterSameNameDiffPhone = upsertCustomerOnManualBooking({
+      prevCustomers: afterRepeat,
+      businessId: 'biz-1',
+      city: 'اصفهان',
+      customerName: 'نیلوفر کاظمی',
+      cleanPhone: '09120001122',
+      serviceTitle: 'کوتاهی',
+      priceToman: 400_000,
+      dateJalali: '۱۴۰۵/۰۹/۲۱',
+      nowMs: 1700000002,
+    });
+
+    assert.equal(afterSameNameDiffPhone.length, 2);
+  });
+
+  it('unifies online appointments and manual customers strictly by 11-digit mobile without merging same-name walk-ins', () => {
+    const unified = buildUnifiedSalonCustomers({
+      business: { id: 'biz-1', slug: 'salon-1', name: 'سالن تست', city: 'اصفهان' },
+      customers: [
+        {
+          id: 'c-manual-1',
+          businessId: 'biz-1',
+          fullName: 'سارا محمدی',
+          phoneMasked: '09135554433',
+          totalVisits: 1,
+          totalSpentToman: 500_000,
+        },
+        {
+          id: 'c-walkin-no-phone',
+          businessId: 'biz-1',
+          fullName: 'سارا محمدی',
+          phoneMasked: 'ثبت حضوری',
+          totalVisits: 1,
+          totalSpentToman: 200_000,
+        },
+      ],
+      appointments: [
+        {
+          id: 'apt-online-1',
+          businessId: 'biz-1',
+          customerName: 'سارا محمدی',
+          customerPhone: '۰۹۱۳۵۵۵۴۴۳۳',
+          serviceTitle: 'ژلیش ناخن',
+          dateJalali: '۱۴۰۵/۰۹/۲۲',
+          timeSlot: '۱۲:۰۰',
+          priceToman: 350_000,
+          status: 'CONFIRMED',
+        },
+        {
+          id: 'apt-walkin-2',
+          businessId: 'biz-1',
+          customerName: 'سارا محمدی',
+          serviceTitle: 'اصلاح ابرو',
+          dateJalali: '۱۴۰۵/۰۹/۲۲',
+          timeSlot: '۱۳:۰۰',
+          priceToman: 150_000,
+          status: 'CONFIRMED',
+        },
+      ],
+    });
+
+    // 1 merged phone customer (09135554433) + 1 manual walk-in without phone + 1 appointment without phone = 3 distinct entries
+    assert.equal(unified.length, 3);
+    const phoneCustomer = unified.find((c) => c.phone === '09135554433');
+    assert.ok(phoneCustomer);
+    assert.equal(phoneCustomer?.totalVisits, 1);
+  });
+});
+
 
 
 

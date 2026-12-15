@@ -147,9 +147,11 @@ import {
 } from '../utils/referralEngine';
 import {
   calculateCancellationRefundForAppointment,
+  extractCustomerMobile11,
   resolveAdminBusinessGrantDecision,
   resolveMergedBusinessApprovalStatus,
   shouldAllowAuthModalOpen,
+  upsertCustomerOnManualBooking,
 } from '../utils/panelBusinessLogic';
 import {
   AccountRoleChoice,
@@ -8892,47 +8894,23 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         return next;
       });
 
-      // ثبت یا بروزرسانی خودکار پرونده مشتری در باشگاه مشتریان همین سالن
+      // ثبت یا بروزرسانی خودکار پرونده مشتری در باشگاه مشتریان همین سالن (ادغام فقط بر اساس شماره موبایل یکسان)
       setCustomers((prev) => {
-        const existingIdx = prev.findIndex(
-          (c) =>
-            c.businessId === biz.id &&
-            ((hasValidPhone &&
-              (c.phone === cleanPhone || c.phoneMasked === cleanPhone)) ||
-              c.fullName.trim() === cleanName)
-        );
-        if (existingIdx >= 0) {
-          const existing = prev[existingIdx];
-          const updated: CustomerRecord = {
-            ...existing,
-            businessId: biz.id,
-            phone: hasValidPhone ? cleanPhone : existing.phone,
-            phoneMasked: hasValidPhone ? cleanPhone : existing.phoneMasked,
-            totalVisits: (existing.totalVisits || 0) + 1,
-            lastVisitJalali: dateJalali,
-            favoriteService: persistedApt.serviceTitle,
-            totalSpentToman:
-              (existing.totalSpentToman || 0) + (persistedApt.priceToman || 0),
-          };
-          const copy = [...prev];
-          copy[existingIdx] = updated;
-          return copy;
-        }
-        const newCustomer: CustomerRecord = {
-          id: `cust-manual-${nowMs}`,
+        const next = upsertCustomerOnManualBooking({
+          prevCustomers: prev,
           businessId: biz.id,
-          fullName: cleanName,
-          phone: hasValidPhone ? cleanPhone : undefined,
-          phoneMasked: hasValidPhone ? cleanPhone : 'ثبت حضوری',
-          city: biz.city || 'اصفهان',
-          notes: input.notes?.trim() || 'نوبت دستی ثبت‌شده در سالن',
-          totalVisits: 1,
-          lastVisitJalali: dateJalali,
-          favoriteService: persistedApt.serviceTitle,
-          totalSpentToman: persistedApt.priceToman || 0,
-          sourceLabel: 'MANUAL',
-        };
-        return [newCustomer, ...prev];
+          businessSlug: biz.slug,
+          city: biz.city,
+          customerName: cleanName,
+          cleanPhone,
+          serviceTitle: persistedApt.serviceTitle,
+          priceToman: persistedApt.priceToman || 0,
+          dateJalali,
+          notes: input.notes,
+          nowMs,
+        });
+        persistManualCustomerList(next);
+        return next;
       });
 
       // ارسال پیامک تایید فوری در صورت انتخاب سالن‌دار (در صورت همگام‌سازی سرور، پیامک سمت سرور ارسال شده و اینجا لاگ آن ثبت می‌شود)
@@ -9796,8 +9774,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const existing = customers.find(
       (c) =>
-        normalizeIranMobile(c.phone || c.phoneMasked) === cleanPhone &&
-        (!c.businessId || c.businessId === targetBizId)
+        extractCustomerMobile11(c.phone, c.phoneMasked) === cleanPhone &&
+        (!c.businessId ||
+          c.businessId === targetBizId ||
+          (currentBusiness?.slug ? c.businessId === currentBusiness.slug : false))
     );
 
     if (existing) {
@@ -9896,8 +9876,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         const existingIdx = nextList.findIndex(
           (c) =>
-            normalizeIranMobile(c.phone || c.phoneMasked) === cleanPhone &&
-            (!c.businessId || c.businessId === targetBizId)
+            extractCustomerMobile11(c.phone, c.phoneMasked) === cleanPhone &&
+            (!c.businessId ||
+              c.businessId === targetBizId ||
+              (currentBusiness?.slug ? c.businessId === currentBusiness.slug : false))
         );
         if (existingIdx >= 0) {
           const ex = nextList[existingIdx];
