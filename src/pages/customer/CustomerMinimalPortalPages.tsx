@@ -30,7 +30,7 @@ import {
   InstagramStoryCircle,
   InstagramStoryViewerModal,
 } from '../../components/business/StorySystem';
-import { TIMETO_3D_CATEGORY_ICONS } from '../../data/timetoAvatars';
+import { CustomerCategory3DIcon } from '../../components/common/TimetoDashboard3DIcons';
 import {
   buildMinimalStoryBookingUrl,
   classifyCustomerAppointmentTab,
@@ -408,30 +408,26 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
               data-testid="customer-categories-grid"
               className="grid grid-cols-3 gap-x-3.5 gap-y-5 px-1"
             >
-              {CUSTOMER_DASHBOARD_CATEGORIES.map((category) => {
-                const iconSrc = TIMETO_3D_CATEGORY_ICONS[category.iconKey];
-                return (
-                  <button
-                    key={category.id}
-                    type="button"
-                    onClick={() => handleSelectCategory(category.id)}
-                    data-testid={`customer-cat-tile-${category.id}`}
-                    className="group flex flex-col items-center gap-2 text-center cursor-pointer focus:outline-none"
-                  >
-                    <div className="w-[78px] h-[78px] sm:w-[84px] sm:h-[84px] rounded-[22px] bg-[#EEF3FA] dark:bg-slate-800 border border-[#E3EBF6] dark:border-slate-700 group-hover:border-[#0057FF]/40 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_24px_-10px_rgba(0,87,255,0.22)] p-1.5 transition-all overflow-hidden">
-                      <img
-                        src={iconSrc}
-                        alt={category.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full rounded-[16px] object-cover"
-                      />
-                    </div>
-                    <span className="text-[12px] sm:text-[12.5px] font-bold text-[#061138] dark:text-slate-100 group-hover:text-[#0057FF] dark:group-hover:text-[#38BDF8] transition-colors leading-snug">
-                      {category.title}
-                    </span>
-                  </button>
-                );
-              })}
+              {CUSTOMER_DASHBOARD_CATEGORIES.map((category) => (
+                <button
+                  key={category.id}
+                  type="button"
+                  onClick={() => handleSelectCategory(category.id)}
+                  data-testid={`customer-cat-tile-${category.id}`}
+                  className="group flex flex-col items-center gap-2 text-center cursor-pointer focus:outline-none"
+                >
+                  <div className="w-[78px] h-[78px] sm:w-[84px] sm:h-[84px] rounded-[22px] bg-white border border-[#E2E8F0] dark:border-slate-700 group-hover:border-[#0057FF]/45 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_24px_-10px_rgba(0,87,255,0.2)] p-2 transition-all overflow-hidden flex items-center justify-center">
+                    <CustomerCategory3DIcon
+                      categoryId={category.id}
+                      alt={category.title}
+                      size="tile"
+                    />
+                  </div>
+                  <span className="text-[12px] sm:text-[12.5px] font-bold text-[#061138] dark:text-slate-100 group-hover:text-[#0057FF] dark:group-hover:text-[#38BDF8] transition-colors leading-snug">
+                    {category.title}
+                  </span>
+                </button>
+              ))}
             </div>
 
             {/* کارت فعال‌سازی اعلان‌های واقعی گوشی/مرورگر */}
@@ -525,12 +521,13 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                 >
                   <ChevronRight className="w-5 h-5" />
                 </button>
-                <img
-                  src={TIMETO_3D_CATEGORY_ICONS[activeCategoryMeta.iconKey]}
-                  alt={activeCategoryMeta.title}
-                  referrerPolicy="no-referrer"
-                  className="w-9 h-9 rounded-xl object-cover shrink-0 border border-[#E2E8F0] dark:border-slate-700"
-                />
+                <div className="w-9 h-9 rounded-xl bg-white shrink-0 border border-[#E2E8F0] dark:border-slate-700 p-0.5 overflow-hidden flex items-center justify-center">
+                  <CustomerCategory3DIcon
+                    categoryId={activeCategoryMeta.id}
+                    alt={activeCategoryMeta.title}
+                    size="header"
+                  />
+                </div>
                 <div className="min-w-0 text-right">
                   <h1 className="text-sm font-black text-[#061138] dark:text-white truncate">
                     {activeCategoryMeta.title}
