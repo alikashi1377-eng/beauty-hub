@@ -36,6 +36,7 @@ import {
   normalizeServerServiceSlug,
 } from '../../src/utils/serviceIntegrity';
 import {
+  assertSlotNotBlockedByTimeBlockerInDb,
   assertUserHasBusinessAccess,
   createAffiliationInDb,
   createAppointmentInDb,
@@ -216,6 +217,7 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
     errMsg === 'INVALID_APPOINTMENT_STATUS' ||
     errMsg === 'BUSINESS_NOT_APPROVED' ||
     errMsg === 'OUTSIDE_BUSINESS_WORKING_HOURS' ||
+    errMsg === 'TIME_SLOT_BLOCKED_BY_SALON' ||
     errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE' ||
     errMsg === 'APPOINTMENT_TIME_IN_PAST' ||
     errMsg === 'BOOKING_ADVANCE_NOTICE_VIOLATION' ||
@@ -239,7 +241,9 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
                 ? 'این کسب‌وکار هنوز تایید نشده یا غیرفعال است و امکان ثبت نوبت ندارد.'
                 : errMsg === 'OUTSIDE_BUSINESS_WORKING_HOURS'
                   ? 'بازه زمانی انتخاب‌شده خارج از ساعات کاری کسب‌وکار است یا سالن در این روز تعطیل است.'
-                  : errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE'
+                  : errMsg === 'TIME_SLOT_BLOCKED_BY_SALON'
+                    ? 'این بازه زمانی توسط سالن بسته شده است و امکان رزرو در آن وجود ندارد.'
+                    : errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE'
                     ? 'متخصص انتخاب‌شده ارائه این خدمت را بر عهده ندارد.'
                     : errMsg === 'APPOINTMENT_TIME_IN_PAST'
                       ? 'امکان ثبت نوبت برای تاریخ یا ساعت گذشته وجود ندارد.'
@@ -980,13 +984,26 @@ export function createApiV1Router(
           req.query.specialistId.trim()
             ? req.query.specialistId.trim()
             : undefined;
+        const serviceIdsRaw = Array.isArray(req.query.serviceIds)
+          ? req.query.serviceIds
+              .flatMap((v) => String(v || '').split(','))
+              .map((v) => v.trim())
+              .filter(Boolean)
+          : typeof req.query.serviceIds === 'string' &&
+              req.query.serviceIds.trim()
+            ? req.query.serviceIds
+                .split(',')
+                .map((v) => v.trim())
+                .filter(Boolean)
+            : undefined;
 
         const data = await getBusinessAvailabilityInDb(
           pool,
           req.params.slug,
           dateJalali,
           serviceId,
-          specialistId
+          specialistId,
+          serviceIdsRaw
         );
         res.status(200).json({
           ok: true,
@@ -4840,6 +4857,64 @@ export function createApiV1Router(
       const requestedBusinessId = String(req.body?.businessId || '').trim();
       const requestedBusinessSlug = String(req.body?.businessSlug || '').trim();
       const dbPoolForPricing = resolveActivePoolForZibal();
+
+      if (
+        resolvedPurpose === 'booking' &&
+        dbPoolForPricing &&
+        req.body?.bookingDraft &&
+        typeof req.body.bookingDraft === 'object'
+      ) {
+        const draftCheck = req.body.bookingDraft as Record<string, unknown>;
+        try {
+          await assertSlotNotBlockedByTimeBlockerInDb(dbPoolForPricing, {
+            businessId:
+              (typeof draftCheck.businessId === 'string'
+                ? draftCheck.businessId
+                : '') || requestedBusinessId,
+            businessSlug:
+              (typeof draftCheck.businessSlug === 'string'
+                ? draftCheck.businessSlug
+                : '') || requestedBusinessSlug,
+            dateJalali:
+              typeof draftCheck.dateJalali === 'string'
+                ? draftCheck.dateJalali
+                : undefined,
+            timeSlot:
+              typeof draftCheck.timeSlot === 'string'
+                ? draftCheck.timeSlot
+                : undefined,
+            durationMinutes:
+              typeof draftCheck.durationMinutes === 'number'
+                ? draftCheck.durationMinutes
+                : Number(draftCheck.durationMinutes) || undefined,
+            serviceId:
+              typeof draftCheck.serviceId === 'string'
+                ? draftCheck.serviceId
+                : undefined,
+            serviceIds: Array.isArray(draftCheck.serviceIds)
+              ? draftCheck.serviceIds
+                  .map((s) => String(s || '').trim())
+                  .filter(Boolean)
+              : undefined,
+          });
+        } catch (blockErr) {
+          if (
+            blockErr instanceof Error &&
+            blockErr.message === 'TIME_SLOT_BLOCKED_BY_SALON'
+          ) {
+            res.status(400).json({
+              ok: false,
+              provider: 'zibal',
+              errorCode: 'TIME_SLOT_BLOCKED_BY_SALON',
+              trackId: null,
+              paymentUrl: null,
+              message:
+                'این بازه زمانی توسط سالن بسته شده است و امکان رزرو در آن وجود ندارد.',
+            });
+            return;
+          }
+        }
+      }
 
       if (resolvedPurpose === 'subscription_plan' && dbPoolForPricing) {
         const verifiedPricing = await resolveSubscriptionCheckoutPricingInDb(

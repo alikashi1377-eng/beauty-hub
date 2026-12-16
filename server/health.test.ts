@@ -5259,6 +5259,254 @@ test('Zibal Booking Verify: returns persistedAppointment & bookingSyncedOnServer
   }
 });
 
+test('time blocker: updateBusinessProfileInDb persists blockedTimeSlots, getBusinessAvailabilityInDb marks closed slots unavailable, and createAppointmentInDb rejects bookings inside blocked hours', async () => {
+  const futureJalali = '۱۴۰۸/۰۹/۲۰'; // همیشه در آینده برای عبور از بررسی زمان گذشته
+  let storedExtraJson: Record<string, unknown> = {};
+  const insertedApts: Array<Record<string, unknown>> = [];
+
+  const mockPool = {
+    async connect() {
+      return {
+        release() {},
+        async query(sql: string, params: unknown[] = []) {
+          const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+          if (
+            normalized === 'begin' ||
+            normalized === 'commit' ||
+            normalized === 'rollback'
+          ) {
+            return { rows: [], rowCount: 0 };
+          }
+          if (normalized.includes('from businesses') && !normalized.includes('update businesses')) {
+            return {
+              rowCount: 1,
+              rows: [
+                {
+                  id: 'biz-uuid-blk',
+                  external_id: 'biz-blk',
+                  slug: 'salon-blocker-test',
+                  name: 'سالن تست بستن ساعت',
+                  type: 'WOMEN_SALON',
+                  type_label: 'سالن زیبایی',
+                  city: 'تهران',
+                  neighborhood: 'ونک',
+                  address: 'تهران',
+                  phone_display: '09120001111',
+                  instagram_handle: null,
+                  short_description: 'تست',
+                  about_text: 'تست',
+                  map_lat: 35.7,
+                  map_lng: 51.4,
+                  visual_theme: 'rose',
+                  starting_price_toman: 500000,
+                  verified_badge: true,
+                  approval_status: 'APPROVED',
+                  subscription_plan: 'حرفه‌ای',
+                  subscription_status: 'ACTIVE',
+                },
+              ],
+            };
+          }
+          if (normalized.includes('from business_members')) {
+            return { rowCount: 1, rows: [{ member_role: 'OWNER' }] };
+          }
+          if (normalized.includes('insert into business_meta_ext')) {
+            const incoming = JSON.parse(String(params[1] || '{}')) as Record<
+              string,
+              unknown
+            >;
+            storedExtraJson = { ...storedExtraJson, ...incoming };
+            return { rowCount: 1, rows: [] };
+          }
+          if (normalized.includes('select extra_json from business_meta_ext')) {
+            return {
+              rowCount: 1,
+              rows: [{ extra_json: storedExtraJson }],
+            };
+          }
+          if (normalized.includes('from services')) {
+            const param1 = String(params[1] || '');
+            if (Array.isArray(params[1])) {
+              return {
+                rowCount: 2,
+                rows: [
+                  { id: 'srv-1', external_id: 'srv-1', title: 'کوتاهی', duration_minutes: 60, price_toman: 500000 },
+                  { id: 'srv-2', external_id: 'srv-2', title: 'ناخن', duration_minutes: 60, price_toman: 400000 },
+                ],
+              };
+            }
+            return {
+              rowCount: 1,
+              rows: [
+                {
+                  id: param1 || 'srv-1',
+                  external_id: param1 || 'srv-1',
+                  title: param1 === 'srv-2' ? 'ناخن' : 'کوتاهی',
+                  duration_minutes: 60,
+                  price_toman: 500000,
+                },
+              ],
+            };
+          }
+          if (normalized.includes('from specialists')) {
+            return {
+              rowCount: 1,
+              rows: [{ id: 'spc-1', external_id: 'spc-1', full_name: 'سارا تست' }],
+            };
+          }
+          if (normalized.includes('from specialist_services')) {
+            return { rowCount: 0, rows: [{ cnt: 0 }] };
+          }
+          if (normalized.includes('from business_settings')) {
+            return { rowCount: 1, rows: [{ buffer_minutes: 15 }] };
+          }
+          if (normalized.includes('from business_working_hours')) {
+            return {
+              rowCount: 1,
+              rows: [{ is_open: true, open_str: '09:00', close_str: '20:00' }],
+            };
+          }
+          if (normalized.includes('from business_time_exceptions')) {
+            return { rowCount: 0, rows: [] };
+          }
+          if (normalized.includes('from appointments') && normalized.includes('service_starts_at')) {
+            return { rowCount: 0, rows: [] };
+          }
+          if (normalized.includes('from appointments') && normalized.includes('count(*)')) {
+            return { rowCount: 1, rows: [{ cnt: 0 }] };
+          }
+          if (normalized.includes('from users')) {
+            return { rowCount: 0, rows: [] };
+          }
+          if (normalized.startsWith('insert into appointments')) {
+            const aptRow = {
+              id: `apt-${insertedApts.length + 1}`,
+              external_id: `apt-${insertedApts.length + 1}`,
+              reference_code: String(params[0] || 'BH-100'),
+              date_jalali: String(params[13] || futureJalali),
+              time_slot_label: String(params[14] || '10:00'),
+              status: 'PENDING',
+              notes: null,
+            };
+            insertedApts.push(aptRow);
+            return { rowCount: 1, rows: [aptRow] };
+          }
+          return { rowCount: 0, rows: [] };
+        },
+      };
+    },
+  };
+
+  const {
+    createAppointmentInDb,
+    getBusinessAvailabilityInDb,
+    updateBusinessProfileInDb,
+  } = await import('./repositories/beautyhubRepository');
+
+  const ownerActor = {
+    userId: 'owner-1',
+    phone: '09120001111',
+    fullName: 'مدیر سالن',
+    defaultCity: 'تهران',
+    roles: ['BUSINESS_OWNER'] as const,
+    isPlatformAdmin: false,
+    businessMemberships: [
+      {
+        businessId: 'biz-uuid-blk',
+        businessExternalId: 'biz-blk',
+        businessSlug: 'salon-blocker-test',
+        memberRole: 'OWNER' as const,
+      },
+    ],
+    sessionId: 'sess-owner',
+  };
+
+  // ۱. ذخیره بازه بسته در سرور از طریق updateBusinessProfileInDb
+  await updateBusinessProfileInDb(
+    mockPool as never,
+    ownerActor as never,
+    'salon-blocker-test',
+    {
+      blockedTimeSlots: [
+        {
+          id: 'blk-srv-1',
+          title: 'استراحت ناهار',
+          mode: 'SINGLE_DAY',
+          dateJalali: futureJalali,
+          startTime: '۱۴:۰۰',
+          endTime: '۱۶:۰۰',
+          scope: 'ALL',
+          isActive: true,
+          createdAtMs: Date.now(),
+        },
+      ],
+    }
+  );
+
+  assert.ok(Array.isArray(storedExtraJson.blockedTimeSlots));
+  assert.equal((storedExtraJson.blockedTimeSlots as unknown[]).length, 1);
+
+  // ۲. استعلام availability سرور باید ساعت ۱۴:۰۰ و ۱۵:۰۰ را غیرقابل رزرو نشان دهد و ۱۷:۰۰ آزاد باشد
+  const availability = await getBusinessAvailabilityInDb(
+    mockPool as never,
+    'salon-blocker-test',
+    futureJalali,
+    'srv-1',
+    'spc-1'
+  );
+  const slot14 = availability.slots.find((s) => s.time === '۱۴:۰۰');
+  const slot15 = availability.slots.find((s) => s.time === '۱۵:۰۰');
+  const slot17 = availability.slots.find((s) => s.time === '۱۷:۰۰');
+  assert.equal(slot14?.available, false);
+  assert.match(slot14?.reason || '', /استراحت ناهار/);
+  assert.equal(slot15?.available, false);
+  assert.equal(slot17?.available, true);
+
+  // ۳. ثبت رزرو مشتری در ساعت بسته‌شده (۱۴:۰۰) باید توسط سرور رد شود
+  const customerActor = {
+    userId: 'cust-1',
+    phone: '09129998877',
+    fullName: 'مشتری تست',
+    defaultCity: 'تهران',
+    roles: ['CUSTOMER'] as const,
+    isPlatformAdmin: false,
+    businessMemberships: [],
+    sessionId: 'sess-cust',
+  };
+  await assert.rejects(
+    () =>
+      createAppointmentInDb(mockPool as never, customerActor as never, {
+        businessSlug: 'salon-blocker-test',
+        serviceId: 'srv-1',
+        specialistId: 'spc-1',
+        dateJalali: futureJalali,
+        timeSlot: '۱۴:۰۰',
+        customerName: 'مشتری تست',
+        customerPhone: '09129998877',
+      }),
+    /TIME_SLOT_BLOCKED_BY_SALON/
+  );
+  assert.equal(insertedApts.length, 0);
+
+  // ۴. ثبت رزرو مشتری در ساعت آزاد (۱۷:۰۰) باید موفق شود
+  const createdOk = await createAppointmentInDb(
+    mockPool as never,
+    customerActor as never,
+    {
+      businessSlug: 'salon-blocker-test',
+      serviceId: 'srv-1',
+      specialistId: 'spc-1',
+      dateJalali: futureJalali,
+      timeSlot: '۱۷:۰۰',
+      customerName: 'مشتری تست',
+      customerPhone: '09129998877',
+    }
+  );
+  assert.ok(createdOk.id);
+  assert.equal(insertedApts.length, 1);
+});
+
+
 
 
 

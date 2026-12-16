@@ -79,7 +79,10 @@ import {
   resolveHostVisibleSpecialists,
 } from '../../utils/clinicAffiliationLogic';
 import { resolveEffectiveSpecialistWorkingHours } from '../../utils/staffScheduleLogic';
-import { getBlockedIntervalsForDay } from '../../utils/timeBlockerLogic';
+import {
+  findBlockedSlotViolation,
+  getBlockedIntervalsForDay,
+} from '../../utils/timeBlockerLogic';
 import {
   buildBusinessShortLink,
   buildCustomerBookingTimeSlots,
@@ -1063,6 +1066,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       business?.lateCancellationPenaltyPercent
   );
 
+  const selectedServiceIdsKey = selectedServiceIds.join(',');
+
   // استعلام زمان‌های آزاد واقعی در حالت Real
   useEffect(() => {
     if (dataMode !== 'real' || !activeScheduleBusiness) {
@@ -1075,6 +1080,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       .fetchBusinessAvailability(activeScheduleBusiness.slug, {
         dateJalali: bookingDraft.dateJalali,
         serviceId: primaryService?.id,
+        serviceIds: selectedServiceIds.length > 0 ? selectedServiceIds : undefined,
         specialistId: activeLinkedSpecialistBusiness
           ? undefined
           : selectedSpecialist?.id,
@@ -1088,9 +1094,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           );
           if (!validCur) {
             const firstFree = res.data.slots.find((s) => s.available);
-            if (firstFree) {
-              updateBookingDraft({ timeSlot: firstFree.time });
-            }
+            updateBookingDraft({ timeSlot: firstFree ? firstFree.time : '' });
           }
         }
       })
@@ -1110,7 +1114,160 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     activeLinkedSpecialistBusiness?.id,
     bookingDraft.dateJalali,
     primaryService?.id,
+    selectedServiceIdsKey,
     selectedSpecialist?.id,
+  ]);
+
+  const totalSelectedDurationMinutes = Math.max(
+    15,
+    selectedServicesSummary.totalDurationMinutes ||
+      primaryService?.durationMinutes ||
+      30
+  );
+
+  const selectedInternalSpecialistRecord =
+    !activeLinkedSpecialistBusiness && selectedSpecialist
+      ? specialists.find((sp) => sp.id === selectedSpecialist.id) ?? null
+      : null;
+
+  const effectiveWorkingHours = resolveEffectiveSpecialistWorkingHours(
+    activeScheduleBusiness?.workingHours || business?.workingHours || [],
+    selectedInternalSpecialistRecord
+  );
+
+  const selectedDayObj =
+    upcomingDays.find(
+      (d) =>
+        normalizeJalaliDateKey(d.date) ===
+        normalizeJalaliDateKey(bookingDraft.dateJalali)
+    ) ?? upcomingDays[0];
+  const dayWorkingHour = findWorkingHourForDay(
+    effectiveWorkingHours,
+    selectedDayObj?.dayName
+  );
+
+  const normSelectedDate = toEnglishDigitsClient(
+    String(bookingDraft.dateJalali || '')
+  ).trim();
+
+  const buildBookedForDate = (targetDate: string) => {
+    if (!business) return [];
+    const normDate = toEnglishDigitsClient(String(targetDate || '')).trim();
+    return appointments
+      .filter((a) => {
+        if (a.status === AppointmentStatus.Cancelled) return false;
+        if (
+          toEnglishDigitsClient(String(a.dateJalali || '')).trim() !== normDate
+        ) {
+          return false;
+        }
+        if (activeLinkedSpecialistBusiness) {
+          return (
+            a.businessId === activeLinkedSpecialistBusiness.id ||
+            a.businessSlug === activeLinkedSpecialistBusiness.slug ||
+            (selectedSpecialist && a.specialistId === selectedSpecialist.id)
+          );
+        }
+        const sameBiz =
+          a.businessId === business.id || a.businessSlug === business.slug;
+        if (!sameBiz) return false;
+        if (selectedSpecialist && allHostSpecialists.length > 1) {
+          if (
+            a.specialistId &&
+            a.specialistId !== selectedSpecialist.id &&
+            a.specialistName !== selectedSpecialist.fullName
+          ) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .map((a) => ({
+        timeSlot: a.timeSlot,
+        durationMinutes:
+          a.durationMinutes && a.durationMinutes > 0 ? a.durationMinutes : 30,
+        status: a.status,
+      }));
+  };
+
+  const selectedDayBlocked = getBlockedIntervalsForDay(
+    (activeScheduleBusiness || business)?.blockedTimeSlots,
+    {
+      dateJalali: bookingDraft.dateJalali,
+      dayName: selectedDayObj?.dayName,
+      serviceId: primaryService?.id,
+      serviceIds: selectedServiceIds,
+    }
+  );
+
+  const effectiveMinAdvanceNoticeMinutes = Math.max(
+    0,
+    Math.round(
+      Number(
+        (activeScheduleBusiness || business)?.minAdvanceNoticeMinutes ??
+          business?.minAdvanceNoticeMinutes ??
+          0
+      ) || 0
+    )
+  );
+  const selectedDayOffsetFromToday = Math.max(
+    0,
+    upcomingDays.findIndex((d) => d.date === selectedDayObj?.date)
+  );
+
+  const slotSchedule = buildCustomerBookingTimeSlots({
+    dayWorkingHour,
+    serverSlots:
+      dataMode === 'real' && realSlots && realSlots.length > 0
+        ? realSlots
+        : null,
+    durationMinutes: totalSelectedDurationMinutes,
+    bookedAppointments: buildBookedForDate(normSelectedDate),
+    blockedIntervals: selectedDayBlocked,
+    minAdvanceNoticeMinutes: effectiveMinAdvanceNoticeMinutes,
+    dayOffsetFromToday: selectedDayOffsetFromToday,
+  });
+
+  const timeSlotOptions = slotSchedule.allSlots;
+  const effectiveDayWorkingHour = slotSchedule.effectiveWorkingHour;
+  const slotAvailabilitySignature = timeSlotOptions
+    .map((s) => `${s.time}:${s.available ? '1' : '0'}`)
+    .join('|');
+
+  useEffect(() => {
+    if (!business || isLoadingSlots) return;
+    if (!effectiveDayWorkingHour?.isOpen || timeSlotOptions.length === 0) {
+      if (bookingDraft.timeSlot) {
+        updateBookingDraft({ timeSlot: '' });
+      }
+      return;
+    }
+    const currentSelected = timeSlotOptions.find(
+      (s) =>
+        s.time === bookingDraft.timeSlot &&
+        s.available &&
+        isTimeSlotWithinWorkingHours(
+          s.time,
+          effectiveDayWorkingHour,
+          totalSelectedDurationMinutes
+        )
+    );
+    if (!currentSelected) {
+      const firstAvail = timeSlotOptions.find((s) => s.available);
+      const nextTime = firstAvail ? firstAvail.time : '';
+      if (nextTime !== bookingDraft.timeSlot) {
+        updateBookingDraft({ timeSlot: nextTime });
+      }
+    }
+  }, [
+    business?.id,
+    isLoadingSlots,
+    bookingDraft.dateJalali,
+    bookingDraft.timeSlot,
+    selectedSpecialist?.id,
+    totalSelectedDurationMinutes,
+    effectiveDayWorkingHour?.isOpen,
+    slotAvailabilitySignature,
   ]);
 
   // بررسی بازگشت از درگاه پرداخت زیبال درون همین مسیر مینیمال (/me/book/:slug)
@@ -1461,114 +1618,6 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     );
   }
 
-  const totalSelectedDurationMinutes = Math.max(
-    15,
-    selectedServicesSummary.totalDurationMinutes ||
-      primaryService?.durationMinutes ||
-      30
-  );
-
-  const selectedInternalSpecialistRecord =
-    !activeLinkedSpecialistBusiness && selectedSpecialist
-      ? specialists.find((sp) => sp.id === selectedSpecialist.id) ?? null
-      : null;
-
-  const effectiveWorkingHours = resolveEffectiveSpecialistWorkingHours(
-    activeScheduleBusiness?.workingHours || business.workingHours,
-    selectedInternalSpecialistRecord
-  );
-
-  const selectedDayObj =
-    upcomingDays.find((d) => d.date === bookingDraft.dateJalali) ??
-    upcomingDays[0];
-  const dayWorkingHour = findWorkingHourForDay(
-    effectiveWorkingHours,
-    selectedDayObj?.dayName
-  );
-
-  const normSelectedDate = toEnglishDigitsClient(
-    String(bookingDraft.dateJalali || '')
-  ).trim();
-
-  const buildBookedForDate = (targetDate: string) => {
-    const normDate = toEnglishDigitsClient(String(targetDate || '')).trim();
-    return appointments
-      .filter((a) => {
-        if (a.status === AppointmentStatus.Cancelled) return false;
-        if (
-          toEnglishDigitsClient(String(a.dateJalali || '')).trim() !== normDate
-        ) {
-          return false;
-        }
-        if (activeLinkedSpecialistBusiness) {
-          return (
-            a.businessId === activeLinkedSpecialistBusiness.id ||
-            a.businessSlug === activeLinkedSpecialistBusiness.slug ||
-            (selectedSpecialist && a.specialistId === selectedSpecialist.id)
-          );
-        }
-        const sameBiz =
-          a.businessId === business.id || a.businessSlug === business.slug;
-        if (!sameBiz) return false;
-        if (selectedSpecialist && allHostSpecialists.length > 1) {
-          if (
-            a.specialistId &&
-            a.specialistId !== selectedSpecialist.id &&
-            a.specialistName !== selectedSpecialist.fullName
-          ) {
-            return false;
-          }
-        }
-        return true;
-      })
-      .map((a) => ({
-        timeSlot: a.timeSlot,
-        durationMinutes:
-          a.durationMinutes && a.durationMinutes > 0 ? a.durationMinutes : 30,
-        status: a.status,
-      }));
-  };
-
-  const selectedDayBlocked = getBlockedIntervalsForDay(
-    (activeScheduleBusiness || business)?.blockedTimeSlots,
-    {
-      dateJalali: bookingDraft.dateJalali,
-      dayName: selectedDayObj?.dayName,
-      serviceId: primaryService?.id,
-    }
-  );
-
-  const effectiveMinAdvanceNoticeMinutes = Math.max(
-    0,
-    Math.round(
-      Number(
-        (activeScheduleBusiness || business)?.minAdvanceNoticeMinutes ??
-          business?.minAdvanceNoticeMinutes ??
-          0
-      ) || 0
-    )
-  );
-  const selectedDayOffsetFromToday = Math.max(
-    0,
-    upcomingDays.findIndex((d) => d.date === selectedDayObj?.date)
-  );
-
-  const slotSchedule = buildCustomerBookingTimeSlots({
-    dayWorkingHour,
-    serverSlots:
-      dataMode === 'real' && realSlots && realSlots.length > 0
-        ? realSlots
-        : null,
-    durationMinutes: totalSelectedDurationMinutes,
-    bookedAppointments: buildBookedForDate(normSelectedDate),
-    blockedIntervals: selectedDayBlocked,
-    minAdvanceNoticeMinutes: effectiveMinAdvanceNoticeMinutes,
-    dayOffsetFromToday: selectedDayOffsetFromToday,
-  });
-
-  const timeSlotOptions = slotSchedule.allSlots;
-  const effectiveDayWorkingHour = slotSchedule.effectiveWorkingHour;
-
   const upcomingDaysAvailability = upcomingDays.map((dayItem, dayIdx) => {
     const wh = findWorkingHourForDay(effectiveWorkingHours, dayItem.dayName);
     const blocked = getBlockedIntervalsForDay(
@@ -1577,6 +1626,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         dateJalali: dayItem.date,
         dayName: dayItem.dayName,
         serviceId: primaryService?.id,
+        serviceIds: selectedServiceIds,
       }
     );
     const daySchedule = buildCustomerBookingTimeSlots({
@@ -1897,6 +1947,24 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     if (isBlocked) {
       setFormError(
         'امکان رزرو آنلاین با این شماره موبایل در این مجموعه محدود شده است.'
+      );
+      return;
+    }
+
+    const blockedTimeViolation = findBlockedSlotViolation({
+      blockedTimeSlots: (activeScheduleBusiness || business)?.blockedTimeSlots,
+      dateJalali: bookingDraft.dateJalali,
+      dayName: selectedDayObj?.dayName,
+      timeSlot: bookingDraft.timeSlot,
+      durationMinutes: totalSelectedDurationMinutes,
+      serviceId: primaryService?.id,
+      serviceIds: selectedServiceIds,
+    });
+    if (blockedTimeViolation || !canProceedToPayment) {
+      setFormError(
+        blockedTimeViolation
+          ? `این بازه زمانی ${blockedTimeViolation} و امکان رزرو در آن وجود ندارد. لطفاً زمان دیگری انتخاب کنید.`
+          : 'ساعت انتخاب‌شده دیگر در دسترس نیست. لطفاً بازه زمانی دیگری انتخاب کنید.'
       );
       return;
     }

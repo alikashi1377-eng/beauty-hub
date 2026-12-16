@@ -78,6 +78,13 @@ import {
   MAX_SERVICE_TITLE_LEN,
   normalizeServerServiceSlug,
 } from '../../src/utils/serviceIntegrity';
+import {
+  findBlockedSlotViolation,
+  findBlockingReasonForSlot,
+  getBlockedIntervalsForDay,
+  sanitizeBlockedTimeSlots,
+} from '../../src/utils/timeBlockerLogic';
+import type { BlockedTimeSlotItem } from '../../src/types';
 
 export type VisualTheme = 'rose' | 'slate' | 'emerald' | 'violet';
 
@@ -3763,6 +3770,9 @@ function mergeBusinessRowWithExtra(
     lateCancellationPenaltyPercent: resolvedLateCancellationPenaltyPercent,
     minAdvanceNoticeMinutes: resolvedMinAdvanceNoticeMinutes,
     maxFutureBookingDays: resolvedMaxFutureBookingDays,
+    blockedTimeSlots: Array.isArray(extra.blockedTimeSlots)
+      ? sanitizeBlockedTimeSlots(extra.blockedTimeSlots)
+      : base.blockedTimeSlots,
     typeLabel: effectiveTypeLabel,
     categorySlug: effectiveCategoryResult.primaryCategorySlug,
     categorySlugs: effectiveCategoryResult.categorySlugs,
@@ -6412,12 +6422,16 @@ export async function updateBusinessProfileInDb(
       'lateCancellationPenaltyPercent',
       'minAdvanceNoticeMinutes',
       'maxFutureBookingDays',
+      'blockedTimeSlots',
       'workshopsAddonUnlocked',
       'workshopsAddonExpiresAtMs',
     ];
     for (const k of extKeys) {
       if (patch[k] !== undefined) {
-        extPatch[k] = patch[k];
+        extPatch[k] =
+          k === 'blockedTimeSlots'
+            ? sanitizeBlockedTimeSlots(patch[k])
+            : patch[k];
       }
     }
     if (Array.isArray(patch.categorySlugs) && patch.categorySlugs.length > 0) {
@@ -7778,6 +7792,8 @@ export async function createAppointmentInDb(
           .replace(/ي/g, 'ی')
           .replace(/ك/g, 'ک');
 
+      let blockedTimeSlotsFromMeta: BlockedTimeSlotItem[] = [];
+
       try {
         const metaRes = await client.query(
           `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
@@ -7789,6 +7805,9 @@ export async function createAppointmentInDb(
           typeof metaRes.rows[0].extra_json === 'object'
             ? (metaRes.rows[0].extra_json as Record<string, unknown>)
             : {};
+        blockedTimeSlotsFromMeta = sanitizeBlockedTimeSlots(
+          extraObj.blockedTimeSlots
+        );
         if (Array.isArray(extraObj.workingHours)) {
           const matchedDay = (
             extraObj.workingHours as Array<Record<string, unknown>>
@@ -7853,6 +7872,69 @@ export async function createAppointmentInDb(
 
       if (!inFirstShift && !inSecondShift) {
         throw new Error('OUTSIDE_BUSINESS_WORKING_HOURS');
+      }
+
+      if (blockedTimeSlotsFromMeta.length > 0) {
+        const candidateBlockServiceIds = Array.from(
+          new Set(
+            [
+              String(srv.external_id || ''),
+              String(srv.id || ''),
+              ...(Array.isArray(input.selectedServiceIds)
+                ? input.selectedServiceIds
+                : []),
+            ]
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        );
+        let durationForBlockedCheck = durationMinutes;
+        if (
+          Array.isArray(input.selectedServiceIds) &&
+          input.selectedServiceIds.length > 1
+        ) {
+          try {
+            const multiDurRes = await client.query(
+              `
+              SELECT duration_minutes
+              FROM services
+              WHERE business_id = $1
+                AND is_active = TRUE
+                AND (id::text = ANY($2::text[]) OR legacy_demo_id = ANY($2::text[]))
+              `,
+              [biz.id, candidateBlockServiceIds]
+            );
+            if (multiDurRes.rowCount && multiDurRes.rows.length > 0) {
+              const summed = multiDurRes.rows.reduce(
+                (acc, r) => acc + Math.max(15, Number(r.duration_minutes) || 0),
+                0
+              );
+              if (summed > durationForBlockedCheck) {
+                durationForBlockedCheck = summed;
+              }
+            }
+          } catch {
+            if (
+              typeof input.durationMinutes === 'number' &&
+              Number.isFinite(input.durationMinutes) &&
+              input.durationMinutes > durationForBlockedCheck
+            ) {
+              durationForBlockedCheck = Math.round(input.durationMinutes);
+            }
+          }
+        }
+        const blockedViolation = findBlockedSlotViolation({
+          blockedTimeSlots: blockedTimeSlotsFromMeta,
+          dateJalali: dateJalaliRaw,
+          dayName,
+          timeSlot: timeSlotRaw,
+          durationMinutes: durationForBlockedCheck,
+          serviceId: String(srv.external_id || ''),
+          serviceIds: candidateBlockServiceIds,
+        });
+        if (blockedViolation) {
+          throw new Error('TIME_SLOT_BLOCKED_BY_SALON');
+        }
       }
 
       // بررسی تعطیلات سالن، مرخصی متخصص و بازه‌های استثنای ساعتی در جدول business_time_exceptions
@@ -10443,12 +10525,66 @@ export async function getAdminOverviewPayloadInDb(
  * محاسبه بازه‌های زمانی آزاد و اشغال‌شده یک کسب‌وکار/متخصص در یک تاریخ مشخص
  * بر اساس جدول ساعات کاری (business_working_hours) و نوبت‌های فعال (PENDING, CONFIRMED)
  */
+export async function assertSlotNotBlockedByTimeBlockerInDb(
+  pool: Pool,
+  params: {
+    businessId?: string;
+    businessSlug?: string;
+    dateJalali?: string;
+    timeSlot?: string;
+    durationMinutes?: number;
+    serviceId?: string;
+    serviceIds?: string[];
+  }
+): Promise<void> {
+  const bizIdentifier = String(
+    params.businessSlug || params.businessId || ''
+  ).trim();
+  const dateJalaliRaw = String(params.dateJalali || '').trim();
+  const timeSlotRaw = String(params.timeSlot || '').trim();
+  if (!bizIdentifier || !dateJalaliRaw || !timeSlotRaw) return;
+
+  const client = await pool.connect();
+  try {
+    const biz = await resolveBusinessUuid(client, bizIdentifier);
+    const metaRes = await client.query(
+      `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
+      [biz.id]
+    );
+    const extraObj =
+      metaRes.rowCount &&
+      metaRes.rows[0]?.extra_json &&
+      typeof metaRes.rows[0].extra_json === 'object'
+        ? (metaRes.rows[0].extra_json as Record<string, unknown>)
+        : {};
+    const blockedSlots = sanitizeBlockedTimeSlots(extraObj.blockedTimeSlots);
+    if (blockedSlots.length === 0) return;
+
+    const { dayName } = jalaliDateToIranDayOfWeek(dateJalaliRaw);
+    const violation = findBlockedSlotViolation({
+      blockedTimeSlots: blockedSlots,
+      dateJalali: dateJalaliRaw,
+      dayName,
+      timeSlot: timeSlotRaw,
+      durationMinutes: Math.max(15, Number(params.durationMinutes) || 30),
+      serviceId: params.serviceId,
+      serviceIds: params.serviceIds,
+    });
+    if (violation) {
+      throw new Error('TIME_SLOT_BLOCKED_BY_SALON');
+    }
+  } finally {
+    client.release();
+  }
+}
+
 export async function getBusinessAvailabilityInDb(
   pool: Pool,
   businessSlugOrId: string,
   dateJalaliRaw: string,
   serviceIdRaw?: string,
-  specialistIdRaw?: string
+  specialistIdRaw?: string,
+  serviceIdsRaw?: string[]
 ): Promise<BusinessAvailabilityPayload> {
   const trimmedDate = (dateJalaliRaw ?? '').trim();
   if (!trimmedDate) {
@@ -10467,6 +10603,7 @@ export async function getBusinessAvailabilityInDb(
 
     let durationMinutes = 60;
     let targetServiceUuid: string | null = null;
+    const candidateServiceIdsForBlock = new Set<string>();
     if (serviceIdRaw !== undefined && serviceIdRaw.trim() !== '') {
       const srvRes = await client.query(
         `
@@ -10483,7 +10620,47 @@ export async function getBusinessAvailabilityInDb(
         throw new Error('SERVICE_NOT_FOUND_FOR_BUSINESS');
       }
       targetServiceUuid = String(srvRes.rows[0].id);
+      candidateServiceIdsForBlock.add(targetServiceUuid);
+      candidateServiceIdsForBlock.add(String(srvRes.rows[0].external_id));
       durationMinutes = Number(srvRes.rows[0].duration_minutes);
+    }
+
+    const cleanExtraServiceIds = Array.isArray(serviceIdsRaw)
+      ? Array.from(
+          new Set(
+            serviceIdsRaw.map((id) => String(id || '').trim()).filter(Boolean)
+          )
+        )
+      : [];
+    for (const sid of cleanExtraServiceIds) {
+      candidateServiceIdsForBlock.add(sid);
+    }
+    if (cleanExtraServiceIds.length > 1) {
+      try {
+        const multiSrvRes = await client.query(
+          `
+          SELECT id, COALESCE(legacy_demo_id, id::text) AS external_id, duration_minutes
+          FROM services
+          WHERE business_id = $1
+            AND is_active = TRUE
+            AND (id::text = ANY($2::text[]) OR legacy_demo_id = ANY($2::text[]))
+          `,
+          [biz.id, cleanExtraServiceIds]
+        );
+        if (multiSrvRes.rowCount && multiSrvRes.rows.length > 0) {
+          let summed = 0;
+          for (const row of multiSrvRes.rows) {
+            candidateServiceIdsForBlock.add(String(row.id));
+            candidateServiceIdsForBlock.add(String(row.external_id));
+            summed += Math.max(15, Number(row.duration_minutes) || 0);
+          }
+          if (summed > 0) {
+            durationMinutes = summed;
+          }
+        }
+      } catch {
+        // ignore in stripped test mocks
+      }
     }
 
     let targetSpecialistUuid: string | null = null;
@@ -10583,6 +10760,7 @@ export async function getBusinessAvailabilityInDb(
 
     let minAdvanceNoticeMinutes = 0;
     let maxFutureBookingDays: number | null = null;
+    let blockedTimeSlotsForBiz: BlockedTimeSlotItem[] = [];
 
     try {
       const metaRes = await client.query(
@@ -10595,6 +10773,9 @@ export async function getBusinessAvailabilityInDb(
         typeof metaRes.rows[0].extra_json === 'object'
           ? (metaRes.rows[0].extra_json as Record<string, unknown>)
           : {};
+      blockedTimeSlotsForBiz = sanitizeBlockedTimeSlots(
+        extraObj.blockedTimeSlots
+      );
       const parsedMinNotice = Number(extraObj.minAdvanceNoticeMinutes);
       if (Number.isFinite(parsedMinNotice) && parsedMinNotice > 0) {
         minAdvanceNoticeMinutes = Math.min(10080, Math.round(parsedMinNotice));
@@ -10694,6 +10875,16 @@ export async function getBusinessAvailabilityInDb(
     if (exceptions.isBusinessClosedAllDay || exceptions.hasInvalidExceptionRow) {
       isOpen = false;
     }
+
+    const blockedIntervalsForDay = getBlockedIntervalsForDay(
+      blockedTimeSlotsForBiz,
+      {
+        dateJalali,
+        dayName,
+        serviceId: serviceIdRaw,
+        serviceIds: Array.from(candidateServiceIdsForBlock),
+      }
+    );
 
     // دریافت نوبت‌های فعال در آن تاریخ برای بررسی تداخل زمانی
     const aptQueryParams: unknown[] = [biz.id];
@@ -10864,6 +11055,19 @@ export async function getBusinessAvailabilityInDb(
               (matchedException.specialistId
                 ? 'مرخصی متخصص'
                 : 'خارج از ساعت کاری'),
+          };
+        }
+
+        const blockedSlotReason = findBlockingReasonForSlot(
+          startMins,
+          durationMinutes,
+          blockedIntervalsForDay
+        );
+        if (blockedSlotReason) {
+          return {
+            time: label,
+            available: false,
+            reason: blockedSlotReason,
           };
         }
 

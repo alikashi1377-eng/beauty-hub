@@ -45,7 +45,10 @@ import {
   normalizeDiscountCode,
   validateAndCalculateDiscount,
 } from '../../utils/discountCodeLogic';
-import { getBlockedIntervalsForDay } from '../../utils/timeBlockerLogic';
+import {
+  findBlockedSlotViolation,
+  getBlockedIntervalsForDay,
+} from '../../utils/timeBlockerLogic';
 import { doesServiceBelongToBusiness } from '../../utils/serviceIntegrity';
 import {
   buildCustomerBookingTimeSlots,
@@ -647,6 +650,8 @@ export const BookingStepPage: React.FC = () => {
     setActiveStepIndicator(step);
   };
 
+  const selectedServiceIdsKey = (bookingDraft.serviceIds ?? []).join(',');
+
   useEffect(() => {
     if (dataMode !== 'real' || !activeScheduleBusiness) {
       setRealSlots(null);
@@ -658,6 +663,9 @@ export const BookingStepPage: React.FC = () => {
       .fetchBusinessAvailability(activeScheduleBusiness.slug, {
         dateJalali: bookingDraft.dateJalali,
         serviceId: primarySelectedService?.id,
+        serviceIds: bookingDraft.serviceIds?.length
+          ? bookingDraft.serviceIds
+          : undefined,
         specialistId: activeLinkedSpecialistBusiness
           ? undefined
           : selectedSpecialist?.id,
@@ -671,9 +679,9 @@ export const BookingStepPage: React.FC = () => {
           );
           if (!currentSelected) {
             const firstAvailable = res.data.slots.find((s) => s.available);
-            if (firstAvailable) {
-              updateBookingDraft({ timeSlot: firstAvailable.time });
-            }
+            updateBookingDraft({
+              timeSlot: firstAvailable ? firstAvailable.time : '',
+            });
           }
         }
       })
@@ -697,6 +705,7 @@ export const BookingStepPage: React.FC = () => {
     activeLinkedSpecialistBusiness?.id,
     bookingDraft.dateJalali,
     primarySelectedService?.id,
+    selectedServiceIdsKey,
     selectedSpecialist?.id,
   ]);
 
@@ -721,7 +730,11 @@ export const BookingStepPage: React.FC = () => {
   );
   const selectedDayIdx = Math.max(
     0,
-    upcomingDays.findIndex((d) => d.date === bookingDraft.dateJalali)
+    upcomingDays.findIndex(
+      (d) =>
+        normalizeJalaliDateKey(d.date) ===
+        normalizeJalaliDateKey(bookingDraft.dateJalali)
+    )
   );
   const selectedDayObj = upcomingDays[selectedDayIdx] ?? upcomingDays[0];
   const dayWorkingHour = findWorkingHourForDay(
@@ -797,6 +810,7 @@ export const BookingStepPage: React.FC = () => {
       dateJalali: bookingDraft.dateJalali,
       dayName: selectedDayObj?.dayName,
       serviceId: primarySelectedService?.id,
+      serviceIds: bookingDraft.serviceIds,
     }
   );
 
@@ -812,6 +826,9 @@ export const BookingStepPage: React.FC = () => {
   });
   const timeSlotOptions = slotSchedule.allSlots;
   const effectiveDayWorkingHour = slotSchedule.effectiveWorkingHour;
+  const slotAvailabilitySignature = timeSlotOptions
+    .map((s) => `${s.time}:${s.available ? '1' : '0'}`)
+    .join('|');
   const dayBreakLabel = formatWorkingHourBreakLabel(effectiveDayWorkingHour);
   const canProceedToConfirm = Boolean(
     !isLoadingSlots &&
@@ -932,6 +949,7 @@ export const BookingStepPage: React.FC = () => {
         dateJalali: dayItem.date,
         dayName: dayItem.dayName,
         serviceId: primarySelectedService?.id,
+        serviceIds: bookingDraft.serviceIds,
       }
     );
 
@@ -1001,6 +1019,7 @@ export const BookingStepPage: React.FC = () => {
     effectiveDayWorkingHour?.hasBreak,
     effectiveDayWorkingHour?.secondOpenTime,
     effectiveDayWorkingHour?.secondCloseTime,
+    slotAvailabilitySignature,
   ]);
 
   const salonAvatar =
@@ -2633,6 +2652,25 @@ export const BookingConfirmPage: React.FC = () => {
     ) {
       setFormError(
         'زمان انتخاب‌شده در ساعات استراحت یا روز تعطیل کسب‌وکار قرار دارد. لطفاً به مرحله انتخاب زمان برگردید و ساعت دیگری انتخاب کنید.'
+      );
+      return false;
+    }
+    const scheduleBizForConfirm =
+      (bookingDraft.linkedSpecialistBusinessId
+        ? businesses.find((b) => b.id === bookingDraft.linkedSpecialistBusinessId)
+        : undefined) || business;
+    const confirmBlockedReason = findBlockedSlotViolation({
+      blockedTimeSlots: scheduleBizForConfirm?.blockedTimeSlots,
+      dateJalali: bookingDraft.dateJalali,
+      dayName: matchedCalDay?.dayName,
+      timeSlot: bookingDraft.timeSlot,
+      durationMinutes: confirmDuration,
+      serviceId: service.id,
+      serviceIds: bookingDraft.serviceIds,
+    });
+    if (confirmBlockedReason) {
+      setFormError(
+        `بازه زمانی انتخاب‌شده (${confirmBlockedReason}) توسط سالن بسته شده است. لطفاً به مرحله انتخاب زمان برگردید و ساعت دیگری انتخاب کنید.`
       );
       return false;
     }

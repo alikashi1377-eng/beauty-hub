@@ -21,7 +21,8 @@ export interface ManualBookingSlotOption {
   endMinutes: number;
   endLabel: string;
   available: boolean;
-  reason?: 'BOOKED' | 'OUTSIDE_HOURS';
+  reason?: 'BOOKED' | 'OUTSIDE_HOURS' | 'BLOCKED';
+  blockedReason?: string;
   conflictingAppointment?: AppointmentItem;
 }
 
@@ -236,6 +237,11 @@ export function buildManualBookingSlots(params: {
   specialistName?: string;
   totalSpecialistsCount?: number;
   allowOutsideWorkingHours?: boolean;
+  blockedIntervals?: Array<{
+    start: number;
+    end: number;
+    title?: string;
+  }>;
 }): ManualBookingSlotOption[] {
   const effective = resolveEffectiveWorkingHour(params.dayWorkingHour);
   const duration = Math.max(15, Number(params.durationMinutes) || 30);
@@ -310,6 +316,26 @@ export function buildManualBookingSlots(params: {
           reason: 'OUTSIDE_HOURS',
         });
         continue;
+      }
+
+      if (!params.allowOutsideWorkingHours && Array.isArray(params.blockedIntervals)) {
+        const matchedBlock = params.blockedIntervals.find(
+          (iv) => m < iv.end && endMinutes > iv.start
+        );
+        if (matchedBlock) {
+          results.push({
+            time,
+            startMinutes: m,
+            endMinutes,
+            endLabel,
+            available: false,
+            reason: 'BLOCKED',
+            blockedReason: matchedBlock.title
+              ? `بسته‌شده (${matchedBlock.title})`
+              : 'بسته‌شده توسط سالن',
+          });
+          continue;
+        }
       }
 
       const conflict = findSlotConflict({

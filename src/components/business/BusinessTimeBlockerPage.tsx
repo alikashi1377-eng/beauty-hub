@@ -101,7 +101,7 @@ export const BusinessTimeBlockerPage: React.FC = () => {
     );
   };
 
-  const handleCreateBlock = (e: React.FormEvent) => {
+  const handleCreateBlock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentBusiness) return;
 
@@ -137,32 +137,42 @@ export const BusinessTimeBlockerPage: React.FC = () => {
     };
 
     const nextBlocks = [newBlock, ...savedBlocks];
-    updateBusinessProfile(currentBusiness.id, {
-      blockedTimeSlots: nextBlocks,
-    });
-    setTitle('');
-    showToast(
-      `ساعت ${validation.normalizedStart} تا ${validation.normalizedEnd} با موفقیت بسته شد ✓`
+    const saved = await updateBusinessProfile(
+      currentBusiness.id,
+      { blockedTimeSlots: nextBlocks },
+      { silentToast: true }
     );
+    if (saved) {
+      setTitle('');
+      showToast(
+        `ساعت ${validation.normalizedStart} تا ${validation.normalizedEnd} با موفقیت بسته شد ✓`
+      );
+    }
   };
 
-  const handleToggleBlockActive = (blockId: string) => {
+  const handleToggleBlockActive = async (blockId: string) => {
     if (!currentBusiness) return;
     const nextBlocks = savedBlocks.map((b) =>
       b.id === blockId ? { ...b, isActive: !b.isActive } : b
     );
-    updateBusinessProfile(currentBusiness.id, {
-      blockedTimeSlots: nextBlocks,
-    });
+    await updateBusinessProfile(
+      currentBusiness.id,
+      { blockedTimeSlots: nextBlocks },
+      { silentToast: true }
+    );
   };
 
-  const handleDeleteBlock = (blockId: string) => {
+  const handleDeleteBlock = async (blockId: string) => {
     if (!currentBusiness) return;
     const nextBlocks = savedBlocks.filter((b) => b.id !== blockId);
-    updateBusinessProfile(currentBusiness.id, {
-      blockedTimeSlots: nextBlocks,
-    });
-    showToast('بازه ساعت بسته‌شده حذف شد.');
+    const saved = await updateBusinessProfile(
+      currentBusiness.id,
+      { blockedTimeSlots: nextBlocks },
+      { silentToast: true }
+    );
+    if (saved) {
+      showToast('بازه ساعت بسته‌شده حذف شد.');
+    }
   };
 
   return (

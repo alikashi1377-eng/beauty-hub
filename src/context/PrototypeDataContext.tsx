@@ -153,6 +153,7 @@ import {
   shouldAllowAuthModalOpen,
   upsertCustomerOnManualBooking,
 } from '../utils/panelBusinessLogic';
+import { findBlockedSlotViolation } from '../utils/timeBlockerLogic';
 import {
   AccountRoleChoice,
   AuthFlowScreen,
@@ -8767,6 +8768,27 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         biz.ownerName ||
         biz.name;
 
+      if (!input.allowOutsideHours && biz.blockedTimeSlots?.length) {
+        const calDayForManual = getUpcomingJalaliDays(60).find(
+          (d) =>
+            normalizeJalaliDateKey(d.dateJalali) ===
+            normalizeJalaliDateKey(dateJalali)
+        );
+        const blockedViolation = findBlockedSlotViolation({
+          blockedTimeSlots: biz.blockedTimeSlots,
+          dateJalali,
+          dayName: calDayForManual?.dayName,
+          timeSlot,
+          durationMinutes,
+          serviceId: input.serviceId,
+        });
+        if (blockedViolation) {
+          const error = `این بازه زمانی (${blockedViolation}) توسط سالن بسته شده است. برای ثبت استثنایی، گزینه ثبت خارج از ساعت را فعال کنید.`;
+          showToast(error, 'danger');
+          return { ok: false, error };
+        }
+      }
+
       // قفل ضدتداخل دقیق: هیچ نوبت دستی یا آنلاینی نباید با نوبت فعال دیگری هم‌پوشانی داشته باشد
       const conflict = findSlotConflict({
         appointments,
@@ -11415,6 +11437,42 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         throw new Error(msg);
       }
     }
+
+    const simBlockedDay = getUpcomingJalaliDays(30).find(
+      (d) =>
+        normalizeJalaliDateKey(d.dateJalali) ===
+        normalizeJalaliDateKey(effectiveDraft.dateJalali)
+    );
+    const simBlockedDuration = Math.max(
+      15,
+      summary.totalDurationMinutes || primarySrv?.durationMinutes || 30
+    );
+    const simBlockedServiceIds = Array.from(
+      new Set(
+        [
+          primarySrv?.id,
+          effectiveDraft.serviceId,
+          ...(effectiveDraft.serviceIds ?? []),
+          ...summary.selectedServices.map((s) => s.id),
+        ]
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const simBlockedReason = findBlockedSlotViolation({
+      blockedTimeSlots: effectiveOwnerBiz?.blockedTimeSlots,
+      dateJalali: effectiveDraft.dateJalali,
+      dayName: simBlockedDay?.dayName,
+      timeSlot: effectiveDraft.timeSlot,
+      durationMinutes: simBlockedDuration,
+      serviceId: primarySrv?.id || effectiveDraft.serviceId,
+      serviceIds: simBlockedServiceIds,
+    });
+    if (simBlockedReason) {
+      const msg = `این بازه زمانی ${simBlockedReason} و امکان ثبت رزرو در آن وجود ندارد. لطفاً ساعت دیگری انتخاب کنید.`;
+      showToast(msg, 'danger');
+      throw new Error(msg);
+    }
     const resolvedRawTotalServicePrice =
       summary.totalPriceToman ||
       bizServices[0]?.priceToman ||
@@ -11954,6 +12012,51 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       effectiveDraft.serviceIds ?? [],
       effectiveDraft.serviceId
     );
+    const linkedSpecForBlockCheck =
+      effectiveDraft.linkedSpecialistBusinessId
+        ? businesses.find(
+            (b) => b.id === effectiveDraft.linkedSpecialistBusinessId
+          )
+        : undefined;
+    const scheduleOwnerForBlockCheck = linkedSpecForBlockCheck || biz;
+    if (
+      !paymentMeta?.prePersistedAppointment?.id &&
+      scheduleOwnerForBlockCheck?.blockedTimeSlots?.length
+    ) {
+      const submitCalDay = getUpcomingJalaliDays(30).find(
+        (d) =>
+          normalizeJalaliDateKey(d.dateJalali) ===
+          normalizeJalaliDateKey(effectiveDraft.dateJalali)
+      );
+      const submitBlockedServiceIds = Array.from(
+        new Set(
+          [
+            effectiveDraft.serviceId,
+            ...(effectiveDraft.serviceIds ?? []),
+            ...summary.selectedServices.map((s) => s.id),
+          ]
+            .map((id) => String(id || '').trim())
+            .filter(Boolean)
+        )
+      );
+      const submitBlockedReason = findBlockedSlotViolation({
+        blockedTimeSlots: scheduleOwnerForBlockCheck.blockedTimeSlots,
+        dateJalali: effectiveDraft.dateJalali,
+        dayName: submitCalDay?.dayName,
+        timeSlot: effectiveDraft.timeSlot,
+        durationMinutes:
+          summary.totalDurationMinutes ||
+          summary.selectedServices[0]?.durationMinutes ||
+          60,
+        serviceId: effectiveDraft.serviceId,
+        serviceIds: submitBlockedServiceIds,
+      });
+      if (submitBlockedReason) {
+        const msg = `این بازه زمانی ${submitBlockedReason} و امکان ثبت رزرو در آن وجود ندارد. لطفاً ساعت دیگری انتخاب کنید.`;
+        showToast(msg, 'danger');
+        throw new Error(msg);
+      }
+    }
     const resolvedSubmitRawPrice =
       summary.totalPriceToman ||
       bizServices[0]?.priceToman ||

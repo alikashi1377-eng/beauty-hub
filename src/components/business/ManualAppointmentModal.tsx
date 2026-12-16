@@ -38,6 +38,7 @@ import {
 } from '../../utils/manualBookingEngine';
 import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
 import { extractCustomerMobile11 } from '../../utils/panelBusinessLogic';
+import { getBlockedIntervalsForDay } from '../../utils/timeBlockerLogic';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { FormField } from '../ui/FormField';
@@ -366,6 +367,24 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     [specialists, selectedSpecialistId]
   );
 
+  const dayBlockedIntervals = useMemo(
+    () =>
+      getBlockedIntervalsForDay(business?.blockedTimeSlots, {
+        dateJalali: selectedDateJalali,
+        dayName: selectedDayMeta?.dayName,
+        serviceId:
+          selectedServiceId && selectedServiceId !== 'CUSTOM'
+            ? selectedServiceId
+            : undefined,
+      }),
+    [
+      business?.blockedTimeSlots,
+      selectedDateJalali,
+      selectedDayMeta?.dayName,
+      selectedServiceId,
+    ]
+  );
+
   const slotOptions = useMemo(
     () =>
       buildManualBookingSlots({
@@ -380,6 +399,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
         specialistName: selectedSpecialist?.fullName,
         totalSpecialistsCount: Math.max(1, specialists.length),
         allowOutsideWorkingHours: allowOutsideHours,
+        blockedIntervals: dayBlockedIntervals,
       }),
     [
       dayWorkingHour,
@@ -393,6 +413,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
       selectedSpecialist?.fullName,
       specialists.length,
       allowOutsideHours,
+      dayBlockedIntervals,
     ]
   );
 
@@ -1286,6 +1307,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                   const isSelected =
                     slot.available && selectedTimeSlot === slot.time;
                   const isBooked = slot.reason === 'BOOKED';
+                  const isBlocked = slot.reason === 'BLOCKED';
                   return (
                     <button
                       key={slot.time}
@@ -1293,14 +1315,22 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                       disabled={!slot.available}
                       data-manual-slot={slot.time}
                       data-slot-status={
-                        slot.available ? 'free' : isBooked ? 'booked' : 'outside'
+                        slot.available
+                          ? 'free'
+                          : isBooked
+                            ? 'booked'
+                            : isBlocked
+                              ? 'blocked'
+                              : 'outside'
                       }
                       title={
                         isBooked && slot.conflictingAppointment
                           ? `اشغال توسط ${slot.conflictingAppointment.customerName} (${slot.conflictingAppointment.serviceTitle})`
-                          : slot.reason === 'OUTSIDE_HOURS'
-                            ? 'مدت خدمت از ساعت پایان شیفت بیشتر است'
-                            : `انتخاب ساعت ${slot.time} تا ${slot.endLabel}`
+                          : isBlocked
+                            ? slot.blockedReason || 'بسته‌شده توسط سالن'
+                            : slot.reason === 'OUTSIDE_HOURS'
+                              ? 'مدت خدمت از ساعت پایان شیفت بیشتر است'
+                              : `انتخاب ساعت ${slot.time} تا ${slot.endLabel}`
                       }
                       onClick={() => {
                         if (slot.available) setSelectedTimeSlot(slot.time);
@@ -1310,7 +1340,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                           ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-xs cursor-pointer'
                           : slot.available
                             ? 'bg-white text-[#1E1B2E] border-[#CBD5E1] hover:border-[#0057FF] hover:bg-[#EFF6FF] cursor-pointer'
-                            : isBooked
+                            : isBooked || isBlocked
                               ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA] cursor-not-allowed opacity-80'
                               : 'bg-[#F8FAFC] text-[#94A3B8] border-[#E2E8F0] cursor-not-allowed opacity-60'
                       }`}
@@ -1326,6 +1356,11 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                               ' '
                             )[0] || 'رزرو شده'}
                           </span>
+                        </span>
+                      ) : isBlocked ? (
+                        <span className="mt-0.5 inline-flex items-center justify-center gap-0.5 text-[9px] font-bold text-[#B91C1C]">
+                          <Lock className="w-2.5 h-2.5 shrink-0" />
+                          <span>بسته‌شده</span>
                         </span>
                       ) : slot.reason === 'OUTSIDE_HOURS' ? (
                         <span className="block text-[9px] mt-0.5">

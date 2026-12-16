@@ -71,8 +71,66 @@ export function normalizePersianWeekdayName(raw?: string): string {
     .trim()
     .replace(/\u200c/g, '')
     .replace(/\s+/g, '')
-    .replace('ي', 'ی')
-    .replace('ك', 'ک');
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک');
+}
+
+export function sanitizeBlockedTimeSlots(raw: unknown): BlockedTimeSlotItem[] {
+  if (!Array.isArray(raw)) return [];
+  const results: BlockedTimeSlotItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = String(obj.id || '').trim();
+    const mode: BlockedTimeMode =
+      obj.mode === 'WEEKLY' ? 'WEEKLY' : 'SINGLE_DAY';
+    const startMin = parseTimeToMinutes(String(obj.startTime || ''));
+    const endMin = parseTimeToMinutes(String(obj.endTime || ''));
+    if (!id || startMin < 0 || endMin <= startMin) continue;
+    const scope =
+      obj.scope === 'SPECIFIC_SERVICES' ? 'SPECIFIC_SERVICES' : 'ALL';
+    const serviceIds =
+      scope === 'SPECIFIC_SERVICES' && Array.isArray(obj.serviceIds)
+        ? Array.from(
+            new Set(
+              obj.serviceIds
+                .map((sid) => String(sid || '').trim())
+                .filter(Boolean)
+            )
+          )
+        : undefined;
+    const weekdays =
+      mode === 'WEEKLY' && Array.isArray(obj.weekdays)
+        ? Array.from(
+            new Set(
+              obj.weekdays.map((wd) => String(wd || '').trim()).filter(Boolean)
+            )
+          )
+        : undefined;
+    const dateJalali =
+      mode === 'SINGLE_DAY' && typeof obj.dateJalali === 'string'
+        ? obj.dateJalali.trim()
+        : undefined;
+    if (mode === 'SINGLE_DAY' && !dateJalali) continue;
+    if (mode === 'WEEKLY' && (!weekdays || weekdays.length === 0)) continue;
+    results.push({
+      id,
+      title: String(obj.title || 'ساعت بسته‌شده').trim() || 'ساعت بسته‌شده',
+      mode,
+      dateJalali,
+      weekdays,
+      startTime: formatMinutesToPersianTime(startMin),
+      endTime: formatMinutesToPersianTime(endMin),
+      scope,
+      serviceIds,
+      isActive: obj.isActive !== undefined ? Boolean(obj.isActive) : true,
+      createdAtMs:
+        typeof obj.createdAtMs === 'number' && Number.isFinite(obj.createdAtMs)
+          ? obj.createdAtMs
+          : Date.now(),
+    });
+  }
+  return results;
 }
 
 export function doesBlockedSlotApplyToDay(
@@ -81,16 +139,25 @@ export function doesBlockedSlotApplyToDay(
     dateJalali?: string;
     dayName?: string;
     serviceId?: string;
+    serviceIds?: string[];
   }
 ): boolean {
   if (!block || !block.isActive) return false;
 
+  const candidateServiceIds = Array.from(
+    new Set(
+      [context.serviceId, ...(context.serviceIds ?? [])]
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+
   if (
     block.scope === 'SPECIFIC_SERVICES' &&
-    context.serviceId &&
+    candidateServiceIds.length > 0 &&
     Array.isArray(block.serviceIds) &&
     block.serviceIds.length > 0 &&
-    !block.serviceIds.includes(context.serviceId)
+    !candidateServiceIds.some((sid) => block.serviceIds!.includes(sid))
   ) {
     return false;
   }
@@ -104,7 +171,11 @@ export function doesBlockedSlotApplyToDay(
   }
 
   if (block.mode === 'WEEKLY') {
-    if (!context.dayName || !Array.isArray(block.weekdays) || block.weekdays.length === 0) {
+    if (
+      !context.dayName ||
+      !Array.isArray(block.weekdays) ||
+      block.weekdays.length === 0
+    ) {
       return false;
     }
     const targetDay = normalizePersianWeekdayName(context.dayName);
@@ -122,6 +193,7 @@ export function getBlockedIntervalsForDay(
     dateJalali?: string;
     dayName?: string;
     serviceId?: string;
+    serviceIds?: string[];
   }
 ): BlockedTimeInterval[] {
   if (!Array.isArray(blocks) || blocks.length === 0) return [];
@@ -155,6 +227,30 @@ export function findBlockingReasonForSlot(
   );
   if (!match) return null;
   return match.title ? `بسته‌شده (${match.title})` : 'بسته‌شده توسط سالن';
+}
+
+export function findBlockedSlotViolation(params: {
+  blockedTimeSlots?: BlockedTimeSlotItem[];
+  dateJalali?: string;
+  dayName?: string;
+  timeSlot?: string;
+  durationMinutes?: number;
+  serviceId?: string;
+  serviceIds?: string[];
+}): string | null {
+  const startMin = parseTimeToMinutes(String(params.timeSlot || ''));
+  if (startMin < 0) return null;
+  const intervals = getBlockedIntervalsForDay(params.blockedTimeSlots, {
+    dateJalali: params.dateJalali,
+    dayName: params.dayName,
+    serviceId: params.serviceId,
+    serviceIds: params.serviceIds,
+  });
+  return findBlockingReasonForSlot(
+    startMin,
+    Math.max(15, Number(params.durationMinutes) || 30),
+    intervals
+  );
 }
 
 export interface ValidateBlockedTimeInput {

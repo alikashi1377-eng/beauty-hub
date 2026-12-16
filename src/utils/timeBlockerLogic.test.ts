@@ -135,3 +135,101 @@ test('validateBlockedTimeSlotInput rejects inverted times and missing schedule',
   });
   assert.equal(ok.valid, true);
 });
+
+test('multi-service SPECIFIC_SERVICES scope blocks if any selected service matches and findBlockedSlotViolation catches partial overlap', async () => {
+  const { findBlockedSlotViolation, sanitizeBlockedTimeSlots } = await import(
+    './timeBlockerLogic'
+  );
+  const { buildManualBookingSlots } = await import('./manualBookingEngine');
+
+  const sanitized = sanitizeBlockedTimeSlots([
+    {
+      id: 'blk-multi',
+      title: 'استراحت ناخن‌کار',
+      mode: 'WEEKLY',
+      weekdays: ['یک‌شنبه'],
+      startTime: '14:00',
+      endTime: '16:00',
+      scope: 'SPECIFIC_SERVICES',
+      serviceIds: ['srv-nail'],
+      isActive: true,
+      createdAtMs: 100,
+    },
+    {
+      id: 'invalid-inverted',
+      title: 'نامعتبر',
+      mode: 'SINGLE_DAY',
+      dateJalali: '۱۴۰۵/۰۹/۱۶',
+      startTime: '16:00',
+      endTime: '14:00',
+      scope: 'ALL',
+      isActive: true,
+      createdAtMs: 101,
+    },
+  ]);
+
+  assert.equal(sanitized.length, 1);
+
+  // انتخاب همزمان دو خدمت (مو + ناخن) باید ساعت ۱۳:۳۰ با مدت ۶۰ دقیقه (تا ۱۴:۳۰) را مسدود کند
+  const multiViolation = findBlockedSlotViolation({
+    blockedTimeSlots: sanitized,
+    dayName: 'یکشنبه',
+    timeSlot: '۱۳:۳۰',
+    durationMinutes: 60,
+    serviceId: 'srv-hair',
+    serviceIds: ['srv-hair', 'srv-nail'],
+  });
+  assert.match(multiViolation || '', /استراحت ناخن‌کار/);
+
+  // انتخاب فقط خدمت مو نباید مسدود شود
+  const hairOnlyViolation = findBlockedSlotViolation({
+    blockedTimeSlots: sanitized,
+    dayName: 'یکشنبه',
+    timeSlot: '۱۴:۰۰',
+    durationMinutes: 60,
+    serviceId: 'srv-hair',
+    serviceIds: ['srv-hair'],
+  });
+  assert.equal(hairOnlyViolation, null);
+
+  // بررسی اعمال در نوبت‌دهی دستی (وقتی allowOutsideWorkingHours فعال نیست)
+  const blockedIntervals = getBlockedIntervalsForDay(sanitized, {
+    dayName: 'یکشنبه',
+    serviceIds: ['srv-nail'],
+  });
+  const manualNormal = buildManualBookingSlots({
+    dayWorkingHour: {
+      dayName: 'یکشنبه',
+      isOpen: true,
+      openTime: '۱۰:۰۰',
+      closeTime: '۱۸:۰۰',
+    },
+    appointments: [],
+    businessId: 'biz-1',
+    dateJalali: '۱۴۰۵/۰۹/۱۷',
+    durationMinutes: 60,
+    blockedIntervals,
+    allowOutsideWorkingHours: false,
+  });
+  const slot14Normal = manualNormal.find((s) => s.time === '۱۴:۰۰');
+  assert.equal(slot14Normal?.available, false);
+  assert.equal(slot14Normal?.reason, 'BLOCKED');
+
+  const manualOverride = buildManualBookingSlots({
+    dayWorkingHour: {
+      dayName: 'یکشنبه',
+      isOpen: true,
+      openTime: '۱۰:۰۰',
+      closeTime: '۱۸:۰۰',
+    },
+    appointments: [],
+    businessId: 'biz-1',
+    dateJalali: '۱۴۰۵/۰۹/۱۷',
+    durationMinutes: 60,
+    blockedIntervals,
+    allowOutsideWorkingHours: true,
+  });
+  const slot14Override = manualOverride.find((s) => s.time === '۱۴:۰۰');
+  assert.equal(slot14Override?.available, true);
+});
+

@@ -540,6 +540,7 @@ export const realApiClient = {
     params: {
       dateJalali: string;
       serviceId?: string;
+      serviceIds?: string[];
       specialistId?: string;
     }
   ): Promise<{
@@ -561,6 +562,9 @@ export const realApiClient = {
     const search = new URLSearchParams();
     search.set('dateJalali', params.dateJalali);
     if (params.serviceId) search.set('serviceId', params.serviceId);
+    if (params.serviceIds && params.serviceIds.length > 0) {
+      search.set('serviceIds', params.serviceIds.join(','));
+    }
     if (params.specialistId) search.set('specialistId', params.specialistId);
     return requestJson(`/api/v1/businesses/${encodeURIComponent(slug)}/availability?${search.toString()}`);
   },
