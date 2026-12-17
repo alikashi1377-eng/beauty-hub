@@ -712,6 +712,7 @@ export interface BookingDraft {
   discountCode?: string;
   discountCodeId?: string;
   discountAmountToman?: number;
+  flashOfferToken?: string;
   lastReferenceCode?: string;
 }
 
@@ -759,9 +760,112 @@ export type WorkshopDeliveryMode = 'IN_PERSON' | 'ONLINE' | 'HYBRID';
 export type WorkshopPricingType = 'FREE' | 'PAID_FULL' | 'PAID_DEPOSIT';
 export type WorkshopLevel = 'ALL' | 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED';
 
+export type WorkshopLessonType =
+  | 'CLOUD_VIDEO'
+  | 'SPOTPLAYER'
+  | 'IMAGE_GUIDE'
+  | 'PDF_HANDOUT'
+  | 'TEXT_NOTE';
+
+export type WorkshopVideoProvider =
+  | 'ARVAN'
+  | 'APARAT'
+  | 'DIRECT_HLS_MP4'
+  | 'SPOTPLAYER'
+  | 'OTHER'
+  | 'NONE';
+
+export interface WorkshopCurriculumLesson {
+  id: string;
+  title: string;
+  description?: string;
+  noteText?: string;
+  lessonType?: WorkshopLessonType;
+  type?: WorkshopLessonType;
+  videoProvider?: WorkshopVideoProvider;
+  mediaUrl?: string;
+  downloadUrl?: string;
+  durationMinutes?: number;
+  durationLabel?: string;
+  isFreePreview?: boolean;
+  orderIndex?: number;
+}
+
+export interface WorkshopCurriculumModule {
+  id: string;
+  title: string;
+  description?: string;
+  orderIndex?: number;
+  lessons: WorkshopCurriculumLesson[];
+}
+
+export interface WorkshopToolChecklistItem {
+  id: string;
+  title: string;
+  note?: string;
+  isRequired?: boolean;
+  isMandatory?: boolean;
+  isEssential?: boolean;
+}
+
+export interface WorkshopAnnouncementItem {
+  id: string;
+  title: string;
+  body: string;
+  actionLabel?: string;
+  actionUrl?: string;
+  isPinned?: boolean;
+  createdAtJalali: string;
+  createdAtMs?: number;
+}
+
+export interface WorkshopAcademyConfig {
+  enableClassroomHub?: boolean;
+  spotPlayerEnabled?: boolean;
+  spotPlayerCourseCode?: string;
+  spotPlayerDownloadUrl?: string;
+  liveClassUrl?: string;
+  supportGroupUrl?: string;
+  installmentGraceDays?: number;
+  autoLockOnOverdue?: boolean;
+  singleDeviceLockEnabled?: boolean;
+  maxAllowedDevices?: number;
+  welcomeSmsEnabled?: boolean;
+  autoWelcomeSmsEnabled?: boolean;
+  modules: WorkshopCurriculumModule[];
+  requiredTools?: WorkshopToolChecklistItem[];
+  toolsChecklist?: WorkshopToolChecklistItem[];
+  announcements: WorkshopAnnouncementItem[];
+}
+
+export interface WorkshopInstallmentItem {
+  installmentNumber: 1 | 2 | 3;
+  title: string;
+  amountToman: number;
+  dueDateJalali: string;
+  status: 'PAID' | 'PENDING' | 'OVERDUE' | 'WAIVED';
+  paidAtMs?: number;
+  trackingCode?: string;
+}
+
+export interface WorkshopHomeworkSubmission {
+  id: string;
+  lessonId?: string;
+  lessonTitle?: string;
+  note: string;
+  imageUrl?: string;
+  status: 'PENDING_REVIEW' | 'APPROVED' | 'NEEDS_REVISION';
+  instructorFeedback?: string;
+  submittedAtJalali: string;
+  submittedAtMs: number;
+  reviewedAtMs?: number;
+}
+
 export interface BusinessWorkshopItem {
   id: string;
   businessId: string;
+  businessSlug?: string;
+  businessName?: string;
   title: string;
   categoryLabel: string;
   instructorName: string;
@@ -787,12 +891,15 @@ export interface BusinessWorkshopItem {
   secondInstallmentDateJalali?: string;
   thirdInstallmentDateJalali?: string;
   isCompleted?: boolean;
+  /** تنظیمات و محتوای کلاس درس اختصاصی تایم‌تو (سرفصل، ویدیوی ابری، اسپات‌پلیر، ابزار، اطلاعیه) */
+  academyConfig?: WorkshopAcademyConfig;
 }
 
 export interface WorkshopRegistrationItem {
   id: string;
   workshopId: string;
   businessId: string;
+  customerUserId?: string;
   attendeeName: string;
   attendeePhone: string;
   paymentStatus: 'FREE' | 'PAID' | 'DEPOSIT_PAID';
@@ -804,9 +911,72 @@ export interface WorkshopRegistrationItem {
   registeredAtMs: number;
   certificateIssued?: boolean;
   certificateCode?: string;
+  /** جدول اقساط و وضعیت تسویه */
+  installments?: WorkshopInstallmentItem[];
+  manualAccessOverride?: boolean;
+  /** کلید لایسنس اسپات‌پلیر اختصاص‌یافته به هنرجو */
+  spotPlayerLicenseKey?: string;
+  /** پیشرفت آموزشی و چک‌لیست ابزار هنرجو */
+  completedLessonIds?: string[];
+  checkedToolIds?: string[];
+  homeworkSubmissions?: WorkshopHomeworkSubmission[];
+  /** محافظت نشست تک‌کاربره */
+  activeDeviceToken?: string;
+  deviceSwitchCount?: number;
+  lastDeviceLabel?: string;
+  welcomeSmsSent?: boolean;
+  installmentReminderSentStages?: number[];
 }
 
+export type FlashSlotHoldMode = 'COMPETITIVE' | 'EXCLUSIVE';
+export type FlashSlotDiscountType = 'NONE' | 'PERCENT' | 'FIXED';
+export type FlashSlotOfferStatus = 'ACTIVE' | 'CLAIMED' | 'EXPIRED' | 'CANCELLED';
 
+export interface FlashSlotOfferItem {
+  id: string;
+  token: string;
+  businessId: string;
+  businessSlug: string;
+  businessName: string;
+  serviceId?: string;
+  serviceTitle: string;
+  servicePriceToman: number;
+  durationMinutes: number;
+  specialistId?: string;
+  specialistName?: string;
+  dateJalali: string;
+  timeSlot: string;
+  holdMode: FlashSlotHoldMode;
+  discountType: FlashSlotDiscountType;
+  discountValue: number;
+  discountCode?: string;
+  note?: string;
+  expiresAtMs: number;
+  createdAtMs: number;
+  status: FlashSlotOfferStatus;
+  claimedAppointmentId?: string;
+  claimedByName?: string;
+  claimedAtMs?: number;
+  smsSentCount?: number;
+  recipientPhones?: string[];
+}
 
-
-
+export interface ZibalOrderAuditItem {
+  orderId: string;
+  trackId: string;
+  purpose: string;
+  businessId?: string;
+  businessSlug?: string;
+  businessName?: string;
+  amountToman: number;
+  customerPhone?: string;
+  customerName?: string;
+  createdAt: string;
+  verifiedAt?: string;
+  refNumber?: string;
+  bookingPersisted?: boolean;
+  persistedAppointmentId?: string;
+  lastPersistError?: string;
+  ownerSmsSent?: boolean;
+  customerSmsSent?: boolean;
+}

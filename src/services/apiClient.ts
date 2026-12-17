@@ -14,10 +14,14 @@ import {
   ApprovalStatus,
   BusinessItem,
   BusinessSpecialistAffiliation,
+  BusinessWorkshopItem,
   CategoryItem,
   CustomerRecord,
   CustomerWalletTransactionItem,
   DiscountCodeItem,
+  FlashSlotDiscountType,
+  FlashSlotHoldMode,
+  FlashSlotOfferItem,
   GalleryItem,
   MarketingCampaignItem,
   OnboardingDraft,
@@ -32,6 +36,8 @@ import {
   SubscriptionPlanItem,
   TimeSlotAvailabilityItem,
   WorkingHourItem,
+  WorkshopRegistrationItem,
+  ZibalOrderAuditItem,
 } from '../types';
 
 export interface AuthenticatedSessionUser {
@@ -40,6 +46,10 @@ export interface AuthenticatedSessionUser {
   phone: string;
   fullName: string;
   gender?: 'FEMALE' | 'MALE';
+  birthDay?: string;
+  birthMonth?: string;
+  birthYear?: string;
+  birthDateJalali?: string;
   defaultCity: string | null;
   avatarUrl?: string;
   roles: Array<'CUSTOMER' | 'BUSINESS_OWNER' | 'PLATFORM_ADMIN'>;
@@ -74,6 +84,7 @@ export interface ApiBootstrapResponse {
     paymentConfig?: Partial<PaymentGatewayConfig>;
     platformBusinessNotices?: PlatformBusinessNoticeItem[];
     affiliations?: BusinessSpecialistAffiliation[];
+    workshops?: BusinessWorkshopItem[];
   } | null;
 }
 
@@ -474,6 +485,11 @@ export const realApiClient = {
     fullName?: string;
     defaultCity?: string;
     avatarUrl?: string | null;
+    gender?: 'FEMALE' | 'MALE';
+    birthDay?: string;
+    birthMonth?: string;
+    birthYear?: string;
+    birthDateJalali?: string;
   }): Promise<{
     user: AuthenticatedSessionUser;
     message: string;
@@ -752,6 +768,8 @@ export const realApiClient = {
     discountCodeId?: string;
     discountAmountToman?: number;
     selectedServiceIds?: string[];
+    flashOfferToken?: string;
+    clientRequestId?: string;
   }): Promise<{ item: AppointmentItem }> {
     return requestJson<{ ok: boolean; item: AppointmentItem }>(
       '/api/v1/appointments',
@@ -1324,6 +1342,300 @@ export const realApiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  async listFlashSlotOffers(businessIdOrSlug: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    items: FlashSlotOfferItem[];
+  }> {
+    return requestJson(
+      `/api/v1/businesses/${encodeURIComponent(businessIdOrSlug)}/flash-offers`,
+      { method: 'GET' }
+    );
+  },
+
+  async createFlashSlotOffer(
+    businessIdOrSlug: string,
+    payload: {
+      serviceId?: string;
+      serviceTitle: string;
+      specialistId?: string;
+      specialistName?: string;
+      dateJalali: string;
+      timeSlot: string;
+      durationMinutes: number;
+      servicePriceToman: number;
+      discountType?: FlashSlotDiscountType;
+      discountValue?: number;
+      discountCode?: string;
+      holdMode: FlashSlotHoldMode;
+      expiresInMinutes: number;
+      note?: string;
+    }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    item: FlashSlotOfferItem;
+  }> {
+    return requestJson(
+      `/api/v1/businesses/${encodeURIComponent(businessIdOrSlug)}/flash-offers`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async cancelFlashSlotOffer(idOrToken: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    item: FlashSlotOfferItem;
+  }> {
+    return requestJson(
+      `/api/v1/flash-offers/${encodeURIComponent(idOrToken)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async sendFlashSlotOfferSms(
+    idOrToken: string,
+    phones: string[],
+    origin?: string
+  ): Promise<{
+    ok: boolean;
+    sentCount: number;
+    failedCount: number;
+    smsGatewayDisabled?: boolean;
+    offerUrl?: string;
+    message?: string;
+    item?: FlashSlotOfferItem;
+  }> {
+    return requestJson(
+      `/api/v1/flash-offers/${encodeURIComponent(idOrToken)}/send-sms`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          phones,
+          origin:
+            origin ||
+            (typeof window !== 'undefined' ? window.location.origin : undefined),
+        }),
+      }
+    );
+  },
+
+  async getPublicFlashSlotOffer(token: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    item: FlashSlotOfferItem;
+  }> {
+    return requestJson(
+      `/api/v1/public/flash-offers/${encodeURIComponent(token)}`,
+      { method: 'GET' }
+    );
+  },
+
+  async getZibalOrdersAudit(): Promise<{
+    ok: boolean;
+    items: ZibalOrderAuditItem[];
+  }> {
+    return requestJson('/api/v1/payments/zibal/orders-audit', {
+      method: 'GET',
+    });
+  },
+
+  async fetchPublicWorkshops(): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    items: BusinessWorkshopItem[];
+  }> {
+    return requestJson('/api/v1/workshops/public', { method: 'GET' });
+  },
+
+  async fetchMyWorkshops(): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    registrations: WorkshopRegistrationItem[];
+    workshops: BusinessWorkshopItem[];
+  }> {
+    return requestJson('/api/v1/workshops/my', { method: 'GET' });
+  },
+
+  async fetchBusinessWorkshopsManage(businessIdOrSlug: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    workshops: BusinessWorkshopItem[];
+    registrations: WorkshopRegistrationItem[];
+  }> {
+    return requestJson(
+      `/api/v1/businesses/${encodeURIComponent(businessIdOrSlug)}/workshops-manage`,
+      { method: 'GET' }
+    );
+  },
+
+  async upsertWorkshop(
+    payload: Partial<BusinessWorkshopItem> & { businessId: string; title: string }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    item: BusinessWorkshopItem;
+  }> {
+    if (payload.id) {
+      return requestJson(`/api/v1/workshops/${encodeURIComponent(payload.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+    }
+    return requestJson('/api/v1/workshops', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteWorkshop(workshopId: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    deleted: boolean;
+  }> {
+    return requestJson(`/api/v1/workshops/${encodeURIComponent(workshopId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async registerFreeWorkshop(
+    workshopId: string,
+    payload: { attendeeName: string; attendeePhone: string; note?: string }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    registration: WorkshopRegistrationItem;
+    alreadyRegistered?: boolean;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/${encodeURIComponent(workshopId)}/register-free`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async verifyWorkshopClassroomAccess(
+    registrationId: string,
+    payload?: { deviceToken?: string; deviceLabel?: string }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    registration: WorkshopRegistrationItem;
+    workshop: BusinessWorkshopItem;
+    deviceLockedOut: boolean;
+    isBusinessActor: boolean;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/registrations/${encodeURIComponent(registrationId)}/classroom-access`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      }
+    );
+  },
+
+  async toggleWorkshopStudentProgress(
+    registrationId: string,
+    kind: 'LESSON' | 'TOOL',
+    targetId: string
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    registration: WorkshopRegistrationItem;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/registrations/${encodeURIComponent(registrationId)}/progress`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ kind, targetId }),
+      }
+    );
+  },
+
+  async submitWorkshopHomework(
+    registrationId: string,
+    payload: {
+      lessonId?: string;
+      lessonTitle?: string;
+      note: string;
+      imageUrl?: string;
+    }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    registration: WorkshopRegistrationItem;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/registrations/${encodeURIComponent(registrationId)}/homework`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async reviewWorkshopHomework(
+    registrationId: string,
+    homeworkId: string,
+    payload: { status: 'APPROVED' | 'NEEDS_REVISION'; feedback?: string }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    registration: WorkshopRegistrationItem;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/registrations/${encodeURIComponent(registrationId)}/homework/${encodeURIComponent(homeworkId)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async updateWorkshopRegistrationAdmin(
+    registrationId: string,
+    payload: {
+      manualAccessOverride?: boolean;
+      resetDeviceLock?: boolean;
+      spotPlayerLicenseKey?: string;
+      attended?: boolean;
+      markInstallmentPaidNumber?: number;
+    }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    registration: WorkshopRegistrationItem;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/registrations/${encodeURIComponent(registrationId)}/admin-update`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async sendWorkshopInstallmentReminderSms(registrationId: string): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    sent: boolean;
+    smsGatewayDisabled?: boolean;
+    message?: string;
+    registration?: WorkshopRegistrationItem;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/registrations/${encodeURIComponent(registrationId)}/remind-installment`,
+      {
+        method: 'POST',
+      }
+    );
   },
 };
 

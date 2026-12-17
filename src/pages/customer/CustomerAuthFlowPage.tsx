@@ -11,6 +11,7 @@ import {
   clearCustomerAuthDraftStorage,
   CustomerAuthProgressStep,
   CustomerGenderChoice,
+  JALALI_MONTH_NAMES,
   normalizeIranianCustomerPhone,
   normalizeOtpCodeDigits,
   readCustomerAuthDraftFromStorage,
@@ -40,6 +41,8 @@ type CustomerAuthStep = CustomerAuthProgressStep;
 
 const OTP_LENGTH = 6;
 const OTP_RESEND_SECONDS = 60;
+const AUTH_BIRTH_YEARS = Array.from({ length: 65 }, (_, i) => String(1390 - i));
+const AUTH_BIRTH_DAYS = Array.from({ length: 31 }, (_, i) => String(i + 1));
 
 export const CUSTOMER_TOUR_PENDING_KEY = 'timeto_customer_tour_pending_v1';
 export const CUSTOMER_EXTRA_PROFILE_PREFIX = 'timeto_customer_extra_profile_v1_';
@@ -57,6 +60,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
     requestOtpLogin,
     verifyOtpLogin,
     loginWithPassword,
+    logoutUser,
     completeUnifiedAuthSession,
     updateOnboardingDraft,
     showToast,
@@ -145,6 +149,15 @@ export const CustomerAuthFlowPage: React.FC = () => {
   const [gender, setGender] = useState<CustomerGenderChoice>(
     () => initialSavedDraft?.gender || 'FEMALE'
   );
+  const [birthDay, setBirthDay] = useState(
+    () => initialSavedDraft?.birthDay || ''
+  );
+  const [birthMonth, setBirthMonth] = useState(
+    () => initialSavedDraft?.birthMonth || ''
+  );
+  const [birthYear, setBirthYear] = useState(
+    () => initialSavedDraft?.birthYear || ''
+  );
 
   const [otpDigits, setOtpDigits] = useState<string[]>(
     Array(OTP_LENGTH).fill('')
@@ -177,6 +190,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
 
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
   const isMidNewRegistrationRef = useRef(false);
+  const isRestartingAuthRef = useRef(false);
   const otpAdvanceTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -189,7 +203,14 @@ export const CustomerAuthFlowPage: React.FC = () => {
 
   // اگر کاربر واقعی قبلاً وارد شده، بدون نمایش فرم ورود مستقیماً به مقصد متناسب با درگاه ورود هدایت شود
   useEffect(() => {
-    if (isMidNewRegistrationRef.current || otpVerified || step !== 'PHONE') return;
+    if (
+      isMidNewRegistrationRef.current ||
+      isRestartingAuthRef.current ||
+      otpVerified ||
+      step !== 'PHONE'
+    ) {
+      return;
+    }
     if (!authUser || isAutoPreviewDemoUser(authUser)) return;
     const isSuperAdmin = Boolean(
       authUser.isPlatformAdmin && authUser.roles.includes('PLATFORM_ADMIN')
@@ -264,6 +285,9 @@ export const CustomerAuthFlowPage: React.FC = () => {
       firstName,
       lastName,
       gender,
+      birthDay,
+      birthMonth,
+      birthYear,
       selectedAvatarId,
     });
   }, [
@@ -275,6 +299,9 @@ export const CustomerAuthFlowPage: React.FC = () => {
     firstName,
     lastName,
     gender,
+    birthDay,
+    birthMonth,
+    birthYear,
     selectedAvatarId,
   ]);
 
@@ -305,22 +332,35 @@ export const CustomerAuthFlowPage: React.FC = () => {
     [genderAvatars, selectedAvatarId]
   );
 
-  const handleRestartRegistration = () => {
-    if (otpAdvanceTimerRef.current !== null) {
-      window.clearTimeout(otpAdvanceTimerRef.current);
-      otpAdvanceTimerRef.current = null;
+  const handleRestartRegistration = async () => {
+    isRestartingAuthRef.current = true;
+    try {
+      if (otpAdvanceTimerRef.current !== null) {
+        window.clearTimeout(otpAdvanceTimerRef.current);
+        otpAdvanceTimerRef.current = null;
+      }
+      clearCustomerAuthDraftStorage();
+      setOtpVerified(false);
+      isMidNewRegistrationRef.current = false;
+      setExistingAccountNotice(null);
+      setIsReturningUser(false);
+      setErrorText('');
+      setPhoneInput('');
+      setNormalizedPhone('');
+      setFirstName('');
+      setLastName('');
+      setGender('FEMALE');
+      setBirthDay('');
+      setBirthMonth('');
+      setBirthYear('');
+      setOtpDigits(Array(OTP_LENGTH).fill(''));
+      setStep('PHONE');
+      if (authUser && !isAutoPreviewDemoUser(authUser)) {
+        await logoutUser({ silent: true });
+      }
+    } finally {
+      isRestartingAuthRef.current = false;
     }
-    clearCustomerAuthDraftStorage();
-    setOtpVerified(false);
-    isMidNewRegistrationRef.current = false;
-    setErrorText('');
-    setPhoneInput('');
-    setNormalizedPhone('');
-    setFirstName('');
-    setLastName('');
-    setGender('FEMALE');
-    setOtpDigits(Array(OTP_LENGTH).fill(''));
-    setStep('PHONE');
   };
 
   const handleBack = () => {
@@ -702,6 +742,9 @@ export const CustomerAuthFlowPage: React.FC = () => {
         firstName,
         lastName,
         gender,
+        birthDay,
+        birthMonth,
+        birthYear,
       });
       setStep('OTP');
       window.setTimeout(() => {
@@ -830,12 +873,20 @@ export const CustomerAuthFlowPage: React.FC = () => {
     setIsSubmitting(true);
     try {
       const fullName = `${firstName.trim()} ${lastName.trim()}`.trim();
+      const birthDateJalali =
+        birthDay && birthMonth && birthYear
+          ? `${birthDay} ${birthMonth} ${birthYear}`
+          : '';
       await completeUnifiedAuthSession({
         phone: normalizedPhone,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         fullName,
         gender,
+        birthDay,
+        birthMonth,
+        birthYear,
+        birthDateJalali,
         role: 'CUSTOMER',
         avatarUrl: selectedAvatar.src,
       });
@@ -859,6 +910,10 @@ export const CustomerAuthFlowPage: React.FC = () => {
             firstName: firstName.trim(),
             lastName: lastName.trim(),
             gender,
+            birthDay,
+            birthMonth,
+            birthYear,
+            ...(birthDateJalali ? { birthDateJalali } : {}),
             avatarId: selectedAvatar.id,
             avatarUrl: selectedAvatar.src,
           })
@@ -1292,6 +1347,58 @@ export const CustomerAuthFlowPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* تاریخ تولد (اختیاری) — هماهنگ با صفحه ویرایش پروفایل */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-[#334155] dark:text-slate-300">
+                  تاریخ تولد{' '}
+                  <span className="font-semibold text-[#94A3B8]">(اختیاری)</span>
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    value={birthDay}
+                    onChange={(e) => setBirthDay(e.target.value)}
+                    aria-label="روز تولد"
+                    data-testid="customer-birth-day-select"
+                    className="h-10 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-xs font-bold text-[#061138] dark:text-white focus:outline-none tabular-nums"
+                  >
+                    <option value="">روز</option>
+                    {AUTH_BIRTH_DAYS.map((d) => (
+                      <option key={d} value={d}>
+                        {toPersianDigits(d)}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={birthMonth}
+                    onChange={(e) => setBirthMonth(e.target.value)}
+                    aria-label="ماه تولد"
+                    data-testid="customer-birth-month-select"
+                    className="h-10 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-xs font-bold text-[#061138] dark:text-white focus:outline-none"
+                  >
+                    <option value="">ماه</option>
+                    {JALALI_MONTH_NAMES.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={birthYear}
+                    onChange={(e) => setBirthYear(e.target.value)}
+                    aria-label="سال تولد"
+                    data-testid="customer-birth-year-select"
+                    className="h-10 px-3 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-xs font-bold text-[#061138] dark:text-white focus:outline-none tabular-nums"
+                  >
+                    <option value="">سال</option>
+                    {AUTH_BIRTH_YEARS.map((y) => (
+                      <option key={y} value={y}>
+                        {toPersianDigits(y)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               {errorText ? (
                 <p
                   role="alert"
@@ -1564,7 +1671,7 @@ export const CustomerAuthFlowPage: React.FC = () => {
           dir="ltr"
           className="text-[11px] font-semibold text-[#94A3B8] tracking-wide"
         >
-          POWERED BY <span className="font-extrabold text-[#475569]">timeto.ir</span>
+          POWERED BY <span className="font-extrabold text-[#475569]">timeto24.ir</span>
         </p>
       </footer>
     </div>

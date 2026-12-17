@@ -138,6 +138,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [serviceDropdownOpen, setServiceDropdownOpen] = useState(false);
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
   const [customerPickerSearch, setCustomerPickerSearch] = useState('');
@@ -543,6 +544,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setFormError('');
 
     const cleanName = customerName.trim();
@@ -577,6 +579,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const res = await onCreateManualAppointment({
@@ -613,6 +616,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
       }
       onClose();
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

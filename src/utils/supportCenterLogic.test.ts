@@ -24,17 +24,23 @@ test('validateSupportTicketInput rejects invalid phone and empty fields', () => 
   });
   assert.equal(badPhone.valid, false);
   assert.ok(badPhone.error);
+  assert.ok(badPhone.fieldErrors?.senderPhone);
+  assert.equal(badPhone.fieldErrors?.ticketTitle, undefined);
+  assert.equal(badPhone.fieldErrors?.senderName, undefined);
 
-  const missingMsg = validateSupportTicketInput({
+  const missingNameAndMsg = validateSupportTicketInput({
     senderRole: 'CUSTOMER',
-    senderName: 'سارا',
+    senderName: ' ',
     senderPhone: '۰۹۱۳۱۲۳۴۵۶۷',
     businessName: '',
     ticketTitle: 'پیگیری نوبت',
     ticketMessage: '   ',
   });
-  assert.equal(missingMsg.valid, false);
-  assert.equal(missingMsg.normalizedPhone, '09131234567');
+  assert.equal(missingNameAndMsg.valid, false);
+  assert.equal(missingNameAndMsg.normalizedPhone, '09131234567');
+  assert.ok(missingNameAndMsg.fieldErrors?.senderName);
+  assert.ok(missingNameAndMsg.fieldErrors?.ticketMessage);
+  assert.equal(missingNameAndMsg.fieldErrors?.senderPhone, undefined);
 });
 
 test('validateSupportTicketInput accepts valid Persian-digit mobile and complete message', () => {

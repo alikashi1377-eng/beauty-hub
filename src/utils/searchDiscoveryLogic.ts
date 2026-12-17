@@ -12,6 +12,7 @@ import {
   isCustomServiceLineSlug,
 } from './clinicAffiliationLogic';
 import { filterBusinesses, SortOption } from './formatters';
+import { containsPersianKeywordToken } from './customerPortalLogic';
 
 export interface SmartSearchCategoryItem {
   slug: string;
@@ -179,8 +180,8 @@ export function doesBusinessMatchSearchCategory(
 
   const bizText = `${business.name || ''} ${business.typeLabel || ''} ${
     business.shortDescription || ''
-  }`.toLowerCase();
-  if (keywords.some((kw) => bizText.includes(kw.toLowerCase()))) {
+  }`;
+  if (keywords.some((kw) => containsPersianKeywordToken(bizText, kw))) {
     return true;
   }
 
@@ -191,8 +192,17 @@ export function doesBusinessMatchSearchCategory(
   );
   for (const s of bizServices) {
     if (candidateSlugs.includes(s.categorySlug)) return true;
-    const srvText = `${s.title || ''} ${s.category || ''}`.toLowerCase();
-    if (keywords.some((kw) => srvText.includes(kw.toLowerCase()))) {
+    if (
+      categorySlug === 'massage-spa' &&
+      s.categorySlug &&
+      !candidateSlugs.includes(s.categorySlug) &&
+      s.categorySlug !== 'body-care' &&
+      s.categorySlug !== 'spa'
+    ) {
+      continue;
+    }
+    const srvText = `${s.title || ''} ${s.category || ''}`;
+    if (keywords.some((kw) => containsPersianKeywordToken(srvText, kw))) {
       return true;
     }
   }
@@ -203,8 +213,8 @@ export function doesBusinessMatchSearchCategory(
       (sp.businessId === business.id || sp.businessId === business.slug)
   );
   for (const sp of bizSpecialists) {
-    const spText = `${sp.fullName || ''} ${sp.roleTitle || ''} ${sp.specialties.join(' ')}`.toLowerCase();
-    if (keywords.some((kw) => spText.includes(kw.toLowerCase()))) {
+    const spText = `${sp.fullName || ''} ${sp.roleTitle || ''} ${sp.specialties.join(' ')}`;
+    if (keywords.some((kw) => containsPersianKeywordToken(spText, kw))) {
       return true;
     }
   }

@@ -18,6 +18,7 @@ import { toPersianDigits } from '../../utils/formatters';
 import {
   filterVisibleSupportTickets,
   SupportSenderRole,
+  SupportTicketFieldErrors,
   validateSupportTicketInput,
 } from '../../utils/supportCenterLogic';
 import { Button } from '../ui/Button';
@@ -115,7 +116,7 @@ export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
     'پیگیری نوبت و رزرو مشتری'
   );
   const [ticketMessage, setTicketMessage] = useState('');
-  const [formError, setFormError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<SupportTicketFieldErrors>({});
   const [justSubmitted, setJustSubmitted] = useState(false);
 
   const isPlatformAdmin = Boolean(
@@ -163,15 +164,19 @@ export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
     });
 
     if (!validation.valid) {
-      setFormError(validation.error || 'اطلاعات فرم را بررسی کنید.');
-      if (!validation.normalizedPhone || !/^09\d{9}$/.test(validation.normalizedPhone)) {
+      setFieldErrors(validation.fieldErrors);
+      if (
+        validation.fieldErrors.senderName ||
+        validation.fieldErrors.senderPhone ||
+        validation.fieldErrors.businessName
+      ) {
         setEditingContact(true);
       }
       setJustSubmitted(false);
       return;
     }
 
-    setFormError('');
+    setFieldErrors({});
     setSenderPhone(validation.normalizedPhone);
     submitSupportTicket({
       senderRole,
@@ -370,7 +375,10 @@ export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
               >
                 <button
                   type="button"
-                  onClick={() => setSenderRole('CUSTOMER')}
+                  onClick={() => {
+                    setSenderRole('CUSTOMER');
+                    setFieldErrors((prev) => ({ ...prev, businessName: undefined }));
+                  }}
                   className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer ${
                     senderRole === 'CUSTOMER'
                       ? 'bg-white text-[#0057FF] shadow-xs'
@@ -430,11 +438,21 @@ export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
                       id="help-sender-name"
                       label="نام و نام خانوادگی"
                       required
+                      error={fieldErrors.senderName}
                     >
                       <Input
                         id="help-sender-name"
                         value={senderName}
-                        onChange={(e) => setSenderName(e.target.value)}
+                        hasError={Boolean(fieldErrors.senderName)}
+                        onChange={(e) => {
+                          setSenderName(e.target.value);
+                          if (fieldErrors.senderName) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              senderName: undefined,
+                            }));
+                          }
+                        }}
                         placeholder="نام شما..."
                       />
                     </FormField>
@@ -442,6 +460,7 @@ export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
                       id="help-sender-phone"
                       label="شماره موبایل"
                       required
+                      error={fieldErrors.senderPhone}
                     >
                       <Input
                         id="help-sender-phone"
@@ -449,7 +468,16 @@ export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
                         inputMode="tel"
                         dir="ltr"
                         value={senderPhone}
-                        onChange={(e) => setSenderPhone(e.target.value)}
+                        hasError={Boolean(fieldErrors.senderPhone)}
+                        onChange={(e) => {
+                          setSenderPhone(e.target.value);
+                          if (fieldErrors.senderPhone) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              senderPhone: undefined,
+                            }));
+                          }
+                        }}
                         placeholder="09131234567"
                       />
                     </FormField>
@@ -460,11 +488,21 @@ export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
                       id="help-biz-name"
                       label="نام سالن یا کسب‌وکار"
                       required
+                      error={fieldErrors.businessName}
                     >
                       <Input
                         id="help-biz-name"
                         value={businessNameInput}
-                        onChange={(e) => setBusinessNameInput(e.target.value)}
+                        hasError={Boolean(fieldErrors.businessName)}
+                        onChange={(e) => {
+                          setBusinessNameInput(e.target.value);
+                          if (fieldErrors.businessName) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              businessName: undefined,
+                            }));
+                          }
+                        }}
                         placeholder="مثلاً سالن زیبایی ارکیده"
                       />
                     </FormField>
@@ -485,24 +523,45 @@ export const SupportCenterView: React.FC<{ hideHeader?: boolean }> = ({
                 id="help-title"
                 label="عنوان سوال یا درخواست"
                 required
-                error={formError}
+                error={fieldErrors.ticketTitle}
               >
                 <Input
                   id="help-title"
                   value={ticketTitle}
-                  hasError={Boolean(formError)}
-                  onChange={(e) => setTicketTitle(e.target.value)}
+                  hasError={Boolean(fieldErrors.ticketTitle)}
+                  onChange={(e) => {
+                    setTicketTitle(e.target.value);
+                    if (fieldErrors.ticketTitle) {
+                      setFieldErrors((prev) => ({
+                        ...prev,
+                        ticketTitle: undefined,
+                      }));
+                    }
+                  }}
                   placeholder="مثلاً پیگیری نوبت یا سوال درباره پلن..."
                 />
               </FormField>
 
-              <FormField id="help-msg" label="شرح پیام" required>
+              <FormField
+                id="help-msg"
+                label="شرح پیام"
+                required
+                error={fieldErrors.ticketMessage}
+              >
                 <Textarea
                   id="help-msg"
                   rows={3}
                   value={ticketMessage}
-                  hasError={Boolean(formError)}
-                  onChange={(e) => setTicketMessage(e.target.value)}
+                  hasError={Boolean(fieldErrors.ticketMessage)}
+                  onChange={(e) => {
+                    setTicketMessage(e.target.value);
+                    if (fieldErrors.ticketMessage) {
+                      setFieldErrors((prev) => ({
+                        ...prev,
+                        ticketMessage: undefined,
+                      }));
+                    }
+                  }}
                   placeholder="جزئیات درخواست خود را کوتاه و شفاف بنویسید..."
                 />
               </FormField>

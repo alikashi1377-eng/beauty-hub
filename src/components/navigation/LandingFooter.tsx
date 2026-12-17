@@ -233,7 +233,7 @@ export const LandingFooter: React.FC = () => {
               className="inline-flex items-center gap-1 text-[#CBD5E1] hover:text-white transition-colors"
             >
               <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
-              <span dir="ltr">@timeto.ir</span>
+              <span dir="ltr">@timeto24_app</span>
             </a>
             <Link
               to="/help"

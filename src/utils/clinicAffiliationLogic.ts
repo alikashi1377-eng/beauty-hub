@@ -1046,7 +1046,8 @@ export function resolveHostVisibleSpecialists(params: {
         specBiz.shortDescription ||
         getServiceLineLabel(specBiz.categorySlug),
       experienceYears: 3,
-      rating: Number(specBiz.rating) || 4.9,
+      rating:
+        Number(specBiz.reviewCount) > 0 ? Number(specBiz.rating) || 0 : 0,
       reviewCount: Number(specBiz.reviewCount) || 0,
       specialties: allowedSlugs.map(getServiceLineLabel),
       bio: specBiz.aboutText || specBiz.shortDescription || '',
@@ -1114,7 +1115,7 @@ export function resolveHostVisibleSpecialists(params: {
       fullName: sp.fullName,
       roleTitle: sp.roleTitle,
       experienceYears: sp.experienceYears || 2,
-      rating: Number(sp.rating) || 4.8,
+      rating: Number(sp.reviewCount) > 0 ? Number(sp.rating) || 0 : 0,
       reviewCount: Number(sp.reviewCount) || 0,
       specialties: sp.specialties || [],
       bio: sp.bio || '',

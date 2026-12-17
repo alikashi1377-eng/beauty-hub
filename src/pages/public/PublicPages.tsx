@@ -1389,12 +1389,28 @@ export const AboutPage: React.FC = () => {
               </p>
             </div>
 
-            <div
-              className="shrink-0 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 flex items-center justify-center min-w-[110px] min-h-[110px]"
-              dangerouslySetInnerHTML={{
-                __html: `<a referrerpolicy='origin' target='_blank' href='https://trustseal.enamad.ir/?id=8562558&Code=FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp'><img referrerpolicy='origin' src='https://trustseal.enamad.ir/logo.aspx?id=8562558&Code=FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp' alt='' style='cursor:pointer' code='FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp'></a>`,
-              }}
-            />
+            <div className="shrink-0 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 flex items-center justify-center min-w-[110px] min-h-[110px]">
+              <a
+                referrerPolicy="origin"
+                target="_blank"
+                rel="noopener noreferrer"
+                href="https://trustseal.enamad.ir/?id=8562558&Code=FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp"
+              >
+                <img
+                  referrerPolicy="origin"
+                  src="https://trustseal.enamad.ir/logo.aspx?id=8562558&Code=FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp"
+                  alt="نماد اعتماد الکترونیکی تایم تو"
+                  width={96}
+                  height={96}
+                  loading="lazy"
+                  decoding="async"
+                  className="cursor-pointer w-24 h-24 object-contain"
+                  {...({
+                    code: 'FIEVb8zLbqQlmNhZBm2EBXcZrZw4NCcp',
+                  } as Record<string, string>)}
+                />
+              </a>
+            </div>
           </div>
 
           {/* نوار اقدام نهایی */}

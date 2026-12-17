@@ -200,6 +200,11 @@ const CustomerMinimalBookingPage = lazyWithRetry(() =>
     default: m.CustomerMinimalBookingFlowPage,
   }))
 );
+const FlashSlotOfferLandingPage = lazyWithRetry(() =>
+  import('./pages/public/FlashSlotOfferLandingPage').then((m) => ({
+    default: m.FlashSlotOfferLandingPage,
+  }))
+);
 
 const BusinessRegisterPage = lazyWithRetry(() =>
   import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
@@ -434,7 +439,11 @@ const RequireRegisteredCustomer: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const location = useLocation();
-  const { authUser, isLoadingInitialData } = usePrototypeData();
+  const { authUser, isLoadingInitialData, isLoggingOut } = usePrototypeData();
+
+  if (isLoggingOut) {
+    return null;
+  }
 
   if (isLoadingInitialData) {
     return (
@@ -488,10 +497,15 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
   const {
     authUser,
     isLoadingInitialData,
+    isLoggingOut,
     dataMode,
     currentBusiness,
     businesses,
   } = usePrototypeData();
+
+  if (isLoggingOut) {
+    return null;
+  }
 
   const hasCachedBusinessContext = Boolean(
     authUser &&
@@ -575,7 +589,11 @@ const RequirePlatformAdmin: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const location = useLocation();
-  const { authUser, isLoadingInitialData, dataMode } = usePrototypeData();
+  const { authUser, isLoadingInitialData, isLoggingOut, dataMode } = usePrototypeData();
+
+  if (isLoggingOut) {
+    return null;
+  }
 
   if (dataMode === 'mock') {
     return <>{children}</>;
@@ -1050,6 +1068,9 @@ export default function App() {
 
             {/* مسیر لینک دعوت و کد معرف برای ثبت‌نام با تخفیف ۵۰٪ اولین پلن */}
             <Route path="/r/:code" element={<ReferralCaptureRedirect />} />
+
+            {/* مسیر لینک اختصاصی پیشنهاد ساعت خالی با مهلت انقضا */}
+            <Route path="/offer/:token" element={<FlashSlotOfferLandingPage />} />
 
             {/* مسیرهای کوتاه اختصاصی پروفایل کسب‌وکار با ریدایرکت خودکار به ظاهر جدید */}
             <Route path="/t/:slug" element={<LegacyBusinessRedirect />} />

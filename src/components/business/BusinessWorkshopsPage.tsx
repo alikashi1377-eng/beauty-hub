@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Award,
+  BookOpen,
   Calendar,
   Check,
   CheckCircle2,
@@ -54,6 +55,7 @@ import {
   CheckoutItemPayload,
   EasyCheckoutModal,
 } from '../ui/EasyCheckoutModal';
+import { WorkshopAcademyManagerModal } from './WorkshopAcademyManagerModal';
 
 function formatAddonExpiryJalali(ms: number): string {
   try {
@@ -164,6 +166,11 @@ export const BusinessWorkshopsPage: React.FC = () => {
     deleteBusinessWorkshop,
     toggleWorkshopRegistrationAttended,
     issueWorkshopCertificate,
+    updateWorkshopAcademyConfig,
+    reviewWorkshopHomework,
+    updateWorkshopRegistrationAdmin,
+    sendWorkshopInstallmentReminderSms,
+    refreshBusinessWorkshopsFromServer,
     showToast,
   } = usePrototypeData();
 
@@ -187,8 +194,16 @@ export const BusinessWorkshopsPage: React.FC = () => {
   const [selectedWorkshopFilterId, setSelectedWorkshopFilterId] =
     useState<string>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [academyManagerWorkshopId, setAcademyManagerWorkshopId] = useState<
+    string | null
+  >(null);
 
   const biz = currentBusiness;
+  useEffect(() => {
+    if (biz?.id) {
+      void refreshBusinessWorkshopsFromServer(biz.id);
+    }
+  }, [biz?.id]);
   const accessSource = useMemo(() => getWorkshopsAccessSource(biz), [biz]);
   const addonUnlocked = accessSource !== 'LOCKED';
 
@@ -853,6 +868,16 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
                         <button
                           type="button"
+                          onClick={() => setAcademyManagerWorkshopId(w.id)}
+                          data-testid={`manage-academy-btn-${w.id}`}
+                          className="h-8 px-3 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" />
+                          <span>محتوای دوره و کلاس</span>
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => openEditModal(w)}
                           className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#061138] text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
@@ -1498,6 +1523,19 @@ export const BusinessWorkshopsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <WorkshopAcademyManagerModal
+        isOpen={Boolean(academyManagerWorkshopId)}
+        onClose={() => setAcademyManagerWorkshopId(null)}
+        workshop={
+          bizWorkshops.find((w) => w.id === academyManagerWorkshopId) || null
+        }
+        registrations={bizRegistrations}
+        onSaveAcademyConfig={updateWorkshopAcademyConfig}
+        onReviewHomework={reviewWorkshopHomework}
+        onUpdateRegistrationAdmin={updateWorkshopRegistrationAdmin}
+        onSendInstallmentReminderSms={sendWorkshopInstallmentReminderSms}
+      />
     </div>
   );
 };

@@ -58,7 +58,10 @@ import {
   reconcilePersistedServiceInList,
   sharedServiceCreateQueue,
 } from '../utils/serviceIntegrity';
-import { isLightweightMarketingRoute } from '../utils/landingRedirectLogic';
+import {
+  isAutoPreviewDemoUser,
+  isLightweightMarketingRoute,
+} from '../utils/landingRedirectLogic';
 import {
   AdPackageItem,
   AdminNotificationItem,
@@ -96,8 +99,15 @@ import {
   SubscriptionStatus,
   SupportTicketItem,
   WorkingHourItem,
+  WorkshopAcademyConfig,
+  WorkshopHomeworkSubmission,
   WorkshopRegistrationItem,
 } from '../types';
+import {
+  buildWorkshopInstallmentSchedule,
+  getTodayJalaliString,
+  sanitizeCourseMediaUrl,
+} from '../utils/workshopLogic';
 import {
   buildAffiliationInviteShareMessage,
   doesBusinessMatchCategorySlug,
@@ -261,6 +271,7 @@ interface PrototypeDataContextValue {
   databaseError: string | null;
   isLoadingInitialData: boolean;
   authUser: AuthenticatedSessionUser | null;
+  isLoggingOut: boolean;
   ownedBusinessId: string | null;
   selectPreviewBusiness: (businessId: string) => void;
   isAuthModalOpen: boolean;
@@ -276,6 +287,10 @@ interface PrototypeDataContextValue {
     lastName?: string;
     fullName: string;
     gender?: 'FEMALE' | 'MALE';
+    birthDay?: string;
+    birthMonth?: string;
+    birthYear?: string;
+    birthDateJalali?: string;
     role: AccountRoleChoice;
     avatarUrl?: string;
     salonInfo?: {
@@ -306,12 +321,17 @@ interface PrototypeDataContextValue {
     code: string,
     newPassword: string
   ) => Promise<boolean>;
-  logoutUser: () => Promise<void>;
+  logoutUser: (options?: { silent?: boolean }) => Promise<void>;
   updateCustomerProfile: (patch: {
     fullName?: string;
     phone?: string;
     defaultCity?: string;
     avatarUrl?: string | null;
+    gender?: 'FEMALE' | 'MALE';
+    birthDay?: string;
+    birthMonth?: string;
+    birthYear?: string;
+    birthDateJalali?: string;
   }) => Promise<boolean>;
   updateAdminUserRecord: (
     phone: string,
@@ -464,6 +484,12 @@ interface PrototypeDataContextValue {
     title: string,
     description: string
   ) => { ok: boolean; trackingCode: string };
+  refundCustomerWallet: (
+    amountToman: number,
+    title: string,
+    description: string,
+    trackingCode?: string
+  ) => CustomerWalletTransactionItem | null;
   requestCustomerWalletWithdrawal: (
     amountToman: number,
     bankCardOrSheba: string
@@ -513,6 +539,62 @@ interface PrototypeDataContextValue {
   }) => WorkshopRegistrationItem | null;
   toggleWorkshopRegistrationAttended: (registrationId: string) => void;
   issueWorkshopCertificate: (registrationId: string) => void;
+  updateWorkshopAcademyConfig: (
+    workshopId: string,
+    academyConfig: WorkshopAcademyConfig
+  ) => Promise<boolean>;
+  toggleWorkshopStudentLessonDone: (
+    registrationId: string,
+    lessonId: string
+  ) => Promise<void>;
+  toggleWorkshopStudentToolChecked: (
+    registrationId: string,
+    toolId: string
+  ) => Promise<void>;
+  submitWorkshopHomework: (
+    registrationId: string,
+    input: {
+      lessonId?: string;
+      lessonTitle?: string;
+      note: string;
+      imageUrl?: string;
+    }
+  ) => Promise<WorkshopRegistrationItem | null>;
+  reviewWorkshopHomework: (
+    registrationId: string,
+    homeworkId: string,
+    input: { status: 'APPROVED' | 'NEEDS_REVISION'; feedback?: string }
+  ) => Promise<void>;
+  payWorkshopInstallment: (
+    registrationId: string,
+    installmentNumber?: number,
+    trackingCode?: string
+  ) => Promise<WorkshopRegistrationItem | null>;
+  updateWorkshopRegistrationAdmin: (
+    registrationId: string,
+    patch: {
+      manualAccessOverride?: boolean;
+      resetDeviceLock?: boolean;
+      spotPlayerLicenseKey?: string;
+      attended?: boolean;
+      markInstallmentPaidNumber?: number;
+    }
+  ) => Promise<WorkshopRegistrationItem | null>;
+  sendWorkshopInstallmentReminderSms: (
+    registrationId: string
+  ) => Promise<{ sent: boolean; message?: string }>;
+  verifyWorkshopClassroomAccess: (
+    registrationId: string,
+    deviceToken: string,
+    deviceLabel?: string
+  ) => Promise<{
+    registration: WorkshopRegistrationItem;
+    workshop: BusinessWorkshopItem;
+    deviceLockedOut: boolean;
+    isBusinessActor: boolean;
+  } | null>;
+  refreshMyWorkshopsFromServer: () => Promise<void>;
+  refreshBusinessWorkshopsFromServer: (businessId: string) => Promise<void>;
   campaigns: MarketingCampaignItem[];
   addCampaign: (item: Omit<MarketingCampaignItem, 'id'>) => void;
   discountCodes: DiscountCodeItem[];
@@ -812,6 +894,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     mutationEpochRef.current += 1;
     lastMutationCompletedAtRef.current = Date.now();
   };
+  const inFlightAdminSyncPromiseRef = useRef<Promise<void> | null>(null);
+  const lastAdminSyncAtRef = useRef<number>(0);
+  const syncFocusDebounceTimerRef = useRef<number | null>(null);
+  const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
   const [authUser, setAuthUserState] =
     useState<AuthenticatedSessionUser | null>(() => {
       try {
@@ -827,8 +913,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return null;
     });
+  const authUserRef = useRef<AuthenticatedSessionUser | null>(authUser);
 
   const setAuthUser = (next: AuthenticatedSessionUser | null) => {
+    authUserRef.current = next;
     setAuthUserState(next);
     try {
       if (next) {
@@ -2374,7 +2462,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const isAdmin = currentUser.roles.includes('PLATFORM_ADMIN');
 
     // اجرای همزمان درخواست‌های نقش‌های کاربر به‌جای زنجیره پشت‌سرهم برای سرعت بیشتر
-    const [meOutcome, walletOutcome, wsOutcome, adminOutcome] =
+    const [meOutcome, walletOutcome, wsOutcome, adminOutcome, myWorkshopsOutcome] =
       await Promise.allSettled([
         realApiClient.fetchCustomerBootstrap(),
         realApiClient.fetchMyWallet(),
@@ -2382,7 +2470,54 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ? realApiClient.fetchBusinessWorkspace(preferredBusinessId)
           : Promise.resolve(null),
         isAdmin ? realApiClient.fetchAdminOverview() : Promise.resolve(null),
+        realApiClient.fetchMyWorkshops(),
       ]);
+
+    if (myWorkshopsOutcome.status === 'fulfilled' && myWorkshopsOutcome.value) {
+      const mw = myWorkshopsOutcome.value;
+      if (Array.isArray(mw.registrations)) {
+        setWorkshopRegistrations((prev) => {
+          const map = new Map<string, WorkshopRegistrationItem>();
+          for (const r of mw.registrations) {
+            if (r?.id) map.set(r.id, r);
+          }
+          for (const p of prev) {
+            if (p?.id && !map.has(p.id)) map.set(p.id, p);
+          }
+          const next = Array.from(map.values());
+          try {
+            window.localStorage.setItem(
+              'timeto_workshop_registrations_v1',
+              JSON.stringify(next)
+            );
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+      if (Array.isArray(mw.workshops) && mw.workshops.length > 0) {
+        setWorkshops((prev) => {
+          const map = new Map<string, BusinessWorkshopItem>();
+          for (const p of prev) {
+            if (p?.id) map.set(p.id, p);
+          }
+          for (const w of mw.workshops) {
+            if (w?.id) map.set(w.id, w);
+          }
+          const next = Array.from(map.values());
+          try {
+            window.localStorage.setItem(
+              'timeto_business_workshops_v1',
+              JSON.stringify(next)
+            );
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+    }
 
     if (meOutcome.status === 'fulfilled') {
       const meRes = meOutcome.value;
@@ -2501,6 +2636,29 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         });
         setCustomers(mergeManualCustomers(wsRes.data.customers));
         setCampaigns(wsRes.data.campaigns);
+        if (ownedBiz?.id) {
+          void realApiClient
+            .fetchBusinessWorkshopsManage(ownedBiz.id)
+            .then((bizWs) => {
+              if (Array.isArray(bizWs.workshops) && bizWs.workshops.length > 0) {
+                setWorkshops((prev) => {
+                  const map = new Map<string, BusinessWorkshopItem>();
+                  for (const p of prev) if (p?.id) map.set(p.id, p);
+                  for (const w of bizWs.workshops) if (w?.id) map.set(w.id, w);
+                  return Array.from(map.values());
+                });
+              }
+              if (Array.isArray(bizWs.registrations) && bizWs.registrations.length > 0) {
+                setWorkshopRegistrations((prev) => {
+                  const map = new Map<string, WorkshopRegistrationItem>();
+                  for (const r of bizWs.registrations) if (r?.id) map.set(r.id, r);
+                  for (const p of prev) if (p?.id && !map.has(p.id)) map.set(p.id, p);
+                  return Array.from(map.values());
+                });
+              }
+            })
+            .catch(() => undefined);
+        }
       } else if (wsOutcome.status === 'rejected') {
         const err = wsOutcome.reason;
         if (isUnauthorizedSessionError(err) && !isAdmin) {
@@ -2811,6 +2969,33 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           !window.localStorage.getItem('timeto_custom_plans_v2')
         ) {
           setPlans(response.data.plans);
+        }
+        if (Array.isArray(response.data.workshops)) {
+          setWorkshops((prev) => {
+            const byId = new Map<string, BusinessWorkshopItem>();
+            for (const s of SAMPLE_WORKSHOPS) {
+              if (s?.id) byId.set(s.id, s);
+            }
+            for (const p of prev) {
+              if (p?.id) byId.set(p.id, p);
+            }
+            for (const w of response.data!.workshops || []) {
+              if (w?.id) {
+                // Keep richer unlocked academyConfig if already loaded for student/owner
+                const existing = byId.get(w.id);
+                const hasUnlockedMedia = existing?.academyConfig?.modules?.some((m) =>
+                  m.lessons.some((l) => Boolean(l.mediaUrl))
+                );
+                byId.set(
+                  w.id,
+                  hasUnlockedMedia && existing?.academyConfig
+                    ? { ...w, academyConfig: existing.academyConfig }
+                    : w
+                );
+              }
+            }
+            return mergeSampleWorkshopsList(Array.from(byId.values()), SAMPLE_WORKSHOPS);
+          });
         }
 
         if (Array.isArray(response.data.affiliations)) {
@@ -3248,10 +3433,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     await refreshRealData();
   };
 
-  const syncAdminLiveNow = async () => {
+  const syncAdminLiveNow = async (force = false) => {
     if (typeof window === 'undefined') return;
     if (dataMode !== 'real') {
       setLastSyncedAtIso(new Date().toISOString());
+      return;
+    }
+    const activeUser = authUserRef.current;
+    const hasActiveAuthSession = Boolean(
+      (activeUser && !isAutoPreviewDemoUser(activeUser)) || getSavedSessionToken()
+    );
+    if (!hasActiveAuthSession) {
       return;
     }
     // جلوگیری از بازنویسی تغییرات در حال ذخیره یا تازه‌ذخیره‌شده توسط همگام‌سازی پس‌زمینه (مثلاً هنگام بازگشت فوکوس از پنجره انتخاب عکس)
@@ -3261,22 +3453,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     ) {
       return;
     }
+    if (inFlightAdminSyncPromiseRef.current) {
+      return inFlightAdminSyncPromiseRef.current;
+    }
+    if (!force && Date.now() - lastAdminSyncAtRef.current < 5000) {
+      return;
+    }
     const epochBeforeSync = mutationEpochRef.current;
-    try {
-      const syncRes = await realApiClient.syncRegisteredAccounts({
-        accounts: [],
-        appointments: [],
-      });
-      // اگر در حین دریافت پاسخ از سرور کاربر تغییری ذخیره کرده باشد، این پاسخ قدیمی را نادیده می‌گیریم تا تغییرات کاربر برنگردند
-      if (
-        mutationEpochRef.current !== epochBeforeSync ||
-        inFlightMutationsRef.current > 0
-      ) {
-        return;
-      }
-      if (Array.isArray(syncRes.registeredUsers)) {
-        setAdminUsers(syncRes.registeredUsers);
-      }
+    const runSync = (async () => {
+      try {
+        lastAdminSyncAtRef.current = Date.now();
+        const syncRes = await realApiClient.syncRegisteredAccounts({
+          accounts: [],
+          appointments: [],
+        });
+        // اگر در حین دریافت پاسخ از سرور کاربر تغییری ذخیره کرده باشد، این پاسخ قدیمی را نادیده می‌گیریم تا تغییرات کاربر برنگردند
+        if (
+          mutationEpochRef.current !== epochBeforeSync ||
+          inFlightMutationsRef.current > 0
+        ) {
+          return;
+        }
+        if (Array.isArray(syncRes.registeredUsers)) {
+          setAdminUsers(syncRes.registeredUsers);
+        }
       let latestSyncedServices: ServiceItem[] | null = null;
       if (Array.isArray(syncRes.services) && syncRes.services.length > 0) {
         const srvMap = new Map<string, ServiceItem>();
@@ -3417,7 +3617,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       setLastSyncedAtIso(new Date().toISOString());
     } catch (err) {
-      if (isUnauthorizedSessionError(err) && (authUser || getSavedSessionToken())) {
+      if (isUnauthorizedSessionError(err) && (authUserRef.current || getSavedSessionToken())) {
         saveSessionTokenToStorage(null);
         setAuthUser(null);
         showToast(
@@ -3425,7 +3625,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           'warning'
         );
       }
+    } finally {
+      inFlightAdminSyncPromiseRef.current = null;
     }
+    })();
+    inFlightAdminSyncPromiseRef.current = runSync;
+    return runSync;
   };
 
   useEffect(() => {
@@ -3708,32 +3913,51 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   useEffect(() => {
+    const isAuthenticatedRealUser = Boolean(
+      (authUser && !isAutoPreviewDemoUser(authUser)) || getSavedSessionToken()
+    );
     if (
       typeof window === 'undefined' ||
       dataMode !== 'real' ||
-      isLoadingInitialData
+      isLoadingInitialData ||
+      !isAuthenticatedRealUser
     ) {
       return;
     }
+    const scheduleDebouncedSync = () => {
+      if (syncFocusDebounceTimerRef.current !== null) {
+        window.clearTimeout(syncFocusDebounceTimerRef.current);
+      }
+      syncFocusDebounceTimerRef.current = window.setTimeout(() => {
+        syncFocusDebounceTimerRef.current = null;
+        void syncAdminLiveNow();
+      }, 350);
+    };
     const onWindowFocus = () => {
-      void syncAdminLiveNow();
+      scheduleDebouncedSync();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void syncAdminLiveNow();
+        scheduleDebouncedSync();
       }
     };
     window.addEventListener('focus', onWindowFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     const intervalId = window.setInterval(() => {
-      void syncAdminLiveNow();
-    }, 20000);
+      if (document.visibilityState === 'visible') {
+        void syncAdminLiveNow();
+      }
+    }, 30000);
     return () => {
+      if (syncFocusDebounceTimerRef.current !== null) {
+        window.clearTimeout(syncFocusDebounceTimerRef.current);
+        syncFocusDebounceTimerRef.current = null;
+      }
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(intervalId);
     };
-  }, [dataMode, isLoadingInitialData]);
+  }, [dataMode, isLoadingInitialData, authUser]);
 
   const buildSessionUserFromMemory = (
     phone: string,
@@ -4122,6 +4346,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     lastName?: string;
     fullName: string;
     gender?: 'FEMALE' | 'MALE';
+    birthDay?: string;
+    birthMonth?: string;
+    birthYear?: string;
+    birthDateJalali?: string;
     role: AccountRoleChoice;
     avatarUrl?: string;
     salonInfo?: {
@@ -4600,6 +4828,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (payload.gender) {
       sessionUser = { ...sessionUser, gender: payload.gender };
     }
+    if (payload.birthDay || payload.birthMonth || payload.birthYear || payload.birthDateJalali) {
+      sessionUser = {
+        ...sessionUser,
+        ...(payload.birthDay ? { birthDay: payload.birthDay } : {}),
+        ...(payload.birthMonth ? { birthMonth: payload.birthMonth } : {}),
+        ...(payload.birthYear ? { birthYear: payload.birthYear } : {}),
+        ...(payload.birthDateJalali ? { birthDateJalali: payload.birthDateJalali } : {}),
+      };
+    }
     setAuthUser(sessionUser);
     setBookingDraft((prev) => ({
       ...prev,
@@ -4732,12 +4969,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         // در ادامه تلاش مستقیم برای ذخیره رمز با نشست فعال OTP انجام می‌شود
       }
 
-      // تضمین ذخیره قطعی نام و آواتار کاربر در جدول users سرور برای مراجعات بعدی
+      // تضمین ذخیره قطعی نام، آواتار، جنسیت و تاریخ تولد کاربر در سرور برای مراجعات بعدی
       if (payload.fullName && payload.fullName.trim().length >= 2) {
         try {
           const profileRes = await realApiClient.updateMyProfile({
             fullName: payload.fullName.trim(),
             avatarUrl: payload.avatarUrl || undefined,
+            ...(payload.gender ? { gender: payload.gender } : {}),
+            ...(payload.birthDay !== undefined ? { birthDay: payload.birthDay } : {}),
+            ...(payload.birthMonth !== undefined ? { birthMonth: payload.birthMonth } : {}),
+            ...(payload.birthYear !== undefined ? { birthYear: payload.birthYear } : {}),
+            ...(payload.birthDateJalali !== undefined
+              ? { birthDateJalali: payload.birthDateJalali }
+              : {}),
           });
           if (profileRes?.user) {
             sessionUser = {
@@ -4745,6 +4989,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               ...profileRes.user,
               fullName: payload.fullName.trim() || profileRes.user.fullName,
               avatarUrl: payload.avatarUrl || sessionUser.avatarUrl,
+              gender: payload.gender || profileRes.user.gender || sessionUser.gender,
+              birthDay:
+                payload.birthDay ?? profileRes.user.birthDay ?? sessionUser.birthDay,
+              birthMonth:
+                payload.birthMonth ??
+                profileRes.user.birthMonth ??
+                sessionUser.birthMonth,
+              birthYear:
+                payload.birthYear ?? profileRes.user.birthYear ?? sessionUser.birthYear,
+              birthDateJalali:
+                payload.birthDateJalali ??
+                profileRes.user.birthDateJalali ??
+                sessionUser.birthDateJalali,
               roles: Array.from(
                 new Set([...(sessionUser.roles || []), ...(profileRes.user.roles || [])])
               ),
@@ -4867,7 +5124,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     return true;
   };
 
-  const logoutUser = async (): Promise<void> => {
+  const logoutUser = async (options?: { silent?: boolean }): Promise<void> => {
+    const isSilent = Boolean(options?.silent);
+    if (!isSilent) {
+      setIsLoggingOut(true);
+    }
     // پاک‌سازی هم‌زمان (Synchronous) وضعیت نشست و پیش‌نویس‌های ثبت‌نام قبل از ناوبری
     // تا کاربر بلافاصله پس از زدن دکمه خروج، دوباره به پنل یا مرحله نیمه‌کاره برنگردد
     const tokenToRevoke = getSavedSessionToken();
@@ -4895,14 +5156,24 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch {
       // ignore
     }
-    if (dataMode === 'real') {
-      try {
-        await realApiClient.logout(tokenToRevoke);
-      } catch {
-        // نادیده گرفتن خطا در صورت انقضای قبلی نشست
+    try {
+      if (dataMode === 'real') {
+        try {
+          await realApiClient.logout(tokenToRevoke);
+        } catch {
+          // نادیده گرفتن خطا در صورت انقضای قبلی نشست
+        }
+      }
+      if (!isSilent) {
+        showToast('از حساب کاربری خارج شدید.', 'info');
+      }
+    } finally {
+      if (!isSilent) {
+        window.setTimeout(() => {
+          setIsLoggingOut(false);
+        }, 180);
       }
     }
-    showToast('از حساب کاربری خارج شدید.', 'info');
   };
 
   const updateCustomerProfile = async (patch: {
@@ -4910,6 +5181,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     phone?: string;
     defaultCity?: string;
     avatarUrl?: string | null;
+    gender?: 'FEMALE' | 'MALE';
+    birthDay?: string;
+    birthMonth?: string;
+    birthYear?: string;
+    birthDateJalali?: string;
   }): Promise<boolean> => {
     const currentPhone = authUser?.phone || '';
     const requestedPhone = patch.phone
@@ -4994,6 +5270,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           fullName: patch.fullName,
           defaultCity: patch.defaultCity,
           ...(patch.avatarUrl !== undefined ? { avatarUrl: patch.avatarUrl } : {}),
+          ...(patch.gender !== undefined ? { gender: patch.gender } : {}),
+          ...(patch.birthDay !== undefined ? { birthDay: patch.birthDay } : {}),
+          ...(patch.birthMonth !== undefined ? { birthMonth: patch.birthMonth } : {}),
+          ...(patch.birthYear !== undefined ? { birthYear: patch.birthYear } : {}),
+          ...(patch.birthDateJalali !== undefined
+            ? { birthDateJalali: patch.birthDateJalali }
+            : {}),
         });
         const updatedUser: AuthenticatedSessionUser = {
           ...res.user,
@@ -5004,6 +5287,23 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             patch.avatarUrl !== undefined
               ? resolvedAvatarValue
               : res.user.avatarUrl ?? authUser?.avatarUrl,
+          gender: patch.gender ?? res.user.gender ?? authUser?.gender,
+          birthDay:
+            patch.birthDay !== undefined
+              ? patch.birthDay || undefined
+              : res.user.birthDay ?? authUser?.birthDay,
+          birthMonth:
+            patch.birthMonth !== undefined
+              ? patch.birthMonth || undefined
+              : res.user.birthMonth ?? authUser?.birthMonth,
+          birthYear:
+            patch.birthYear !== undefined
+              ? patch.birthYear || undefined
+              : res.user.birthYear ?? authUser?.birthYear,
+          birthDateJalali:
+            patch.birthDateJalali !== undefined
+              ? patch.birthDateJalali || undefined
+              : res.user.birthDateJalali ?? authUser?.birthDateJalali,
         };
         setAuthUser(updatedUser);
         setBookingDraft((prev) => ({
@@ -5026,6 +5326,23 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         phone: requestedPhone || authUser.phone,
         defaultCity: patch.defaultCity?.trim() || authUser.defaultCity,
         avatarUrl: resolvedAvatarValue,
+        gender: patch.gender ?? authUser.gender,
+        birthDay:
+          patch.birthDay !== undefined
+            ? patch.birthDay || undefined
+            : authUser.birthDay,
+        birthMonth:
+          patch.birthMonth !== undefined
+            ? patch.birthMonth || undefined
+            : authUser.birthMonth,
+        birthYear:
+          patch.birthYear !== undefined
+            ? patch.birthYear || undefined
+            : authUser.birthYear,
+        birthDateJalali:
+          patch.birthDateJalali !== undefined
+            ? patch.birthDateJalali || undefined
+            : authUser.birthDateJalali,
       };
       setAuthUser(updatedSession);
       setBookingDraft((prev) => ({
@@ -6828,6 +7145,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         item.category,
         item.categorySlug
       ),
+      pricingType:
+        item.pricingType === 'RANGE' || item.pricingType === 'STARTING_FROM'
+          ? item.pricingType
+          : 'FIXED',
+      requiresConsultation: false,
     };
 
     const targetBiz =
@@ -6838,7 +7160,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       title: normalizedItem.title,
       description: normalizedItem.description,
       priceToman: normalizedItem.priceToman,
-      requiresConsultation: normalizedItem.requiresConsultation,
+      requiresConsultation: false,
       isActive: normalizedItem.isActive,
       business: targetBiz,
     });
@@ -7677,6 +7999,51 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     return { ok: true, trackingCode: code };
   };
 
+  const refundCustomerWallet = (
+    amountToman: number,
+    title: string,
+    description: string,
+    trackingCode?: string
+  ): CustomerWalletTransactionItem | null => {
+    const cleanAmt = Math.max(0, Math.round(amountToman));
+    if (cleanAmt <= 0) return null;
+    const todayJalali = getUpcomingJalaliDays(1)[0]?.dateJalali || 'امروز';
+    const code =
+      trackingCode || `RF-${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const tx: CustomerWalletTransactionItem = {
+      id: makeUniqueId('cwtx'),
+      customerPhone: activeCustomerPhone,
+      customerName:
+        authUser?.fullName || bookingDraft.customerName || 'کاربر تایم تو',
+      type: 'REFUND_CANCEL',
+      amountToman: cleanAmt,
+      title,
+      description,
+      trackingCode: code,
+      createdAtJalali: todayJalali,
+      createdAtMs: Date.now(),
+    };
+    setAllCustomerWalletTxs((prev) => {
+      const next = [tx, ...prev];
+      persistCustomerWalletTxs(next);
+      return next;
+    });
+    if (dataMode === 'real' && getSavedSessionToken()) {
+      void realApiClient
+        .recordCustomerWalletTransaction({
+          type: 'REFUND_CANCEL',
+          amountToman: tx.amountToman,
+          title: tx.title,
+          description: tx.description,
+          trackingCode: tx.trackingCode,
+          customerName: tx.customerName,
+          createdAtJalali: tx.createdAtJalali,
+        })
+        .catch(() => undefined);
+    }
+    return tx;
+  };
+
   const requestCustomerWalletWithdrawal = (
     _amountToman: number,
     _bankCardOrSheba: string
@@ -8243,6 +8610,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     );
   };
 
+  const persistWorkshopsLocal = (next: BusinessWorkshopItem[]) => {
+    try {
+      window.localStorage.setItem(
+        'timeto_business_workshops_v1',
+        JSON.stringify(next)
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const persistWorkshopRegistrationsLocal = (
+    next: WorkshopRegistrationItem[]
+  ) => {
+    try {
+      window.localStorage.setItem(
+        'timeto_workshop_registrations_v1',
+        JSON.stringify(next)
+      );
+    } catch {
+      // ignore
+    }
+  };
+
   const addBusinessWorkshop = (
     input: Omit<BusinessWorkshopItem, 'id' | 'createdAtJalali' | 'createdAtMs'>
   ): BusinessWorkshopItem => {
@@ -8256,16 +8647,23 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     };
     setWorkshops((prev) => {
       const next = [created, ...prev];
-      try {
-        window.localStorage.setItem(
-          'timeto_business_workshops_v1',
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore
-      }
+      persistWorkshopsLocal(next);
       return next;
     });
+    if (dataMode === 'real') {
+      void realApiClient
+        .upsertWorkshop(created)
+        .then((res) => {
+          if (res?.item) {
+            setWorkshops((prev) => {
+              const next = prev.map((w) => (w.id === created.id ? res.item : w));
+              persistWorkshopsLocal(next);
+              return next;
+            });
+          }
+        })
+        .catch(() => undefined);
+    }
     showToast(`دوره «${created.title}» با موفقیت ثبت شد ✓`);
     return created;
   };
@@ -8274,18 +8672,30 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     id: string,
     patch: Partial<BusinessWorkshopItem>
   ) => {
+    let updatedSnapshot: BusinessWorkshopItem | null = null;
     setWorkshops((prev) => {
-      const next = prev.map((w) => (w.id === id ? { ...w, ...patch } : w));
-      try {
-        window.localStorage.setItem(
-          'timeto_business_workshops_v1',
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore
-      }
+      const next = prev.map((w) => {
+        if (w.id !== id) return w;
+        updatedSnapshot = { ...w, ...patch };
+        return updatedSnapshot;
+      });
+      persistWorkshopsLocal(next);
       return next;
     });
+    if (dataMode === 'real' && updatedSnapshot) {
+      void realApiClient
+        .upsertWorkshop(updatedSnapshot)
+        .then((res) => {
+          if (res?.item) {
+            setWorkshops((prev) => {
+              const next = prev.map((w) => (w.id === id ? res.item : w));
+              persistWorkshopsLocal(next);
+              return next;
+            });
+          }
+        })
+        .catch(() => undefined);
+    }
   };
 
   const deleteBusinessWorkshop = (id: string) => {
@@ -8307,16 +8717,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
     setWorkshops((prev) => {
       const next = prev.filter((w) => w.id !== id);
-      try {
-        window.localStorage.setItem(
-          'timeto_business_workshops_v1',
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore
-      }
+      persistWorkshopsLocal(next);
       return next;
     });
+    if (dataMode === 'real') {
+      void realApiClient.deleteWorkshop(id).catch(() => undefined);
+    }
     showToast('دوره آموزشی حذف شد.', 'info');
   };
 
@@ -8339,13 +8745,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return null;
     }
     const firstDay = getUpcomingJalaliDays(1)[0];
-    const todayJalali = firstDay?.dateJalali || firstDay?.date || 'امروز';
+    const todayJalali = firstDay?.dateJalali || firstDay?.date || getTodayJalaliString();
+    const installments = buildWorkshopInstallmentSchedule({
+      workshop: targetWorkshop,
+      initialPaymentStatus: input.paymentStatus,
+      amountPaidToman: Math.max(0, Math.round(input.amountPaidToman || 0)),
+      registeredAtJalali: todayJalali,
+      trackingCode: input.trackingCode,
+      nowMs: Date.now(),
+    });
     const createdReg: WorkshopRegistrationItem = {
       id: makeUniqueId('wreg'),
       workshopId: targetWorkshop.id,
       businessId: targetWorkshop.businessId,
       attendeeName: input.attendeeName.trim(),
-      attendeePhone: normalizeIranMobile(input.attendeePhone) || input.attendeePhone.trim(),
+      attendeePhone:
+        normalizeIranMobile(input.attendeePhone) || input.attendeePhone.trim(),
       paymentStatus: input.paymentStatus,
       amountPaidToman: Math.max(0, Math.round(input.amountPaidToman || 0)),
       trackingCode: input.trackingCode,
@@ -8353,38 +8768,59 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       notes: input.notes?.trim() || undefined,
       registeredAtJalali: todayJalali,
       registeredAtMs: Date.now(),
+      installments,
+      completedLessonIds: [],
+      checkedToolIds: [],
+      homeworkSubmissions: [],
+      welcomeSmsSent: targetWorkshop.academyConfig?.autoWelcomeSmsEnabled !== false,
     };
     setWorkshopRegistrations((prev) => {
       const next = [createdReg, ...prev];
-      try {
-        window.localStorage.setItem(
-          'timeto_workshop_registrations_v1',
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore
-      }
+      persistWorkshopRegistrationsLocal(next);
       return next;
     });
+    if (dataMode === 'real' && input.paymentStatus === 'FREE') {
+      void realApiClient
+        .registerFreeWorkshop(targetWorkshop.id, {
+          attendeeName: createdReg.attendeeName,
+          attendeePhone: createdReg.attendeePhone,
+          note: createdReg.notes,
+        })
+        .then((res) => {
+          if (res?.registration) {
+            setWorkshopRegistrations((prev) => {
+              const next = prev.map((r) =>
+                r.id === createdReg.id ? res.registration : r
+              );
+              persistWorkshopRegistrationsLocal(next);
+              return next;
+            });
+          }
+        })
+        .catch(() => undefined);
+    }
     showToast(`ثبت‌نام شما در «${targetWorkshop.title}» با موفقیت انجام شد ✓`);
     return createdReg;
   };
 
   const toggleWorkshopRegistrationAttended = (registrationId: string) => {
+    let nextAttended = false;
     setWorkshopRegistrations((prev) => {
-      const next = prev.map((r) =>
-        r.id === registrationId ? { ...r, attended: !r.attended } : r
-      );
-      try {
-        window.localStorage.setItem(
-          'timeto_workshop_registrations_v1',
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore
-      }
+      const next = prev.map((r) => {
+        if (r.id !== registrationId) return r;
+        nextAttended = !r.attended;
+        return { ...r, attended: nextAttended };
+      });
+      persistWorkshopRegistrationsLocal(next);
       return next;
     });
+    if (dataMode === 'real') {
+      void realApiClient
+        .updateWorkshopRegistrationAdmin(registrationId, {
+          attended: nextAttended,
+        })
+        .catch(() => undefined);
+    }
   };
 
   const issueWorkshopCertificate = (registrationId: string) => {
@@ -8402,14 +8838,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           certificateCode: !alreadyIssued ? code : r.certificateCode,
         };
       });
-      try {
-        window.localStorage.setItem(
-          'timeto_workshop_registrations_v1',
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore
-      }
+      persistWorkshopRegistrationsLocal(next);
       return next;
     });
     const target = workshopRegistrations.find((r) => r.id === registrationId);
@@ -8417,6 +8846,547 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast('وضعیت گواهی پایان دوره هنرجو لغو شد.', 'info');
     } else {
       showToast('گواهی پایان دوره با کد اختصاصی برای هنرجو صادر شد ✓');
+    }
+  };
+
+  const updateWorkshopAcademyConfig = async (
+    workshopId: string,
+    academyConfig: WorkshopAcademyConfig
+  ): Promise<boolean> => {
+    let targetWs: BusinessWorkshopItem | null = null;
+    setWorkshops((prev) => {
+      const next = prev.map((w) => {
+        if (w.id !== workshopId) return w;
+        targetWs = { ...w, academyConfig };
+        return targetWs;
+      });
+      persistWorkshopsLocal(next);
+      return next;
+    });
+    if (dataMode === 'real' && targetWs) {
+      try {
+        const res = await realApiClient.upsertWorkshop(targetWs);
+        if (res?.item) {
+          setWorkshops((prev) => {
+            const next = prev.map((w) => (w.id === workshopId ? res.item : w));
+            persistWorkshopsLocal(next);
+            return next;
+          });
+        }
+      } catch {
+        showToast('خطا در ذخیره تنظیمات دوره در سرور', 'warning');
+        return false;
+      }
+    }
+    showToast('محتوا و تنظیمات کلاس دوره با موفقیت ذخیره شد ✓');
+    return true;
+  };
+
+  const toggleWorkshopStudentLessonDone = async (
+    registrationId: string,
+    lessonId: string
+  ): Promise<void> => {
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) => {
+        if (r.id !== registrationId) return r;
+        const list = r.completedLessonIds || [];
+        const nextIds = list.includes(lessonId)
+          ? list.filter((x) => x !== lessonId)
+          : [...list, lessonId];
+        return { ...r, completedLessonIds: nextIds };
+      });
+      persistWorkshopRegistrationsLocal(next);
+      return next;
+    });
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.toggleWorkshopStudentProgress(
+          registrationId,
+          'LESSON',
+          lessonId
+        );
+        if (res?.registration) {
+          setWorkshopRegistrations((prev) => {
+            const next = prev.map((r) =>
+              r.id === registrationId ? res.registration : r
+            );
+            persistWorkshopRegistrationsLocal(next);
+            return next;
+          });
+        }
+      } catch {
+        // ignore optimistic fallback
+      }
+    }
+  };
+
+  const toggleWorkshopStudentToolChecked = async (
+    registrationId: string,
+    toolId: string
+  ): Promise<void> => {
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) => {
+        if (r.id !== registrationId) return r;
+        const list = r.checkedToolIds || [];
+        const nextIds = list.includes(toolId)
+          ? list.filter((x) => x !== toolId)
+          : [...list, toolId];
+        return { ...r, checkedToolIds: nextIds };
+      });
+      persistWorkshopRegistrationsLocal(next);
+      return next;
+    });
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.toggleWorkshopStudentProgress(
+          registrationId,
+          'TOOL',
+          toolId
+        );
+        if (res?.registration) {
+          setWorkshopRegistrations((prev) => {
+            const next = prev.map((r) =>
+              r.id === registrationId ? res.registration : r
+            );
+            persistWorkshopRegistrationsLocal(next);
+            return next;
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const submitWorkshopHomework = async (
+    registrationId: string,
+    input: {
+      lessonId?: string;
+      lessonTitle?: string;
+      note: string;
+      imageUrl?: string;
+    }
+  ): Promise<WorkshopRegistrationItem | null> => {
+    const cleanImg = sanitizeCourseMediaUrl(input.imageUrl) || undefined;
+    const submission: WorkshopHomeworkSubmission = {
+      id: makeUniqueId('hw'),
+      lessonId: input.lessonId,
+      lessonTitle: input.lessonTitle,
+      note: input.note.trim(),
+      imageUrl: cleanImg,
+      submittedAtJalali: getTodayJalaliString(),
+      submittedAtMs: Date.now(),
+      status: 'PENDING_REVIEW',
+    };
+    let updatedReg: WorkshopRegistrationItem | null = null;
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.submitWorkshopHomework(registrationId, {
+          ...input,
+          imageUrl: cleanImg,
+        });
+        if (res?.registration) {
+          updatedReg = res.registration;
+          setWorkshopRegistrations((prev) => {
+            const next = prev.map((r) =>
+              r.id === registrationId ? res.registration : r
+            );
+            persistWorkshopRegistrationsLocal(next);
+            return next;
+          });
+          showToast('تمرین شما با موفقیت برای مدرس ارسال شد ✓');
+          return updatedReg;
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'خطا در ارسال تمرین',
+          'warning'
+        );
+        return null;
+      }
+    }
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) => {
+        if (r.id !== registrationId) return r;
+        updatedReg = {
+          ...r,
+          homeworkSubmissions: [submission, ...(r.homeworkSubmissions || [])],
+        };
+        return updatedReg;
+      });
+      persistWorkshopRegistrationsLocal(next);
+      return next;
+    });
+    showToast('تمرین شما با موفقیت برای مدرس ارسال شد ✓');
+    return updatedReg;
+  };
+
+  const reviewWorkshopHomework = async (
+    registrationId: string,
+    homeworkId: string,
+    input: { status: 'APPROVED' | 'NEEDS_REVISION'; feedback?: string }
+  ): Promise<void> => {
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) => {
+        if (r.id !== registrationId) return r;
+        return {
+          ...r,
+          homeworkSubmissions: (r.homeworkSubmissions || []).map((hw) =>
+            hw.id === homeworkId
+              ? {
+                  ...hw,
+                  status: input.status,
+                  instructorFeedback: input.feedback?.trim() || undefined,
+                  reviewedAtMs: Date.now(),
+                }
+              : hw
+          ),
+        };
+      });
+      persistWorkshopRegistrationsLocal(next);
+      return next;
+    });
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.reviewWorkshopHomework(
+          registrationId,
+          homeworkId,
+          input
+        );
+        if (res?.registration) {
+          setWorkshopRegistrations((prev) => {
+            const next = prev.map((r) =>
+              r.id === registrationId ? res.registration : r
+            );
+            persistWorkshopRegistrationsLocal(next);
+            return next;
+          });
+        }
+      } catch {
+        showToast('خطا در ثبت بازخورد تمرین در سرور', 'warning');
+      }
+    }
+    showToast(
+      input.status === 'APPROVED'
+        ? 'تمرین هنرجو تایید شد ✓'
+        : 'درخواست اصلاح تمرین برای هنرجو ثبت شد.'
+    );
+  };
+
+  const payWorkshopInstallment = async (
+    registrationId: string,
+    installmentNumber?: number,
+    trackingCode?: string
+  ): Promise<WorkshopRegistrationItem | null> => {
+    let updated: WorkshopRegistrationItem | null = null;
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) => {
+        if (r.id !== registrationId) return r;
+        const ws = workshops.find((w) => w.id === r.workshopId);
+        const schedule =
+          r.installments && r.installments.length > 0
+            ? r.installments
+            : ws
+              ? buildWorkshopInstallmentSchedule({
+                  workshop: ws,
+                  initialPaymentStatus: r.paymentStatus,
+                  amountPaidToman: r.amountPaidToman,
+                  registeredAtJalali: r.registeredAtJalali,
+                  trackingCode: r.trackingCode,
+                  nowMs: r.registeredAtMs,
+                })
+              : [];
+        const targetInst =
+          typeof installmentNumber === 'number'
+            ? schedule.find((i) => i.installmentNumber === installmentNumber)
+            : schedule.find(
+                (i) => i.status === 'OVERDUE' || i.status === 'PENDING'
+              );
+        if (!targetInst) return r;
+        const nextSchedule = schedule.map((i) =>
+          i.installmentNumber === targetInst.installmentNumber
+            ? {
+                ...i,
+                status: 'PAID' as const,
+                paidAtMs: Date.now(),
+                trackingCode: trackingCode || `INST-${Date.now().toString().slice(-6)}`,
+              }
+            : i
+        );
+        const paidTotal = nextSchedule
+          .filter((i) => i.status === 'PAID' || i.status === 'WAIVED')
+          .reduce((s, i) => s + (i.amountToman || 0), 0);
+        const allPaid = nextSchedule.every(
+          (i) => i.status === 'PAID' || i.status === 'WAIVED'
+        );
+        updated = {
+          ...r,
+          installments: nextSchedule,
+          amountPaidToman: Math.max(r.amountPaidToman, paidTotal),
+          paymentStatus: allPaid ? 'PAID' : 'DEPOSIT_PAID',
+        };
+        return updated;
+      });
+      persistWorkshopRegistrationsLocal(next);
+      return next;
+    });
+    showToast('پرداخت قسط با موفقیت ثبت شد و دسترسی کلاس باز است ✓');
+    return updated;
+  };
+
+  const updateWorkshopRegistrationAdmin = async (
+    registrationId: string,
+    patch: {
+      manualAccessOverride?: boolean;
+      resetDeviceLock?: boolean;
+      spotPlayerLicenseKey?: string;
+      attended?: boolean;
+      markInstallmentPaidNumber?: number;
+    }
+  ): Promise<WorkshopRegistrationItem | null> => {
+    let updated: WorkshopRegistrationItem | null = null;
+    if (typeof patch.markInstallmentPaidNumber === 'number') {
+      updated = await payWorkshopInstallment(
+        registrationId,
+        patch.markInstallmentPaidNumber,
+        `MANUAL-${Date.now().toString().slice(-6)}`
+      );
+    }
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) => {
+        if (r.id !== registrationId) return r;
+        const patched: WorkshopRegistrationItem = {
+          ...r,
+          ...(typeof patch.manualAccessOverride === 'boolean'
+            ? { manualAccessOverride: patch.manualAccessOverride }
+            : {}),
+          ...(patch.resetDeviceLock
+            ? { activeDeviceToken: undefined, deviceSwitchCount: 0 }
+            : {}),
+          ...(typeof patch.spotPlayerLicenseKey === 'string'
+            ? {
+                spotPlayerLicenseKey:
+                  patch.spotPlayerLicenseKey.trim() || undefined,
+              }
+            : {}),
+          ...(typeof patch.attended === 'boolean'
+            ? { attended: patch.attended }
+            : {}),
+        };
+        updated = patched;
+        return patched;
+      });
+      persistWorkshopRegistrationsLocal(next);
+      return next;
+    });
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.updateWorkshopRegistrationAdmin(
+          registrationId,
+          patch
+        );
+        if (res?.registration) {
+          updated = res.registration;
+          setWorkshopRegistrations((prev) => {
+            const next = prev.map((r) =>
+              r.id === registrationId ? res.registration : r
+            );
+            persistWorkshopRegistrationsLocal(next);
+            return next;
+          });
+        }
+      } catch {
+        showToast('خطا در ذخیره تغییرات هنرجو روی سرور', 'warning');
+      }
+    }
+    return updated;
+  };
+
+  const sendWorkshopInstallmentReminderSms = async (
+    registrationId: string
+  ): Promise<{ sent: boolean; message?: string }> => {
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.sendWorkshopInstallmentReminderSms(
+          registrationId
+        );
+        if (res.registration) {
+          setWorkshopRegistrations((prev) => {
+            const next = prev.map((r) =>
+              r.id === registrationId ? res.registration! : r
+            );
+            persistWorkshopRegistrationsLocal(next);
+            return next;
+          });
+        }
+        if (res.sent) {
+          showToast('پیامک یادآور قسط برای هنرجو ارسال شد ✓');
+          return { sent: true };
+        }
+        showToast(res.message || 'ارسال پیامک انجام نشد.', 'warning');
+        return { sent: false, message: res.message };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'خطا در ارسال پیامک یادآور';
+        showToast(msg, 'warning');
+        return { sent: false, message: msg };
+      }
+    }
+    setWorkshopRegistrations((prev) => {
+      const next = prev.map((r) =>
+        r.id === registrationId
+          ? {
+              ...r,
+              installmentReminderSentStages: Array.from(
+                new Set([...(r.installmentReminderSentStages || []), 2])
+              ),
+            }
+          : r
+      );
+      persistWorkshopRegistrationsLocal(next);
+      return next;
+    });
+    showToast('پیامک یادآور سررسید قسط (حالت آزمایشی) ثبت و ارسال شد ✓');
+    return { sent: true };
+  };
+
+  const verifyWorkshopClassroomAccess = async (
+    registrationId: string,
+    deviceToken: string,
+    deviceLabel?: string
+  ) => {
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.verifyWorkshopClassroomAccess(
+          registrationId,
+          { deviceToken, deviceLabel }
+        );
+        setWorkshopRegistrations((prev) => {
+          const next = prev.map((r) =>
+            r.id === registrationId ? res.registration : r
+          );
+          persistWorkshopRegistrationsLocal(next);
+          return next;
+        });
+        setWorkshops((prev) => {
+          const next = prev.map((w) =>
+            w.id === res.workshop.id ? res.workshop : w
+          );
+          persistWorkshopsLocal(next);
+          return next;
+        });
+        return {
+          registration: res.registration,
+          workshop: res.workshop,
+          deviceLockedOut: res.deviceLockedOut,
+          isBusinessActor: res.isBusinessActor,
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    const reg = workshopRegistrations.find((r) => r.id === registrationId);
+    const ws = reg ? workshops.find((w) => w.id === reg.workshopId) : null;
+    if (!reg || !ws) return null;
+
+    const singleLockOn = ws.academyConfig?.singleDeviceLockEnabled !== false;
+    const maxDevices = Math.max(1, Number(ws.academyConfig?.maxAllowedDevices) || 1);
+    let deviceLockedOut = false;
+    let nextReg = reg;
+
+    if (singleLockOn && deviceToken) {
+      if (!reg.activeDeviceToken) {
+        nextReg = {
+          ...reg,
+          activeDeviceToken: deviceToken,
+          lastDeviceLabel: deviceLabel,
+          deviceSwitchCount: reg.deviceSwitchCount || 0,
+        };
+      } else if (reg.activeDeviceToken !== deviceToken) {
+        const switches = reg.deviceSwitchCount || 0;
+        if (switches < Math.max(0, maxDevices - 1)) {
+          nextReg = {
+            ...reg,
+            activeDeviceToken: deviceToken,
+            deviceSwitchCount: switches + 1,
+            lastDeviceLabel: deviceLabel,
+          };
+        } else {
+          deviceLockedOut = true;
+        }
+      }
+      if (nextReg !== reg) {
+        setWorkshopRegistrations((prev) => {
+          const next = prev.map((r) => (r.id === registrationId ? nextReg : r));
+          persistWorkshopRegistrationsLocal(next);
+          return next;
+        });
+      }
+    }
+
+    return {
+      registration: nextReg,
+      workshop: ws,
+      deviceLockedOut,
+      isBusinessActor: false,
+    };
+  };
+
+  const refreshMyWorkshopsFromServer = async () => {
+    if (dataMode !== 'real') return;
+    try {
+      const mw = await realApiClient.fetchMyWorkshops();
+      if (Array.isArray(mw.registrations)) {
+        setWorkshopRegistrations((prev) => {
+          const map = new Map<string, WorkshopRegistrationItem>();
+          for (const r of mw.registrations) if (r?.id) map.set(r.id, r);
+          for (const p of prev) if (p?.id && !map.has(p.id)) map.set(p.id, p);
+          const next = Array.from(map.values());
+          persistWorkshopRegistrationsLocal(next);
+          return next;
+        });
+      }
+      if (Array.isArray(mw.workshops)) {
+        setWorkshops((prev) => {
+          const map = new Map<string, BusinessWorkshopItem>();
+          for (const p of prev) if (p?.id) map.set(p.id, p);
+          for (const w of mw.workshops) if (w?.id) map.set(w.id, w);
+          const next = Array.from(map.values());
+          persistWorkshopsLocal(next);
+          return next;
+        });
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const refreshBusinessWorkshopsFromServer = async (businessId: string) => {
+    if (dataMode !== 'real' || !businessId) return;
+    try {
+      const bizWs = await realApiClient.fetchBusinessWorkshopsManage(businessId);
+      if (Array.isArray(bizWs.workshops)) {
+        setWorkshops((prev) => {
+          const map = new Map<string, BusinessWorkshopItem>();
+          for (const p of prev) if (p?.id) map.set(p.id, p);
+          for (const w of bizWs.workshops) if (w?.id) map.set(w.id, w);
+          const next = Array.from(map.values());
+          persistWorkshopsLocal(next);
+          return next;
+        });
+      }
+      if (Array.isArray(bizWs.registrations)) {
+        setWorkshopRegistrations((prev) => {
+          const map = new Map<string, WorkshopRegistrationItem>();
+          for (const r of bizWs.registrations) if (r?.id) map.set(r.id, r);
+          for (const p of prev) if (p?.id && !map.has(p.id)) map.set(p.id, p);
+          const next = Array.from(map.values());
+          persistWorkshopRegistrationsLocal(next);
+          return next;
+        });
+      }
+    } catch {
+      // ignore
     }
   };
 
@@ -8860,11 +9830,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         reminderStatus: reminderSchedule.status,
       };
 
-      // ثبت قطعی در پایگاه داده در حالت واقعی (با فلگ نوبت دستی تاییدشده سمت سرور تا نوبت نپرد و در «نوبت‌های من» مشتری نیز نمایش داده شود)
+      // ثبت قطعی در پایگاه داده در حالت واقعی (شامل مراجعین حضوری با یا بدون شماره موبایل)
       let persistedApt = newApt;
       let syncedToServer = false;
-      if (dataMode === 'real' && hasValidPhone && !biz.isSampleShowcase) {
+      if (dataMode === 'real' && !biz.isSampleShowcase) {
+        beginServerMutation();
         try {
+          const clientRequestId = `manual-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
           const res = await realApiClient.createAppointment({
             businessSlug: biz.slug,
             businessId: biz.id,
@@ -8879,12 +9851,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             dateJalali,
             timeSlot,
             customerName: cleanName,
-            customerPhone: cleanPhone,
+            customerPhone: hasValidPhone ? cleanPhone : '',
             customerNotes: newApt.notes,
             depositPaidToman: manualDeposit,
             isManualBooking: true,
             allowOutsideWorkingHours: Boolean(input.allowOutsideHours),
-            sendConfirmationSmsNow: Boolean(input.sendConfirmationSmsNow),
+            sendConfirmationSmsNow:
+              Boolean(input.sendConfirmationSmsNow) && hasValidPhone,
+            clientRequestId,
           });
           if (res?.item?.id) {
             syncedToServer = true;
@@ -8895,9 +9869,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               status: AppointmentStatus.Confirmed,
               bookingSource: 'MANUAL',
             };
+          } else {
+            const msg = 'پاسخ معتبری از سرور برای ثبت نوبت دستی دریافت نشد. لطفاً دوباره تلاش کنید.';
+            showToast(msg, 'danger');
+            return { ok: false, error: msg };
           }
-        } catch {
-          // نوبت دستی به صورت ایمن در حافظه محلی ماندگار می‌ماند و با پولینگ پس‌زمینه پاک نمی‌شود
+        } catch (err) {
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'خطا در ثبت نوبت دستی روی سرور. لطفاً دوباره تلاش کنید.';
+          showToast(msg, 'danger');
+          return { ok: false, error: msg };
+        } finally {
+          endServerMutation();
         }
       }
 
@@ -12199,10 +13184,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         discountCode: undefined,
         discountCodeId: undefined,
         discountAmountToman: undefined,
+        flashOfferToken: undefined,
       }));
       showToast(toastText);
       return finalizedItem;
     };
+
+    // اگر درگاه زیبال قبلاً نوبت را در سمت سرور (/payments/zibal/verify) ثبت قطعی کرده است،
+    // دیگر POST تکراری به /appointments نفرست تا خطر 401 بعد از بازگشت از بانک یا تداخل 23P01 ایجاد نشود
+    if (paymentMeta?.prePersistedAppointment?.id) {
+      return finalizePersistedAppointmentLocally(
+        paymentMeta.prePersistedAppointment,
+        paymentMeta.prePersistedAppointment.status === AppointmentStatus.Confirmed
+          ? 'پرداخت بیعانه تایید شد و نوبت شما ثبت و تایید نهایی گردید ✓'
+          : 'پرداخت بیعانه تایید شد، نوبت شما ثبت گردید و برای تایید به مدیر سالن ارسال شد ✓'
+      );
+    }
 
     if (dataMode === 'real') {
       beginServerMutation();
@@ -12239,6 +13236,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           depositPaidToman: resolvedSubmitDeposit,
           paymentMethod: paymentMeta?.paymentMethod,
           paymentTrackingCode: paymentMeta?.paymentTrackingCode,
+          flashOfferToken: effectiveDraft.flashOfferToken,
         });
         return finalizePersistedAppointmentLocally(
           res.item,
@@ -13598,6 +14596,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           databaseError,
           isLoadingInitialData,
           authUser,
+          isLoggingOut,
           ownedBusinessId,
           selectPreviewBusiness,
           isAuthModalOpen,
@@ -13659,6 +14658,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           customerWalletTransactions,
           topUpCustomerWallet,
           payFromCustomerWallet,
+          refundCustomerWallet,
           requestCustomerWalletWithdrawal,
           settleAppointmentInPerson,
           dailyIncomeLogs,
@@ -13684,6 +14684,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           registerForWorkshop,
           toggleWorkshopRegistrationAttended,
           issueWorkshopCertificate,
+          updateWorkshopAcademyConfig,
+          toggleWorkshopStudentLessonDone,
+          toggleWorkshopStudentToolChecked,
+          submitWorkshopHomework,
+          reviewWorkshopHomework,
+          payWorkshopInstallment,
+          updateWorkshopRegistrationAdmin,
+          sendWorkshopInstallmentReminderSms,
+          verifyWorkshopClassroomAccess,
+          refreshMyWorkshopsFromServer,
+          refreshBusinessWorkshopsFromServer,
           campaigns,
           addCampaign,
           discountCodes,

@@ -203,7 +203,7 @@ export const LandingHeader: React.FC = () => {
               data-testid="landing-menu-trigger"
               aria-label="باز کردن منوی اصلی"
               aria-expanded={menuOpen}
-              className="w-9 h-9 rounded-[9px] flex items-center justify-center text-[#061138] hover:bg-[#F3F6FC] transition-colors cursor-pointer shrink-0"
+              className="w-9 h-9 rounded-[9px] flex md:hidden items-center justify-center text-[#061138] hover:bg-[#F3F6FC] transition-colors cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" strokeWidth={2.2} />
             </button>

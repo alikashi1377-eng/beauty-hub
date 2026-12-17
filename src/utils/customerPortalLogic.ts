@@ -444,6 +444,73 @@ export interface FilterableWorkshopLike {
   isPublished?: boolean;
 }
 
+const PERSIAN_WORD_BOUNDARY_CHAR_RE = /[\u0600-\u06FFa-zA-Z0-9]/;
+
+export function normalizePersianSearchText(raw: string): string {
+  return String(raw || '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/ة/g, 'ه')
+    .trim()
+    .toLowerCase();
+}
+
+export function containsPersianKeywordToken(
+  text: string,
+  keyword: string
+): boolean {
+  const hay = normalizePersianSearchText(text);
+  const needle = normalizePersianSearchText(keyword);
+  if (!hay || !needle) return false;
+  let idx = hay.indexOf(needle);
+  while (idx !== -1) {
+    const beforeChar = idx > 0 ? hay[idx - 1] : '';
+    const afterIdx = idx + needle.length;
+    const afterChar = afterIdx < hay.length ? hay[afterIdx] : '';
+    const beforeOk = !beforeChar || !PERSIAN_WORD_BOUNDARY_CHAR_RE.test(beforeChar);
+    const afterOk = !afterChar || !PERSIAN_WORD_BOUNDARY_CHAR_RE.test(afterChar);
+    if (beforeOk && afterOk) {
+      return true;
+    }
+    idx = hay.indexOf(needle, idx + 1);
+  }
+  return false;
+}
+
+const MASSAGE_SPA_SLUGS = new Set(['massage-spa', 'body-care', 'spa']);
+
+export interface BusinessRatingDisplayInfo {
+  hasReviews: boolean;
+  reviewCount: number;
+  rating: number;
+  formattedRating: string;
+}
+
+export function resolveBusinessRatingDisplay(params: {
+  rating?: number | null;
+  reviewCount?: number | null;
+  actualReviewsCount?: number | null;
+}): BusinessRatingDisplayInfo {
+  const countFromBiz = Math.max(0, Math.round(Number(params.reviewCount) || 0));
+  const countFromList = Math.max(
+    0,
+    Math.round(Number(params.actualReviewsCount) || 0)
+  );
+  const reviewCount = Math.max(countFromBiz, countFromList);
+  const hasReviews = reviewCount > 0;
+  const rawRating = Number(params.rating) || 0;
+  const rating =
+    hasReviews && rawRating > 0
+      ? Math.min(5, Math.max(1, Math.round(rawRating * 10) / 10))
+      : 0;
+  return {
+    hasReviews,
+    reviewCount,
+    rating,
+    formattedRating: hasReviews && rating > 0 ? rating.toFixed(1) : '0.0',
+  };
+}
+
 export function filterBusinessesByCustomerCategory<
   T extends FilterableBusinessLike,
 >(
@@ -453,7 +520,7 @@ export function filterBusinessesByCustomerCategory<
   searchQuery = '',
   workshops: ReadonlyArray<FilterableWorkshopLike> = []
 ): T[] {
-  const query = searchQuery.trim().toLowerCase();
+  const query = normalizePersianSearchText(searchQuery);
   const categoryMeta = CUSTOMER_DASHBOARD_CATEGORIES.find(
     (c) => c.id === categoryId
   );
@@ -525,17 +592,41 @@ export function filterBusinessesByCustomerCategory<
     );
     if (slugMatched) return true;
 
+    if (categoryId === 'massage-spa') {
+      const bizIdentityText = `${biz.name} ${biz.tagline || ''}`;
+      if (
+        categoryMeta.matchKeywords.some((kw) =>
+          containsPersianKeywordToken(bizIdentityText, kw)
+        )
+      ) {
+        return true;
+      }
+      const hasMassageServiceMatch = bizServices.some((s) => {
+        const sSlug = String(s.categorySlug || '').trim().toLowerCase();
+        if (sSlug && !MASSAGE_SPA_SLUGS.has(sSlug)) {
+          return false;
+        }
+        return categoryMeta.matchKeywords.some((kw) =>
+          containsPersianKeywordToken(s.title, kw)
+        );
+      });
+      if (hasMassageServiceMatch) return true;
+      return bizPublishedWorkshops.some((w) =>
+        categoryMeta.matchKeywords.some((kw) =>
+          containsPersianKeywordToken(`${w.title} ${w.categoryLabel || ''}`, kw)
+        )
+      );
+    }
+
     const searchableText = [
       biz.name,
       biz.tagline || '',
       ...bizServices.map((s) => s.title),
       ...bizPublishedWorkshops.map((w) => `${w.title} ${w.categoryLabel || ''}`),
-    ]
-      .join(' ')
-      .toLowerCase();
+    ].join(' ');
 
     return categoryMeta.matchKeywords.some((kw) =>
-      searchableText.includes(kw.toLowerCase())
+      containsPersianKeywordToken(searchableText, kw)
     );
   });
 

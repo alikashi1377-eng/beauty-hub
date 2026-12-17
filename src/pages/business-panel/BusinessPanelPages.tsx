@@ -39,6 +39,9 @@ import {
   Ban,
   Gift,
   Lock,
+  BookUser,
+  Hourglass,
+  Upload,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -83,6 +86,13 @@ import { ServiceLineAssignmentCard } from '../../components/business/ServiceLine
 import { DiscountCodesManager } from '../../components/business/DiscountCodesManager';
 import { BusinessNotificationPrefsPanel } from '../../components/business/BusinessPushNotificationModal';
 import { BusinessServicesGuidedFlow } from '../../components/business/BusinessServicesGuidedFlow';
+import { FlashSlotOffersModal } from '../../components/business/FlashSlotOffersModal';
+import {
+  type ImportedPhoneContact,
+  isNativeContactPickerSupported,
+  parseVcardContactsText,
+  pickContactsFromDevice,
+} from '../../utils/phoneContactsImport';
 import {
   computeDiscountFinancialSummary,
   type DiscountQuickPresetId,
@@ -1577,6 +1587,8 @@ export const BusinessAppointmentsPage: React.FC = () => {
     createManualAppointment,
     sendSingleAppointmentReminder,
     settleAppointmentInPerson,
+    dataMode,
+    showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1609,6 +1621,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
     string | null
   >(null);
   const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [flashOfferModalOpen, setFlashOfferModalOpen] = useState(false);
   const [manualPrefill, setManualPrefill] =
     useState<ManualAppointmentPrefill | null>(null);
   const bizServicesList = currentBiz
@@ -1768,22 +1781,33 @@ export const BusinessAppointmentsPage: React.FC = () => {
           { label: 'مدیریت نوبت‌ها' },
         ]}
         actions={
-          <Button
-            variant="primary"
-            size="sm"
-            className="whitespace-nowrap shrink-0"
-            onClick={() => {
-              setManualPrefill(
-                dateFilter !== 'ALL'
-                  ? { dateJalali: toPersianDigits(dateFilter) }
-                  : null
-              );
-              setManualModalOpen(true);
-            }}
-          >
-            <CalendarPlus className="w-4 h-4" />
-            <span>ثبت نوبت دستی</span>
-          </Button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              className="whitespace-nowrap shrink-0"
+              onClick={() => setFlashOfferModalOpen(true)}
+            >
+              <Hourglass className="w-4 h-4" />
+              <span>ارسال ساعت خالی</span>
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              className="whitespace-nowrap shrink-0"
+              onClick={() => {
+                setManualPrefill(
+                  dateFilter !== 'ALL'
+                    ? { dateJalali: toPersianDigits(dateFilter) }
+                    : null
+                );
+                setManualModalOpen(true);
+              }}
+            >
+              <CalendarPlus className="w-4 h-4" />
+              <span>ثبت نوبت دستی</span>
+            </Button>
+          </div>
         }
       />
 
@@ -2440,6 +2464,19 @@ export const BusinessAppointmentsPage: React.FC = () => {
         appointments={bizAppointments}
         prefill={manualPrefill}
         onCreateManualAppointment={createManualAppointment}
+      />
+
+      <FlashSlotOffersModal
+        isOpen={flashOfferModalOpen}
+        onClose={() => setFlashOfferModalOpen(false)}
+        business={currentBiz}
+        services={bizServicesList}
+        specialists={bizSpecialists}
+        appointments={bizAppointments}
+        customers={bizCustomersList}
+        workingHours={currentBiz?.workingHours ?? []}
+        dataMode={dataMode}
+        showToast={showToast}
       />
     </div>
   );
@@ -6101,24 +6138,185 @@ export const BusinessCustomersPage: React.FC = () => {
   const [formTotalSpent, setFormTotalSpent] = useState('0');
   const [formNotes, setFormNotes] = useState('');
 
-  // مودال ورود سریع گروهی مشتریان قبلی (جدول چندردیفه + کپی/جای‌گذاری لیست)
-  const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
-  const [bulkMode, setBulkMode] = useState<'GRID' | 'PASTE'>('GRID');
-  const [bulkRows, setBulkRows] = useState<
-    Array<{
-      id: string;
-      fullName: string;
-      phone: string;
-      favoriteService: string;
-      notes: string;
-    }>
-  >([
-    { id: 'r-1', fullName: '', phone: '', favoriteService: '', notes: '' },
-    { id: 'r-2', fullName: '', phone: '', favoriteService: '', notes: '' },
-    { id: 'r-3', fullName: '', phone: '', favoriteService: '', notes: '' },
-    { id: 'r-4', fullName: '', phone: '', favoriteService: '', notes: '' },
-    { id: 'r-5', fullName: '', phone: '', favoriteService: '', notes: '' },
-  ]);
+  // منوی شناور پایین سمت چپ صفحه مشتریان (مخاطبین گوشی + مشتری جدید)
+  const [isAddMenuOpen, setIsAddMenuOpen] = useState(false);
+  const addMenuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isAddMenuOpen) return;
+    const handleOutside = (ev: MouseEvent | TouchEvent) => {
+      if (
+        addMenuContainerRef.current &&
+        !addMenuContainerRef.current.contains(ev.target as Node)
+      ) {
+        setIsAddMenuOpen(false);
+      }
+    };
+    const handleKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setIsAddMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [isAddMenuOpen]);
+
+  // تب داخلی مودال افزودن مشتری (تکی یا گروهی با کپی و جای‌گذاری) + مودال پشتیبان فایل مخاطبین برای آیفون/دسکتاپ
+  const [addModalTab, setAddModalTab] = useState<'SINGLE' | 'PASTE'>('SINGLE');
+  const [isContactsFallbackModalOpen, setIsContactsFallbackModalOpen] =
+    useState(false);
+  const [importedContacts, setImportedContacts] = useState<
+    ImportedPhoneContact[]
+  >([]);
+  const [selectedContactPhones, setSelectedContactPhones] = useState<string[]>(
+    []
+  );
+  const [contactsSearchQuery, setContactsSearchQuery] = useState('');
+  const [isPickingContacts, setIsPickingContacts] = useState(false);
+  const [contactsImportInfo, setContactsImportInfo] = useState('');
+  const bulkVcfInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeContactsSupported = useMemo(
+    () => isNativeContactPickerSupported(),
+    []
+  );
+
+  const existingCustomerPhonesSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of mergedBusinessCustomers) {
+      const clean = normalizeIranMobileInput(c.phone || '');
+      if (isValidIranMobile(clean)) set.add(clean);
+    }
+    return set;
+  }, [mergedBusinessCustomers]);
+
+  const mergeImportedContacts = (incoming: ImportedPhoneContact[]) => {
+    setImportedContacts((prev) => {
+      const map = new Map<string, ImportedPhoneContact>();
+      for (const item of prev) map.set(item.phone, item);
+      for (const item of incoming) {
+        map.set(item.phone, {
+          ...item,
+          isDuplicate: existingCustomerPhonesSet.has(item.phone),
+        });
+      }
+      return Array.from(map.values());
+    });
+    setSelectedContactPhones((prev) => {
+      const next = new Set(prev);
+      for (const item of incoming) {
+        if (!existingCustomerPhonesSet.has(item.phone)) {
+          next.add(item.phone);
+        }
+      }
+      return Array.from(next);
+    });
+  };
+
+  // اتصال مستقیم به دفترچه تلفن گوشی با گرفتن مجوز مرورگر و افزودن فوری مخاطب(ها)
+  const handleQuickAddFromPhoneContacts = async () => {
+    setIsAddMenuOpen(false);
+    setContactsImportInfo('');
+    if (!nativeContactsSupported) {
+      setIsContactsFallbackModalOpen(true);
+      return;
+    }
+
+    setIsPickingContacts(true);
+    try {
+      const res = await pickContactsFromDevice({
+        multiple: true,
+        existingPhones: existingCustomerPhonesSet,
+      });
+      if (!res.ok) {
+        if (res.error) {
+          setContactsImportInfo(res.error);
+        }
+        setIsContactsFallbackModalOpen(true);
+        return;
+      }
+      if (res.cancelled) return;
+      if (res.contacts.length === 0) {
+        showToast(
+          'شماره موبایل معتبر ۱۱ رقمی در مخاطب انتخاب‌شده یافت نشد.',
+          'warning'
+        );
+        return;
+      }
+
+      const freshContacts = res.contacts.filter((c) => !c.isDuplicate);
+      if (freshContacts.length === 0) {
+        showToast(
+          'مخاطب انتخاب‌شده از قبل در لیست مشتریان ثبت شده است.',
+          'info'
+        );
+        return;
+      }
+
+      const importRes = addCustomersBulk(
+        freshContacts.map((c) => ({
+          fullName: c.fullName,
+          phone: c.phone,
+          favoriteService: bizServices[0]?.title || undefined,
+        })),
+        currentBiz?.id
+      );
+
+      if (importRes.addedCount === 1 && freshContacts.length === 1) {
+        showToast(`«${freshContacts[0].fullName}» به مشتریان اضافه شد ✓`);
+      } else if (importRes.addedCount > 0 || importRes.updatedCount > 0) {
+        showToast(
+          `${toPersianDigits(importRes.addedCount + importRes.updatedCount)} مخاطب از دفترچه تلفن به مشتریان اضافه شد ✓`
+        );
+      }
+    } finally {
+      setIsPickingContacts(false);
+    }
+  };
+
+  const handleVcfFileImport = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseVcardContactsText(text, existingCustomerPhonesSet);
+      if (parsed.contacts.length === 0) {
+        showToast(
+          'در فایل انتخاب‌شده شماره موبایل معتبر ۱۱ رقمی یافت نشد.',
+          'warning'
+        );
+        return;
+      }
+      mergeImportedContacts(parsed.contacts);
+      setContactsImportInfo(
+        `${toPersianDigits(parsed.contacts.length)} مخاطب از فایل vCard استخراج شد.`
+      );
+    } catch {
+      showToast('خطا در خواندن فایل مخاطبین (.vcf).', 'danger');
+    }
+  };
+
+  const filteredImportedContacts = useMemo(() => {
+    const q = contactsSearchQuery.trim().toLowerCase();
+    if (!q) return importedContacts;
+    return importedContacts.filter(
+      (c) => c.fullName.toLowerCase().includes(q) || c.phone.includes(q)
+    );
+  }, [importedContacts, contactsSearchQuery]);
+
+  const selectedContactsToImport = useMemo(() => {
+    const selectedSet = new Set(selectedContactPhones);
+    return importedContacts
+      .filter((c) => selectedSet.has(c.phone))
+      .map((c) => ({
+        fullName: c.fullName,
+        phone: c.phone,
+        favoriteService: bizServices[0]?.title || undefined,
+      }));
+  }, [importedContacts, selectedContactPhones, bizServices]);
+
   const [bulkPasteText, setBulkPasteText] = useState('');
 
   // ارسال پیامک سریع به مشتری داخل مودال پرونده
@@ -6137,6 +6335,8 @@ export const BusinessCustomersPage: React.FC = () => {
 
   const openAddSingleModal = () => {
     setEditingCustomerId(null);
+    setAddModalTab('SINGLE');
+    setBulkPasteText('');
     setFormFullName('');
     setFormPhone('');
     setFormFavoriteService(bizServices[0]?.title || '');
@@ -6254,31 +6454,24 @@ export const BusinessCustomersPage: React.FC = () => {
     return results;
   }, [bulkPasteText]);
 
-  const validGridItems = React.useMemo(() => {
-    return bulkRows
-      .map((r) => ({
-        fullName: r.fullName.trim(),
-        phone: normalizeIranMobileInput(r.phone),
-        favoriteService: r.favoriteService.trim() || undefined,
-        notes: r.notes.trim() || undefined,
-      }))
-      .filter((r) => r.fullName.length > 0 && isValidIranMobile(r.phone));
-  }, [bulkRows]);
-
-  const handleBulkSubmit = () => {
-    const itemsToImport =
-      bulkMode === 'GRID' ? validGridItems : parsedPasteItems;
-    const res = addCustomersBulk(itemsToImport, currentBiz?.id);
+  const handlePasteBulkSubmit = () => {
+    if (parsedPasteItems.length === 0) return;
+    const res = addCustomersBulk(parsedPasteItems, currentBiz?.id);
     if (res.addedCount > 0 || res.updatedCount > 0) {
-      setIsBulkModalOpen(false);
+      setIsSingleModalOpen(false);
       setBulkPasteText('');
-      setBulkRows([
-        { id: 'r-1', fullName: '', phone: '', favoriteService: '', notes: '' },
-        { id: 'r-2', fullName: '', phone: '', favoriteService: '', notes: '' },
-        { id: 'r-3', fullName: '', phone: '', favoriteService: '', notes: '' },
-        { id: 'r-4', fullName: '', phone: '', favoriteService: '', notes: '' },
-        { id: 'r-5', fullName: '', phone: '', favoriteService: '', notes: '' },
-      ]);
+      setAddModalTab('SINGLE');
+    }
+  };
+
+  const handleVcfContactsSubmit = () => {
+    if (selectedContactsToImport.length === 0) return;
+    const res = addCustomersBulk(selectedContactsToImport, currentBiz?.id);
+    if (res.addedCount > 0 || res.updatedCount > 0) {
+      setIsContactsFallbackModalOpen(false);
+      setImportedContacts([]);
+      setSelectedContactPhones([]);
+      setContactsImportInfo('');
     }
   };
 
@@ -6481,7 +6674,7 @@ export const BusinessCustomersPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-3 sm:space-y-4">
+    <div className="space-y-3 sm:space-y-4 pb-20 lg:pb-16">
       <PageHeader
         kicker="مشتریان · باشگاه و پرونده مراجعان سالن"
         title="مدیریت مشتریان"
@@ -6491,70 +6684,7 @@ export const BusinessCustomersPage: React.FC = () => {
           { label: 'پنل کسب‌وکار', href: '/app' },
           { label: 'پرونده مشتریان' },
         ]}
-        actions={
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="outline"
-              size="sm"
-              className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs"
-              onClick={() => setIsBulkModalOpen(true)}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>افزودن گروهی</span>
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              className="!px-2.5 !py-1.5 !text-[11px] sm:!text-xs"
-              onClick={openAddSingleModal}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>مشتری جدید</span>
-            </Button>
-          </div>
-        }
       />
-
-      {/* نوار ابزار مینیمال خروجی و کپی سریع شماره‌ها */}
-      <div className="rounded-2xl border border-[#BFDBFE] bg-gradient-to-r from-[#EFF6FF] to-[#F8FAFC] px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <p className="text-[11px] sm:text-xs font-extrabold text-[#061138] whitespace-nowrap">
-            <span className="sm:hidden">
-              خروجی ({toPersianDigits(mergedBusinessCustomers.length)} نفر)
-            </span>
-            <span className="hidden sm:inline">
-              خروجی و پشتیبان‌گیری ({toPersianDigits(mergedBusinessCustomers.length)} نفر)
-            </span>
-          </p>
-          <ClickPopover
-            iconOnly
-            tone="blue"
-            title="محتوای فایل خروجی مشتریان"
-          >
-            <p>
-              فایل اکسل/CSV شامل تمام مشتریان نوبت آنلاین و حضوری ثبت‌شده به همراه نام، شماره موبایل، تعداد مراجعات و خدمات دریافتی است.
-            </p>
-          </ClickPopover>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportCustomersCsv}
-            className="inline-flex items-center justify-center gap-1 rounded-xl bg-[#0057FF] px-2.5 py-1.5 text-[11px] font-black text-white shadow-xs hover:bg-[#0046CC] transition cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>اکسل</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleCopyAllCustomerPhones()}
-            className="inline-flex items-center justify-center gap-1 rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF] transition cursor-pointer whitespace-nowrap"
-          >
-            <Copy className="w-3.5 h-3.5" />
-            <span>کپی شماره‌ها</span>
-          </button>
-        </div>
-      </div>
 
       {/* نوار جمع‌وجور آمار کل + وفادار و جست‌وجوی سریع مشتریان */}
       <div className="grid grid-cols-2 md:grid-cols-12 gap-2 sm:gap-3 items-stretch">
@@ -7087,404 +7217,486 @@ export const BusinessCustomersPage: React.FC = () => {
         </div>
       )}
 
-      {/* مودال ۱: افزودن یا ویرایش تکی مشتری (ساده، خلوت و مرحله‌ای) */}
+      {/* بخش پشتیبان‌گیری و خروجی لیست مشتریان (انتقال‌یافته به انتهای صفحه برای خلوت ماندن بالای پنل) */}
+      {mergedBusinessCustomers.length > 0 ? (
+        <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-[#64748B]">
+            پشتیبان‌گیری و خروجی ({toPersianDigits(mergedBusinessCustomers.length)} مشتری)
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportCustomersCsv}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-[#BFDBFE] bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-[#0057FF] hover:bg-[#EFF6FF] transition cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>خروجی اکسل</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyAllCustomerPhones()}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF] transition cursor-pointer whitespace-nowrap"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>کپی شماره‌ها</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* دکمه شناور پایین سمت چپ (همراه با اسکرول) شامل ۲ گزینه: مخاطبین گوشی و مشتری جدید */}
+      <div
+        ref={addMenuContainerRef}
+        className="fixed left-4 bottom-[86px] lg:left-6 lg:bottom-6 z-40"
+      >
+        {isAddMenuOpen ? (
+          <div
+            role="menu"
+            aria-label="گزینه‌های افزودن مشتری"
+            className="absolute left-0 bottom-full mb-2.5 w-52 rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl p-1.5 space-y-0.5"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setIsAddMenuOpen(false);
+                openAddSingleModal();
+              }}
+              className="w-full min-h-[44px] px-3 py-2 rounded-xl text-right text-xs font-extrabold text-[#061138] hover:bg-[#F8FAFC] flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-[#0057FF] shrink-0" />
+              <span>مشتری جدید</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={isPickingContacts}
+              onClick={() => void handleQuickAddFromPhoneContacts()}
+              className="w-full min-h-[44px] px-3 py-2 rounded-xl text-right text-xs font-extrabold text-[#061138] hover:bg-[#FAF8FF] flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <BookUser className="w-4 h-4 text-[#6D28D9] shrink-0" />
+              <span>
+                {isPickingContacts ? 'در حال باز کردن...' : 'مخاطبین گوشی'}
+              </span>
+            </button>
+          </div>
+        ) : null}
+
+        <button
+          type="button"
+          aria-label="افزودن مشتری"
+          aria-expanded={isAddMenuOpen}
+          aria-haspopup="menu"
+          title="افزودن مشتری"
+          onClick={() => setIsAddMenuOpen((prev) => !prev)}
+          className="w-12 h-12 rounded-2xl bg-[#0057FF] text-white shadow-[0_12px_28px_-6px_rgba(0,87,255,0.55)] hover:bg-[#0046CC] active:scale-95 transition-all flex items-center justify-center cursor-pointer"
+        >
+          {isAddMenuOpen ? (
+            <X className="w-5 h-5" />
+          ) : (
+            <UserPlus className="w-5 h-5" />
+          )}
+        </button>
+      </div>
+
+      {/* مودال ۱: افزودن / ویرایش مشتری (در حالت افزودن دارای ۲ تب: مشتری جدید و افزودن گروهی کپی و جای‌گذاری) */}
       <Modal
         isOpen={isSingleModalOpen}
         onClose={() => setIsSingleModalOpen(false)}
         title={editingCustomerId ? 'ویرایش پرونده مشتری' : 'افزودن مشتری جدید'}
       >
-        <form onSubmit={handleSaveSingleCustomer} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <FormField id="single-cust-name" label="نام مشتری" required>
-              <Input
-                id="single-cust-name"
-                value={formFullName}
-                onChange={(e) => setFormFullName(e.target.value)}
-                placeholder="مثلاً: سارا محمدی"
-                required
-              />
-            </FormField>
-
-            <FormField
-              id="single-cust-phone"
-              label={
-                formPhone.length > 0 && formPhone.length < 11
-                  ? `شماره موبایل (${toPersianDigits(formPhone.length)}/۱۱)`
-                  : 'شماره موبایل'
-              }
-              required
-            >
-              <Input
-                id="single-cust-phone"
-                dir="ltr"
-                inputMode="tel"
-                value={formPhone}
-                onChange={(e) =>
-                  setFormPhone(normalizeIranMobileInput(e.target.value))
-                }
-                placeholder="09131234567"
-                maxLength={11}
-                required
-              />
-            </FormField>
-          </div>
-
-          <FormField id="single-cust-service" label="خدمت محبوب (اختیاری)">
-            <Input
-              id="single-cust-service"
-              value={formFavoriteService}
-              onChange={(e) => setFormFavoriteService(e.target.value)}
-              placeholder="مثلاً: رنگ و مش، فیشیال، کاشت ناخن..."
-            />
-            {bizServices.length > 0 ? (
-              <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-                {bizServices.slice(0, 6).map((srv) => {
-                  const isSelected = formFavoriteService === srv.title;
-                  return (
-                    <button
-                      key={srv.id}
-                      type="button"
-                      onClick={() =>
-                        setFormFavoriteService(isSelected ? '' : srv.title)
-                      }
-                      className={`rounded-xl border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
-                        isSelected
-                          ? 'border-[#6D28D9] bg-[#FAF8FF] text-[#5B21B6]'
-                          : 'border-[#E6E0F5] bg-white text-[#4C3B69] hover:border-[#C4B5FD]'
-                      }`}
-                    >
-                      {srv.title}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </FormField>
-
-          {/* بخش کشویی جزئیات تکمیلی (سابقه و یادداشت) تا فرم اولیه خلوت بماند */}
-          <div className="rounded-2xl border border-[#EDE8F8] bg-[#FCFBFF]">
-            <button
-              type="button"
-              data-single-extra-toggle="true"
-              aria-expanded={showSingleExtraFields}
-              onClick={() => setShowSingleExtraFields((prev) => !prev)}
-              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right cursor-pointer"
-            >
-              <span className="text-xs font-extrabold text-[#4C3B69]">
-                جزئیات تکمیلی (سابقه مراجعه و یادداشت پرونده)
-              </span>
-              <ChevronDown
-                className={`w-4 h-4 text-[#8B7AA8] shrink-0 transition-transform duration-200 ${
-                  showSingleExtraFields ? 'rotate-180 text-[#6D28D9]' : ''
-                }`}
-              />
-            </button>
-
-            {showSingleExtraFields ? (
-              <div className="px-3.5 pb-3.5 pt-2 border-t border-[#F0EBF9] space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <FormField id="single-cust-visits" label="تعداد مراجعات">
-                    <Input
-                      id="single-cust-visits"
-                      type="number"
-                      min={0}
-                      value={formTotalVisits}
-                      onChange={(e) => setFormTotalVisits(e.target.value)}
-                    />
-                  </FormField>
-
-                  <FormField
-                    id="single-cust-spent"
-                    label="مجموع پرداختی (تومان)"
-                  >
-                    <Input
-                      id="single-cust-spent"
-                      type="number"
-                      min={0}
-                      step={50000}
-                      value={formTotalSpent}
-                      onChange={(e) => setFormTotalSpent(e.target.value)}
-                    />
-                  </FormField>
-                </div>
-
-                <FormField id="single-cust-notes" label="یادداشت پرونده">
-                  <Textarea
-                    id="single-cust-notes"
-                    rows={2}
-                    value={formNotes}
-                    onChange={(e) => setFormNotes(e.target.value)}
-                    placeholder="فرمول رنگ، حساسیت پوستی یا سلیقه مشتری..."
-                  />
-                </FormField>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="grid grid-cols-[auto_1fr] sm:flex sm:items-center sm:justify-end gap-2 pt-3 border-t border-[#F0EBF9]">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setIsSingleModalOpen(false)}
-            >
-              انصراف
-            </Button>
-            <Button type="submit" variant="primary" size="sm">
-              <Check className="w-4 h-4" />
-              <span>{editingCustomerId ? 'ذخیره تغییرات' : 'ثبت مشتری'}</span>
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* مودال ۲: ورود سریع و گروهی مشتریان (خلوت و بهینه برای موبایل و دسکتاپ) */}
-      <Modal
-        isOpen={isBulkModalOpen}
-        onClose={() => setIsBulkModalOpen(false)}
-        title="افزودن گروهی مشتریان"
-      >
-        <div className="space-y-4">
-          {/* سوئیچ ۲حالته ساده */}
+        {!editingCustomerId ? (
           <div
-            className="grid grid-cols-2 gap-1 rounded-2xl bg-[#F4F0FC] border border-[#E6E0F5] p-1"
+            className="grid grid-cols-2 gap-1 rounded-2xl bg-[#F4F0FC] border border-[#E6E0F5] p-1 mb-4"
             role="tablist"
-            aria-label="روش ورود گروهی مشتریان"
+            aria-label="نحوه افزودن مشتری"
           >
             <button
               type="button"
               role="tab"
-              aria-selected={bulkMode === 'GRID'}
-              data-bulk-mode-tab="GRID"
-              onClick={() => setBulkMode('GRID')}
-              className={`rounded-xl py-2 px-3 text-xs font-extrabold transition-all cursor-pointer ${
-                bulkMode === 'GRID'
+              aria-selected={addModalTab === 'SINGLE'}
+              onClick={() => setAddModalTab('SINGLE')}
+              className={`rounded-xl py-2 px-2 text-xs font-extrabold transition-all cursor-pointer ${
+                addModalTab === 'SINGLE'
                   ? 'bg-white text-[#1E1433] shadow-xs'
                   : 'text-[#6E5C8A] hover:text-[#1E1433]'
               }`}
             >
-              ورود ردیفی
+              مشتری جدید
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={bulkMode === 'PASTE'}
-              data-bulk-mode-tab="PASTE"
-              onClick={() => setBulkMode('PASTE')}
-              className={`rounded-xl py-2 px-3 text-xs font-extrabold transition-all cursor-pointer ${
-                bulkMode === 'PASTE'
+              aria-selected={addModalTab === 'PASTE'}
+              onClick={() => setAddModalTab('PASTE')}
+              className={`rounded-xl py-2 px-2 text-xs font-extrabold transition-all cursor-pointer ${
+                addModalTab === 'PASTE'
                   ? 'bg-white text-[#1E1433] shadow-xs'
                   : 'text-[#6E5C8A] hover:text-[#1E1433]'
               }`}
             >
-              کپی و جای‌گذاری
+              افزودن گروهی
             </button>
           </div>
+        ) : null}
 
-          {bulkMode === 'GRID' ? (
-            <div className="space-y-3">
-              <div className="max-h-72 overflow-y-auto space-y-2">
-                {bulkRows.map((row, idx) => {
-                  const isRowValid =
-                    row.fullName.trim().length >= 2 &&
-                    isValidIranMobile(normalizeIranMobileInput(row.phone));
-                  return (
-                    <div
-                      key={row.id}
-                      className={`rounded-2xl border p-2.5 space-y-2 transition-colors ${
-                        isRowValid
-                          ? 'border-[#A7F3D0] bg-[#F7FDF9]'
-                          : 'border-[#EAE4F6] bg-[#FCFBFF]'
-                      }`}
+        {!editingCustomerId && addModalTab === 'PASTE' ? (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="bulk-paste-input"
+                  className="text-xs font-extrabold text-[#1E1433]"
+                >
+                  کپی و جای‌گذاری لیست (هر نفر در یک خط)
+                </label>
+                <ClickPopover
+                  iconOnly
+                  tone="blue"
+                  title="نمونه فرمت قابل قبول"
+                >
+                  <p className="mb-1.5">
+                    لیست نام و شماره موبایل را اینجا جای‌گذاری کنید؛ نام و شماره خودکار جدا می‌شوند:
+                  </p>
+                  <pre
+                    dir="rtl"
+                    className="rounded-xl bg-[#FAF8FF] border border-[#E6E0F5] p-2 text-[11px] font-mono text-[#4C3B69] leading-5"
+                  >
+                    {`سارا احمدی - 09131112233\nمریم رضایی، 09132223344\nنازنین کریمی 09123334455`}
+                  </pre>
+                </ClickPopover>
+              </div>
+              <span className="text-[11px] font-extrabold text-[#059669] tabular-nums shrink-0">
+                {toPersianDigits(parsedPasteItems.length)} شناسایی شد
+              </span>
+            </div>
+
+            <Textarea
+              id="bulk-paste-input"
+              rows={6}
+              value={bulkPasteText}
+              onChange={(e) => setBulkPasteText(e.target.value)}
+              placeholder={`سارا احمدی - 09131112233\nمریم رضایی - 09132223344\nنازنین کریمی 09123334455`}
+            />
+
+            <div className="grid grid-cols-[auto_1fr] sm:flex sm:items-center sm:justify-end gap-2 pt-3 border-t border-[#F0EBF9]">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsSingleModalOpen(false)}
+              >
+                انصراف
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={parsedPasteItems.length === 0}
+                onClick={handlePasteBulkSubmit}
+              >
+                <Check className="w-4 h-4" />
+                <span>
+                  ثبت گروهی ({toPersianDigits(parsedPasteItems.length)} نفر)
+                </span>
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleSaveSingleCustomer} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <FormField id="single-cust-name" label="نام مشتری" required>
+                <Input
+                  id="single-cust-name"
+                  value={formFullName}
+                  onChange={(e) => setFormFullName(e.target.value)}
+                  placeholder="مثلاً: سارا محمدی"
+                  required
+                />
+              </FormField>
+
+              <FormField
+                id="single-cust-phone"
+                label={
+                  formPhone.length > 0 && formPhone.length < 11
+                    ? `شماره موبایل (${toPersianDigits(formPhone.length)}/۱۱)`
+                    : 'شماره موبایل'
+                }
+                required
+              >
+                <Input
+                  id="single-cust-phone"
+                  dir="ltr"
+                  inputMode="tel"
+                  value={formPhone}
+                  onChange={(e) =>
+                    setFormPhone(normalizeIranMobileInput(e.target.value))
+                  }
+                  placeholder="09131234567"
+                  maxLength={11}
+                  required
+                />
+              </FormField>
+            </div>
+
+            <FormField id="single-cust-service" label="خدمت محبوب (اختیاری)">
+              <Input
+                id="single-cust-service"
+                value={formFavoriteService}
+                onChange={(e) => setFormFavoriteService(e.target.value)}
+                placeholder="مثلاً: رنگ و مش، فیشیال، کاشت ناخن..."
+              />
+              {bizServices.length > 0 ? (
+                <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                  {bizServices.slice(0, 6).map((srv) => {
+                    const isSelected = formFavoriteService === srv.title;
+                    return (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        onClick={() =>
+                          setFormFavoriteService(isSelected ? '' : srv.title)
+                        }
+                        className={`rounded-xl border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                          isSelected
+                            ? 'border-[#6D28D9] bg-[#FAF8FF] text-[#5B21B6]'
+                            : 'border-[#E6E0F5] bg-white text-[#4C3B69] hover:border-[#C4B5FD]'
+                        }`}
+                      >
+                        {srv.title}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </FormField>
+
+            {/* بخش کشویی جزئیات تکمیلی (سابقه و یادداشت) تا فرم اولیه خلوت بماند */}
+            <div className="rounded-2xl border border-[#EDE8F8] bg-[#FCFBFF]">
+              <button
+                type="button"
+                data-single-extra-toggle="true"
+                aria-expanded={showSingleExtraFields}
+                onClick={() => setShowSingleExtraFields((prev) => !prev)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right cursor-pointer"
+              >
+                <span className="text-xs font-extrabold text-[#4C3B69]">
+                  جزئیات تکمیلی (سابقه مراجعه و یادداشت پرونده)
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[#8B7AA8] shrink-0 transition-transform duration-200 ${
+                    showSingleExtraFields ? 'rotate-180 text-[#6D28D9]' : ''
+                  }`}
+                />
+              </button>
+
+              {showSingleExtraFields ? (
+                <div className="px-3.5 pb-3.5 pt-2 border-t border-[#F0EBF9] space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <FormField id="single-cust-visits" label="تعداد مراجعات">
+                      <Input
+                        id="single-cust-visits"
+                        type="number"
+                        min={0}
+                        value={formTotalVisits}
+                        onChange={(e) => setFormTotalVisits(e.target.value)}
+                      />
+                    </FormField>
+
+                    <FormField
+                      id="single-cust-spent"
+                      label="مجموع پرداختی (تومان)"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`w-5 h-5 rounded-full text-[10px] font-black flex items-center justify-center tabular-nums ${
-                              isRowValid
-                                ? 'bg-[#10B981] text-white'
-                                : 'bg-[#EDE7F9] text-[#6E5C8A]'
-                            }`}
-                          >
-                            {isRowValid ? (
-                              <Check className="w-3 h-3 stroke-[3]" />
-                            ) : (
-                              toPersianDigits(idx + 1)
-                            )}
-                          </span>
-                          <span className="text-[11px] font-bold text-[#6E5C8A]">
-                            مشتری {toPersianDigits(idx + 1)}
-                          </span>
-                        </div>
-                        {bulkRows.length > 1 ? (
-                          <button
-                            type="button"
-                            aria-label={`حذف ردیف ${toPersianDigits(idx + 1)}`}
-                            onClick={() =>
-                              setBulkRows((prev) =>
-                                prev.filter((_, i) => i !== idx)
-                              )
-                            }
-                            className="p-1 rounded-lg text-[#9686B3] hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        ) : null}
-                      </div>
+                      <Input
+                        id="single-cust-spent"
+                        type="number"
+                        min={0}
+                        step={50000}
+                        value={formTotalSpent}
+                        onChange={(e) => setFormTotalSpent(e.target.value)}
+                      />
+                    </FormField>
+                  </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <FormField id="single-cust-notes" label="یادداشت پرونده">
+                    <Textarea
+                      id="single-cust-notes"
+                      rows={2}
+                      value={formNotes}
+                      onChange={(e) => setFormNotes(e.target.value)}
+                      placeholder="فرمول رنگ، حساسیت پوستی یا سلیقه مشتری..."
+                    />
+                  </FormField>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-[auto_1fr] sm:flex sm:items-center sm:justify-end gap-2 pt-3 border-t border-[#F0EBF9]">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsSingleModalOpen(false)}
+              >
+                انصراف
+              </Button>
+              <Button type="submit" variant="primary" size="sm">
+                <Check className="w-4 h-4" />
+                <span>{editingCustomerId ? 'ذخیره تغییرات' : 'ثبت مشتری'}</span>
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* مودال پشتیبان مخاطبین گوشی (.vcf) ویژه مرورگرهایی که دسترسی مستقیم به دفترچه تلفن را مسدود می‌کنند (مثل آیفون/دسکتاپ) */}
+      <Modal
+        isOpen={isContactsFallbackModalOpen}
+        onClose={() => setIsContactsFallbackModalOpen(false)}
+        title="مخاطبین گوشی"
+      >
+        <div className="space-y-4">
+          <input
+            ref={bulkVcfInputRef}
+            type="file"
+            accept=".vcf,text/vcard"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              void handleVcfFileImport(f);
+            }}
+          />
+
+          <div className="rounded-2xl border border-[#DDD6FE] bg-[#FAF8FF] p-3.5 space-y-2.5">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              className="min-h-[42px] w-full sm:w-auto"
+              onClick={() => bulkVcfInputRef.current?.click()}
+            >
+              <Upload className="w-4 h-4" />
+              <span>انتخاب فایل مخاطبین (.vcf)</span>
+            </Button>
+            <p className="text-[11px] font-medium text-[#6E5C8A] leading-relaxed">
+              در مرورگرهای موبایل اندروید (Chrome/Edge) دسترسی مستقیم به دفترچه تلفن فعال است؛ در آیفون یا کامپیوتر می‌توانید فایل مخاطبین (.vcf) را انتخاب کنید.
+            </p>
+            {contactsImportInfo ? (
+              <p className="text-[11px] font-extrabold text-[#5B21B6]">
+                {contactsImportInfo}
+              </p>
+            ) : null}
+          </div>
+
+          {importedContacts.length > 0 ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="relative flex-1 min-w-[160px]">
+                  <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={contactsSearchQuery}
+                    onChange={(e) => setContactsSearchQuery(e.target.value)}
+                    placeholder="جستجو بین مخاطبین..."
+                    className="w-full h-9 rounded-xl border border-[#E6E0F5] bg-white pr-8 pl-3 text-xs text-[#1E1433] focus:border-[#6D28D9] focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedContactPhones(
+                        importedContacts
+                          .filter((c) => !c.isDuplicate)
+                          .map((c) => c.phone)
+                      )
+                    }
+                    className="text-[#6D28D9] hover:underline cursor-pointer"
+                  >
+                    انتخاب جدیدها
+                  </button>
+                  <span className="text-[#CBD5E1]">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedContactPhones([])}
+                    className="text-[#64748B] hover:underline cursor-pointer"
+                  >
+                    لغو انتخاب
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto divide-y divide-[#F1ECF9] rounded-2xl border border-[#E6E0F5] bg-white">
+                {filteredImportedContacts.map((contact) => {
+                  const isChecked = selectedContactPhones.includes(
+                    contact.phone
+                  );
+                  return (
+                    <label
+                      key={contact.phone}
+                      className="flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-[#FAF8FF] cursor-pointer min-h-[44px]"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <input
-                          type="text"
-                          value={row.fullName}
-                          onChange={(e) =>
-                            setBulkRows((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? { ...item, fullName: e.target.value }
-                                  : item
-                              )
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            setSelectedContactPhones((prev) =>
+                              isChecked
+                                ? prev.filter((p) => p !== contact.phone)
+                                : [...prev, contact.phone]
                             )
                           }
-                          placeholder="نام و نام خانوادگی"
-                          className="sm:col-span-4 w-full h-9 rounded-xl border border-[#E6E0F5] bg-white px-3 text-xs font-bold text-[#1E1433] placeholder:text-[#9E91B8] focus:border-[#6D28D9] focus:outline-none"
+                          className="w-4 h-4 accent-[#6D28D9] rounded"
                         />
-                        <input
-                          type="text"
-                          dir="ltr"
-                          inputMode="tel"
-                          maxLength={11}
-                          value={row.phone}
-                          onChange={(e) =>
-                            setBulkRows((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? {
-                                      ...item,
-                                      phone: normalizeIranMobileInput(
-                                        e.target.value
-                                      ),
-                                    }
-                                  : item
-                              )
-                            )
-                          }
-                          placeholder="09131234567"
-                          className="sm:col-span-4 w-full h-9 rounded-xl border border-[#E6E0F5] bg-white px-3 text-xs font-mono font-bold text-[#1E1433] placeholder:text-[#9E91B8] focus:border-[#6D28D9] focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={row.favoriteService}
-                          onChange={(e) =>
-                            setBulkRows((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? { ...item, favoriteService: e.target.value }
-                                  : item
-                              )
-                            )
-                          }
-                          placeholder="خدمت محبوب (اختیاری)"
-                          className="sm:col-span-4 w-full h-9 rounded-xl border border-[#E6E0F5] bg-white px-3 text-xs text-[#4C3B69] placeholder:text-[#9E91B8] focus:border-[#6D28D9] focus:outline-none"
-                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-[#1E1433] truncate">
+                            {contact.fullName}
+                          </div>
+                          {contact.isDuplicate ? (
+                            <div className="text-[10px] font-bold text-amber-700">
+                              ثبت‌شده قبلی در لیست مشتریان
+                            </div>
+                          ) : null}
+                        </div>
                       </div>
-                    </div>
+                      <span
+                        dir="ltr"
+                        className="text-[11px] font-semibold text-[#64748B] tabular-nums shrink-0"
+                      >
+                        {contact.phone}
+                      </span>
+                    </label>
                   );
                 })}
               </div>
-
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setBulkRows((prev) => [
-                      ...prev,
-                      {
-                        id: `r-${Date.now()}-${prev.length}`,
-                        fullName: '',
-                        phone: '',
-                        favoriteService: '',
-                        notes: '',
-                      },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 text-xs font-extrabold text-[#6D28D9] hover:text-[#5B21B6] cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>افزودن ردیف</span>
-                </button>
-
-                <span className="text-[11px] font-extrabold text-[#059669] tabular-nums">
-                  {toPersianDigits(validGridItems.length)} نفر آماده ثبت
-                </span>
-              </div>
             </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <label
-                    htmlFor="bulk-paste-input"
-                    className="text-xs font-extrabold text-[#1E1433]"
-                  >
-                    لیست نام و شماره موبایل (هر نفر در یک خط)
-                  </label>
-                  <ClickPopover
-                    iconOnly
-                    tone="blue"
-                    title="نمونه فرمت قابل قبول"
-                  >
-                    <p className="mb-1.5">
-                      لیست دفترچه تلفن یا اکسل را مستقیماً اینجا جای‌گذاری کنید؛ نام و شماره موبایل خودکار جدا می‌شوند:
-                    </p>
-                    <pre
-                      dir="rtl"
-                      className="rounded-xl bg-[#FAF8FF] border border-[#E6E0F5] p-2 text-[11px] font-mono text-[#4C3B69] leading-5"
-                    >
-                      {`سارا احمدی - 09131112233\nمریم رضایی، 09132223344\nنازنین کریمی 09123334455`}
-                    </pre>
-                  </ClickPopover>
-                </div>
-                <span className="text-[11px] font-extrabold text-[#059669] tabular-nums shrink-0">
-                  {toPersianDigits(parsedPasteItems.length)} شناسایی شد
-                </span>
-              </div>
-
-              <Textarea
-                id="bulk-paste-input"
-                rows={6}
-                value={bulkPasteText}
-                onChange={(e) => setBulkPasteText(e.target.value)}
-                placeholder={`سارا احمدی - 09131112233\nمریم رضایی - 09132223344\nنازنین کریمی 09123334455`}
-              />
-            </div>
-          )}
+          ) : null}
 
           <div className="grid grid-cols-[auto_1fr] sm:flex sm:items-center sm:justify-end gap-2 pt-3 border-t border-[#F0EBF9]">
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setIsBulkModalOpen(false)}
+              onClick={() => setIsContactsFallbackModalOpen(false)}
             >
-              انصراف
+              بستن
             </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={handleBulkSubmit}
-            >
-              <Check className="w-4 h-4" />
-              <span>
-                ثبت گروهی (
-                {toPersianDigits(
-                  bulkMode === 'GRID'
-                    ? validGridItems.length
-                    : parsedPasteItems.length
-                )}{' '}
-                نفر)
-              </span>
-            </Button>
+            {importedContacts.length > 0 ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={selectedContactsToImport.length === 0}
+                onClick={handleVcfContactsSubmit}
+              >
+                <Check className="w-4 h-4" />
+                <span>
+                  افزودن ({toPersianDigits(selectedContactsToImport.length)} نفر)
+                </span>
+              </Button>
+            ) : null}
           </div>
         </div>
       </Modal>

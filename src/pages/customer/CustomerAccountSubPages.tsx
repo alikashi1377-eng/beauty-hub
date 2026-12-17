@@ -53,6 +53,7 @@ import {
   filterCustomerWorkshopRegistrations,
   JALALI_MONTH_NAMES,
   generateCustomerReferralCode,
+  resolveBusinessRatingDisplay,
 } from '../../utils/customerPortalLogic';
 import {
   formatHappyHoursSummaryPersian,
@@ -80,6 +81,7 @@ import { isAutoPreviewDemoUser } from '../../utils/landingRedirectLogic';
 import { useCustomerTheme } from '../../utils/customerTheme';
 import {
   filterVisibleSupportTickets,
+  SupportTicketFieldErrors,
   validateSupportTicketInput,
 } from '../../utils/supportCenterLogic';
 import { AppointmentStatus, BusinessType } from '../../types';
@@ -327,9 +329,9 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
     );
   };
 
-  const handleLogout = async () => {
-    await logoutUser();
-    navigate('/intro', { replace: true });
+  const handleLogout = () => {
+    navigate('/', { replace: true });
+    void logoutUser();
   };
 
   return (
@@ -777,19 +779,25 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
     extra.lastName || initialNames.last
   );
   const [gender, setGender] = useState<CustomerGenderChoice>(
-    extra.gender === 'MALE' ? 'MALE' : 'FEMALE'
+    authUser?.gender === 'MALE' || extra.gender === 'MALE' ? 'MALE' : 'FEMALE'
   );
   const [city, setCity] = useState(authUser?.defaultCity || 'اصفهان');
-  const [birthDay, setBirthDay] = useState(extra.birthDay || '');
-  const [birthMonth, setBirthMonth] = useState(extra.birthMonth || '');
-  const [birthYear, setBirthYear] = useState(extra.birthYear || '');
+  const [birthDay, setBirthDay] = useState(
+    authUser?.birthDay || extra.birthDay || ''
+  );
+  const [birthMonth, setBirthMonth] = useState(
+    authUser?.birthMonth || extra.birthMonth || ''
+  );
+  const [birthYear, setBirthYear] = useState(
+    authUser?.birthYear || extra.birthYear || ''
+  );
   const [smsReminder, setSmsReminder] = useState(extra.smsReminder !== false);
   const [avatarUrl, setAvatarUrl] = useState(() =>
     resolveCustomerAvatarSrc({
       avatarUrl: authUser?.avatarUrl,
       fallbackAvatarUrl: extra.avatarUrl,
       avatarId: extra.avatarId,
-      gender: extra.gender,
+      gender: authUser?.gender || extra.gender,
     })
   );
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
@@ -804,17 +812,33 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
     const curExtra = readExtraProfile(authUser.phone);
     setFirstName(curExtra.firstName || split.first);
     setLastName(curExtra.lastName || split.last);
-    if (curExtra.gender) setGender(curExtra.gender);
-    if (curExtra.birthDay) setBirthDay(curExtra.birthDay);
-    if (curExtra.birthMonth) setBirthMonth(curExtra.birthMonth);
-    if (curExtra.birthYear) setBirthYear(curExtra.birthYear);
+    if (authUser.gender) {
+      setGender(authUser.gender);
+    } else if (curExtra.gender) {
+      setGender(curExtra.gender);
+    }
+    if (authUser.birthDay !== undefined) {
+      setBirthDay(authUser.birthDay || '');
+    } else if (curExtra.birthDay) {
+      setBirthDay(curExtra.birthDay);
+    }
+    if (authUser.birthMonth !== undefined) {
+      setBirthMonth(authUser.birthMonth || '');
+    } else if (curExtra.birthMonth) {
+      setBirthMonth(curExtra.birthMonth);
+    }
+    if (authUser.birthYear !== undefined) {
+      setBirthYear(authUser.birthYear || '');
+    } else if (curExtra.birthYear) {
+      setBirthYear(curExtra.birthYear);
+    }
     if (authUser.defaultCity) setCity(authUser.defaultCity);
     setAvatarUrl(
       resolveCustomerAvatarSrc({
         avatarUrl: authUser.avatarUrl,
         fallbackAvatarUrl: curExtra.avatarUrl,
         avatarId: curExtra.avatarId,
-        gender: curExtra.gender,
+        gender: authUser.gender || curExtra.gender,
       })
     );
   }, [authUser]);
@@ -842,10 +866,19 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
       const fullName = `${firstName.trim()} ${lastName.trim()}`.trim();
       const matchedAvatar = findCustomerAvatarByUrlOrId(avatarUrl);
       const normalizedAvatarUrl = matchedAvatar?.src || avatarUrl;
+      const resolvedBirthDateJalali =
+        birthDay && birthMonth && birthYear
+          ? `${birthDay} ${birthMonth} ${birthYear}`
+          : '';
       await updateCustomerProfile({
         fullName,
         defaultCity: city.trim() || 'اصفهان',
         avatarUrl: normalizedAvatarUrl,
+        gender,
+        birthDay,
+        birthMonth,
+        birthYear,
+        birthDateJalali: resolvedBirthDateJalali,
       });
       saveExtraProfile(authUser?.phone, {
         firstName: firstName.trim(),
@@ -854,10 +887,7 @@ export const CustomerMinimalProfileEditPage: React.FC = () => {
         birthDay,
         birthMonth,
         birthYear,
-        birthDateJalali:
-          birthDay && birthMonth && birthYear
-            ? `${birthDay} ${birthMonth} ${birthYear}`
-            : undefined,
+        birthDateJalali: resolvedBirthDateJalali || undefined,
         avatarId: matchedAvatar?.id || '',
         avatarUrl: normalizedAvatarUrl,
         smsReminder,
@@ -1532,7 +1562,7 @@ export const CustomerMinimalReferralPage: React.FC = () => {
     0
   );
 
-  const shareText = `سلام! برای نوبت‌دهی آنلاین، تایم تو رو امتحان کن. با کد معرف من ${toPersianDigits(referralCode)} ثبت‌نام کن تا ماه اول اشتراک تایم تو نیم‌بها بشه:\ntimeto.ir/r/${referralCode}`;
+  const shareText = `سلام! برای نوبت‌دهی آنلاین، تایم تو رو امتحان کن. با کد معرف من ${toPersianDigits(referralCode)} ثبت‌نام کن تا ماه اول اشتراک تایم تو نیم‌بها بشه:\ntimeto24.ir/r/${referralCode}`;
 
   const handleCopyText = () => {
     try {
@@ -2067,6 +2097,8 @@ export const CustomerMinimalFavoritesPage: React.FC = () => {
                           '/assets/beauty/salon-women-1.webp'
                         }
                         alt={biz.name}
+                        width={80}
+                        height={80}
                         loading="lazy"
                         decoding="async"
                         className="w-20 h-20 rounded-2xl object-cover bg-[#EEF3FA] shrink-0"
@@ -2087,10 +2119,26 @@ export const CustomerMinimalFavoritesPage: React.FC = () => {
                         </div>
 
                         <div className="flex items-center gap-2 text-[11px] text-[#64748B] dark:text-slate-400">
-                          <span className="inline-flex items-center gap-0.5 font-extrabold text-[#061138] dark:text-white tabular-nums">
-                            <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]" />
-                            {toPersianDigits(biz.rating || 4.8)}
-                          </span>
+                          {(() => {
+                            const ratingInfo = resolveBusinessRatingDisplay({
+                              rating: biz.rating,
+                              reviewCount: biz.reviewCount,
+                            });
+                            if (!ratingInfo.hasReviews) {
+                              return (
+                                <span className="inline-flex items-center gap-0.5 font-semibold text-[#64748B] dark:text-slate-400 tabular-nums">
+                                  <Star className="w-3 h-3 text-[#CBD5E1] dark:text-slate-600" />
+                                  <span>بدون نظر</span>
+                                </span>
+                              );
+                            }
+                            return (
+                              <span className="inline-flex items-center gap-0.5 font-extrabold text-[#061138] dark:text-white tabular-nums">
+                                <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]" />
+                                {toPersianDigits(ratingInfo.rating.toFixed(1))}
+                              </span>
+                            );
+                          })()}
                           <span>·</span>
                           <span className="inline-flex items-center gap-0.5 truncate">
                             <MapPin className="w-3 h-3 shrink-0" />
@@ -2099,8 +2147,16 @@ export const CustomerMinimalFavoritesPage: React.FC = () => {
                           </span>
                         </div>
 
-                        <p className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
-                          {toPersianDigits(activeCount)} خدمت فعال
+                        <p
+                          className={`text-[11px] font-bold tabular-nums ${
+                            activeCount > 0
+                              ? 'text-[#0057FF] dark:text-[#38BDF8]'
+                              : 'text-[#64748B] dark:text-slate-400'
+                          }`}
+                        >
+                          {activeCount > 0
+                            ? `${toPersianDigits(activeCount)} خدمت فعال`
+                            : 'خدمات در حال تکمیل'}
                         </p>
                       </div>
                     </div>
@@ -2237,7 +2293,7 @@ export const CustomerMinimalHelpPage: React.FC = () => {
   );
   const [ticketTitle, setTicketTitle] = useState('');
   const [ticketMessage, setTicketMessage] = useState('');
-  const [formError, setFormError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<SupportTicketFieldErrors>({});
   const [justSubmitted, setJustSubmitted] = useState(false);
 
   const isPlatformAdmin = Boolean(
@@ -2265,18 +2321,15 @@ export const CustomerMinimalHelpPage: React.FC = () => {
     });
 
     if (!validation.valid) {
-      setFormError(validation.error || 'اطلاعات فرم را بررسی کنید.');
-      if (
-        !validation.normalizedPhone ||
-        !/^09\d{9}$/.test(validation.normalizedPhone)
-      ) {
+      setFieldErrors(validation.fieldErrors);
+      if (validation.fieldErrors.senderName || validation.fieldErrors.senderPhone) {
         setEditingContact(true);
       }
       setJustSubmitted(false);
       return;
     }
 
-    setFormError('');
+    setFieldErrors({});
     setSenderPhone(validation.normalizedPhone);
     submitSupportTicket({
       senderRole: 'CUSTOMER',
@@ -2442,10 +2495,27 @@ export const CustomerMinimalHelpPage: React.FC = () => {
                     id="min-help-name"
                     type="text"
                     value={senderName}
-                    onChange={(e) => setSenderName(e.target.value)}
+                    onChange={(e) => {
+                      setSenderName(e.target.value);
+                      if (fieldErrors.senderName) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          senderName: undefined,
+                        }));
+                      }
+                    }}
                     placeholder="نام شما..."
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                    className={`w-full h-11 px-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border text-xs font-bold text-[#061138] dark:text-white focus:outline-none ${
+                      fieldErrors.senderName
+                        ? 'border-[#DC2626] focus:border-[#DC2626]'
+                        : 'border-[#E2E8F0] dark:border-slate-700 focus:border-[#0057FF]'
+                    }`}
                   />
+                  {fieldErrors.senderName ? (
+                    <p role="alert" className="text-[11px] font-bold text-[#DC2626] dark:text-red-400">
+                      {fieldErrors.senderName}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="space-y-1">
                   <label
@@ -2460,10 +2530,27 @@ export const CustomerMinimalHelpPage: React.FC = () => {
                     inputMode="tel"
                     dir="ltr"
                     value={senderPhone}
-                    onChange={(e) => setSenderPhone(e.target.value)}
+                    onChange={(e) => {
+                      setSenderPhone(e.target.value);
+                      if (fieldErrors.senderPhone) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          senderPhone: undefined,
+                        }));
+                      }
+                    }}
                     placeholder="09123456789"
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                    className={`w-full h-11 px-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border text-xs font-bold text-[#061138] dark:text-white focus:outline-none ${
+                      fieldErrors.senderPhone
+                        ? 'border-[#DC2626] focus:border-[#DC2626]'
+                        : 'border-[#E2E8F0] dark:border-slate-700 focus:border-[#0057FF]'
+                    }`}
                   />
+                  {fieldErrors.senderPhone ? (
+                    <p role="alert" className="text-[11px] font-bold text-[#DC2626] dark:text-red-400">
+                      {fieldErrors.senderPhone}
+                    </p>
+                  ) : null}
                 </div>
               </div>
             )}
@@ -2500,10 +2587,27 @@ export const CustomerMinimalHelpPage: React.FC = () => {
                 id="min-help-subject"
                 type="text"
                 value={ticketTitle}
-                onChange={(e) => setTicketTitle(e.target.value)}
+                onChange={(e) => {
+                  setTicketTitle(e.target.value);
+                  if (fieldErrors.ticketTitle) {
+                    setFieldErrors((prev) => ({
+                      ...prev,
+                      ticketTitle: undefined,
+                    }));
+                  }
+                }}
                 placeholder="مثلاً پیگیری نوبت یا سوال درباره بیعانه..."
-                className="w-full h-11 px-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                className={`w-full h-11 px-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border text-xs font-bold text-[#061138] dark:text-white focus:outline-none ${
+                  fieldErrors.ticketTitle
+                    ? 'border-[#DC2626] focus:border-[#DC2626]'
+                    : 'border-[#E2E8F0] dark:border-slate-700 focus:border-[#0057FF]'
+                }`}
               />
+              {fieldErrors.ticketTitle ? (
+                <p role="alert" className="text-[11px] font-bold text-[#DC2626] dark:text-red-400">
+                  {fieldErrors.ticketTitle}
+                </p>
+              ) : null}
             </div>
 
             <div className="space-y-1">
@@ -2517,17 +2621,28 @@ export const CustomerMinimalHelpPage: React.FC = () => {
                 id="min-help-msg"
                 rows={3}
                 value={ticketMessage}
-                onChange={(e) => setTicketMessage(e.target.value)}
+                onChange={(e) => {
+                  setTicketMessage(e.target.value);
+                  if (fieldErrors.ticketMessage) {
+                    setFieldErrors((prev) => ({
+                      ...prev,
+                      ticketMessage: undefined,
+                    }));
+                  }
+                }}
                 placeholder="جزئیات درخواست خود را کوتاه و شفاف بنویسید..."
-                className="w-full p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-semibold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none resize-none"
+                className={`w-full p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border text-xs font-semibold text-[#061138] dark:text-white focus:outline-none resize-none ${
+                  fieldErrors.ticketMessage
+                    ? 'border-[#DC2626] focus:border-[#DC2626]'
+                    : 'border-[#E2E8F0] dark:border-slate-700 focus:border-[#0057FF]'
+                }`}
               />
+              {fieldErrors.ticketMessage ? (
+                <p role="alert" className="text-[11px] font-bold text-[#DC2626] dark:text-red-400">
+                  {fieldErrors.ticketMessage}
+                </p>
+              ) : null}
             </div>
-
-            {formError ? (
-              <p className="text-xs font-bold text-[#DC2626] dark:text-red-400">
-                {formError}
-              </p>
-            ) : null}
 
             <button
               type="submit"

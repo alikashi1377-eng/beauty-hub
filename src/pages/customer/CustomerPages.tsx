@@ -333,8 +333,8 @@ export const CustomerLoginPage: React.FC = () => {
               variant="outline"
               size="sm"
               onClick={() => {
+                navigate('/', { replace: true });
                 void logoutUser();
-                navigate('/intro', { replace: true });
               }}
             >
               خروج
@@ -1443,11 +1443,7 @@ export const BookingStepPage: React.FC = () => {
                   <div className="mt-3 pt-2.5 border-t border-[#CBD5E1]/70 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1 mb-0.5">
-                        {srv.requiresConsultation ? (
-                          <span className="text-[10px] font-extrabold text-[#0057FF]">
-                            نیاز به مشاوره:
-                          </span>
-                        ) : srv.pricingType === 'RANGE' ? (
+                        {srv.pricingType === 'RANGE' ? (
                           <span className="text-[10px] font-extrabold text-[#B45309]">
                             تعرفه بازه‌ای (متغیر)
                           </span>
@@ -1971,6 +1967,7 @@ export const BookingConfirmPage: React.FC = () => {
     customerWalletBalanceToman,
     topUpCustomerWallet,
     payFromCustomerWallet,
+    refundCustomerWallet,
     syncAdminLiveNow,
   } = usePrototypeData();
 
@@ -2396,8 +2393,24 @@ export const BookingConfirmPage: React.FC = () => {
       setIsVerifyingZibal(true);
       setFormError('');
       try {
+        let pendingLocalPayload: Record<string, unknown> | null = null;
+        try {
+          const rawPending = window.localStorage.getItem(
+            'timeto_pending_zibal_booking_v1'
+          );
+          if (rawPending) {
+            pendingLocalPayload = JSON.parse(rawPending) as Record<
+              string,
+              unknown
+            >;
+          }
+        } catch {
+          // ignore
+        }
+
         const res = await fetch('/api/v1/payments/zibal/verify', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             trackId,
@@ -2406,6 +2419,30 @@ export const BookingConfirmPage: React.FC = () => {
               paymentConfig.zibalMerchantId ||
               paymentConfig.zarinpalMerchantId ||
               '',
+            businessId:
+              (pendingLocalPayload?.businessId as string | undefined) ||
+              business?.id ||
+              '',
+            businessSlug:
+              (pendingLocalPayload?.businessSlug as string | undefined) ||
+              bookingDraft.businessSlug ||
+              business?.slug ||
+              '',
+            businessName:
+              (pendingLocalPayload?.businessName as string | undefined) ||
+              business?.name ||
+              '',
+            amountToman:
+              (pendingLocalPayload?.depositAmountToman as number | undefined) ||
+              depositAmountToman,
+            bookingDraft: isZibalBookingCallback
+              ? {
+                  ...bookingDraft,
+                  ...((pendingLocalPayload?.bookingDraft as
+                    | Record<string, unknown>
+                    | undefined) || {}),
+                }
+              : undefined,
           }),
         });
         const data = (await res.json()) as {
@@ -2778,6 +2815,7 @@ export const BookingConfirmPage: React.FC = () => {
         return;
       }
       setIsSubmitting(true);
+      let debitedCode = '';
       try {
         const walletRes = payFromCustomerWallet(
           totalOnlinePayableToman,
@@ -2789,6 +2827,7 @@ export const BookingConfirmPage: React.FC = () => {
           setIsSubmitting(false);
           return;
         }
+        debitedCode = walletRes.trackingCode;
         await submitBooking({
           depositPaidToman: depositAmountToman,
           paymentMethod: 'WALLET',
@@ -2796,10 +2835,18 @@ export const BookingConfirmPage: React.FC = () => {
         });
         navigate('/booking/result');
       } catch (err) {
+        if (debitedCode) {
+          refundCustomerWallet(
+            totalOnlinePayableToman,
+            `بازگشت خودکار بیعانه ناموفق — ${business.name}`,
+            'عدم ثبت نهایی نوبت؛ مبلغ بلافاصله به کیف پول بازگردانده شد.',
+            `RF-${debitedCode}`
+          );
+        }
         setFormError(
           err instanceof Error
-            ? err.message
-            : 'خطا در ثبت نوبت. لطفاً ساعت یا متخصص دیگری را انتخاب کنید.'
+            ? `${err.message} (در صورت کسر از کیف پول، مبلغ بلافاصله بازگردانده شد.)`
+            : 'خطا در ثبت نوبت. مبلغ به کیف پول شما بازگردانده شد.'
         );
       } finally {
         setIsSubmitting(false);
@@ -4282,8 +4329,8 @@ export const CustomerOverviewPage: React.FC = () => {
                     variant="outline"
                     size="sm"
                     onClick={() => {
+                      navigate('/', { replace: true });
                       void logoutUser();
-                      navigate('/intro', { replace: true });
                     }}
                     className="text-[#DC2626] border-[#FECACA] hover:bg-[#FEF2F2]"
                   >
@@ -5479,8 +5526,8 @@ export const CustomerProfilePage: React.FC = () => {
                   variant="outline"
                   fullWidth
                   onClick={() => {
+                    navigate('/', { replace: true });
                     void logoutUser();
-                    navigate('/intro', { replace: true });
                   }}
                   className="text-[#DC2626] border-[#FECACA] hover:bg-[#FEF2F2]"
                 >

@@ -299,8 +299,8 @@ export const BusinessSidebar: React.FC = () => {
         <button
           type="button"
           onClick={() => {
+            navigate('/', { replace: true });
             void logoutUser();
-            navigate('/intro', { replace: true });
           }}
           className="w-full py-2 px-3.5 rounded-full bg-white dark:bg-slate-900 hover:bg-[#FEF2F2] dark:hover:bg-red-950/40 border border-[#CBD5E1] dark:border-slate-700 hover:border-[#EF4444]/40 dark:hover:border-red-800/70 text-[#DC2626] dark:text-red-400 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >

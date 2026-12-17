@@ -7,6 +7,7 @@ import {
   classifyWorkshopRegistrationStatus,
   clearCustomerAuthDraftStorage,
   computeBookingHistoryBackDelta,
+  containsPersianKeywordToken,
   countBusinessActiveServices,
   CUSTOMER_DASHBOARD_CATEGORIES,
   filterBusinessGalleryItems,
@@ -22,6 +23,7 @@ import {
   parseMinimalBookingStepParam,
   readCustomerAuthDraftFromStorage,
   reconcileBookingStepHistoryStack,
+  resolveBusinessRatingDisplay,
   resolveValidMinimalBookingStep,
   saveCustomerAuthDraftToStorage,
   validateCustomerProfileStep,
@@ -724,6 +726,81 @@ test('minimal booking step URL & browser back-button history helpers step back c
   assert.deepEqual(reconcileBookingStepHistoryStack([1, 2], 1), [1]);
   assert.deepEqual(reconcileBookingStepHistoryStack([1, 2], 3), [1, 2, 3]);
 });
+
+test('massage-spa category rejects substring false positives like اسپایکی or unrelated nail/lash services (#7)', () => {
+  assert.equal(containsPersianKeywordToken('اکستنشن مژه اسپایکی', 'اسپا'), false);
+  assert.equal(containsPersianKeywordToken('کراتین اسپانیایی مو', 'اسپا'), false);
+  assert.equal(containsPersianKeywordToken('ماساژ و اسپا ریلکسیشن', 'اسپا'), true);
+
+  const businesses = [
+    {
+      id: 'lash-1',
+      name: 'آکادمی مژه رز',
+      slug: 'rose-lash',
+      categorySlug: 'brows-lashes',
+    },
+    {
+      id: 'nail-1',
+      name: 'استودیو ناخن مینا',
+      slug: 'mina-nail',
+      categorySlug: 'nails',
+    },
+    {
+      id: 'spa-1',
+      name: 'مرکز ماساژ آرامش',
+      slug: 'aramesh-spa',
+      categorySlug: 'massage-spa',
+    },
+  ];
+  const services = [
+    {
+      businessId: 'lash-1',
+      title: 'اکستنشن مژه اسپایکی والیوم',
+      categorySlug: 'brows-lashes',
+    },
+    {
+      businessId: 'nail-1',
+      title: 'پدیکور VIP و کف‌سابی اسپا',
+      categorySlug: 'nails',
+    },
+    {
+      businessId: 'spa-1',
+      title: 'ماساژ ریلکسیشن سوئدی',
+      categorySlug: 'massage-spa',
+    },
+  ];
+
+  const matched = filterBusinessesByCustomerCategory(
+    businesses,
+    services,
+    'massage-spa'
+  );
+  assert.deepEqual(
+    matched.map((b) => b.id),
+    ['spa-1']
+  );
+});
+
+test('resolveBusinessRatingDisplay omits fake 4.8 rating when business has 0 reviews (#9)', () => {
+  const zeroReviews = resolveBusinessRatingDisplay({
+    rating: 4.8,
+    reviewCount: 0,
+    actualReviewsCount: 0,
+  });
+  assert.equal(zeroReviews.hasReviews, false);
+  assert.equal(zeroReviews.reviewCount, 0);
+  assert.equal(zeroReviews.rating, 0);
+
+  const withReviews = resolveBusinessRatingDisplay({
+    rating: 4.65,
+    reviewCount: 12,
+    actualReviewsCount: 0,
+  });
+  assert.equal(withReviews.hasReviews, true);
+  assert.equal(withReviews.reviewCount, 12);
+  assert.equal(withReviews.rating, 4.7);
+});
+
 
 
 

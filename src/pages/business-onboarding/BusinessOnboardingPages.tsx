@@ -1539,7 +1539,7 @@ export const BusinessRegisterPage: React.FC = () => {
                 className="flex items-center rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] focus-within:bg-white focus-within:border-[#0057FF] focus-within:ring-4 focus-within:ring-[#0057FF]/10 overflow-hidden transition-all"
               >
                 <span className="pl-3.5 pr-1.5 py-3 text-xs font-mono font-bold text-[#64748B] select-none shrink-0">
-                  timeto.ir/
+                  timeto24.ir/
                 </span>
                 <input
                   id="biz-intro-slug"
@@ -1562,7 +1562,7 @@ export const BusinessRegisterPage: React.FC = () => {
                   <p className="text-[11px] font-bold text-[#059669] flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      آدرس <strong dir="ltr">timeto.ir/{slugCheck.normalizedSlug}</strong> آزاد است
+                      آدرس <strong dir="ltr">timeto24.ir/{slugCheck.normalizedSlug}</strong> آزاد است
                     </span>
                   </p>
                 ) : (
@@ -2973,7 +2973,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   // ==========================================
   if (stage === 'CELEBRATION') {
     const publicPath = `/me/book/${effectiveSlug}`;
-    const shareUrl = `https://timeto.ir/${effectiveSlug}`;
+    const shareUrl = `https://timeto24.ir/${effectiveSlug}`;
 
     const handleCopyLink = () => {
       if (navigator.clipboard) {
@@ -3035,7 +3035,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
             className="rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] p-2.5 flex items-center justify-between gap-2"
           >
             <span className="text-xs sm:text-sm font-mono font-black text-[#0057FF] truncate px-2">
-              timeto.ir/{effectiveSlug}
+              timeto24.ir/{effectiveSlug}
             </span>
             <button
               type="button"

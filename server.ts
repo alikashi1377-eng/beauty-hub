@@ -7,6 +7,7 @@ import { createApiApp } from './server/app';
 import { loadServerEnv } from './server/config/env';
 import { checkDatabaseHealth } from './server/db/pool';
 import { startAppointmentReminderScheduler } from './server/services/appointmentReminderScheduler';
+import { startZibalAutoReconciler } from './server/services/zibalReconciler';
 import {
   generateDynamicSitemapXml,
   renderSeoInjectedHtml,
@@ -282,6 +283,7 @@ async function startServer() {
       `[BeautyHub Server] Listening on http://0.0.0.0:${config.port} (env=${config.nodeEnv}, mode=${config.dataMode})`
     );
     startAppointmentReminderScheduler(config);
+    startZibalAutoReconciler(config);
   });
 }
 

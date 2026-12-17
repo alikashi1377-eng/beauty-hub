@@ -1653,6 +1653,99 @@ export const SAMPLE_WORKSHOPS: BusinessWorkshopItem[] = [
     isPublished: true,
     createdAtJalali: '۱۴۰۵/۰۹/۱۸',
     createdAtMs: Date.now() - 2 * 24 * 60 * 60 * 1000,
+    academyConfig: {
+      spotPlayerEnabled: true,
+      spotPlayerCourseCode: 'SP-NIKOO-BRIDE-1405',
+      liveClassUrl: 'https://meet.google.com',
+      supportGroupUrl: 'https://t.me/timeto_academy_support',
+      singleDeviceLockEnabled: true,
+      maxAllowedDevices: 1,
+      autoLockOnOverdue: true,
+      installmentGraceDays: 3,
+      autoWelcomeSmsEnabled: true,
+      modules: [
+        {
+          id: 'mod-nikoo-1',
+          title: 'فصل اول: آماده‌سازی حرفه‌ای پوست عروس و ابزارشناسی',
+          description: 'شناخت دقیق تایپ پوستی و انتخاب پرایمر و کرم‌پودر ماندگار ۲۴ ساعته',
+          orderIndex: 1,
+          lessons: [
+            {
+              id: 'les-nikoo-101',
+              title: 'معرفی کامل دوره و چک‌لیست متریال استاندارد (پیش‌نمایش رایگان)',
+              type: 'TEXT_NOTE',
+              durationMinutes: 12,
+              noteText:
+                'در این جلسه معرفی، ساختار دو روزه کلاس حضوری به همراه نحوه استفاده از پکیج تکمیلی کلاس آنلاین تایم‌تو توضیح داده می‌شود. پیش از حضور، حتماً ابزارهای بخش چک‌لیست را آماده کنید.',
+              isFreePreview: true,
+            },
+            {
+              id: 'les-nikoo-102',
+              title: 'پوست‌سازی مخملی و ضدآب برای میکاپ عروس',
+              type: 'CLOUD_VIDEO',
+              videoProvider: 'ARVAN',
+              mediaUrl: 'https://www.aparat.com/v/y415r9v',
+              durationMinutes: 38,
+              noteText: 'تکنیک لایه‌گذاری سبک بدون ماسیدگی زیر نور فلاش.',
+              isFreePreview: false,
+            },
+          ],
+        },
+        {
+          id: 'mod-nikoo-2',
+          title: 'فصل دوم: کانتورینگ نچرال، سایه اسموکی و ریلز نمونه‌کار',
+          description: 'آموزش گام‌به‌گام فرم‌دهی صورت و ارسال تمرین عملی هنرجو',
+          orderIndex: 2,
+          lessons: [
+            {
+              id: 'les-nikoo-201',
+              title: 'اصول کانتورینگ و زیرسازی سایه مدرن',
+              type: 'SPOTPLAYER',
+              videoProvider: 'SPOTPLAYER',
+              durationMinutes: 45,
+              noteText: 'مشاهده با کلید لایسنس اختصاصی اسپات‌پلیر در صفحه کلاس درس.',
+              isFreePreview: false,
+            },
+            {
+              id: 'les-nikoo-202',
+              title: 'جزوه فرمول ترکیب رنگ و فهرست برندهای پیشنهادی',
+              type: 'TEXT_NOTE',
+              durationMinutes: 15,
+              noteText:
+                'ترکیب کرم‌پودرهای استی لادر و نارس برای تناژ گرم و خنثی + نکات عکاسی رینگ‌لایت بدون فیلتر. لطفاً عکس تمرین اول خود را در بخش ارسال تمرین بارگذاری کنید.',
+              isFreePreview: false,
+            },
+          ],
+        },
+      ],
+      requiredTools: [
+        {
+          id: 'tool-nikoo-1',
+          title: 'ست براش کامل صورت و چشم (حداقل ۱۲ عدد)',
+          note: 'ترجیحاً براش‌های سرگرد و تخت برای فید کرمی',
+          isMandatory: true,
+        },
+        {
+          id: 'tool-nikoo-2',
+          title: 'پرایمر آبرسان و فیکس‌اسپری مات‌کننده',
+          isMandatory: true,
+        },
+        {
+          id: 'tool-nikoo-3',
+          title: 'آینه رومیزی نوردار و دستمال مرطوب میکاپ',
+          isMandatory: false,
+        },
+      ],
+      announcements: [
+        {
+          id: 'ann-nikoo-1',
+          title: 'ساعت حضور و تحویل پکیج جزوه روز اول',
+          body: 'هنرجویان گرامی لطفاً ۱۵ دقیقه پیش از شروع کلاس در آکادمی حضور داشته باشید. تمرین‌های عملی خود را بعد از کلاس در همین صفحه ارسال کنید تا بازخورد اختصاصی دریافت نمایید.',
+          createdAtJalali: '۱۴۰۵/۰۹/۱۹',
+          isPinned: true,
+        },
+      ],
+    },
   },
   {
     id: 'ws-sample-nikoo-2',
@@ -1677,6 +1770,59 @@ export const SAMPLE_WORKSHOPS: BusinessWorkshopItem[] = [
     isPublished: true,
     createdAtJalali: '۱۴۰۵/۰۹/۱۹',
     createdAtMs: Date.now() - 1 * 24 * 60 * 60 * 1000,
+    academyConfig: {
+      spotPlayerEnabled: false,
+      liveClassUrl: 'https://meet.google.com',
+      supportGroupUrl: 'https://t.me/timeto_balayage_group',
+      singleDeviceLockEnabled: true,
+      maxAllowedDevices: 1,
+      autoLockOnOverdue: true,
+      installmentGraceDays: 3,
+      autoWelcomeSmsEnabled: true,
+      modules: [
+        {
+          id: 'mod-bal-1',
+          title: 'فصل اول: فرمولاسیون رنگ‌ساژ و دکلره ایمن',
+          orderIndex: 1,
+          lessons: [
+            {
+              id: 'les-bal-101',
+              title: 'تشخیص پایه دکلره و تست کشسانی مو (پیش‌نمایش رایگان)',
+              type: 'TEXT_NOTE',
+              durationMinutes: 10,
+              noteText:
+                'پیش از شروع ترکیب مواد، تست کشسانی و تشخیص سابقه حنا یا کراتین الزامی است.',
+              isFreePreview: true,
+            },
+            {
+              id: 'les-bal-102',
+              title: 'ویدیو کامل اجرای بالیاژ روسی با فویل و پوش',
+              type: 'CLOUD_VIDEO',
+              videoProvider: 'APARAT',
+              mediaUrl: 'https://www.aparat.com/v/y415r9v',
+              durationMinutes: 55,
+              isFreePreview: false,
+            },
+          ],
+        },
+      ],
+      requiredTools: [
+        {
+          id: 'tool-bal-1',
+          title: 'شانه دم‌باریک فلزی و فویل آلومینیومی ضخیم',
+          isMandatory: true,
+        },
+      ],
+      announcements: [
+        {
+          id: 'ann-bal-1',
+          title: 'لینک ورود به وبینار زنده ساعت ۱۶:۴۵ فعال می‌شود',
+          body: 'لینک ورود مستقیم از دکمه کلاس آنلاین بالای همین صفحه در دسترس شماست.',
+          createdAtJalali: '۱۴۰۵/۰۹/۱۹',
+          isPinned: true,
+        },
+      ],
+    },
   },
 ];
 

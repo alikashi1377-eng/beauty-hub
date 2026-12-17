@@ -211,7 +211,7 @@ export const CelebrationPhoneShowcase: React.FC<CelebrationPhoneShowcaseProps> =
         <div className="bg-[#061138] px-4 py-1.5 flex items-center justify-between text-[10px] font-mono text-white/80">
           <span>9:41</span>
           <span className="w-14 h-2.5 rounded-full bg-black/50" />
-          <span dir="ltr">timeto.ir</span>
+          <span dir="ltr">timeto24.ir</span>
         </div>
 
         {/* کاور و آواتار واقعی کسب‌وکار */}

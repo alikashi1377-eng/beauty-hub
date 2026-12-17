@@ -37,8 +37,47 @@ export function createApiApp(
   /** هدرهای امنیتی استاندارد و سیاست سخت‌گیرانه CORS برای درخواست‌های API */
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(self)'
+    );
+
+    const isProd = initialConfig.nodeEnv === 'production';
+    const isHttps =
+      isProd ||
+      req.secure ||
+      String(req.headers['x-forwarded-proto'] || '').includes('https');
+    if (isHttps) {
+      res.setHeader(
+        'Strict-Transport-Security',
+        'max-age=31536000; includeSubDomains'
+      );
+    }
+    if (isProd) {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    }
+
+    const cspDirectives = [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      isProd
+        ? "script-src 'self' 'unsafe-inline'"
+        : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob: https:",
+      "font-src 'self' data: https:",
+      "connect-src 'self' https: wss: ws:",
+      "media-src 'self' data: blob: https:",
+      "frame-src 'self' https://www.aparat.com https://*.aparat.com https://*.arvanvod.ir https://gateway.zibal.ir https://*.zibal.ir https://trustseal.enamad.ir",
+      "form-action 'self' https://gateway.zibal.ir https://*.zibal.ir",
+    ];
+    if (isProd) {
+      cspDirectives.push("frame-ancestors 'self'");
+    }
+    res.setHeader('Content-Security-Policy', cspDirectives.join('; '));
 
     const origin = req.headers.origin;
     if (origin) {

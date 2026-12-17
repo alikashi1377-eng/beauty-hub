@@ -532,8 +532,8 @@ export const BusinessSettingsHubPage: React.FC = () => {
       <button
         type="button"
         onClick={() => {
+          navigate('/', { replace: true });
           void logoutUser();
-          navigate('/intro', { replace: true });
         }}
         className="w-full flex items-center justify-center gap-2 px-4 min-h-[50px] rounded-2xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 hover:border-[#FECACA] dark:hover:border-red-900/70 hover:bg-[#FEF2F2] dark:hover:bg-red-950/30 text-[13px] font-extrabold text-[#DC2626] dark:text-red-400 transition-colors cursor-pointer shadow-2xs"
       >

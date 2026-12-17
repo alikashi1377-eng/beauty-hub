@@ -38,11 +38,13 @@ import {
 import {
   assertSlotNotBlockedByTimeBlockerInDb,
   assertUserHasBusinessAccess,
+  cancelFlashSlotOfferInDb,
   createAffiliationInDb,
   createAppointmentInDb,
   createCampaignInDb,
   createCategoryInDb,
   createDiscountCodeInDb,
+  createFlashSlotOfferInDb,
   createGalleryItemInDb,
   createReviewInDb,
   createServiceInDb,
@@ -53,36 +55,51 @@ import {
   deleteDiscountCodeInDb,
   deleteGalleryItemInDb,
   deleteReviewInDb,
+  deleteWorkshopInDb,
   ensureAppointmentFromNotifyBookingInDb,
   type EnsureNotifyBookingResult,
+  ensureWorkshopRegistrationInDb,
   fulfillVerifiedZibalBusinessOrderInDb,
   getAdminOverviewPayloadInDb,
+  getAllWorkshopRegistrationsFromDb,
+  getAllWorkshopsFromDb,
   getAppointmentPaymentMetaMapInDb,
   getBootstrapPayload,
   getBusinessAvailabilityInDb,
   getBusinessWorkspacePayloadInDb,
   getCustomerPrivatePayloadInDb,
   getCustomerWalletTransactionsInDb,
+  getPublicFlashSlotOfferByTokenInDb,
   getSharedPlatformState,
+  getWorkshopRegistrationAndWorkshopByIdInDb,
   getZibalOrdersFromDb,
   listAffiliationsFromDb,
+  listBusinessFlashSlotOffersInDb,
+  listBusinessWorkshopsManageInDb,
   listDiscountCodesFromDb,
+  listMyWorkshopRegistrationsInDb,
   listUserManagedBusinessExternalIds,
   lookupRegisteredSpecialistsInDb,
   markBusinessNoticeReadInDb,
   onboardBusinessInDb,
   recordCustomerWalletTransactionInDb,
+  recordFlashSlotOfferSmsDeliveryInDb,
+  recordWorkshopInstallmentPaymentInDb,
+  recordWorkshopSmsDeliveryInDb,
   replyToReviewInDb,
   reportReviewInDb,
   requestOtpInDb,
   resolveReferralCodeInDb,
   resolveSubscriptionCheckoutPricingInDb,
+  reviewWorkshopHomeworkInDb,
   saveAppointmentPaymentMetaInDb,
   saveServiceExtendedMetaEntry,
   saveSharedPlatformStateInDb,
   softDeleteServiceInDb,
+  submitWorkshopHomeworkInDb,
   syncRegisteredAccountsInDb,
   toggleFavoriteBusinessInDb,
+  toggleWorkshopStudentProgressInDb,
   updateAdminUserInDb,
   updateDiscountCodeInDb,
   validateDiscountCodeInDb,
@@ -95,9 +112,23 @@ import {
   updateCustomerProfileInDb,
   updateServiceInDb,
   updateSpecialistInDb,
+  updateWorkshopRegistrationAdminInDb,
+  upsertWorkshopInDb,
   upsertZibalOrderInDb,
   verifyOtpInDb,
+  verifyWorkshopClassroomAccessInDb,
 } from '../repositories/beautyhubRepository';
+import {
+  computeWorkshopCapacityStats,
+  getWorkshopPricingSummary,
+  redactWorkshopCurriculumForPublic,
+  resolveWorkshopClassroomAccess,
+} from '../../src/utils/workshopLogic';
+import { runZibalAutoReconcileCycle } from '../services/zibalReconciler';
+import {
+  buildFlashOfferPublicUrl,
+  formatFlashCountdownPersian,
+} from '../../src/utils/flashSlotOfferLogic';
 import { validateCustomerWalletTxInput } from '../services/customerWalletLedger';
 import {
   DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
@@ -163,7 +194,10 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
     errMsg === 'SPECIALIST_NOT_FOUND_FOR_BUSINESS' ||
     errMsg === 'APPOINTMENT_NOT_FOUND' ||
     errMsg === 'CATEGORY_NOT_FOUND' ||
-    errMsg === 'GALLERY_ITEM_NOT_FOUND'
+    errMsg === 'GALLERY_ITEM_NOT_FOUND' ||
+    errMsg === 'FLASH_OFFER_NOT_FOUND' ||
+    errMsg === 'WORKSHOP_NOT_FOUND' ||
+    errMsg === 'WORKSHOP_REGISTRATION_NOT_FOUND'
   ) {
     res.status(404).json({
       ok: false,
@@ -179,7 +213,10 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
     errMsg === 'APPOINTMENT_ACCESS_DENIED' ||
     errMsg === 'CUSTOMER_CAN_ONLY_CANCEL_OWN_APPOINTMENT' ||
     errMsg === 'ADMIN_ACCESS_DENIED' ||
-    errMsg === 'USER_ACCOUNT_DISABLED'
+    errMsg === 'USER_ACCOUNT_DISABLED' ||
+    errMsg === 'FORBIDDEN_BUSINESS_ACCESS' ||
+    errMsg === 'FORBIDDEN_RESOURCE_ACCESS' ||
+    errMsg === 'CLASSROOM_LOCKED_OVERDUE'
   ) {
     res.status(403).json({
       ok: false,
@@ -188,7 +225,9 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
       message:
         errMsg === 'CUSTOMER_CAN_ONLY_CANCEL_OWN_APPOINTMENT'
           ? 'مشتری فقط مجاز به لغو نوبت فعال متعلق به خود است.'
-          : 'شما مجوز یا مالکیت لازم برای انجام این عملیات را ندارید.',
+          : errMsg === 'CLASSROOM_LOCKED_OVERDUE'
+            ? 'دسترسی کلاس درس به دلیل قسط معوق موقتاً بسته است.'
+            : 'شما مجوز یا مالکیت لازم برای انجام این عملیات را ندارید.',
     });
     return;
   }
@@ -218,13 +257,17 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
     errMsg === 'BUSINESS_NOT_APPROVED' ||
     errMsg === 'OUTSIDE_BUSINESS_WORKING_HOURS' ||
     errMsg === 'TIME_SLOT_BLOCKED_BY_SALON' ||
+    errMsg === 'TIME_SLOT_HELD_BY_EXCLUSIVE_OFFER' ||
+    errMsg === 'FLASH_OFFER_EXPIRED_OR_CLAIMED' ||
+    errMsg === 'INVALID_SERVICE_PRICE_TOO_LOW' ||
     errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE' ||
     errMsg === 'APPOINTMENT_TIME_IN_PAST' ||
     errMsg === 'BOOKING_ADVANCE_NOTICE_VIOLATION' ||
     errMsg === 'BOOKING_BEYOND_MAX_FUTURE_DAYS' ||
     errMsg === 'PROHIBITED_PROFANITY' ||
     errMsg === 'GIBBERISH' ||
-    errMsg === 'TOO_SHORT'
+    errMsg === 'TOO_SHORT' ||
+    errMsg === 'WORKSHOP_CAPACITY_FULL'
   ) {
     res.status(400).json({
       ok: false,
@@ -243,21 +286,27 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
                   ? 'بازه زمانی انتخاب‌شده خارج از ساعات کاری کسب‌وکار است یا سالن در این روز تعطیل است.'
                   : errMsg === 'TIME_SLOT_BLOCKED_BY_SALON'
                     ? 'این بازه زمانی توسط سالن بسته شده است و امکان رزرو در آن وجود ندارد.'
-                    : errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE'
-                    ? 'متخصص انتخاب‌شده ارائه این خدمت را بر عهده ندارد.'
-                    : errMsg === 'APPOINTMENT_TIME_IN_PAST'
-                      ? 'امکان ثبت نوبت برای تاریخ یا ساعت گذشته وجود ندارد.'
-                      : errMsg === 'BOOKING_ADVANCE_NOTICE_VIOLATION'
-                        ? 'این ساعت کمتر از حداقل فاصله زمانی مجاز قبل از نوبت (طبق قانون سالن) است؛ لطفاً ساعت یا روز دیرتری انتخاب کنید.'
-                        : errMsg === 'BOOKING_BEYOND_MAX_FUTURE_DAYS'
-                          ? 'تاریخ انتخاب‌شده خارج از حداکثر بازه مجاز رزرو این مجموعه در آینده است.'
-                          : errMsg === 'PROHIBITED_PROFANITY'
-                            ? 'دیدگاه شما حاوی الفاظ توهین‌آمیز یا نامناسب است. ثبت انتقاد منصفانه و امتیاز منفی کاملاً آزاد است، اما لطفاً نظر خود را محترمانه بنویسید.'
-                            : errMsg === 'GIBBERISH'
-                              ? 'متن واردشده نامفهوم یا شامل حروف تکراری و بی‌معنی است. لطفاً تجربه واقعی خود را به صورت خوانا بنویسید.'
-                              : errMsg === 'TOO_SHORT'
-                                ? 'متن دیدگاه بسیار کوتاه است. لطفاً حداقل چند کلمه درباره تجربه خود بنویسید.'
-                                : 'اطلاعات ارسالی نامعتبر یا ناقص است.',
+                    : errMsg === 'TIME_SLOT_HELD_BY_EXCLUSIVE_OFFER'
+                      ? 'این ساعت به صورت موقت برای یک پیشنهاد اختصاصی با مهلت محدود نگهداری شده است.'
+                      : errMsg === 'FLASH_OFFER_EXPIRED_OR_CLAIMED'
+                        ? 'مهلت این پیشنهاد ویژه به پایان رسیده یا پیش از شما رزرو شده است.'
+                        : errMsg === 'INVALID_SERVICE_PRICE_TOO_LOW'
+                          ? 'قیمت خدمت باید عدد معتبر و حداقل ۸۰٬۰۰۰ تومان باشد. ثبت قیمت توافقی یا صفر مجاز نیست.'
+                          : errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE'
+                            ? 'متخصص انتخاب‌شده ارائه این خدمت را بر عهده ندارد.'
+                            : errMsg === 'APPOINTMENT_TIME_IN_PAST'
+                              ? 'امکان ثبت نوبت برای تاریخ یا ساعت گذشته وجود ندارد.'
+                              : errMsg === 'BOOKING_ADVANCE_NOTICE_VIOLATION'
+                                ? 'این ساعت کمتر از حداقل فاصله زمانی مجاز قبل از نوبت (طبق قانون سالن) است؛ لطفاً ساعت یا روز دیرتری انتخاب کنید.'
+                                : errMsg === 'BOOKING_BEYOND_MAX_FUTURE_DAYS'
+                                  ? 'تاریخ انتخاب‌شده خارج از حداکثر بازه مجاز رزرو این مجموعه در آینده است.'
+                                  : errMsg === 'PROHIBITED_PROFANITY'
+                                    ? 'دیدگاه شما حاوی الفاظ توهین‌آمیز یا نامناسب است. ثبت انتقاد منصفانه و امتیاز منفی کاملاً آزاد است، اما لطفاً نظر خود را محترمانه بنویسید.'
+                                    : errMsg === 'GIBBERISH'
+                                      ? 'متن واردشده نامفهوم یا شامل حروف تکراری و بی‌معنی است. لطفاً تجربه واقعی خود را به صورت خوانا بنویسید.'
+                                      : errMsg === 'TOO_SHORT'
+                                        ? 'متن دیدگاه بسیار کوتاه است. لطفاً حداقل چند کلمه درباره تجربه خود بنویسید.'
+                                        : 'اطلاعات ارسالی نامعتبر یا ناقص است.',
     });
     return;
   }
@@ -1838,12 +1887,19 @@ export function createApiV1Router(
       console.error('[booking-dispatch] db sync error:', err);
     }
 
-    if (smsDedupKey && recentBookingDispatchMap.has(smsDedupKey)) {
-      return { ownerSmsSent: true, customerSmsSent: false, ensureResult };
-    }
+    const ownerDedupKey = baseDedupKey ? `sms:owner:${baseDedupKey}` : '';
+    const custDedupKey = baseDedupKey ? `sms:cust:${baseDedupKey}` : '';
 
-    let ownerSmsSent = false;
-    const customerSmsSent = false;
+    let ownerSmsSent = Boolean(
+      ownerDedupKey && recentBookingDispatchMap.has(ownerDedupKey)
+    );
+    let customerSmsSent = Boolean(
+      custDedupKey && recentBookingDispatchMap.has(custDedupKey)
+    );
+
+    if (ownerSmsSent && (customerSmsSent || !/^09\d{9}$/.test(cleanCustPhone))) {
+      return { ownerSmsSent, customerSmsSent, ensureResult };
+    }
 
     try {
       const config = customEnv ?? loadServerEnv();
@@ -1856,24 +1912,57 @@ export function createApiV1Router(
           effectiveSms.bookingOwnerTemplate ||
           process.env.SMS_BOOKING_OWNER_TEMPLATE ||
           undefined;
+        const customerPatternId =
+          effectiveSms.bookingCustomerTemplate ||
+          process.env.SMS_BOOKING_CUSTOMER_TEMPLATE ||
+          undefined;
 
         const custLabel = String(params.customerName || 'مشتری').trim();
         const srvLabel = String(params.serviceTitle || 'خدمات زیبایی').trim();
+        const safeDateStr =
+          dateStr || ensureResult?.appointment?.dateJalali || 'تاریخ ثبت‌شده';
+        const safeTimeStr =
+          timeStr || ensureResult?.appointment?.timeSlot || 'ساعت ثبت‌شده';
 
-        // ۱. در لحظه ثبت اولیه نوبت، پیامک اطلاع‌رسانی فقط برای صاحب کسب‌وکار / سالن‌دار ارسال می‌شود.
-        // پیامک تایید مشتری صرفاً یک‌بار پس از تایید نوبت توسط صاحب کسب‌وکار ارسال خواهد شد.
-        if (/^09\d{9}$/.test(resolvedOwnerPhone)) {
+        // ۱. پیامک اطلاع‌رسانی ثبت نوبت جدید برای صاحب کسب‌وکار / سالن‌دار
+        if (!ownerSmsSent && /^09\d{9}$/.test(resolvedOwnerPhone)) {
           const ownerDelivery = await sendPatternSmsViaGateway({
             phone: resolvedOwnerPhone,
-            args: [custLabel, srvLabel, dateStr, timeStr],
-            fallbackSingleArg: `نوبت جدید ${custLabel} (${srvLabel}) در تاریخ ${dateStr} ساعت ${timeStr}`,
+            args: [custLabel, srvLabel, safeDateStr, safeTimeStr],
+            fallbackSingleArg: `نوبت جدید ${custLabel} (${srvLabel}) در تاریخ ${safeDateStr} ساعت ${safeTimeStr}`,
             customTemplateId: ownerPatternId,
             config: effectiveSms,
             nodeEnv: config.nodeEnv,
           }).catch(() => ({ sent: false }));
           ownerSmsSent = Boolean(ownerDelivery.sent);
-          if (ownerSmsSent && smsDedupKey) {
-            recentBookingDispatchMap.set(smsDedupKey, Date.now());
+          if (ownerSmsSent && ownerDedupKey) {
+            recentBookingDispatchMap.set(ownerDedupKey, Date.now());
+          }
+        }
+
+        // ۲. پیامک رسید ثبت نوبت و پرداخت بیعانه برای خود مشتری
+        if (
+          !customerSmsSent &&
+          /^09\d{9}$/.test(cleanCustPhone) &&
+          cleanCustPhone !== '09000000000' &&
+          cleanCustPhone !== '09130000000'
+        ) {
+          const refTag =
+            params.referenceCode ||
+            ensureResult?.appointment?.referenceCode ||
+            params.paymentTrackingCode ||
+            '';
+          const customerDelivery = await sendPatternSmsViaGateway({
+            phone: cleanCustPhone,
+            args: [custLabel, resolvedBizName, safeDateStr, safeTimeStr],
+            fallbackSingleArg: `نوبت شما در ${resolvedBizName} (${srvLabel}) برای ${safeDateStr} ساعت ${safeTimeStr} با موفقیت ثبت شد.${refTag ? ` کد پیگیری: ${refTag}` : ''}`,
+            customTemplateId: customerPatternId,
+            config: effectiveSms,
+            nodeEnv: config.nodeEnv,
+          }).catch(() => ({ sent: false }));
+          customerSmsSent = Boolean(customerDelivery.sent);
+          if (customerSmsSent && custDedupKey) {
+            recentBookingDispatchMap.set(custDedupKey, Date.now());
           }
         }
       }
@@ -4014,7 +4103,7 @@ export function createApiV1Router(
             address: String(r.address || ''),
             mapLat: r.map_lat !== null && r.map_lat !== undefined ? Number(r.map_lat) : undefined,
             mapLng: r.map_lng !== null && r.map_lng !== undefined ? Number(r.map_lng) : undefined,
-            rating: Number(r.rating_avg) || 4.8,
+            rating: Number(r.review_count) > 0 ? Number(r.rating_avg) || 0 : 0,
             reviewCount: Number(r.review_count) || 0,
             startingPriceToman: Number(r.starting_price_toman) || 0,
             verifiedBadge: false,
@@ -4617,7 +4706,8 @@ export function createApiV1Router(
       | 'subscription_plan'
       | 'ad_package'
       | 'workshops_addon'
-      | 'workshop_registration';
+      | 'workshop_registration'
+      | 'workshop_installment';
     businessId: string;
     businessSlug: string;
     businessName: string;
@@ -4629,6 +4719,12 @@ export function createApiV1Router(
     createdAt: string;
     verifiedAt?: string;
     refNumber?: string;
+    bookingPersisted?: boolean;
+    persistedAppointmentId?: string;
+    lastPersistError?: string;
+    ownerSmsSent?: boolean;
+    customerSmsSent?: boolean;
+    lastReconcileAttemptAt?: string;
   }
 
   const zibalOrdersFilePath = path.resolve(
@@ -4705,9 +4801,15 @@ export function createApiV1Router(
     storedOrder: ZibalStoredOrder,
     refNumStr: string,
     trackId: string
-  ): Promise<{ persisted: boolean; appointment?: AppointmentItem }> => {
+  ): Promise<{
+    persisted: boolean;
+    appointment?: AppointmentItem;
+    ownerSmsSent: boolean;
+    customerSmsSent: boolean;
+    errorMessage?: string;
+  }> => {
     if (storedOrder.purpose !== 'booking') {
-      return { persisted: false };
+      return { persisted: false, ownerSmsSent: false, customerSmsSent: false };
     }
     const draftObj =
       storedOrder.bookingDraft && typeof storedOrder.bookingDraft === 'object'
@@ -4725,67 +4827,84 @@ export function createApiV1Router(
           ? draftObj.priceToman
           : undefined;
 
-    const dispatchRes = await dispatchBookingSmsAndWalletCredit({
-      businessId:
-        storedOrder.businessId ||
-        (typeof draftObj.businessId === 'string'
-          ? draftObj.businessId
-          : undefined),
-      businessSlug:
-        storedOrder.businessSlug ||
-        (typeof draftObj.businessSlug === 'string'
-          ? draftObj.businessSlug
-          : undefined),
-      businessName:
-        storedOrder.businessName ||
-        (typeof draftObj.businessName === 'string'
-          ? draftObj.businessName
-          : undefined),
-      ownerPhone:
-        typeof draftObj.ownerPhone === 'string'
-          ? draftObj.ownerPhone
-          : undefined,
-      customerName:
-        storedOrder.customerName ||
-        (typeof draftObj.customerName === 'string'
-          ? draftObj.customerName
-          : undefined),
-      customerPhone:
-        storedOrder.customerPhone ||
-        (typeof draftObj.customerPhone === 'string'
-          ? draftObj.customerPhone
-          : undefined),
-      serviceId:
-        typeof draftObj.serviceId === 'string' ? draftObj.serviceId : undefined,
-      serviceTitle:
-        typeof draftObj.serviceTitle === 'string'
-          ? draftObj.serviceTitle
-          : undefined,
-      specialistId:
-        typeof draftObj.specialistId === 'string'
-          ? draftObj.specialistId
-          : undefined,
-      priceToman: draftPrice,
-      durationMinutes:
-        typeof draftObj.durationMinutes === 'number'
-          ? draftObj.durationMinutes
-          : undefined,
-      dateJalali:
-        typeof draftObj.dateJalali === 'string'
-          ? draftObj.dateJalali
-          : undefined,
-      timeSlot:
-        typeof draftObj.timeSlot === 'string' ? draftObj.timeSlot : undefined,
-      referenceCode: `ZB-${refNumStr}`,
-      depositPaidToman: draftDeposit ?? storedOrder.amountToman,
-      paymentMethod: 'GATEWAY',
-      paymentTrackingCode: refNumStr,
-      zibalTrackId: trackId,
-    });
-    return {
-      persisted: Boolean(dispatchRes.ensureResult?.persisted),
-      appointment: dispatchRes.ensureResult?.appointment,
-    };
+    try {
+      const dispatchRes = await dispatchBookingSmsAndWalletCredit({
+        businessId:
+          storedOrder.businessId ||
+          (typeof draftObj.businessId === 'string'
+            ? draftObj.businessId
+            : undefined),
+        businessSlug:
+          storedOrder.businessSlug ||
+          (typeof draftObj.businessSlug === 'string'
+            ? draftObj.businessSlug
+            : undefined),
+        businessName:
+          storedOrder.businessName ||
+          (typeof draftObj.businessName === 'string'
+            ? draftObj.businessName
+            : undefined),
+        ownerPhone:
+          typeof draftObj.ownerPhone === 'string'
+            ? draftObj.ownerPhone
+            : undefined,
+        customerName:
+          storedOrder.customerName ||
+          (typeof draftObj.customerName === 'string'
+            ? draftObj.customerName
+            : undefined),
+        customerPhone:
+          storedOrder.customerPhone ||
+          (typeof draftObj.customerPhone === 'string'
+            ? draftObj.customerPhone
+            : undefined),
+        serviceId:
+          typeof draftObj.serviceId === 'string' ? draftObj.serviceId : undefined,
+        serviceTitle:
+          typeof draftObj.serviceTitle === 'string'
+            ? draftObj.serviceTitle
+            : undefined,
+        specialistId:
+          typeof draftObj.specialistId === 'string'
+            ? draftObj.specialistId
+            : undefined,
+        priceToman: draftPrice,
+        durationMinutes:
+          typeof draftObj.durationMinutes === 'number'
+            ? draftObj.durationMinutes
+            : undefined,
+        dateJalali:
+          typeof draftObj.dateJalali === 'string'
+            ? draftObj.dateJalali
+            : undefined,
+        timeSlot:
+          typeof draftObj.timeSlot === 'string' ? draftObj.timeSlot : undefined,
+        referenceCode: `ZB-${refNumStr}`,
+        depositPaidToman: draftDeposit ?? storedOrder.amountToman,
+        paymentMethod: 'GATEWAY',
+        paymentTrackingCode: refNumStr,
+        zibalTrackId: trackId,
+        dedupKey: `zibal:${trackId}`,
+      });
+      const persisted = Boolean(dispatchRes.ensureResult?.persisted);
+      return {
+        persisted,
+        appointment: dispatchRes.ensureResult?.appointment,
+        ownerSmsSent: Boolean(dispatchRes.ownerSmsSent),
+        customerSmsSent: Boolean(dispatchRes.customerSmsSent),
+        errorMessage: persisted
+          ? undefined
+          : 'ثبت نوبت در پایگاه داده تکمیل نشد (ممکن است اطلاعات کسب‌وکار یا زمان ناقص باشد).',
+      };
+    } catch (err) {
+      return {
+        persisted: false,
+        ownerSmsSent: false,
+        customerSmsSent: false,
+        errorMessage:
+          err instanceof Error ? err.message : 'خطا در ثبت نهایی نوبت پس از تایید زیبال',
+      };
+    }
   };
 
   const persistVerifiedZibalBusinessOrder = async (
@@ -4844,7 +4963,8 @@ export function createApiV1Router(
         requestedPurpose === 'subscription_plan' ||
         requestedPurpose === 'ad_package' ||
         requestedPurpose === 'workshops_addon' ||
-        requestedPurpose === 'workshop_registration'
+        requestedPurpose === 'workshop_registration' ||
+        requestedPurpose === 'workshop_installment'
           ? requestedPurpose
           : 'booking';
 
@@ -4988,6 +5108,90 @@ export function createApiV1Router(
           smsCount: canonicalSmsPkg.smsCount,
           packageTitle: canonicalSmsPkg.title,
         };
+      } else if (resolvedPurpose === 'workshop_registration' && dbPoolForPricing) {
+        const wsId =
+          typeof effectiveOrderPayload?.workshopId === 'string'
+            ? effectiveOrderPayload.workshopId.trim()
+            : '';
+        if (wsId) {
+          const allWs = await getAllWorkshopsFromDb(dbPoolForPricing);
+          const foundWs = allWs.find((w) => w.id === wsId);
+          if (foundWs) {
+            const allRegs = await getAllWorkshopRegistrationsFromDb(dbPoolForPricing);
+            const cap = computeWorkshopCapacityStats(foundWs, allRegs);
+            if (cap.isFull) {
+              res.status(400).json({
+                ok: false,
+                provider: 'zibal',
+                errorCode: 'WORKSHOP_CAPACITY_FULL',
+                trackId: null,
+                paymentUrl: null,
+                message: 'ظرفیت این دوره آموزشی تکمیل شده است.',
+              });
+              return;
+            }
+            const pricing = getWorkshopPricingSummary(foundWs);
+            if (pricing.payableNowToman > 0) {
+              effectiveAmountToman = pricing.payableNowToman;
+            }
+            effectiveOrderPayload = {
+              ...(effectiveOrderPayload || {}),
+              paymentStatus: pricing.paymentStatusOnSuccess,
+            };
+          }
+        }
+      } else if (resolvedPurpose === 'workshop_installment' && dbPoolForPricing) {
+        const regId =
+          typeof effectiveOrderPayload?.registrationId === 'string'
+            ? effectiveOrderPayload.registrationId.trim()
+            : '';
+        if (regId) {
+          const { registration, workshop } =
+            await getWorkshopRegistrationAndWorkshopByIdInDb(dbPoolForPricing, regId);
+          if (!registration || !workshop) {
+            res.status(404).json({
+              ok: false,
+              provider: 'zibal',
+              errorCode: 'WORKSHOP_REGISTRATION_NOT_FOUND',
+              trackId: null,
+              paymentUrl: null,
+              message: 'رکورد ثبت‌نام دوره یافت نشد.',
+            });
+            return;
+          }
+          const access = resolveWorkshopClassroomAccess({
+            workshop,
+            registration,
+          });
+          const reqInstNum =
+            typeof effectiveOrderPayload?.installmentNumber === 'number'
+              ? effectiveOrderPayload.installmentNumber
+              : undefined;
+          const targetInst =
+            typeof reqInstNum === 'number'
+              ? access.effectiveInstallments?.find(
+                  (i) => i.installmentNumber === reqInstNum
+                )
+              : access.nextPendingInstallment;
+          if (!targetInst || targetInst.status === 'PAID' || targetInst.amountToman <= 0) {
+            res.status(400).json({
+              ok: false,
+              provider: 'zibal',
+              errorCode: 'INVALID_INPUT_PAYLOAD',
+              trackId: null,
+              paymentUrl: null,
+              message: 'قسط معوق یا در انتظار پرداختی برای این دوره یافت نشد.',
+            });
+            return;
+          }
+          effectiveAmountToman = targetInst.amountToman;
+          effectiveOrderPayload = {
+            ...(effectiveOrderPayload || {}),
+            registrationId: registration.id,
+            workshopId: workshop.id,
+            installmentNumber: targetInst.installmentNumber,
+          };
+        }
       }
 
       const amountToman = effectiveAmountToman;
@@ -5151,23 +5355,98 @@ export function createApiV1Router(
         return;
       }
 
-      const storedOrder = await findZibalOrderByTrackOrOrder(trackId, orderId);
+      let storedOrder = await findZibalOrderByTrackOrOrder(trackId, orderId);
       const dbPool = resolveActivePoolForZibal();
+
+      // اگر به هر دلیل سفارش در حافظه/DB یافت نشد اما کلاینت پیش‌نویس نوبت را ارسال کرده، سفارش بازیابی بسازیم
+      const clientFallbackDraft =
+        req.body?.bookingDraft && typeof req.body.bookingDraft === 'object'
+          ? (req.body.bookingDraft as Record<string, unknown>)
+          : undefined;
+      if (!storedOrder && clientFallbackDraft) {
+        storedOrder = {
+          orderId: orderId || `RECOVERED-${trackId}`,
+          trackId,
+          purpose: 'booking',
+          businessId: String(
+            req.body?.businessId || clientFallbackDraft.businessId || ''
+          ).trim(),
+          businessSlug: String(
+            req.body?.businessSlug || clientFallbackDraft.businessSlug || ''
+          ).trim(),
+          businessName: String(
+            req.body?.businessName || clientFallbackDraft.businessName || 'سالن زیبایی'
+          ).trim(),
+          amountToman: Math.max(
+            0,
+            Math.round(
+              Number(
+                req.body?.amountToman ||
+                  clientFallbackDraft.depositAmountToman ||
+                  0
+              ) || 0
+            )
+          ),
+          customerPhone: String(
+            req.body?.customerPhone || clientFallbackDraft.customerPhone || ''
+          ).trim(),
+          customerName: String(
+            req.body?.customerName || clientFallbackDraft.customerName || 'مشتری'
+          ).trim(),
+          bookingDraft: clientFallbackDraft,
+          createdAt: new Date().toISOString(),
+        };
+      } else if (storedOrder && clientFallbackDraft) {
+        storedOrder.bookingDraft = {
+          ...(storedOrder.bookingDraft || {}),
+          ...clientFallbackDraft,
+        };
+      }
+
+      const saveOrderSyncState = async (ord: ZibalStoredOrder) => {
+        zibalOrdersMap.set(`track:${ord.trackId}`, ord);
+        if (ord.orderId) {
+          zibalOrdersMap.set(`order:${ord.orderId}`, ord);
+        }
+        persistZibalOrders();
+        if (dbPool) {
+          await upsertZibalOrderInDb(
+            dbPool,
+            ord as unknown as Record<string, unknown>
+          ).catch(() => undefined);
+        }
+      };
 
       // اگر قبلاً این تراکنش در سرور تایید شده است، از شارژ مجدد جلوگیری شود اما اطمینان حاصل کنیم نوبت یا سرویس کسب‌وکار در DB همگام است
       if (storedOrder?.verifiedAt) {
         const existingRef = storedOrder.refNumber || trackId;
-        let syncedBookingInDb = false;
+        let syncedBookingInDb = Boolean(storedOrder.bookingPersisted);
         let persistedAppointment: AppointmentItem | null = null;
+        let ownerSmsSent = Boolean(storedOrder.ownerSmsSent);
+        let customerSmsSent = Boolean(storedOrder.customerSmsSent);
+        let lastPersistError = storedOrder.lastPersistError;
         let businessOrderFulfilled = false;
         if (storedOrder.purpose === 'booking' && dbPool) {
           const bookingRes = await persistVerifiedZibalBooking(
             storedOrder,
             existingRef,
             trackId
-          ).catch(() => ({ persisted: false, appointment: undefined }));
+          );
           syncedBookingInDb = Boolean(bookingRes.persisted);
           persistedAppointment = bookingRes.appointment ?? null;
+          ownerSmsSent = ownerSmsSent || bookingRes.ownerSmsSent;
+          customerSmsSent = customerSmsSent || bookingRes.customerSmsSent;
+          lastPersistError = bookingRes.persisted
+            ? undefined
+            : bookingRes.errorMessage;
+          storedOrder.bookingPersisted = syncedBookingInDb;
+          storedOrder.persistedAppointmentId =
+            persistedAppointment?.id || storedOrder.persistedAppointmentId;
+          storedOrder.ownerSmsSent = ownerSmsSent;
+          storedOrder.customerSmsSent = customerSmsSent;
+          storedOrder.lastPersistError = lastPersistError;
+          storedOrder.lastReconcileAttemptAt = new Date().toISOString();
+          await saveOrderSyncState(storedOrder);
         } else if (
           storedOrder.purpose === 'sms_pack' ||
           storedOrder.purpose === 'subscription_plan' ||
@@ -5180,6 +5459,40 @@ export function createApiV1Router(
             trackId
           ).catch(() => ({ fulfilled: false, alreadyFulfilled: false }));
           businessOrderFulfilled = resBiz.fulfilled;
+        } else if (storedOrder.purpose === 'workshop_registration' && dbPool) {
+          const payload = (storedOrder.orderPayload || {}) as Record<string, unknown>;
+          const wsId = String(payload.workshopId || '').trim();
+          if (wsId) {
+            const wRes = await ensureWorkshopRegistrationInDb(dbPool, {
+              workshopId: wsId,
+              businessId: storedOrder.businessId || undefined,
+              customerUserId: req.authUser?.userId,
+              attendeeName: storedOrder.customerName || String(payload.attendeeName || 'هنرجو'),
+              attendeePhone: storedOrder.customerPhone || String(payload.attendeePhone || ''),
+              paymentStatus:
+                payload.paymentStatus === 'DEPOSIT_PAID' ? 'DEPOSIT_PAID' : 'PAID',
+              amountPaidToman: storedOrder.amountToman,
+              trackingCode: `ZB-${existingRef}`,
+              note: typeof payload.note === 'string' ? payload.note : undefined,
+            }).catch(() => ({ persisted: false }));
+            if (wRes.persisted) {
+              syncedBookingInDb = true;
+            }
+          }
+        } else if (storedOrder.purpose === 'workshop_installment' && dbPool) {
+          const payload = (storedOrder.orderPayload || {}) as Record<string, unknown>;
+          const regId = String(payload.registrationId || '').trim();
+          if (regId) {
+            await recordWorkshopInstallmentPaymentInDb(dbPool, {
+              registrationId: regId,
+              installmentNumber:
+                typeof payload.installmentNumber === 'number'
+                  ? payload.installmentNumber
+                  : undefined,
+              trackingCode: `ZB-${existingRef}`,
+              paidAmountToman: storedOrder.amountToman,
+            }).catch(() => undefined);
+          }
         }
         res.status(200).json({
           ok: true,
@@ -5187,6 +5500,9 @@ export function createApiV1Router(
           alreadyVerified: true,
           bookingSyncedOnServer: syncedBookingInDb,
           persistedAppointment,
+          ownerSmsSent,
+          customerSmsSent,
+          lastPersistError,
           businessOrderFulfilled,
           refNumber: existingRef,
           trackId,
@@ -5233,31 +5549,40 @@ export function createApiV1Router(
       const refNumStr = data?.refNumber ? String(data.refNumber) : trackId;
       let bookingSyncedOnServer = false;
       let persistedAppointment: AppointmentItem | null = null;
+      let ownerSmsSent = false;
+      let customerSmsSent = false;
+      let lastPersistError: string | undefined;
       let businessOrderFulfilled = false;
       if (verified && storedOrder) {
         storedOrder.verifiedAt = new Date().toISOString();
         storedOrder.refNumber = refNumStr;
-        zibalOrdersMap.set(`track:${trackId}`, storedOrder);
-        if (storedOrder.orderId) {
-          zibalOrdersMap.set(`order:${storedOrder.orderId}`, storedOrder);
+        if (!storedOrder.amountToman && typeof data?.amount === 'number' && data.amount > 0) {
+          storedOrder.amountToman = Math.round(data.amount / 10);
         }
-        persistZibalOrders();
-        if (dbPool) {
-          await upsertZibalOrderInDb(
-            dbPool,
-            storedOrder as unknown as Record<string, unknown>
-          );
-        }
+        await saveOrderSyncState(storedOrder);
 
-        // اگر تراکنش مربوط به بیعانه نوبت (purpose === 'booking') است، بلافاصله در سرور نوبت را ثبت و فقط به سالن‌دار پیامک بفرست
+        // اگر تراکنش مربوط به بیعانه نوبت (purpose === 'booking') است، بلافاصله در سرور نوبت را ثبت و پیامک سالن‌دار و مشتری را ارسال کن
         if (storedOrder.purpose === 'booking') {
           const bookingRes = await persistVerifiedZibalBooking(
             storedOrder,
             refNumStr,
             trackId
-          ).catch(() => ({ persisted: false, appointment: undefined }));
+          );
           bookingSyncedOnServer = Boolean(dbPool && bookingRes.persisted);
           persistedAppointment = bookingRes.appointment ?? null;
+          ownerSmsSent = bookingRes.ownerSmsSent;
+          customerSmsSent = bookingRes.customerSmsSent;
+          lastPersistError = bookingRes.persisted
+            ? undefined
+            : bookingRes.errorMessage;
+          storedOrder.bookingPersisted = bookingSyncedOnServer;
+          storedOrder.persistedAppointmentId =
+            persistedAppointment?.id || storedOrder.persistedAppointmentId;
+          storedOrder.ownerSmsSent = ownerSmsSent;
+          storedOrder.customerSmsSent = customerSmsSent;
+          storedOrder.lastPersistError = lastPersistError;
+          storedOrder.lastReconcileAttemptAt = new Date().toISOString();
+          await saveOrderSyncState(storedOrder);
         } else if (
           storedOrder.purpose === 'sms_pack' ||
           storedOrder.purpose === 'subscription_plan' ||
@@ -5270,6 +5595,136 @@ export function createApiV1Router(
             trackId
           ).catch(() => ({ fulfilled: false, alreadyFulfilled: false }));
           businessOrderFulfilled = resBiz.fulfilled;
+        } else if (storedOrder.purpose === 'workshop_registration' && dbPool) {
+          const payload = (storedOrder.orderPayload || {}) as Record<string, unknown>;
+          const wsId = String(payload.workshopId || '').trim();
+          if (wsId) {
+            const wRes = await ensureWorkshopRegistrationInDb(dbPool, {
+              workshopId: wsId,
+              businessId: storedOrder.businessId || undefined,
+              customerUserId: req.authUser?.userId,
+              attendeeName: storedOrder.customerName || String(payload.attendeeName || 'هنرجو'),
+              attendeePhone: storedOrder.customerPhone || String(payload.attendeePhone || ''),
+              paymentStatus:
+                payload.paymentStatus === 'DEPOSIT_PAID' ? 'DEPOSIT_PAID' : 'PAID',
+              amountPaidToman: storedOrder.amountToman,
+              trackingCode: `ZB-${refNumStr}`,
+              note: typeof payload.note === 'string' ? payload.note : undefined,
+            }).catch(() => ({
+              persisted: false,
+              registration: undefined,
+              workshop: undefined,
+              ownerPhone: undefined,
+            }));
+            if (wRes.persisted && wRes.registration && wRes.workshop) {
+              bookingSyncedOnServer = true;
+              const config = customEnv ?? loadServerEnv();
+              const effectiveSms = customEnv
+                ? config.sms
+                : resolveEffectiveSmsConfig(config.sms);
+              if (
+                wRes.workshop.academyConfig?.autoWelcomeSmsEnabled !== false &&
+                effectiveSms.provider !== 'disabled' &&
+                effectiveSms.apiKey
+              ) {
+                const attendeeCleanPhone = normalizeIranMobile(
+                  wRes.registration.attendeePhone
+                );
+                if (/^09\d{9}$/.test(attendeeCleanPhone)) {
+                  const custDel = await sendPatternSmsViaGateway({
+                    phone: attendeeCleanPhone,
+                    args: [
+                      wRes.registration.attendeeName,
+                      wRes.workshop.title,
+                      wRes.workshop.dateJalali,
+                      wRes.workshop.timeLabel,
+                    ],
+                    fallbackSingleArg: `${wRes.registration.attendeeName} عزیز، ثبت‌نام شما در دوره «${wRes.workshop.title}» (${wRes.workshop.businessName || 'آکادمی'}) تایید شد. ورود به کلاس درس از بخش دوره‌های من در سایت تایم‌تو.`,
+                    customTemplateId:
+                      effectiveSms.bookingCustomerTemplate || undefined,
+                    config: effectiveSms,
+                    nodeEnv: config.nodeEnv,
+                  }).catch(() => ({ sent: false }));
+                  customerSmsSent = Boolean(custDel.sent);
+                  if (custDel.sent) {
+                    await recordWorkshopSmsDeliveryInDb(
+                      dbPool,
+                      wRes.registration.id,
+                      'WELCOME'
+                    ).catch(() => undefined);
+                  }
+                }
+                const ownerCleanPhone = normalizeIranMobile(wRes.ownerPhone);
+                if (/^09\d{9}$/.test(ownerCleanPhone)) {
+                  const ownerDel = await sendPatternSmsViaGateway({
+                    phone: ownerCleanPhone,
+                    args: [
+                      wRes.registration.attendeeName,
+                      wRes.workshop.title,
+                      wRes.workshop.dateJalali,
+                      wRes.workshop.timeLabel,
+                    ],
+                    fallbackSingleArg: `ثبت‌نام هنرجو جدید: ${wRes.registration.attendeeName} (${wRes.registration.attendeePhone}) در دوره «${wRes.workshop.title}»`,
+                    customTemplateId:
+                      effectiveSms.bookingOwnerTemplate || undefined,
+                    config: effectiveSms,
+                    nodeEnv: config.nodeEnv,
+                  }).catch(() => ({ sent: false }));
+                  ownerSmsSent = Boolean(ownerDel.sent);
+                }
+              }
+            }
+          }
+        } else if (storedOrder.purpose === 'workshop_installment' && dbPool) {
+          const payload = (storedOrder.orderPayload || {}) as Record<string, unknown>;
+          const regId = String(payload.registrationId || '').trim();
+          if (regId) {
+            const instRes = await recordWorkshopInstallmentPaymentInDb(dbPool, {
+              registrationId: regId,
+              installmentNumber:
+                typeof payload.installmentNumber === 'number'
+                  ? payload.installmentNumber
+                  : undefined,
+              trackingCode: `ZB-${refNumStr}`,
+              paidAmountToman: storedOrder.amountToman,
+            }).catch(() => ({
+              persisted: false,
+              registration: undefined,
+              workshop: undefined,
+              settledInstallmentNumber: undefined,
+            }));
+            if (instRes.persisted && instRes.registration && instRes.workshop) {
+              bookingSyncedOnServer = true;
+              const config = customEnv ?? loadServerEnv();
+              const effectiveSms = customEnv
+                ? config.sms
+                : resolveEffectiveSmsConfig(config.sms);
+              const attendeeCleanPhone = normalizeIranMobile(
+                instRes.registration.attendeePhone
+              );
+              if (
+                effectiveSms.provider !== 'disabled' &&
+                effectiveSms.apiKey &&
+                /^09\d{9}$/.test(attendeeCleanPhone)
+              ) {
+                const del = await sendPatternSmsViaGateway({
+                  phone: attendeeCleanPhone,
+                  args: [
+                    instRes.registration.attendeeName,
+                    instRes.workshop.title,
+                    instRes.workshop.dateJalali,
+                    `قسط ${instRes.settledInstallmentNumber || ''}`,
+                  ],
+                  fallbackSingleArg: `پرداخت قسط دوره «${instRes.workshop.title}» با کد رهگیری ZB-${refNumStr} تایید شد و دسترسی کلاس شما باز است.`,
+                  customTemplateId:
+                    effectiveSms.bookingCustomerTemplate || undefined,
+                  config: effectiveSms,
+                  nodeEnv: config.nodeEnv,
+                }).catch(() => ({ sent: false }));
+                customerSmsSent = Boolean(del.sent);
+              }
+            }
+          }
         }
       }
 
@@ -5279,6 +5734,9 @@ export function createApiV1Router(
         alreadyVerified: false,
         bookingSyncedOnServer,
         persistedAppointment,
+        ownerSmsSent,
+        customerSmsSent,
+        lastPersistError,
         businessOrderFulfilled,
         refNumber: refNumStr,
         trackId,
@@ -5300,12 +5758,63 @@ export function createApiV1Router(
     }
   });
 
+  router.get(
+    '/payments/zibal/orders-audit',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (_req: Request, res: Response) => {
+      try {
+        const dbPool = resolveActivePoolForZibal();
+        const dbOrders = dbPool ? await getZibalOrdersFromDb(dbPool) : [];
+        const allOrdersMap = new Map<string, ZibalStoredOrder>();
+        for (const item of zibalOrdersMap.values()) {
+          if (item?.trackId) allOrdersMap.set(item.trackId, item);
+        }
+        for (const raw of dbOrders) {
+          const item = raw as unknown as ZibalStoredOrder;
+          if (item?.trackId) allOrdersMap.set(item.trackId, item);
+        }
+        const orders = Array.from(allOrdersMap.values())
+          .filter((o) => o.purpose === 'booking')
+          .sort(
+            (a, b) =>
+              Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
+          )
+          .slice(0, 80)
+          .map((o) => ({
+            orderId: o.orderId,
+            trackId: o.trackId,
+            purpose: o.purpose,
+            businessId: o.businessId,
+            businessSlug: o.businessSlug,
+            businessName: o.businessName,
+            amountToman: o.amountToman,
+            customerName: o.customerName,
+            customerPhone: o.customerPhone,
+            createdAt: o.createdAt,
+            verifiedAt: o.verifiedAt,
+            refNumber: o.refNumber,
+            bookingPersisted: o.bookingPersisted,
+            persistedAppointmentId: o.persistedAppointmentId,
+            lastPersistError: o.lastPersistError,
+            ownerSmsSent: o.ownerSmsSent,
+            customerSmsSent: o.customerSmsSent,
+            lastReconcileAttemptAt: o.lastReconcileAttemptAt,
+          }));
+        res.status(200).json({ ok: true, items: orders });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
   router.post(
     '/payments/zibal/reconcile-pending',
     requireAuth,
     requireRole('PLATFORM_ADMIN'),
     async (req: Request, res: Response) => {
       try {
+        const config = customEnv ?? loadServerEnv();
         const dbPool = resolveActivePoolForZibal();
         const preferredMerchant = resolveLiveZibalMerchant();
         if (!preferredMerchant) {
@@ -5337,7 +5846,11 @@ export function createApiV1Router(
           if (requestedTrackIds && requestedTrackIds.size > 0) {
             return requestedTrackIds.has(ord.trackId);
           }
-          return !ord.verifiedAt;
+          // هم سفارش‌های هنوز verify نشده، هم سفارش‌های نوبت که verify شده‌اند ولی در DB ثبت نشده‌اند
+          return (
+            !ord.verifiedAt ||
+            (ord.purpose === 'booking' && ord.bookingPersisted !== true)
+          );
         });
 
         const verifyOne = async (trackIdStr: string, merchantToUse: string) => {
@@ -5367,35 +5880,49 @@ export function createApiV1Router(
         };
 
         const recoveredOrders: ZibalStoredOrder[] = [];
-        for (const order of candidates.slice(0, 25)) {
-          let verifyRes = await verifyOne(order.trackId, preferredMerchant).catch(
-            () => null
-          );
-          if (
-            verifyRes?.result !== 100 &&
-            verifyRes?.result !== 201 &&
-            preferredMerchant !== 'zibal'
-          ) {
-            verifyRes = await verifyOne(order.trackId, 'zibal').catch(() => null);
-          }
-          if (verifyRes?.result === 100 || verifyRes?.result === 201) {
-            const refNumStr = verifyRes.refNumber
-              ? String(verifyRes.refNumber)
-              : order.trackId;
-            order.verifiedAt = order.verifiedAt || new Date().toISOString();
-            order.refNumber = refNumStr;
-            zibalOrdersMap.set(`track:${order.trackId}`, order);
-            if (order.orderId) zibalOrdersMap.set(`order:${order.orderId}`, order);
-            if (dbPool) {
-              await upsertZibalOrderInDb(
-                dbPool,
-                order as unknown as Record<string, unknown>
-              );
+        for (const order of candidates.slice(0, 30)) {
+          let refNumStr = order.refNumber || order.trackId;
+          let isVerified = Boolean(order.verifiedAt);
+
+          if (!isVerified) {
+            let verifyRes = await verifyOne(order.trackId, preferredMerchant).catch(
+              () => null
+            );
+            if (
+              verifyRes?.result !== 100 &&
+              verifyRes?.result !== 201 &&
+              preferredMerchant !== 'zibal'
+            ) {
+              verifyRes = await verifyOne(order.trackId, 'zibal').catch(() => null);
             }
+            if (verifyRes?.result === 100 || verifyRes?.result === 201) {
+              isVerified = true;
+              refNumStr = verifyRes.refNumber
+                ? String(verifyRes.refNumber)
+                : order.trackId;
+              order.verifiedAt = new Date().toISOString();
+              order.refNumber = refNumStr;
+            }
+          }
+
+          if (isVerified) {
             if (order.purpose === 'booking') {
-              await persistVerifiedZibalBooking(order, refNumStr, order.trackId).catch(
-                () => false
+              const bookingRes = await persistVerifiedZibalBooking(
+                order,
+                refNumStr,
+                order.trackId
               );
+              order.bookingPersisted = Boolean(bookingRes.persisted);
+              order.persistedAppointmentId =
+                bookingRes.appointment?.id || order.persistedAppointmentId;
+              order.ownerSmsSent =
+                Boolean(order.ownerSmsSent) || bookingRes.ownerSmsSent;
+              order.customerSmsSent =
+                Boolean(order.customerSmsSent) || bookingRes.customerSmsSent;
+              order.lastPersistError = bookingRes.persisted
+                ? undefined
+                : bookingRes.errorMessage;
+              order.lastReconcileAttemptAt = new Date().toISOString();
             } else if (
               order.purpose === 'sms_pack' ||
               order.purpose === 'subscription_plan' ||
@@ -5408,11 +5935,25 @@ export function createApiV1Router(
                 order.trackId
               ).catch(() => ({ fulfilled: false, alreadyFulfilled: false }));
             }
+            zibalOrdersMap.set(`track:${order.trackId}`, order);
+            if (order.orderId) zibalOrdersMap.set(`order:${order.orderId}`, order);
+            if (dbPool) {
+              await upsertZibalOrderInDb(
+                dbPool,
+                order as unknown as Record<string, unknown>
+              );
+            }
             recoveredOrders.push(order);
           }
         }
         if (recoveredOrders.length > 0) {
           persistZibalOrders();
+        } else if (dbPool) {
+          await runZibalAutoReconcileCycle({
+            pool: dbPool,
+            config,
+            merchantId: preferredMerchant,
+          }).catch(() => undefined);
         }
 
         res.status(200).json({
@@ -5977,5 +6518,704 @@ export function createApiV1Router(
     }
   });
 
+  // ============================================================================
+  // پیشنهاد ساعت‌های خالی با مهلت انقضا (Flash Slot Offers)
+  // ============================================================================
+  router.get(
+    '/businesses/:idOrSlug/flash-offers',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const items = await listBusinessFlashSlotOffersInDb(
+          pool,
+          req.authUser!,
+          String(req.params.idOrSlug || '').trim()
+        );
+        res.status(200).json({ ok: true, mode: 'real', items });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/businesses/:idOrSlug/flash-offers',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const body = req.body ?? {};
+        const item = await createFlashSlotOfferInDb(pool, req.authUser!, {
+          businessIdOrSlug: String(req.params.idOrSlug || '').trim(),
+          serviceId:
+            typeof body.serviceId === 'string' ? body.serviceId : undefined,
+          serviceTitle:
+            typeof body.serviceTitle === 'string'
+              ? body.serviceTitle
+              : undefined,
+          servicePriceToman:
+            Number(body.servicePriceToman ?? body.originalPriceToman) ||
+            undefined,
+          durationMinutes: Number(body.durationMinutes) || undefined,
+          specialistId:
+            typeof body.specialistId === 'string'
+              ? body.specialistId
+              : undefined,
+          specialistName:
+            typeof body.specialistName === 'string'
+              ? body.specialistName
+              : undefined,
+          dateJalali: String(body.dateJalali || ''),
+          timeSlot: String(body.timeSlot || ''),
+          expiresInMinutes: Number(body.expiresInMinutes) || 60,
+          holdMode: body.holdMode === 'EXCLUSIVE' ? 'EXCLUSIVE' : 'COMPETITIVE',
+          discountType:
+            body.discountType === 'PERCENT' || body.discountType === 'FIXED'
+              ? body.discountType
+              : 'NONE',
+          discountValue: Number(body.discountValue) || 0,
+          discountCode:
+            typeof body.discountCode === 'string'
+              ? body.discountCode
+              : undefined,
+          note: typeof body.note === 'string' ? body.note : undefined,
+        });
+        res.status(201).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.delete(
+    '/flash-offers/:idOrToken',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const item = await cancelFlashSlotOfferInDb(
+          pool,
+          req.authUser!,
+          String(req.params.idOrToken || '').trim()
+        );
+        res.status(200).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/flash-offers/:idOrToken/send-sms',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const idOrToken = String(req.params.idOrToken || '').trim();
+        const found = await getPublicFlashSlotOfferByTokenInDb(pool, idOrToken);
+        const offer = found?.offer;
+        if (!offer) {
+          res.status(404).json({
+            ok: false,
+            errorCode: 'FLASH_OFFER_NOT_FOUND',
+            message: 'پیشنهاد ساعت خالی مورد نظر یافت نشد.',
+          });
+          return;
+        }
+        if (offer.status !== 'ACTIVE') {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'FLASH_OFFER_EXPIRED_OR_CLAIMED',
+            message: 'این پیشنهاد دیگر فعال نیست و امکان ارسال پیامک برای آن وجود ندارد.',
+          });
+          return;
+        }
+
+        // بررسی مالکیت کسب‌وکار توسط کاربر احراز هویت شده
+        await listBusinessFlashSlotOffersInDb(
+          pool,
+          req.authUser!,
+          offer.businessId
+        );
+
+        const rawPhones: string[] = Array.isArray(req.body?.phones)
+          ? req.body.phones
+          : [];
+        const uniquePhones = Array.from(
+          new Set(
+            rawPhones
+              .map((p) => normalizeIranMobile(p))
+              .filter((p) => /^09\d{9}$/.test(p))
+          )
+        ).slice(0, 100);
+
+        if (uniquePhones.length === 0) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'INVALID_IRAN_MOBILE_PHONE',
+            message: 'حداقل یک شماره موبایل معتبر برای ارسال پیامک انتخاب کنید.',
+          });
+          return;
+        }
+
+        const config = customEnv ?? loadServerEnv();
+        const effectiveSms = customEnv
+          ? config.sms
+          : resolveEffectiveSmsConfig(config.sms);
+        const appOrigin =
+          typeof req.body?.origin === 'string' && req.body.origin.startsWith('http')
+            ? req.body.origin.trim()
+            : process.env.APP_URL || 'https://timesi.ir';
+        const offerUrl = buildFlashOfferPublicUrl(offer.token, appOrigin);
+        const countdownText = formatFlashCountdownPersian(
+          offer.expiresAtMs
+        ).humanLabel;
+
+        const sentPhones: string[] = [];
+        let failedCount = 0;
+
+        if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
+          for (const phone of uniquePhones) {
+            const delivery = await sendPatternSmsViaGateway({
+              phone,
+              args: [
+                offer.businessName,
+                offer.serviceTitle,
+                offer.dateJalali,
+                offer.timeSlot,
+              ],
+              fallbackSingleArg: `وقت خالی فوری در ${offer.businessName}: ${offer.serviceTitle} (${offer.dateJalali} ساعت ${offer.timeSlot}) - ${countdownText} - رزرو سریع: ${offerUrl}`,
+              customTemplateId:
+                effectiveSms.bookingCustomerTemplate || undefined,
+              config: effectiveSms,
+              nodeEnv: config.nodeEnv,
+            }).catch(() => ({ sent: false }));
+            if (delivery.sent) {
+              sentPhones.push(phone);
+            } else {
+              failedCount += 1;
+            }
+          }
+        } else {
+          // اگر درگاه پیامک سرور در حالت توسعه غیرفعال است، به صورت واضح گزارش می‌دهیم
+          res.status(200).json({
+            ok: true,
+            mode: 'real',
+            sentCount: 0,
+            failedCount: uniquePhones.length,
+            smsGatewayDisabled: true,
+            offerUrl,
+            message:
+              'درگاه پیامک سرور پیکربندی نشده است؛ می‌توانید لینک اختصاصی پیشنهاد را کپی یا از واتساپ ارسال کنید.',
+          });
+          return;
+        }
+
+        const updatedOffer =
+          sentPhones.length > 0
+            ? (await recordFlashSlotOfferSmsDeliveryInDb(
+                pool,
+                offer.id,
+                sentPhones
+              )) ?? offer
+            : offer;
+
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          sentCount: sentPhones.length,
+          failedCount,
+          offerUrl,
+          item: updatedOffer,
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.get('/public/flash-offers/:token', async (req: Request, res: Response) => {
+    const { pool } = await resolvePoolOrFail(res);
+    if (!pool) return;
+    try {
+      const token = String(req.params.token || '').trim();
+      const found = await getPublicFlashSlotOfferByTokenInDb(pool, token);
+      if (!found?.offer) {
+        res.status(404).json({
+          ok: false,
+          errorCode: 'FLASH_OFFER_NOT_FOUND',
+          message: 'لینک پیشنهاد ساعت خالی معتبر نیست یا حذف شده است.',
+        });
+        return;
+      }
+      res.status(200).json({
+        ok: true,
+        mode: 'real',
+        item: found.offer,
+        businessSummary: found.businessSummary,
+      });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  /**
+   * ------------------------------------------------------------------------
+   * هاب هوشمند دوره‌ها و آکادمی (Workshops & Classroom Hub)
+   * ------------------------------------------------------------------------
+   */
+  router.get('/workshops/public', async (_req: Request, res: Response) => {
+    const { pool } = await resolvePoolOrFail(res);
+    if (!pool) return;
+    try {
+      const all = await getAllWorkshopsFromDb(pool);
+      const items = all
+        .filter((w) => w.isPublished)
+        .map((w) => redactWorkshopCurriculumForPublic(w));
+      res.status(200).json({ ok: true, mode: 'real', items });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  router.get('/workshops/my', requireAuth, async (req: Request, res: Response) => {
+    const { pool } = await resolvePoolOrFail(res);
+    if (!pool) return;
+    try {
+      const data = await listMyWorkshopRegistrationsInDb(pool, req.authUser!);
+      res.status(200).json({ ok: true, mode: 'real', ...data });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  router.get(
+    '/businesses/:idOrSlug/workshops-manage',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const data = await listBusinessWorkshopsManageInDb(
+          pool,
+          req.authUser!,
+          String(req.params.idOrSlug || '').trim()
+        );
+        res.status(200).json({ ok: true, mode: 'real', ...data });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post('/workshops', requireAuth, async (req: Request, res: Response) => {
+    const { pool } = await resolvePoolOrFail(res);
+    if (!pool) return;
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const item = await upsertWorkshopInDb(pool, req.authUser!, {
+        ...(body as Record<string, never>),
+        businessId: String(body.businessId || '').trim(),
+        title: String(body.title || '').trim(),
+      });
+      invalidateBootstrapCache();
+      res.status(201).json({ ok: true, mode: 'real', item });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  router.put('/workshops/:id', requireAuth, async (req: Request, res: Response) => {
+    const { pool } = await resolvePoolOrFail(res);
+    if (!pool) return;
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const item = await upsertWorkshopInDb(pool, req.authUser!, {
+        ...(body as Record<string, never>),
+        id: String(req.params.id || '').trim(),
+        businessId: String(body.businessId || '').trim(),
+        title: String(body.title || '').trim(),
+      });
+      invalidateBootstrapCache();
+      res.status(200).json({ ok: true, mode: 'real', item });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  router.delete(
+    '/workshops/:id',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const deleted = await deleteWorkshopInDb(
+          pool,
+          req.authUser!,
+          String(req.params.id || '').trim()
+        );
+        invalidateBootstrapCache();
+        res.status(200).json({ ok: true, mode: 'real', deleted });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/:id/register-free',
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const wsId = String(req.params.id || '').trim();
+        const allWs = await getAllWorkshopsFromDb(pool);
+        const ws = allWs.find((w) => w.id === wsId);
+        if (!ws) {
+          res.status(404).json({
+            ok: false,
+            errorCode: 'WORKSHOP_NOT_FOUND',
+            message: 'دوره آموزشی مورد نظر یافت نشد.',
+          });
+          return;
+        }
+        if (ws.pricingType !== 'FREE' && ws.priceToman > 0) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'PAYMENT_REQUIRED_FOR_WORKSHOP',
+            message: 'این دوره دارای شهریه است و ثبت‌نام آن از طریق درگاه پرداخت انجام می‌شود.',
+          });
+          return;
+        }
+
+        const body = (req.body || {}) as Record<string, unknown>;
+        const wRes = await ensureWorkshopRegistrationInDb(pool, {
+          workshopId: ws.id,
+          businessId: ws.businessId,
+          customerUserId: req.authUser?.userId,
+          attendeeName: String(body.attendeeName || 'هنرجو').trim(),
+          attendeePhone: String(body.attendeePhone || '').trim(),
+          paymentStatus: 'FREE',
+          amountPaidToman: 0,
+          note: typeof body.note === 'string' ? body.note : undefined,
+        });
+
+        if (!wRes.persisted || !wRes.registration) {
+          res.status(400).json({
+            ok: false,
+            errorCode: wRes.error || 'WORKSHOP_REGISTRATION_FAILED',
+            message:
+              wRes.error === 'WORKSHOP_CAPACITY_FULL'
+                ? 'ظرفیت این دوره تکمیل شده است.'
+                : 'امکان ثبت‌نام در این دوره وجود ندارد.',
+          });
+          return;
+        }
+
+        if (
+          !wRes.alreadyRegistered &&
+          ws.academyConfig?.autoWelcomeSmsEnabled !== false
+        ) {
+          const config = customEnv ?? loadServerEnv();
+          const effectiveSms = customEnv
+            ? config.sms
+            : resolveEffectiveSmsConfig(config.sms);
+          const attendeePhone = normalizeIranMobile(
+            wRes.registration.attendeePhone
+          );
+          if (
+            effectiveSms.provider !== 'disabled' &&
+            effectiveSms.apiKey &&
+            /^09\d{9}$/.test(attendeePhone)
+          ) {
+            const del = await sendPatternSmsViaGateway({
+              phone: attendeePhone,
+              args: [
+                wRes.registration.attendeeName,
+                ws.title,
+                ws.dateJalali,
+                ws.timeLabel,
+              ],
+              fallbackSingleArg: `${wRes.registration.attendeeName} عزیز، ثبت‌نام رایگان شما در دوره «${ws.title}» ثبت شد. دسترسی به کلاس در بخش دوره‌های من فعال است.`,
+              customTemplateId:
+                effectiveSms.bookingCustomerTemplate || undefined,
+              config: effectiveSms,
+              nodeEnv: config.nodeEnv,
+            }).catch(() => ({ sent: false }));
+            if (del.sent) {
+              await recordWorkshopSmsDeliveryInDb(
+                pool,
+                wRes.registration.id,
+                'WELCOME'
+              ).catch(() => undefined);
+            }
+          }
+        }
+
+        res.status(201).json({
+          ok: true,
+          mode: 'real',
+          registration: wRes.registration,
+          alreadyRegistered: Boolean(wRes.alreadyRegistered),
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/registrations/:regId/classroom-access',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const regId = String(req.params.regId || '').trim();
+        const deviceToken =
+          typeof req.body?.deviceToken === 'string' ? req.body.deviceToken : undefined;
+        const deviceLabel =
+          typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel : undefined;
+        const data = await verifyWorkshopClassroomAccessInDb(
+          pool,
+          req.authUser!,
+          regId,
+          deviceToken,
+          deviceLabel
+        );
+        res.status(200).json({ ok: true, mode: 'real', ...data });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/registrations/:regId/progress',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const regId = String(req.params.regId || '').trim();
+        const kind = req.body?.kind === 'TOOL' ? 'TOOL' : 'LESSON';
+        const targetId = String(req.body?.targetId || '').trim();
+        const registration = await toggleWorkshopStudentProgressInDb(
+          pool,
+          req.authUser!,
+          regId,
+          kind,
+          targetId
+        );
+        res.status(200).json({ ok: true, mode: 'real', registration });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/registrations/:regId/homework',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const regId = String(req.params.regId || '').trim();
+        const body = (req.body || {}) as Record<string, unknown>;
+        const registration = await submitWorkshopHomeworkInDb(
+          pool,
+          req.authUser!,
+          regId,
+          {
+            lessonId:
+              typeof body.lessonId === 'string' ? body.lessonId : undefined,
+            lessonTitle:
+              typeof body.lessonTitle === 'string' ? body.lessonTitle : undefined,
+            note: String(body.note || ''),
+            imageUrl:
+              typeof body.imageUrl === 'string' ? body.imageUrl : undefined,
+          }
+        );
+        res.status(201).json({ ok: true, mode: 'real', registration });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/registrations/:regId/homework/:hwId/review',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const regId = String(req.params.regId || '').trim();
+        const hwId = String(req.params.hwId || '').trim();
+        const status =
+          req.body?.status === 'APPROVED' ? 'APPROVED' : 'NEEDS_REVISION';
+        const feedback =
+          typeof req.body?.feedback === 'string' ? req.body.feedback : undefined;
+        const registration = await reviewWorkshopHomeworkInDb(
+          pool,
+          req.authUser!,
+          regId,
+          hwId,
+          { status, feedback }
+        );
+        res.status(200).json({ ok: true, mode: 'real', registration });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/registrations/:regId/admin-update',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const regId = String(req.params.regId || '').trim();
+        const body = (req.body || {}) as Record<string, unknown>;
+        const registration = await updateWorkshopRegistrationAdminInDb(
+          pool,
+          req.authUser!,
+          regId,
+          {
+            manualAccessOverride:
+              typeof body.manualAccessOverride === 'boolean'
+                ? body.manualAccessOverride
+                : undefined,
+            resetDeviceLock: Boolean(body.resetDeviceLock),
+            spotPlayerLicenseKey:
+              typeof body.spotPlayerLicenseKey === 'string'
+                ? body.spotPlayerLicenseKey
+                : undefined,
+            attended:
+              typeof body.attended === 'boolean' ? body.attended : undefined,
+            markInstallmentPaidNumber:
+              typeof body.markInstallmentPaidNumber === 'number'
+                ? body.markInstallmentPaidNumber
+                : undefined,
+          }
+        );
+        res.status(200).json({ ok: true, mode: 'real', registration });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/registrations/:regId/remind-installment',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const regId = String(req.params.regId || '').trim();
+        const { registration, workshop } =
+          await getWorkshopRegistrationAndWorkshopByIdInDb(pool, regId);
+        if (!registration || !workshop) {
+          res.status(404).json({
+            ok: false,
+            errorCode: 'WORKSHOP_REGISTRATION_NOT_FOUND',
+            message: 'رکورد هنرجو یا دوره یافت نشد.',
+          });
+          return;
+        }
+        await listBusinessWorkshopsManageInDb(
+          pool,
+          req.authUser!,
+          workshop.businessId
+        );
+
+        const access = resolveWorkshopClassroomAccess({
+          workshop,
+          registration,
+        });
+        const targetInst = access.nextPendingInstallment;
+        if (!targetInst) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'NO_PENDING_INSTALLMENT',
+            message: 'همه اقساط این هنرجو تسویه شده است.',
+          });
+          return;
+        }
+
+        const phone = normalizeIranMobile(registration.attendeePhone);
+        if (!/^09\d{9}$/.test(phone)) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'INVALID_IRAN_MOBILE_PHONE',
+            message: 'شماره موبایل هنرجو معتبر نیست.',
+          });
+          return;
+        }
+
+        const config = customEnv ?? loadServerEnv();
+        const effectiveSms = customEnv
+          ? config.sms
+          : resolveEffectiveSmsConfig(config.sms);
+
+        if (effectiveSms.provider === 'disabled' || !effectiveSms.apiKey) {
+          res.status(200).json({
+            ok: true,
+            mode: 'real',
+            sent: false,
+            smsGatewayDisabled: true,
+            message: 'درگاه پیامک سرور فعال نیست.',
+          });
+          return;
+        }
+
+        const delivery = await sendPatternSmsViaGateway({
+          phone,
+          args: [
+            registration.attendeeName,
+            workshop.title,
+            targetInst.dueDateJalali,
+            `${targetInst.amountToman} تومان`,
+          ],
+          fallbackSingleArg: `${registration.attendeeName} عزیز، یادآور سررسید ${targetInst.title} دوره «${workshop.title}» (${targetInst.dueDateJalali}). برای جلوگیری از قفل دسترسی کلاس، از بخش دوره‌های من در سایت تایم‌تو اقدام کنید.`,
+          customTemplateId: effectiveSms.bookingCustomerTemplate || undefined,
+          config: effectiveSms,
+          nodeEnv: config.nodeEnv,
+        });
+
+        let updatedReg = registration;
+        if (delivery.sent) {
+          updatedReg =
+            (await recordWorkshopSmsDeliveryInDb(
+              pool,
+              registration.id,
+              'INSTALLMENT_REMINDER',
+              targetInst.installmentNumber
+            )) ?? registration;
+        }
+
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          sent: Boolean(delivery.sent),
+          registration: updatedReg,
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
   return router;
 }
+

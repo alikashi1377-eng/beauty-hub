@@ -953,12 +953,11 @@ export function validateServiceAntiFraud(params: {
 
   if (
     params.isActive !== false &&
-    !params.requiresConsultation &&
     params.priceToman < meta.minServicePriceToman
   ) {
     return {
       valid: false,
-      error: `کف مجاز قیمت خدمت مبلغ ${meta.minServicePriceToman.toLocaleString('fa-IR')} تومان است (ثبت قیمت‌های صوری یا غیرواقعی مجاز نیست).`,
+      error: `کف مجاز قیمت خدمت مبلغ ${meta.minServicePriceToman.toLocaleString('fa-IR')} تومان است (ثبت قیمت توافقی، صفر یا صوری مجاز نیست).`,
     };
   }
 

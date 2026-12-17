@@ -3,15 +3,18 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import {
   Award,
   Bell,
+  BookOpen,
   Calendar,
   CheckCircle2,
   ChevronRight,
   Clock,
   Copy,
+  CreditCard,
   GraduationCap,
   Heart,
   Lock,
   MapPin,
+  PlayCircle,
   Search,
   Sparkles,
   Star,
@@ -20,6 +23,7 @@ import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoIconMark, TimetoLogo } from '../../components/ui/TimetoLogo';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
 import { CustomerHeroSlider } from '../../components/customer/CustomerHeroSlider';
+import { WorkshopClassroomModal } from '../../components/customer/WorkshopClassroomModal';
 import {
   buildGuestLoginRedirectUrl,
   GuestRegistrationGateModal,
@@ -48,6 +52,7 @@ import {
   groupActiveBusinessStories,
   mapLegacyCategorySlugToMinimalCat,
   normalizeIranianCustomerPhone,
+  resolveBusinessRatingDisplay,
 } from '../../utils/customerPortalLogic';
 import {
   computeWorkshopCapacityStats,
@@ -55,6 +60,7 @@ import {
   getPublicVisibleWorkshopsForBusiness,
   getWorkshopModeLabel,
   getWorkshopPricingSummary,
+  resolveWorkshopClassroomAccess,
 } from '../../utils/workshopLogic';
 import {
   dismissCustomerNotifPrompt,
@@ -68,6 +74,7 @@ import { AppointmentStatus } from '../../types';
 import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import { isAutoPreviewDemoUser } from '../../utils/landingRedirectLogic';
 import { useCustomerTheme } from '../../utils/customerTheme';
+import { getSavedSessionToken } from '../../services/apiClient';
 
 const TOUR_SEEN_PREFIX = 'timeto_customer_tour_seen_v1_';
 const NOTIF_DISMISSED_KEY = 'timeto_customer_notif_dismissed_v1';
@@ -118,6 +125,7 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
     businessStories,
     workshopRegistrations,
     favoriteBusinessIds,
+    reviews,
     toggleFavoriteBusiness,
     showToast,
   } = usePrototypeData();
@@ -643,6 +651,8 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                               '/assets/beauty/salon-women-1.webp'
                             }
                             alt={biz.name}
+                            width={80}
+                            height={80}
                             loading="lazy"
                             decoding="async"
                             className="w-full h-full object-cover"
@@ -689,10 +699,35 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                               {biz.city}
                               {biz.neighborhood ? ` · ${biz.neighborhood}` : ''}
                             </span>
-                            <span className="inline-flex items-center gap-0.5 font-bold text-[#061138] dark:text-white tabular-nums">
-                              <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]" />
-                              {toPersianDigits((biz.rating || 4.8).toFixed(1))}
-                            </span>
+                            {(() => {
+                              const bizReviewCount = reviews.filter(
+                                (r) =>
+                                  r.businessId === biz.id ||
+                                  r.businessId === biz.slug
+                              ).length;
+                              const ratingInfo = resolveBusinessRatingDisplay({
+                                rating: biz.rating,
+                                reviewCount: biz.reviewCount,
+                                actualReviewsCount: bizReviewCount,
+                              });
+                              if (!ratingInfo.hasReviews) {
+                                return (
+                                  <span className="inline-flex items-center gap-0.5 font-semibold text-[#64748B] dark:text-slate-400 tabular-nums">
+                                    <Star className="w-3 h-3 text-[#CBD5E1] dark:text-slate-600" />
+                                    <span>بدون نظر</span>
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex items-center gap-0.5 font-bold text-[#061138] dark:text-white tabular-nums">
+                                  <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]" />
+                                  {toPersianDigits(ratingInfo.rating.toFixed(1))}
+                                  <span className="text-[10px] font-medium text-[#64748B] dark:text-slate-400">
+                                    ({toPersianDigits(ratingInfo.reviewCount)})
+                                  </span>
+                                </span>
+                              );
+                            })()}
                           </div>
 
                           {bizPublicWorkshops.length > 0 && isWorkshopsCategory ? (
@@ -784,13 +819,18 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                         <div className="text-right">
                           <p
                             data-testid={`customer-biz-service-count-${biz.slug}`}
-                            className="text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] tabular-nums"
+                            className={`text-[11px] font-extrabold tabular-nums ${
+                              (isWorkshopsCategory && bizPublicWorkshops.length > 0) ||
+                              activeServiceCount > 0
+                                ? 'text-[#0057FF] dark:text-[#38BDF8]'
+                                : 'text-[#64748B] dark:text-slate-400'
+                            }`}
                           >
                             {isWorkshopsCategory && bizPublicWorkshops.length > 0
                               ? `${toPersianDigits(bizPublicWorkshops.length)} دوره آموزشی فعال`
                               : activeServiceCount > 0
                                 ? `${toPersianDigits(activeServiceCount)} خدمت فعال`
-                                : 'رزرو آنلاین فعال'}
+                                : 'خدمات در حال تکمیل'}
                           </p>
                         </div>
 
@@ -820,9 +860,13 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                               type="button"
                               onClick={() => navigate(minimalBookingHref)}
                               data-testid={`customer-book-now-${biz.slug}`}
-                              className="px-5 py-2 rounded-[10px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                              className={`px-5 py-2 rounded-[10px] text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                activeServiceCount > 0
+                                  ? 'bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white'
+                                  : 'border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#334155] dark:text-slate-200 hover:border-[#0057FF]'
+                              }`}
                             >
-                              رزرو نوبت
+                              {activeServiceCount > 0 ? 'رزرو نوبت' : 'مشاهده صفحه'}
                             </button>
                           )}
                         </div>
@@ -973,6 +1017,12 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
     workshopRegistrations,
     updateAppointmentStatus,
     syncAdminLiveNow,
+    refreshMyWorkshopsFromServer,
+    verifyWorkshopClassroomAccess,
+    toggleWorkshopStudentLessonDone,
+    toggleWorkshopStudentToolChecked,
+    submitWorkshopHomework,
+    payWorkshopInstallment,
     showToast,
   } = usePrototypeData();
 
@@ -983,6 +1033,9 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<CustomerBookingsTab>('active');
   const [workshopFilter, setWorkshopFilter] =
     useState<CustomerWorkshopsFilterTab>('all');
+  const [activeClassroomRegId, setActiveClassroomRegId] = useState<
+    string | null
+  >(searchParams.get('openClassroom') || null);
 
   useEffect(() => {
     setSectionMode(
@@ -993,8 +1046,96 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
   useEffect(() => {
     if (dataMode === 'real' && isRegisteredCustomerUser(authUser)) {
       void syncAdminLiveNow();
+      void refreshMyWorkshopsFromServer();
     }
   }, [dataMode, authUser?.userId]);
+
+  // تایید بازگشت پرداخت قسط دوره از درگاه زیبال
+  useEffect(() => {
+    if (searchParams.get('zibal_workshop_installment') !== '1') return;
+    const trackId = searchParams.get('trackId') || '';
+    const orderId = searchParams.get('orderId') || '';
+    const successParam = searchParams.get('success');
+    const regId = searchParams.get('regId') || '';
+    const instRaw = Number(searchParams.get('inst') || 0);
+
+    const cleanParams = () => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('zibal_workshop_installment');
+      next.delete('trackId');
+      next.delete('success');
+      next.delete('status');
+      next.delete('orderId');
+      next.delete('regId');
+      next.delete('inst');
+      next.set('tab', 'workshops');
+      setSearchParams(next, { replace: true });
+    };
+
+    if (successParam === '0') {
+      cleanParams();
+      showToast('پرداخت قسط دوره در درگاه زیبال لغو شد.', 'warning');
+      return;
+    }
+    if (!trackId) {
+      cleanParams();
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const sessionToken = getSavedSessionToken();
+        const res = await fetch('/api/v1/payments/zibal/verify', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+          },
+          body: JSON.stringify({ trackId, orderId }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          verified?: boolean;
+          refNumber?: string;
+          message?: string;
+          orderMeta?: { orderPayload?: Record<string, unknown> } | null;
+        } | null;
+        if (cancelled) return;
+        cleanParams();
+        if (!data?.verified) {
+          showToast(
+            data?.message || 'پرداخت قسط توسط زیبال تایید نشد.',
+            'warning'
+          );
+          return;
+        }
+        const payload = data.orderMeta?.orderPayload || {};
+        const finalRegId = String(payload.registrationId || regId || '');
+        const finalInstNum = Number(payload.installmentNumber || instRaw || 0);
+        if (finalRegId) {
+          await payWorkshopInstallment(
+            finalRegId,
+            finalInstNum > 0 ? finalInstNum : undefined,
+            String(data.refNumber || trackId)
+          );
+          await refreshMyWorkshopsFromServer();
+          setSectionMode('workshops');
+          setActiveClassroomRegId(finalRegId);
+        }
+        showToast('قسط دوره با موفقیت پرداخت شد و دسترسی کلاس باز شد ✓', 'success');
+      } catch {
+        if (!cancelled) {
+          cleanParams();
+          showToast('خطا در تایید پرداخت قسط از درگاه زیبال.', 'warning');
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams]);
 
   const handleSwitchSectionMode = (nextMode: CustomerBookingsSectionMode) => {
     setSectionMode(nextMode);
@@ -1443,6 +1584,12 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                           reg.workshopId
                         )}`
                       : null;
+                    const accessSummary = workshop
+                      ? resolveWorkshopClassroomAccess({
+                          workshop,
+                          registration: reg,
+                        })
+                      : null;
 
                     return (
                       <article
@@ -1496,6 +1643,32 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                           </span>
                         </div>
 
+                        {/* نوار پیشرفت کلاس آنلاین */}
+                        {accessSummary && accessSummary.totalLessonsCount > 0 ? (
+                          <div className="space-y-1.5 pt-1">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-[#475569] dark:text-slate-300 tabular-nums">
+                              <span className="inline-flex items-center gap-1">
+                                <BookOpen className="w-3.5 h-3.5 text-[#0057FF]" />
+                                <span>
+                                  پیشرفت کلاس: {toPersianDigits(accessSummary.completedLessonsCount)} از{' '}
+                                  {toPersianDigits(accessSummary.totalLessonsCount)} جلسه
+                                </span>
+                              </span>
+                              <span className="text-[#0057FF] dark:text-[#38BDF8] font-black">
+                                {toPersianDigits(accessSummary.progressPercent)}٪
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-[#EEF3FA] dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[#0057FF] transition-all"
+                                style={{
+                                  width: `${accessSummary.progressPercent}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ) : null}
+
                         {/* زمان و مکان برگزاری */}
                         <div className="pt-2.5 border-t border-[#F1F5F9] dark:border-slate-800 space-y-1.5 text-[11.5px] text-[#475569] dark:text-slate-300 tabular-nums">
                           {workshop ? (
@@ -1542,6 +1715,30 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                           </span>
                         </div>
 
+                        {/* هشدار قسط سررسیدشده یا در انتظار */}
+                        {accessSummary?.nextPendingInstallment ? (
+                          <div
+                            className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 text-[11px] tabular-nums ${
+                              accessSummary.accessState === 'LOCKED_OVERDUE_INSTALLMENT'
+                                ? 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300'
+                                : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-900/60 text-amber-800 dark:text-amber-300'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <CreditCard className="w-4 h-4 shrink-0" />
+                              <span className="font-bold truncate">
+                                {accessSummary.accessState === 'LOCKED_OVERDUE_INSTALLMENT'
+                                  ? `قسط معوق (${formatPriceToman(
+                                      accessSummary.nextPendingInstallment.amountToman
+                                    )}) — کلاس قفل شده`
+                                  : `قسط بعدی: ${formatPriceToman(
+                                      accessSummary.nextPendingInstallment.amountToman
+                                    )} (تا ${accessSummary.nextPendingInstallment.dueDateJalali})`}
+                              </span>
+                            </div>
+                          </div>
+                        ) : null}
+
                         {/* بخش گواهی پایان دوره در صورت صدور یا شمول مدرک */}
                         {reg.certificateIssued ? (
                           <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 px-3 py-2.5 flex items-center justify-between gap-2">
@@ -1586,16 +1783,32 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                           </p>
                         ) : null}
 
-                        {workshopHref ? (
+                        <div className="flex flex-col sm:flex-row gap-2 pt-0.5">
                           <button
                             type="button"
-                            onClick={() => navigate(workshopHref)}
-                            data-testid={`customer-my-workshop-detail-${reg.id}`}
-                            className="w-full min-h-[42px] py-2 rounded-[10px] bg-[#EEF3FA] dark:bg-slate-800 hover:bg-[#061138] dark:hover:bg-[#0057FF] hover:text-white text-[#061138] dark:text-white text-xs font-extrabold transition-colors cursor-pointer"
+                            onClick={() => setActiveClassroomRegId(reg.id)}
+                            data-testid={`customer-my-workshop-classroom-${reg.id}`}
+                            className="flex-1 min-h-[44px] py-2.5 px-4 rounded-[12px] bg-[#0057FF] hover:bg-blue-600 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           >
-                            مشاهده صفحه دوره و جزئیات
+                            <PlayCircle className="w-4 h-4 shrink-0" />
+                            <span>
+                              {accessSummary?.accessState ===
+                              'LOCKED_OVERDUE_INSTALLMENT'
+                                ? 'پرداخت قسط و ورود به کلاس'
+                                : 'ورود به کلاس درس و آموزش'}
+                            </span>
                           </button>
-                        ) : null}
+                          {workshopHref ? (
+                            <button
+                              type="button"
+                              onClick={() => navigate(workshopHref)}
+                              data-testid={`customer-my-workshop-detail-${reg.id}`}
+                              className="min-h-[42px] px-4 py-2 rounded-[12px] bg-[#EEF3FA] dark:bg-slate-800 hover:bg-[#061138] dark:hover:bg-[#0057FF] hover:text-white text-[#061138] dark:text-white text-xs font-extrabold transition-colors cursor-pointer"
+                            >
+                              صفحه معرفی
+                            </button>
+                          ) : null}
+                        </div>
                       </article>
                     );
                   }
@@ -1605,6 +1818,44 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* مودال کلاس درس و آموزش هنرجو */}
+      {(() => {
+        const activeEntry = activeClassroomRegId
+          ? filteredWorkshopEntries.find(
+              (entry) => entry.reg.id === activeClassroomRegId
+            ) ||
+            (() => {
+              const r = myWorkshopRegistrations.find(
+                (item) => item.id === activeClassroomRegId
+              );
+              if (!r) return null;
+              const w = workshops.find((item) => item.id === r.workshopId) || null;
+              const b =
+                businesses.find(
+                  (item) => item.id === r.businessId || item.id === w?.businessId
+                ) || null;
+              return { reg: r, workshop: w, business: b };
+            })()
+          : null;
+        return (
+          <WorkshopClassroomModal
+            isOpen={Boolean(activeEntry?.workshop && activeEntry?.reg)}
+            onClose={() => setActiveClassroomRegId(null)}
+            workshop={activeEntry?.workshop || null}
+            registration={activeEntry?.reg || null}
+            businessName={activeEntry?.business?.name}
+            businessSlug={activeEntry?.business?.slug}
+            dataMode={dataMode}
+            onVerifyAccess={verifyWorkshopClassroomAccess}
+            onToggleLessonDone={toggleWorkshopStudentLessonDone}
+            onToggleToolChecked={toggleWorkshopStudentToolChecked}
+            onSubmitHomework={submitWorkshopHomework}
+            onPayInstallmentMock={payWorkshopInstallment}
+            onNotify={showToast}
+          />
+        );
+      })()}
 
       <CustomerMinimalBottomNav />
     </div>

@@ -143,13 +143,8 @@ export function formatServicePriceDisplay(
     'priceToman' | 'pricingType' | 'maxPriceToman' | 'requiresConsultation'
   >
 ): string {
-  if (service.requiresConsultation) {
-    return 'تعیین پس از مشاوره';
-  }
-  const base = Number(service.priceToman) || 0;
-  if (base <= 0) {
-    return 'قیمت ندارد';
-  }
+  const rawBase = Number(service.priceToman) || 0;
+  const base = rawBase > 0 ? rawBase : 80_000;
   const rawMax = Number(service.maxPriceToman) || 0;
   if (service.pricingType === 'RANGE') {
     const max = rawMax > base ? rawMax : Math.round(base * 1.4);
@@ -174,13 +169,8 @@ export function formatServicePriceShort(
     'priceToman' | 'pricingType' | 'maxPriceToman' | 'requiresConsultation'
   >
 ): string {
-  if (service.requiresConsultation) {
-    return 'پس از مشاوره';
-  }
-  const base = Number(service.priceToman) || 0;
-  if (base <= 0) {
-    return 'قیمت ندارد';
-  }
+  const rawBase = Number(service.priceToman) || 0;
+  const base = rawBase > 0 ? rawBase : 80_000;
   const rawMax = Number(service.maxPriceToman) || 0;
   if (service.pricingType === 'RANGE') {
     const max = rawMax > base ? rawMax : Math.round(base * 1.4);
@@ -716,7 +706,10 @@ export function computeSelectedServicesSummary(
       0
     );
   const totalPriceToman =
-    selectedServices.reduce((sum, s) => sum + (s.priceToman || 0), 0) +
+    selectedServices.reduce(
+      (sum, s) => sum + (Number(s.priceToman) > 0 ? Number(s.priceToman) : 80_000),
+      0
+    ) +
     selectedAddons.reduce((sum, item) => sum + (item.addon.priceToman || 0), 0);
 
   return {

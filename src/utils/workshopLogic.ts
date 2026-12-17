@@ -310,3 +310,435 @@ export function formatRemainingSeatsPersian(
   if (remainingSeats <= 0) return 'ظرفیت تکمیل شد';
   return `${toPersianDigits(remainingSeats)} صندلی باقی‌مانده از ${toPersianDigits(capacity)}`;
 }
+
+function toEnglishDigitsWorkshop(raw?: string | null): string {
+  return String(raw || '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+}
+
+/**
+ * پاک‌سازی و اعتبارسنجی امن آدرس مدیا / لینک کلاس / PDF:
+ * فقط https://، http:// و تصاویر/PDF استاندارد base64 با سقف امن پذیرفته می‌شوند.
+ */
+export function sanitizeCourseMediaUrl(raw?: string | null): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val)) {
+    return val;
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(val)) {
+    return val;
+  }
+  if (/^data:application\/pdf;base64,/i.test(val)) {
+    return val;
+  }
+  return '';
+}
+
+/**
+ * تشخیص خودکار نوع پخش‌کننده امن از روی آدرس ویدیو (آپارات، آروان، MP4/HLS مستقیم یا لینک اسپات‌پلیر)
+ */
+export function resolveVideoEmbedInfo(
+  rawUrl?: string,
+  provider?: string
+): {
+  kind: 'IFRAME_EMBED' | 'HTML5_VIDEO' | 'EXTERNAL_LINK' | 'NONE';
+  src: string;
+  providerLabel: string;
+} {
+  const safeUrl = sanitizeCourseMediaUrl(rawUrl);
+  if (!safeUrl) {
+    return { kind: 'NONE', src: '', providerLabel: 'بدون لینک' };
+  }
+
+  const lower = safeUrl.toLowerCase();
+  const aparatMatch = safeUrl.match(/aparat\.com\/v\/([A-Za-z0-9_-]+)/i);
+  if (aparatMatch?.[1]) {
+    return {
+      kind: 'IFRAME_EMBED',
+      src: `https://www.aparat.com/video/video/embed/videohash/${aparatMatch[1]}/vt/frame`,
+      providerLabel: 'آپارات (پخش ابری)',
+    };
+  }
+  if (lower.includes('aparat.com/video/video/embed')) {
+    return {
+      kind: 'IFRAME_EMBED',
+      src: safeUrl,
+      providerLabel: 'آپارات (پخش ابری)',
+    };
+  }
+  if (
+    lower.includes('arvanvod.ir') ||
+    lower.includes('arvancloud') ||
+    provider === 'ARVAN'
+  ) {
+    if (/\.(mp4|webm|m3u8)(\?|$)/i.test(lower)) {
+      return {
+        kind: 'HTML5_VIDEO',
+        src: safeUrl,
+        providerLabel: 'آروان کلود',
+      };
+    }
+    return {
+      kind: 'IFRAME_EMBED',
+      src: safeUrl,
+      providerLabel: 'آروان کلود',
+    };
+  }
+
+  if (/\.(mp4|webm|m3u8|ogg)(\?|$)/i.test(lower)) {
+    return {
+      kind: 'HTML5_VIDEO',
+      src: safeUrl,
+      providerLabel: 'استریم مستقیم ابری',
+    };
+  }
+
+  return {
+    kind: 'EXTERNAL_LINK',
+    src: safeUrl,
+    providerLabel: 'لینک پخش ابری',
+  };
+}
+
+/**
+ * تبدیل تاریخ شمسی (مثلاً ۱۴۰۵/۰۹/۱۵) به عدد مقایسه‌پذیر YYYYMMDD برای بررسی سررسید اقساط
+ */
+export function parseJalaliComparableInt(raw?: string | null): number | null {
+  const clean = toEnglishDigitsWorkshop(raw).trim();
+  const match = clean.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/);
+  if (!match) return null;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (y < 1390 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return y * 10000 + m * 100 + d;
+}
+
+export function getTodayJalaliString(nowMs: number = Date.now()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US-u-ca-persian', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(nowMs));
+    const y = parts.find((p) => p.type === 'year')?.value || '1405';
+    const m = parts.find((p) => p.type === 'month')?.value || '01';
+    const d = parts.find((p) => p.type === 'day')?.value || '01';
+    return toPersianDigits(`${y}/${m}/${d}`);
+  } catch {
+    return '۱۴۰۵/۰۹/۱۵';
+  }
+}
+
+function addDaysToJalaliApprox(rawDate: string, addDays: number): string {
+  const comp = parseJalaliComparableInt(rawDate);
+  if (!comp) return rawDate;
+  let y = Math.floor(comp / 10000);
+  let m = Math.floor((comp % 10000) / 100);
+  let d = (comp % 100) + addDays;
+  while (d > 30) {
+    d -= 30;
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  const mm = String(m).padStart(2, '0');
+  const dd = String(d).padStart(2, '0');
+  return toPersianDigits(`${y}/${mm}/${dd}`);
+}
+
+/**
+ * ساخت خودکار جدول اقساط ۱، ۲ یا ۳ مرحله‌ای برای ثبت‌نام دوره
+ */
+export function buildWorkshopInstallmentSchedule(params: {
+  workshop: Pick<
+    BusinessWorkshopItem,
+    | 'pricingType'
+    | 'priceToman'
+    | 'depositToman'
+    | 'installmentCount'
+    | 'secondInstallmentDateJalali'
+    | 'thirdInstallmentDateJalali'
+    | 'dateJalali'
+  >;
+  initialPaymentStatus: 'FREE' | 'PAID' | 'DEPOSIT_PAID';
+  amountPaidToman: number;
+  registeredAtJalali: string;
+  trackingCode?: string;
+  nowMs?: number;
+}): Array<{
+  installmentNumber: 1 | 2 | 3;
+  title: string;
+  amountToman: number;
+  dueDateJalali: string;
+  status: 'PAID' | 'PENDING' | 'OVERDUE' | 'WAIVED';
+  paidAtMs?: number;
+  trackingCode?: string;
+}> {
+  const { workshop, initialPaymentStatus, amountPaidToman, registeredAtJalali } =
+    params;
+  const nowMs = params.nowMs ?? Date.now();
+  const total = Math.max(0, Math.round(Number(workshop.priceToman) || 0));
+
+  if (
+    workshop.pricingType === 'FREE' ||
+    initialPaymentStatus === 'FREE' ||
+    total <= 0
+  ) {
+    return [];
+  }
+
+  const paidNow = Math.max(0, Math.round(Number(amountPaidToman) || 0));
+  if (initialPaymentStatus === 'PAID' || paidNow >= total) {
+    return [
+      {
+        installmentNumber: 1,
+        title: 'شهریه کامل دوره',
+        amountToman: total,
+        dueDateJalali: registeredAtJalali,
+        status: 'PAID',
+        paidAtMs: nowMs,
+        trackingCode: params.trackingCode,
+      },
+    ];
+  }
+
+  const count =
+    workshop.installmentCount === 3
+      ? 3
+      : workshop.installmentCount === 2 || initialPaymentStatus === 'DEPOSIT_PAID'
+        ? 2
+        : 2;
+
+  const firstPaid = Math.min(total, Math.max(1000, paidNow));
+  const remaining = Math.max(0, total - firstPaid);
+  if (remaining <= 0) {
+    return [
+      {
+        installmentNumber: 1,
+        title: 'شهریه کامل دوره',
+        amountToman: firstPaid,
+        dueDateJalali: registeredAtJalali,
+        status: 'PAID',
+        paidAtMs: nowMs,
+        trackingCode: params.trackingCode,
+      },
+    ];
+  }
+
+  const baseAnchorDate = workshop.dateJalali || registeredAtJalali;
+  const secondDue =
+    workshop.secondInstallmentDateJalali?.trim() ||
+    addDaysToJalaliApprox(baseAnchorDate, 15);
+
+  if (count === 2) {
+    return [
+      {
+        installmentNumber: 1,
+        title: 'قسط اول (پیش‌پرداخت ثبت‌نام)',
+        amountToman: firstPaid,
+        dueDateJalali: registeredAtJalali,
+        status: 'PAID',
+        paidAtMs: nowMs,
+        trackingCode: params.trackingCode,
+      },
+      {
+        installmentNumber: 2,
+        title: 'قسط دوم (تسویه باقی‌مانده)',
+        amountToman: remaining,
+        dueDateJalali: secondDue,
+        status: 'PENDING',
+      },
+    ];
+  }
+
+  const secondAmt = Math.round(remaining / 2);
+  const thirdAmt = Math.max(0, remaining - secondAmt);
+  const thirdDue =
+    workshop.thirdInstallmentDateJalali?.trim() ||
+    addDaysToJalaliApprox(secondDue, 25);
+
+  return [
+    {
+      installmentNumber: 1,
+      title: 'قسط اول (پیش‌پرداخت ثبت‌نام)',
+      amountToman: firstPaid,
+      dueDateJalali: registeredAtJalali,
+      status: 'PAID',
+      paidAtMs: nowMs,
+      trackingCode: params.trackingCode,
+    },
+    {
+      installmentNumber: 2,
+      title: 'قسط دوم دوره',
+      amountToman: secondAmt,
+      dueDateJalali: secondDue,
+      status: 'PENDING',
+    },
+    {
+      installmentNumber: 3,
+      title: 'قسط سوم (تسویه نهایی)',
+      amountToman: thirdAmt,
+      dueDateJalali: thirdDue,
+      status: 'PENDING',
+    },
+  ];
+}
+
+/**
+ * ارزیابی لحظه‌ای دسترسی هنرجو به کلاس درس، وضعیت اقساط معوق و درصد پیشرفت
+ */
+export function resolveWorkshopClassroomAccess(params: {
+  workshop: BusinessWorkshopItem;
+  registration: WorkshopRegistrationItem | null | undefined;
+  todayJalali?: string;
+}): {
+  accessState: 'UNLOCKED' | 'LOCKED_OVERDUE_INSTALLMENT' | 'LOCKED_UNREGISTERED';
+  effectiveInstallments: WorkshopRegistrationItem['installments'];
+  overdueInstallment?: NonNullable<WorkshopRegistrationItem['installments']>[number];
+  nextPendingInstallment?: NonNullable<
+    WorkshopRegistrationItem['installments']
+  >[number];
+  paidTotalToman: number;
+  remainingTotalToman: number;
+  totalLessonsCount: number;
+  completedLessonsCount: number;
+  progressPercent: number;
+} {
+  const { workshop, registration } = params;
+  const modules = workshop.academyConfig?.modules || [];
+  const allLessons = modules.flatMap((m) => m.lessons || []);
+  const totalLessonsCount = allLessons.length;
+
+  if (!registration) {
+    return {
+      accessState: 'LOCKED_UNREGISTERED',
+      effectiveInstallments: [],
+      paidTotalToman: 0,
+      remainingTotalToman: workshop.priceToman || 0,
+      totalLessonsCount,
+      completedLessonsCount: 0,
+      progressPercent: 0,
+    };
+  }
+
+  const completedSet = new Set(registration.completedLessonIds || []);
+  const completedLessonsCount = allLessons.filter((l) =>
+    completedSet.has(l.id)
+  ).length;
+  const progressPercent =
+    totalLessonsCount > 0
+      ? Math.min(
+          100,
+          Math.round((completedLessonsCount / totalLessonsCount) * 100)
+        )
+      : 0;
+
+  const baseSchedule =
+    registration.installments && registration.installments.length > 0
+      ? registration.installments
+      : buildWorkshopInstallmentSchedule({
+          workshop,
+          initialPaymentStatus: registration.paymentStatus,
+          amountPaidToman: registration.amountPaidToman,
+          registeredAtJalali: registration.registeredAtJalali,
+          trackingCode: registration.trackingCode,
+          nowMs: registration.registeredAtMs,
+        });
+
+  const todayStr = params.todayJalali || getTodayJalaliString();
+  const graceDays = Math.max(
+    0,
+    Number(workshop.academyConfig?.installmentGraceDays ?? 3)
+  );
+  const effectiveTodayWithGraceLimit = parseJalaliComparableInt(todayStr);
+
+  const effectiveInstallments = baseSchedule.map((inst) => {
+    if (inst.status === 'PAID' || inst.status === 'WAIVED') return inst;
+    const dueWithGrace = parseJalaliComparableInt(
+      addDaysToJalaliApprox(inst.dueDateJalali, graceDays)
+    );
+    if (
+      dueWithGrace &&
+      effectiveTodayWithGraceLimit &&
+      effectiveTodayWithGraceLimit > dueWithGrace
+    ) {
+      return { ...inst, status: 'OVERDUE' as const };
+    }
+    return inst;
+  });
+
+  const overdueInstallment = effectiveInstallments.find(
+    (i) => i.status === 'OVERDUE'
+  );
+  const nextPendingInstallment =
+    overdueInstallment ||
+    effectiveInstallments.find((i) => i.status === 'PENDING');
+
+  const paidTotalToman =
+    effectiveInstallments.length > 0
+      ? effectiveInstallments
+          .filter((i) => i.status === 'PAID' || i.status === 'WAIVED')
+          .reduce((sum, i) => sum + (i.amountToman || 0), 0)
+      : registration.amountPaidToman || 0;
+
+  const remainingTotalToman = effectiveInstallments
+    .filter((i) => i.status === 'PENDING' || i.status === 'OVERDUE')
+    .reduce((sum, i) => sum + (i.amountToman || 0), 0);
+
+  const autoLockEnabled =
+    workshop.academyConfig?.autoLockOnOverdue !== false;
+
+  const isLockedOverdue =
+    Boolean(overdueInstallment) &&
+    autoLockEnabled &&
+    !registration.manualAccessOverride;
+
+  return {
+    accessState: isLockedOverdue ? 'LOCKED_OVERDUE_INSTALLMENT' : 'UNLOCKED',
+    effectiveInstallments,
+    overdueInstallment,
+    nextPendingInstallment,
+    paidTotalToman,
+    remainingTotalToman,
+    totalLessonsCount,
+    completedLessonsCount,
+    progressPercent,
+  };
+}
+
+/**
+ * حذف لینک‌های خصوصی جلسات و کلید لایسنس برای نمای عمومی پیش از ثبت‌نام یا هنگام قفل بودن قسط
+ */
+export function redactWorkshopCurriculumForPublic(
+  workshop: BusinessWorkshopItem
+): BusinessWorkshopItem {
+  if (!workshop.academyConfig) return workshop;
+  return {
+    ...workshop,
+    academyConfig: {
+      ...workshop.academyConfig,
+      liveClassUrl: undefined,
+      supportGroupUrl: undefined,
+      spotPlayerCourseCode: undefined,
+      announcements: [],
+      modules: (workshop.academyConfig.modules || []).map((mod) => ({
+        ...mod,
+        lessons: (mod.lessons || []).map((les) =>
+          les.isFreePreview
+            ? les
+            : {
+                ...les,
+                mediaUrl: undefined,
+                downloadUrl: undefined,
+              }
+        ),
+      })),
+    },
+  };
+}
+

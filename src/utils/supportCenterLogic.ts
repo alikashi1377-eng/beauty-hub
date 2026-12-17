@@ -11,10 +11,19 @@ export interface SupportTicketFormInput {
   ticketMessage: string;
 }
 
+export interface SupportTicketFieldErrors {
+  senderName?: string;
+  senderPhone?: string;
+  businessName?: string;
+  ticketTitle?: string;
+  ticketMessage?: string;
+}
+
 export interface SupportTicketValidationResult {
   valid: boolean;
   normalizedPhone: string;
   error?: string;
+  fieldErrors: SupportTicketFieldErrors;
 }
 
 /**
@@ -42,23 +51,37 @@ export function validateSupportTicketInput(
   input: SupportTicketFormInput
 ): SupportTicketValidationResult {
   const normalizedPhone = normalizeMobileDigits(input.senderPhone);
+  const fieldErrors: SupportTicketFieldErrors = {};
+
+  if (input.senderName.trim().length < 2) {
+    fieldErrors.senderName = 'لطفاً نام و نام خانوادگی خود را وارد کنید.';
+  }
   if (!normalizedPhone || !/^09\d{9}$/.test(normalizedPhone)) {
-    return {
-      valid: false,
-      normalizedPhone,
-      error: 'لطفاً شماره موبایل ۱۱ رقمی معتبر (با شروع ۰۹) وارد کنید.',
-    };
+    fieldErrors.senderPhone =
+      'لطفاً شماره موبایل ۱۱ رقمی معتبر (با شروع ۰۹) وارد کنید.';
   }
-  if (!input.ticketTitle.trim() || !input.ticketMessage.trim()) {
-    return {
-      valid: false,
-      normalizedPhone,
-      error: 'لطفاً عنوان و شرح کامل پیام خود را وارد کنید.',
-    };
+  if (input.senderRole === 'BUSINESS_OWNER' && !input.businessName.trim()) {
+    fieldErrors.businessName = 'لطفاً نام سالن یا کسب‌وکار خود را وارد کنید.';
   }
+  if (!input.ticketTitle.trim()) {
+    fieldErrors.ticketTitle = 'لطفاً عنوان سوال یا درخواست خود را وارد کنید.';
+  }
+  if (!input.ticketMessage.trim()) {
+    fieldErrors.ticketMessage = 'لطفاً شرح کامل پیام خود را وارد کنید.';
+  }
+
+  const firstError =
+    fieldErrors.senderName ||
+    fieldErrors.senderPhone ||
+    fieldErrors.businessName ||
+    fieldErrors.ticketTitle ||
+    fieldErrors.ticketMessage;
+
   return {
-    valid: true,
+    valid: !firstError,
     normalizedPhone,
+    ...(firstError ? { error: firstError } : {}),
+    fieldErrors,
   };
 }
 

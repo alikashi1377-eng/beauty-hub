@@ -34,10 +34,14 @@ import {
   BusinessItem,
   BusinessSpecialistAffiliation,
   BusinessType,
+  BusinessWorkshopItem,
   CategoryItem,
   CustomerRecord,
   DiscountCodeItem,
   DiscountCodeType,
+  FlashSlotDiscountType,
+  FlashSlotHoldMode,
+  FlashSlotOfferItem,
   GalleryItem,
   MarketingCampaignItem,
   OnboardingDraft,
@@ -48,6 +52,9 @@ import {
   SubscriptionStatus,
   TimeSlotAvailabilityItem,
   WorkingHourItem,
+  WorkshopAcademyConfig,
+  WorkshopHomeworkSubmission,
+  WorkshopRegistrationItem,
 } from '../../src/types';
 import {
   normalizeBusinessCategorySlugs,
@@ -59,8 +66,14 @@ import {
   normalizeDiscountCode,
   validateAndCalculateDiscount,
 } from '../../src/utils/discountCodeLogic';
+import {
+  computeFlashOfferPricing,
+  findExclusiveFlashOfferHoldConflict,
+  resolveEffectiveFlashOfferStatus,
+} from '../../src/utils/flashSlotOfferLogic';
 import { validateReviewContent } from '../../src/utils/reviewModeration';
 import {
+  MIN_SERVICE_PRICE_MEN_TOMAN,
   resolveBusinessSubscriptionQuotaStatus,
   TIMETO_MONTHLY_PACKAGES,
 } from '../../src/utils/financialEngine';
@@ -84,6 +97,15 @@ import {
   getBlockedIntervalsForDay,
   sanitizeBlockedTimeSlots,
 } from '../../src/utils/timeBlockerLogic';
+import {
+  buildWorkshopInstallmentSchedule,
+  computeWorkshopCapacityStats,
+  getTodayJalaliString,
+  getWorkshopPricingSummary,
+  redactWorkshopCurriculumForPublic,
+  resolveWorkshopClassroomAccess,
+  sanitizeCourseMediaUrl,
+} from '../../src/utils/workshopLogic';
 import type { BlockedTimeSlotItem } from '../../src/types';
 
 export type VisualTheme = 'rose' | 'slate' | 'emerald' | 'violet';
@@ -98,6 +120,7 @@ export interface BootstrapPayload {
   plans: SubscriptionPlanItem[];
   affiliations?: BusinessSpecialistAffiliation[];
   registeredUsers?: AdminUserRecord[];
+  workshops?: BusinessWorkshopItem[];
 }
 
 export interface CustomerPrivatePayload {
@@ -1718,6 +1741,9 @@ const SHARED_PLATFORM_STATE_KEYS = {
   referralRedemptions: 'platform_referral_redemptions_v1',
   zibalOrders: 'zibal_gateway_orders_v1',
   appointmentPaymentMeta: 'appointment_payment_meta_v1',
+  flashSlotOffers: 'platform_flash_slot_offers_v1',
+  platformWorkshops: 'platform_business_workshops_v1',
+  platformWorkshopRegistrations: 'platform_workshop_registrations_v1',
 } as const;
 
 export interface AppointmentPaymentMetaRecord {
@@ -1789,6 +1815,393 @@ export async function upsertZibalOrderInDb(
     // ignore in minimal test DBs
   } finally {
     client.release();
+  }
+}
+
+export async function getAllFlashSlotOffersFromDb(
+  clientOrPool: PoolClient | Pool
+): Promise<FlashSlotOfferItem[]> {
+  try {
+    const res = await clientOrPool.query(
+      `SELECT value_json FROM platform_kv_store WHERE key = $1 LIMIT 1`,
+      [SHARED_PLATFORM_STATE_KEYS.flashSlotOffers]
+    );
+    const list = Array.isArray(res.rows[0]?.value_json)
+      ? (res.rows[0].value_json as FlashSlotOfferItem[])
+      : [];
+    const nowMs = Date.now();
+    return list.map((item) => ({
+      ...item,
+      status: resolveEffectiveFlashOfferStatus(item, nowMs),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function saveAllFlashSlotOffersInDb(
+  clientOrPool: PoolClient | Pool,
+  offers: FlashSlotOfferItem[]
+): Promise<void> {
+  await ensureExtendedMetaTables(clientOrPool);
+  const trimmed = offers.slice(0, 600);
+  await clientOrPool.query(
+    `
+    INSERT INTO platform_kv_store (key, value_json, updated_at)
+    VALUES ($1, $2::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+    `,
+    [SHARED_PLATFORM_STATE_KEYS.flashSlotOffers, JSON.stringify(trimmed)]
+  );
+}
+
+export async function listBusinessFlashSlotOffersInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  businessIdOrSlug: string
+): Promise<FlashSlotOfferItem[]> {
+  const client = await pool.connect();
+  try {
+    const biz = await resolveBusinessUuid(client, businessIdOrSlug);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+    const all = await getAllFlashSlotOffersFromDb(client);
+    return all
+      .filter(
+        (o) =>
+          o.businessId === biz.externalId ||
+          o.businessId === biz.id ||
+          o.businessSlug === biz.slug
+      )
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } finally {
+    client.release();
+  }
+}
+
+export async function getPublicFlashSlotOfferByTokenInDb(
+  pool: Pool,
+  tokenRaw: string
+): Promise<{
+  offer: FlashSlotOfferItem | null;
+  businessSummary?: {
+    id: string;
+    slug: string;
+    name: string;
+    city: string;
+    neighborhood: string;
+    address: string;
+    avatarUrl?: string;
+    depositPercent: number;
+  };
+}> {
+  const cleanToken = String(tokenRaw || '').trim();
+  if (!cleanToken) return { offer: null };
+  const client = await pool.connect();
+  try {
+    const all = await getAllFlashSlotOffersFromDb(client);
+    const found = all.find((o) => o.token === cleanToken) ?? null;
+    if (!found) return { offer: null };
+
+    let businessSummary:
+      | {
+          id: string;
+          slug: string;
+          name: string;
+          city: string;
+          neighborhood: string;
+          address: string;
+          avatarUrl?: string;
+          depositPercent: number;
+        }
+      | undefined;
+
+    try {
+      const bizRes = await client.query(
+        `
+        SELECT
+          COALESCE(b.legacy_demo_id, b.id::text) AS external_id,
+          b.slug,
+          b.name,
+          b.city,
+          b.neighborhood,
+          b.address,
+          bme.extra_json
+        FROM businesses b
+        LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
+        WHERE b.slug = $1 OR b.id::text = $2 OR b.legacy_demo_id = $2
+        LIMIT 1
+        `,
+        [found.businessSlug, found.businessId]
+      );
+      const row = bizRes.rows[0];
+      if (row) {
+        const extra =
+          row.extra_json && typeof row.extra_json === 'object'
+            ? (row.extra_json as Record<string, unknown>)
+            : {};
+        const depNum = Math.round(Number(extra.depositPercent));
+        businessSummary = {
+          id: String(row.external_id),
+          slug: String(row.slug),
+          name: String(row.name),
+          city: String(row.city || 'اصفهان'),
+          neighborhood: String(row.neighborhood || ''),
+          address: String(row.address || ''),
+          avatarUrl:
+            typeof extra.avatarUrl === 'string' ? extra.avatarUrl : undefined,
+          depositPercent:
+            Number.isFinite(depNum) && depNum >= 20 && depNum <= 100
+              ? depNum
+              : 30,
+        };
+      }
+    } catch {
+      // ignore optional enrichment
+    }
+
+    return { offer: found, businessSummary };
+  } finally {
+    client.release();
+  }
+}
+
+export async function createFlashSlotOfferInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  input: {
+    businessIdOrSlug: string;
+    serviceId?: string;
+    serviceTitle?: string;
+    servicePriceToman?: number;
+    durationMinutes?: number;
+    specialistId?: string;
+    specialistName?: string;
+    dateJalali: string;
+    timeSlot: string;
+    expiresInMinutes: number;
+    holdMode: FlashSlotHoldMode;
+    discountType?: FlashSlotDiscountType;
+    discountValue?: number;
+    discountCode?: string;
+    note?: string;
+  }
+): Promise<FlashSlotOfferItem> {
+  const dateJalaliRaw = String(input.dateJalali || '').trim();
+  const timeSlotRaw = String(input.timeSlot || '').trim();
+  if (!dateJalaliRaw || !timeSlotRaw) {
+    throw new Error('INVALID_INPUT_PAYLOAD');
+  }
+  parseAndValidateJalaliDate(dateJalaliRaw);
+  const slotMins = parseTimeLabelToMinutes(timeSlotRaw);
+  if (slotMins === null) {
+    throw new Error('INVALID_INPUT_PAYLOAD');
+  }
+  const expiresInMinutes = Math.max(
+    10,
+    Math.min(72 * 60, Math.round(Number(input.expiresInMinutes) || 60))
+  );
+  const holdMode: FlashSlotHoldMode =
+    input.holdMode === 'EXCLUSIVE' ? 'EXCLUSIVE' : 'COMPETITIVE';
+  const discountType: FlashSlotDiscountType =
+    input.discountType === 'PERCENT' || input.discountType === 'FIXED'
+      ? input.discountType
+      : 'NONE';
+  const discountValue = Math.max(0, Math.round(Number(input.discountValue) || 0));
+
+  const client = await pool.connect();
+  try {
+    const biz = await resolveBusinessUuid(client, input.businessIdOrSlug);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+
+    let resolvedServiceId = String(input.serviceId || '').trim() || undefined;
+    let resolvedServiceTitle = String(input.serviceTitle || '').trim();
+    let resolvedServicePrice = Math.max(
+      0,
+      Math.round(Number(input.servicePriceToman) || 0)
+    );
+    let resolvedDuration = Math.max(
+      15,
+      Math.min(360, Math.round(Number(input.durationMinutes) || 45))
+    );
+
+    if (resolvedServiceId) {
+      const srvRes = await client.query(
+        `
+        SELECT COALESCE(legacy_demo_id, id::text) AS external_id, title, price_toman, duration_minutes
+        FROM services
+        WHERE business_id = $1 AND is_active = TRUE AND (id::text = $2 OR legacy_demo_id = $2)
+        LIMIT 1
+        `,
+        [biz.id, resolvedServiceId]
+      );
+      if (srvRes.rowCount && srvRes.rows[0]) {
+        resolvedServiceId = String(srvRes.rows[0].external_id);
+        resolvedServiceTitle = String(srvRes.rows[0].title);
+        resolvedServicePrice = Math.max(
+          MIN_SERVICE_PRICE_MEN_TOMAN,
+          Number(srvRes.rows[0].price_toman) || resolvedServicePrice
+        );
+        resolvedDuration = Math.max(
+          15,
+          Number(srvRes.rows[0].duration_minutes) || resolvedDuration
+        );
+      }
+    }
+    if (!resolvedServiceTitle) {
+      resolvedServiceTitle = 'نوبت فوری خدمات زیبایی';
+    }
+    if (resolvedServicePrice < MIN_SERVICE_PRICE_MEN_TOMAN) {
+      resolvedServicePrice = Math.max(MIN_SERVICE_PRICE_MEN_TOMAN, resolvedServicePrice || 250_000);
+    }
+
+    let resolvedSpecId = String(input.specialistId || '').trim() || undefined;
+    let resolvedSpecName = String(input.specialistName || '').trim() || undefined;
+    if (resolvedSpecId) {
+      const spcRes = await client.query(
+        `
+        SELECT COALESCE(legacy_demo_id, id::text) AS external_id, full_name
+        FROM specialists
+        WHERE business_id = $1 AND is_active = TRUE AND (id::text = $2 OR legacy_demo_id = $2 OR slug = $2)
+        LIMIT 1
+        `,
+        [biz.id, resolvedSpecId]
+      );
+      if (spcRes.rowCount && spcRes.rows[0]) {
+        resolvedSpecId = String(spcRes.rows[0].external_id);
+        resolvedSpecName = String(spcRes.rows[0].full_name);
+      }
+    }
+
+    const nowMs = Date.now();
+    const token = `fl-${crypto.randomBytes(4).toString('hex')}`;
+    const newOffer: FlashSlotOfferItem = {
+      id: `flash-${nowMs}-${crypto.randomBytes(2).toString('hex')}`,
+      token,
+      businessId: biz.externalId,
+      businessSlug: biz.slug,
+      businessName: biz.name,
+      serviceId: resolvedServiceId,
+      serviceTitle: resolvedServiceTitle,
+      servicePriceToman: resolvedServicePrice,
+      durationMinutes: resolvedDuration,
+      specialistId: resolvedSpecId,
+      specialistName: resolvedSpecName || biz.name,
+      dateJalali: toPersianDigitsServer(dateJalaliRaw),
+      timeSlot: toPersianDigitsServer(timeSlotRaw),
+      holdMode,
+      discountType,
+      discountValue: discountType === 'NONE' ? 0 : discountValue,
+      discountCode: input.discountCode?.trim() || undefined,
+      note: input.note?.trim().slice(0, 240) || undefined,
+      expiresAtMs: nowMs + expiresInMinutes * 60_000,
+      createdAtMs: nowMs,
+      status: 'ACTIVE',
+      smsSentCount: 0,
+      recipientPhones: [],
+    };
+
+    const existing = await getAllFlashSlotOffersFromDb(client);
+    await saveAllFlashSlotOffersInDb(client, [newOffer, ...existing]);
+    return newOffer;
+  } finally {
+    client.release();
+  }
+}
+
+export async function cancelFlashSlotOfferInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  offerIdOrToken: string
+): Promise<FlashSlotOfferItem> {
+  const cleanKey = String(offerIdOrToken || '').trim();
+  const client = await pool.connect();
+  try {
+    const all = await getAllFlashSlotOffersFromDb(client);
+    const idx = all.findIndex((o) => o.id === cleanKey || o.token === cleanKey);
+    if (idx < 0) {
+      throw new Error('FLASH_OFFER_NOT_FOUND');
+    }
+    const target = all[idx];
+    const biz = await resolveBusinessUuid(
+      client,
+      target.businessSlug || target.businessId
+    );
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+    const updated: FlashSlotOfferItem = {
+      ...target,
+      status: 'CANCELLED',
+    };
+    const next = [...all];
+    next[idx] = updated;
+    await saveAllFlashSlotOffersInDb(client, next);
+    return updated;
+  } finally {
+    client.release();
+  }
+}
+
+export async function recordFlashSlotOfferSmsDeliveryInDb(
+  pool: Pool,
+  offerIdOrToken: string,
+  sentPhones: string[]
+): Promise<FlashSlotOfferItem | null> {
+  const cleanKey = String(offerIdOrToken || '').trim();
+  if (!cleanKey || sentPhones.length === 0) return null;
+  const client = await pool.connect();
+  try {
+    const all = await getAllFlashSlotOffersFromDb(client);
+    const idx = all.findIndex((o) => o.id === cleanKey || o.token === cleanKey);
+    if (idx < 0) return null;
+    const target = all[idx];
+    const mergedPhones = Array.from(
+      new Set([...(target.recipientPhones || []), ...sentPhones])
+    );
+    const updated: FlashSlotOfferItem = {
+      ...target,
+      smsSentCount: (target.smsSentCount || 0) + sentPhones.length,
+      recipientPhones: mergedPhones,
+    };
+    const next = [...all];
+    next[idx] = updated;
+    await saveAllFlashSlotOffersInDb(client, next);
+    return updated;
+  } finally {
+    client.release();
+  }
+}
+
+export async function markFlashSlotOfferClaimedInDb(
+  clientOrPool: PoolClient | Pool,
+  tokenRaw: string,
+  appointmentId: string,
+  claimedByName?: string
+): Promise<void> {
+  const cleanToken = String(tokenRaw || '').trim();
+  if (!cleanToken) return;
+  try {
+    const all = await getAllFlashSlotOffersFromDb(clientOrPool);
+    const idx = all.findIndex((o) => o.token === cleanToken);
+    if (idx < 0) return;
+    const next = [...all];
+    next[idx] = {
+      ...next[idx],
+      status: 'CLAIMED',
+      claimedAppointmentId: appointmentId,
+      claimedByName: claimedByName || next[idx].claimedByName,
+      claimedAtMs: Date.now(),
+    };
+    await saveAllFlashSlotOffersInDb(clientOrPool, next);
+  } catch {
+    // non-fatal
   }
 }
 
@@ -3176,19 +3589,16 @@ export async function ensureAppointmentFromNotifyBookingInDb(
         AND (
           (array_length($5::text[], 1) > 0 AND a.reference_code = ANY($5::text[]))
           OR (
-            translate(a.date_jalali, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $2
+            $6::boolean = TRUE
+            AND translate(a.date_jalali, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $2
             AND translate(a.time_slot_label, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $3
-            AND (
-              regexp_replace(translate(COALESCE(a.customer_phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'), '\\D', '', 'g') = $4
-              OR ($4 <> '09130000000' AND a.customer_phone = '09130000000')
-              OR $4 = '09130000000'
-            )
+            AND regexp_replace(translate(COALESCE(a.customer_phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'), '\\D', '', 'g') = $4
           )
         )
       ORDER BY a.created_at DESC
       LIMIT 1
       `,
-      [biz.id, dateJalaliEng, timeSlotEng, cleanPhone, refCandidates]
+      [biz.id, dateJalaliEng, timeSlotEng, cleanPhone, refCandidates, hasRealCustomerPhone]
     );
     if (dupCheck.rowCount && dupCheck.rows[0]) {
       const existing = dupCheck.rows[0];
@@ -3422,44 +3832,88 @@ export async function ensureAppointmentFromNotifyBookingInDb(
     const effectiveServiceTitle = reqTitle || String(srv.title || 'خدمات زیبایی').trim();
     const maskedPhone = maskPhoneDisplay(cleanPhone);
 
-    const insertedRes = await client.query(
-      `
-      INSERT INTO appointments (
-        reference_code, business_id, service_id, specialist_id,
-        service_title_snapshot, service_price_toman_snapshot,
-        duration_minutes_snapshot, buffer_minutes_snapshot,
-        specialist_name_snapshot, customer_name, customer_phone, customer_phone_masked,
-        date_jalali, time_slot_label, service_starts_at, service_ends_at, occupied_until_at,
-        status, notes, customer_user_id
-      )
-      VALUES (
-        $1, $2, $3, $4, $5, $6, $7::smallint, 0::smallint,
-        $8, $9, $10, $11, $12, $13, $14::timestamptz,
-        $14::timestamptz + ($7::smallint * INTERVAL '1 minute'),
-        $14::timestamptz + ($7::smallint * INTERVAL '1 minute'),
-        $15, 'ثبت خودکار رزرو در پایگاه داده مرکزی', $16
-      )
-      RETURNING id, COALESCE(legacy_demo_id, id::text) AS external_id
-      `,
-      [
-        refCode,
-        biz.id,
-        srv.id,
-        spc.id,
-        effectiveServiceTitle,
-        priceToman,
-        durationMins,
-        String(spc.full_name || biz.name),
-        customerName,
-        cleanPhone,
-        maskedPhone,
-        dateJalaliRaw.slice(0, 10),
-        normalizedTimeLabel.slice(0, 10),
-        startsAtDate.toISOString(),
-        validStatus,
-        customerUserId,
-      ]
-    );
+    const insertAptWithSpecialist = async (targetSpc: {
+      id: string;
+      external_id?: string;
+      full_name?: string;
+    }) =>
+      client.query(
+        `
+        INSERT INTO appointments (
+          reference_code, business_id, service_id, specialist_id,
+          service_title_snapshot, service_price_toman_snapshot,
+          duration_minutes_snapshot, buffer_minutes_snapshot,
+          specialist_name_snapshot, customer_name, customer_phone, customer_phone_masked,
+          date_jalali, time_slot_label, service_starts_at, service_ends_at, occupied_until_at,
+          status, notes, customer_user_id
+        )
+        VALUES (
+          $1, $2, $3, $4, $5, $6, $7::smallint, 0::smallint,
+          $8, $9, $10, $11, $12, $13, $14::timestamptz,
+          $14::timestamptz + ($7::smallint * INTERVAL '1 minute'),
+          $14::timestamptz + ($7::smallint * INTERVAL '1 minute'),
+          $15, 'ثبت خودکار رزرو در پایگاه داده مرکزی', $16
+        )
+        RETURNING id, COALESCE(legacy_demo_id, id::text) AS external_id
+        `,
+        [
+          refCode,
+          biz.id,
+          srv.id,
+          targetSpc.id,
+          effectiveServiceTitle,
+          priceToman,
+          durationMins,
+          String(targetSpc.full_name || biz.name),
+          customerName,
+          cleanPhone,
+          maskedPhone,
+          dateJalaliRaw.slice(0, 10),
+          normalizedTimeLabel.slice(0, 10),
+          startsAtDate.toISOString(),
+          validStatus,
+          customerUserId,
+        ]
+      );
+
+    let insertedRes;
+    try {
+      insertedRes = await insertAptWithSpecialist(spc);
+    } catch (insertErr) {
+      const pgCode =
+        insertErr && typeof insertErr === 'object' && 'code' in insertErr
+          ? String((insertErr as { code?: unknown }).code || '')
+          : '';
+      // اگر برای یک پرداخت تاییدشده زیبال قید تداخل زمانی متخصص پیش‌فرض رخ داد، متخصص آزاد دیگر همان سالن را امتحان کن
+      if (pgCode === '23P01' && (params.zibalTrackId || params.paymentTrackingCode)) {
+        const altSpcsRes = await client.query(
+          `
+          SELECT id, COALESCE(legacy_demo_id, id::text) AS external_id, full_name
+          FROM specialists
+          WHERE business_id = $1 AND is_active = TRUE AND id <> $2
+          ORDER BY created_at ASC
+          `,
+          [biz.id, spc.id]
+        );
+        let recoveredInsert = null;
+        for (const altSpc of altSpcsRes.rows || []) {
+          try {
+            recoveredInsert = await insertAptWithSpecialist(altSpc);
+            spc = altSpc;
+            break;
+          } catch {
+            // try next active specialist
+          }
+        }
+        if (recoveredInsert) {
+          insertedRes = recoveredInsert;
+        } else {
+          throw insertErr;
+        }
+      } else {
+        throw insertErr;
+      }
+    }
     const insertedExtId = String(insertedRes.rows?.[0]?.external_id || refCode);
 
     if (
@@ -4793,10 +5247,17 @@ export async function getBootstrapPayload(
           categorySlug: String(r.category_slug),
           category: String(r.category_label),
           durationMinutes: Number(r.duration_minutes),
-          priceToman: Number(r.price_toman),
-          pricingType: extMeta.pricingType || 'FIXED',
+          priceToman:
+            Number(r.price_toman) > 0
+              ? Number(r.price_toman)
+              : MIN_SERVICE_PRICE_MEN_TOMAN,
+          pricingType:
+            extMeta.pricingType === 'RANGE' ||
+            extMeta.pricingType === 'STARTING_FROM'
+              ? extMeta.pricingType
+              : 'FIXED',
           maxPriceToman: extMeta.maxPriceToman,
-          requiresConsultation: extMeta.requiresConsultation,
+          requiresConsultation: false,
           prepBufferMinutes: extMeta.prepBufferMinutes,
           onlineBookingEnabled: extMeta.onlineBookingEnabled,
           assignedSpecialistIds: extMeta.assignedSpecialistIds,
@@ -5051,6 +5512,10 @@ export async function getBootstrapPayload(
 
     const registeredUsers = await buildMergedRegisteredUsersList(client);
     const affiliations = await listAffiliationsFromDb(client);
+    const rawWorkshops = await getAllWorkshopsFromDb(client);
+    const publicWorkshops = rawWorkshops
+      .filter((w) => w.isPublished && !hiddenSampleBizIds.has(String(w.businessId)))
+      .map((w) => redactWorkshopCurriculumForPublic(w));
 
     return {
       categories,
@@ -5062,6 +5527,7 @@ export async function getBootstrapPayload(
       plans,
       affiliations,
       registeredUsers,
+      workshops: publicWorkshops,
     };
   } finally {
     client.release();
@@ -5340,6 +5806,11 @@ export async function createServiceInDb(
       .trim()
       .slice(0, MAX_SERVICE_CATEGORY_LABEL_LEN);
 
+    const safePriceToman = Math.round(Number(input.priceToman) || 0);
+    if (safePriceToman < MIN_SERVICE_PRICE_MEN_TOMAN) {
+      throw new Error('INVALID_SERVICE_PRICE_TOO_LOW');
+    }
+
     const res = await client.query(
       `
       INSERT INTO services (
@@ -5374,7 +5845,7 @@ export async function createServiceInDb(
         title,
         (input.description || '').trim(),
         Math.max(5, Math.min(600, Number(input.durationMinutes) || 45)),
-        Math.max(0, Math.min(100000000000, Number(input.priceToman) || 0)),
+        Math.min(100000000000, safePriceToman),
         Boolean(input.isPopular),
       ]
     );
@@ -5383,10 +5854,13 @@ export async function createServiceInDb(
 
     const row = res.rows[0];
     const extId = String(row.external_id);
-    const pricingType = input.pricingType || 'FIXED';
+    const pricingType: 'FIXED' | 'RANGE' | 'STARTING_FROM' =
+      input.pricingType === 'RANGE' || input.pricingType === 'STARTING_FROM'
+        ? input.pricingType
+        : 'FIXED';
     const maxPriceToman =
       pricingType === 'RANGE' && input.maxPriceToman
-        ? Number(input.maxPriceToman)
+        ? Math.max(safePriceToman + 10000, Number(input.maxPriceToman))
         : undefined;
     const packageIncludes =
       Array.isArray(input.packageIncludes) && input.packageIncludes.length > 0
@@ -5400,10 +5874,7 @@ export async function createServiceInDb(
     await saveServiceExtendedMetaEntry(client, extId, {
       pricingType,
       maxPriceToman,
-      requiresConsultation:
-        input.requiresConsultation !== undefined
-          ? Boolean(input.requiresConsultation)
-          : undefined,
+      requiresConsultation: false,
       prepBufferMinutes:
         input.prepBufferMinutes !== undefined
           ? Math.max(0, Number(input.prepBufferMinutes) || 0)
@@ -5429,10 +5900,7 @@ export async function createServiceInDb(
       priceToman: Number(row.price_toman),
       pricingType,
       maxPriceToman,
-      requiresConsultation:
-        input.requiresConsultation !== undefined
-          ? Boolean(input.requiresConsultation)
-          : undefined,
+      requiresConsultation: false,
       prepBufferMinutes:
         input.prepBufferMinutes !== undefined
           ? Math.max(0, Number(input.prepBufferMinutes) || 0)
@@ -5509,6 +5977,17 @@ export async function updateServiceInDb(
       .trim()
       .slice(0, MAX_SERVICE_TITLE_LEN);
 
+    const nextRawPrice = Math.round(
+      Number(input.priceToman ?? current.price_toman) || 0
+    );
+    if (input.priceToman !== undefined && nextRawPrice < MIN_SERVICE_PRICE_MEN_TOMAN) {
+      throw new Error('INVALID_SERVICE_PRICE_TOO_LOW');
+    }
+    const safeUpdatedPriceToman = Math.max(
+      MIN_SERVICE_PRICE_MEN_TOMAN,
+      Math.min(100000000000, nextRawPrice)
+    );
+
     const updatedRes = await client.query(
       `
       UPDATE services
@@ -5548,13 +6027,7 @@ export async function updateServiceInDb(
             Number(input.durationMinutes ?? current.duration_minutes) || 45
           )
         ),
-        Math.max(
-          0,
-          Math.min(
-            100000000000,
-            Number(input.priceToman ?? current.price_toman) || 0
-          )
-        ),
+        safeUpdatedPriceToman,
         input.isPopular !== undefined
           ? Boolean(input.isPopular)
           : Boolean(current.is_popular),
@@ -5570,7 +6043,11 @@ export async function updateServiceInDb(
     const extId = String(row.external_id);
     const existingMetaMap = await getServiceExtendedMetaMap(client);
     const prevMeta = existingMetaMap[extId] || {};
-    const nextPricingType = input.pricingType ?? prevMeta.pricingType ?? 'FIXED';
+    const rawNextPricingType = input.pricingType ?? prevMeta.pricingType ?? 'FIXED';
+    const nextPricingType: 'FIXED' | 'RANGE' | 'STARTING_FROM' =
+      rawNextPricingType === 'RANGE' || rawNextPricingType === 'STARTING_FROM'
+        ? rawNextPricingType
+        : 'FIXED';
     const nextMaxPriceToman =
       nextPricingType === 'RANGE'
         ? input.maxPriceToman !== undefined
@@ -5590,10 +6067,7 @@ export async function updateServiceInDb(
           : undefined
         : prevMeta.addons;
 
-    const nextRequiresConsultation =
-      input.requiresConsultation !== undefined
-        ? Boolean(input.requiresConsultation)
-        : prevMeta.requiresConsultation;
+    const nextRequiresConsultation = false;
     const nextPrepBufferMinutes =
       input.prepBufferMinutes !== undefined
         ? Math.max(0, Number(input.prepBufferMinutes) || 0)
@@ -5842,7 +6316,7 @@ export async function createSpecialistInDb(
         fullName,
         roleTitle,
         Math.max(0, Math.min(80, Number(input.experienceYears) || 1)),
-        Math.max(0, Math.min(5, Number(input.rating) || 4.9)),
+        Math.max(0, Math.min(5, Number(input.rating) || 0)),
         Math.max(0, Number(input.reviewCount) || 0),
         Array.isArray(input.specialties) ? input.specialties : [],
         (input.bio || '').trim(),
@@ -7251,6 +7725,8 @@ export async function createAppointmentInDb(
     discountCodeId?: string;
     discountAmountToman?: number;
     selectedServiceIds?: string[];
+    flashOfferToken?: string;
+    clientRequestId?: string;
   }
 ): Promise<AppointmentItem> {
   const serviceIdRaw = (input.serviceId ?? '').trim();
@@ -7277,13 +7753,20 @@ export async function createAppointmentInDb(
     throw new Error('INVALID_INPUT_PAYLOAD');
   }
 
-  const rawPhoneCandidate = input.customerPhone?.trim()
-    ? normalizeIranMobileStrictServer(input.customerPhone)
-    : normalizeIranMobileStrictServer(actorUser.phone) || actorUser.phone;
-  if (!/^09\d{9}$/.test(rawPhoneCandidate)) {
+  const rawCustomerPhoneInput = String(input.customerPhone ?? '').trim();
+  const parsedExplicitPhone = rawCustomerPhoneInput
+    ? normalizeIranMobileStrictServer(rawCustomerPhoneInput)
+    : '';
+  const fallbackActorPhone =
+    !input.isManualBooking && !rawCustomerPhoneInput
+      ? normalizeIranMobileStrictServer(actorUser.phone) || actorUser.phone
+      : '';
+  const candidatePhone = parsedExplicitPhone || fallbackActorPhone;
+  const hasRealIranMobile = /^09\d{9}$/.test(candidatePhone);
+  if (!hasRealIranMobile && !input.isManualBooking) {
     throw new Error('INVALID_IRAN_MOBILE_PHONE');
   }
-  const normalizedPhone = rawPhoneCandidate;
+  const normalizedPhone = hasRealIranMobile ? candidatePhone : '09000000000';
 
   const client = await pool.connect();
   try {
@@ -7302,6 +7785,9 @@ export async function createAppointmentInDb(
         'MANAGER',
       ]);
       isVerifiedManualBooking = Boolean(input.isManualBooking);
+    }
+    if (!hasRealIranMobile && !isVerifiedManualBooking) {
+      throw new Error('INVALID_IRAN_MOBILE_PHONE');
     }
     const allowOutsideHoursVerified =
       isVerifiedManualBooking && Boolean(input.allowOutsideWorkingHours);
@@ -7545,18 +8031,20 @@ export async function createAppointmentInDb(
       throw new Error('SPECIALIST_NOT_FOUND_FOR_BUSINESS');
     }
 
-    // بررسی تخصیص خدمت به متخصص در جدول specialist_services (در صورتی که برای این متخصص محدودیت خدمات تعریف شده باشد)
-    const spcSrvCountRes = await client.query(
-      `SELECT COUNT(*)::int AS cnt FROM specialist_services WHERE specialist_id = $1 AND business_id = $2`,
-      [spc.id, biz.id]
-    );
-    if (Number(spcSrvCountRes.rows[0]?.cnt ?? 0) > 0) {
-      const spcSrvMatchRes = await client.query(
-        `SELECT 1 FROM specialist_services WHERE specialist_id = $1 AND service_id = $2 AND business_id = $3 LIMIT 1`,
-        [spc.id, srv.id, biz.id]
+    // بررسی تخصیص خدمت به متخصص در جدول specialist_services (فقط برای رزرو آنلاین؛ مدیر سالن در نوبت دستی آزادی عمل دارد)
+    if (!isVerifiedManualBooking) {
+      const spcSrvCountRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM specialist_services WHERE specialist_id = $1 AND business_id = $2`,
+        [spc.id, biz.id]
       );
-      if (!spcSrvMatchRes.rowCount) {
-        throw new Error('SPECIALIST_NOT_ASSIGNED_TO_SERVICE');
+      if (Number(spcSrvCountRes.rows[0]?.cnt ?? 0) > 0) {
+        const spcSrvMatchRes = await client.query(
+          `SELECT 1 FROM specialist_services WHERE specialist_id = $1 AND service_id = $2 AND business_id = $3 LIMIT 1`,
+          [spc.id, srv.id, biz.id]
+        );
+        if (!spcSrvMatchRes.rowCount) {
+          throw new Error('SPECIALIST_NOT_ASSIGNED_TO_SERVICE');
+        }
       }
     }
 
@@ -7981,10 +8469,143 @@ export async function createAppointmentInDb(
       `SELECT buffer_minutes FROM business_settings WHERE business_id = $1`,
       [biz.id]
     );
-    const bufferMinutes =
-      settingsRes.rowCount && settingsRes.rows[0]
+    const bufferMinutes = isVerifiedManualBooking
+      ? 0
+      : settingsRes.rowCount && settingsRes.rows[0]
         ? Number(settingsRes.rows[0].buffer_minutes)
         : 15;
+
+    // بررسی پیشنهاد ساعت خالی (قفل اختصاصی موقت و اعمال تخفیف تاییدشده پیشنهاد)
+    const flashOfferTokenClean = String(input.flashOfferToken || '').trim();
+    let verifiedFlashOfferToClaim: FlashSlotOfferItem | null = null;
+    if (!isVerifiedManualBooking) {
+      try {
+        const allFlashOffers = await getAllFlashSlotOffersFromDb(client);
+        const nowCheckMs = Date.now();
+        if (flashOfferTokenClean) {
+          const matchedOffer = allFlashOffers.find(
+            (o) =>
+              o.token === flashOfferTokenClean &&
+              (o.businessId === biz.externalId || o.businessSlug === biz.slug)
+          );
+          if (matchedOffer) {
+            const effStatus = resolveEffectiveFlashOfferStatus(
+              matchedOffer,
+              nowCheckMs
+            );
+            if (effStatus !== 'ACTIVE') {
+              throw new Error('FLASH_OFFER_EXPIRED_OR_CLAIMED');
+            }
+            verifiedFlashOfferToClaim = matchedOffer;
+            if (!verifiedDiscountAmountToman && matchedOffer.discountType !== 'NONE') {
+              const offerPricing = computeFlashOfferPricing({
+                servicePriceToman: rawServiceBasePriceToman,
+                discountType: matchedOffer.discountType,
+                discountValue: matchedOffer.discountValue,
+              });
+              if (offerPricing.discountAmountToman > 0) {
+                verifiedDiscountCode =
+                  matchedOffer.discountCode || `FLASH-${matchedOffer.token.slice(-4).toUpperCase()}`;
+                verifiedDiscountAmountToman = offerPricing.discountAmountToman;
+                verifiedOriginalPriceToman = offerPricing.originalPriceToman;
+                priceToman = offerPricing.finalPriceToman;
+              }
+            }
+          }
+        }
+        const exclusiveConflict = findExclusiveFlashOfferHoldConflict({
+          offers: allFlashOffers,
+          businessId: biz.externalId,
+          businessSlug: biz.slug,
+          dateJalali: dateJalaliRaw,
+          timeSlot: timeSlotRaw,
+          durationMinutes,
+          specialistId: String(spc.external_id || ''),
+          bypassOfferToken: flashOfferTokenClean || undefined,
+          nowMs: nowCheckMs,
+        });
+        if (exclusiveConflict) {
+          throw new Error('TIME_SLOT_HELD_BY_EXCLUSIVE_OFFER');
+        }
+      } catch (flashErr) {
+        if (
+          flashErr instanceof Error &&
+          (flashErr.message === 'FLASH_OFFER_EXPIRED_OR_CLAIMED' ||
+            flashErr.message === 'TIME_SLOT_HELD_BY_EXCLUSIVE_OFFER')
+        ) {
+          throw flashErr;
+        }
+      }
+    }
+
+    // قفل ضدتکرار نوبت دستی در سرور: اگر همان نوبت دستی ظرف ۹۰ ثانیه گذشته ثبت شده باشد، همان رکورد برگردانده می‌شود
+    if (isVerifiedManualBooking) {
+      const dateJalaliEngManual = toEnglishDigits(dateJalaliRaw).slice(0, 10);
+      const timeSlotEngManual = toEnglishDigits(timeSlotRaw).slice(0, 10);
+      const existingManualDup = await client.query(
+        `
+        SELECT
+          id,
+          COALESCE(legacy_demo_id, id::text) AS external_id,
+          reference_code,
+          date_jalali,
+          time_slot_label,
+          service_title_snapshot,
+          service_price_toman_snapshot,
+          duration_minutes_snapshot,
+          specialist_name_snapshot,
+          customer_name,
+          customer_phone,
+          customer_phone_masked,
+          status,
+          notes
+        FROM appointments
+        WHERE business_id = $1
+          AND specialist_id = $2
+          AND status IN ('PENDING', 'CONFIRMED')
+          AND translate(date_jalali, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $3
+          AND translate(time_slot_label, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = $4
+          AND LOWER(TRIM(customer_name)) = LOWER(TRIM($5))
+          AND customer_phone = $6
+          AND created_at >= NOW() - INTERVAL '90 seconds'
+        ORDER BY created_at DESC
+        LIMIT 1
+        `,
+        [
+          biz.id,
+          spc.id,
+          dateJalaliEngManual,
+          timeSlotEngManual,
+          customerName,
+          normalizedPhone,
+        ]
+      );
+      if (existingManualDup.rowCount && existingManualDup.rows[0]) {
+        const dupRow = existingManualDup.rows[0];
+        await client.query('COMMIT');
+        return {
+          id: String(dupRow.external_id),
+          referenceCode: String(dupRow.reference_code),
+          businessId: biz.externalId,
+          businessSlug: biz.slug,
+          businessName: biz.name,
+          serviceId: String(srv.external_id),
+          serviceTitle: String(dupRow.service_title_snapshot || srv.title),
+          specialistId: String(spc.external_id),
+          specialistName: String(dupRow.specialist_name_snapshot || spc.full_name),
+          customerName: String(dupRow.customer_name),
+          customerPhone: hasRealIranMobile ? normalizedPhone : undefined,
+          customerPhoneMasked: String(dupRow.customer_phone_masked),
+          dateJalali: String(dupRow.date_jalali),
+          timeSlot: String(dupRow.time_slot_label),
+          durationMinutes: Number(dupRow.duration_minutes_snapshot) || durationMinutes,
+          priceToman: Number(dupRow.service_price_toman_snapshot) || priceToman,
+          status: dupRow.status as AppointmentStatus,
+          notes: dupRow.notes ? String(dupRow.notes) : undefined,
+          bookingSource: 'MANUAL',
+        };
+      }
+    }
 
     const trackingRefClean = String(input.paymentTrackingCode || '').trim();
     const maskedPhoneForMatch = maskPhoneDisplay(normalizedPhone);
@@ -8170,6 +8791,7 @@ export async function createAppointmentInDb(
       `
       SELECT
         service_starts_at,
+        service_ends_at,
         occupied_until_at
       FROM appointments
       WHERE business_id = $1
@@ -8183,7 +8805,10 @@ export async function createAppointmentInDb(
       slotStartMs + (durationMinutes + bufferMinutes) * 60 * 1000;
     const hasActiveOverlap = (activeAptsRes.rows ?? []).some((r) => {
       const existStartMs = new Date(String(r.service_starts_at)).getTime();
-      const existEndMs = new Date(String(r.occupied_until_at)).getTime();
+      const existEndRaw = isVerifiedManualBooking
+        ? r.service_ends_at || r.occupied_until_at
+        : r.occupied_until_at;
+      const existEndMs = new Date(String(existEndRaw)).getTime();
       return slotStartMs < existEndMs && slotOccupiedEndMs > existStartMs;
     });
     if (hasActiveOverlap) {
@@ -8194,7 +8819,9 @@ export async function createAppointmentInDb(
       throw conflictErr;
     }
 
-    const maskedPhone = maskPhoneDisplay(normalizedPhone);
+    const maskedPhone = hasRealIranMobile
+      ? maskPhoneDisplay(normalizedPhone)
+      : 'ثبت حضوری';
     const referenceCode = isVerifiedManualBooking
       ? `MN-${Math.floor(500000 + Math.random() * 499000)}`
       : `BH-${Math.floor(100000 + Math.random() * 899999)}`;
@@ -8335,45 +8962,49 @@ export async function createAppointmentInDb(
       ]
     );
 
-    await client.query(
-      `
-      INSERT INTO business_customers (
-        business_id,
-        user_id,
-        full_name,
-        phone,
-        phone_masked,
-        city,
-        total_visits,
-        last_visit_jalali,
-        total_spent_toman,
-        favorite_service_title,
-        notes
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $10)
-      ON CONFLICT (business_id, phone) DO UPDATE
-      SET
-        user_id = COALESCE(business_customers.user_id, EXCLUDED.user_id),
-        full_name = EXCLUDED.full_name,
-        total_visits = business_customers.total_visits + 1,
-        last_visit_jalali = EXCLUDED.last_visit_jalali,
-        total_spent_toman = business_customers.total_spent_toman + EXCLUDED.total_spent_toman,
-        favorite_service_title = EXCLUDED.favorite_service_title,
-        updated_at = NOW()
-      `,
-      [
-        biz.id,
-        actorUser.userId,
-        customerName,
-        normalizedPhone,
-        maskedPhone,
-        biz.city,
-        dateJalaliRaw,
-        priceToman,
-        String(srv.title),
-        input.customerNotes?.trim() || '',
-      ]
-    );
+    if (hasRealIranMobile) {
+      await client.query(
+        `
+        INSERT INTO business_customers (
+          business_id,
+          user_id,
+          full_name,
+          phone,
+          phone_masked,
+          city,
+          total_visits,
+          last_visit_jalali,
+          total_spent_toman,
+          favorite_service_title,
+          notes
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $10)
+        ON CONFLICT (business_id, phone) DO UPDATE
+        SET
+          user_id = COALESCE(business_customers.user_id, EXCLUDED.user_id),
+          full_name = EXCLUDED.full_name,
+          total_visits = business_customers.total_visits + 1,
+          last_visit_jalali = EXCLUDED.last_visit_jalali,
+          total_spent_toman = business_customers.total_spent_toman + EXCLUDED.total_spent_toman,
+          favorite_service_title = EXCLUDED.favorite_service_title,
+          updated_at = NOW()
+        `,
+        [
+          biz.id,
+          resolvedCustomerUserId,
+          customerName,
+          normalizedPhone,
+          maskedPhone,
+          biz.city,
+          dateJalaliRaw,
+          priceToman,
+          isVerifiedManualBooking && input.serviceTitle?.trim()
+            ? input.serviceTitle.trim()
+            : String(srv.title),
+          input.customerNotes?.trim() || '',
+        ]
+      );
+    }
 
     if (verifiedDiscountCodeId && verifiedDiscountAmountToman > 0) {
       await client.query(
@@ -8448,6 +9079,15 @@ export async function createAppointmentInDb(
       );
     }
 
+    if (verifiedFlashOfferToClaim) {
+      await markFlashSlotOfferClaimedInDb(
+        client,
+        verifiedFlashOfferToClaim.token,
+        String(aptRow.external_id),
+        customerName
+      );
+    }
+
     if (!isVerifiedManualBooking) {
       await recordBookingOwnerNoticeInDb(client, {
         businessExternalId: biz.externalId,
@@ -8468,11 +9108,14 @@ export async function createAppointmentInDb(
       businessSlug: biz.slug,
       businessName: biz.name,
       serviceId: String(srv.external_id),
-      serviceTitle: String(srv.title),
+      serviceTitle:
+        isVerifiedManualBooking && input.serviceTitle?.trim()
+          ? input.serviceTitle.trim()
+          : String(srv.title),
       specialistId: String(spc.external_id),
       specialistName: String(spc.full_name),
       customerName,
-      customerPhone: normalizedPhone,
+      customerPhone: hasRealIranMobile ? normalizedPhone : undefined,
       customerPhoneMasked: maskedPhone,
       dateJalali: String(aptRow.date_jalali),
       timeSlot: String(aptRow.time_slot_label),
@@ -10886,6 +11529,10 @@ export async function getBusinessAvailabilityInDb(
       }
     );
 
+    const activeFlashOffersForBiz = await getAllFlashSlotOffersFromDb(client).catch(
+      () => [] as FlashSlotOfferItem[]
+    );
+
     // دریافت نوبت‌های فعال در آن تاریخ برای بررسی تداخل زمانی
     const aptQueryParams: unknown[] = [biz.id];
     let specialistFilterSql = '';
@@ -11071,6 +11718,24 @@ export async function getBusinessAvailabilityInDb(
           };
         }
 
+        const exclusiveHold = findExclusiveFlashOfferHoldConflict({
+          offers: activeFlashOffersForBiz,
+          businessId: biz.externalId,
+          businessSlug: biz.slug,
+          dateJalali,
+          timeSlot: label,
+          durationMinutes,
+          specialistId: specialistIdRaw?.trim() || undefined,
+          nowMs,
+        });
+        if (exclusiveHold) {
+          return {
+            time: label,
+            available: false,
+            reason: 'رزرو موقت پیشنهادی',
+          };
+        }
+
         const slotOccupiedEndMs =
           slotStartMs + (durationMinutes + bufferMinutes) * 60 * 1000;
 
@@ -11117,7 +11782,16 @@ export async function getBusinessAvailabilityInDb(
 export async function updateCustomerProfileInDb(
   pool: Pool,
   actorUser: AuthenticatedUser,
-  patch: { fullName?: string; defaultCity?: string; avatarUrl?: string | null }
+  patch: {
+    fullName?: string;
+    defaultCity?: string;
+    avatarUrl?: string | null;
+    gender?: 'FEMALE' | 'MALE';
+    birthDay?: string;
+    birthMonth?: string;
+    birthYear?: string;
+    birthDateJalali?: string;
+  }
 ): Promise<AuthenticatedUser> {
   const fullName = (patch.fullName ?? actorUser.fullName ?? '').trim();
   const defaultCity = (patch.defaultCity ?? actorUser.defaultCity ?? 'اصفهان').trim();
@@ -11139,11 +11813,18 @@ export async function updateCustomerProfileInDb(
       [actorUser.userId, fullName, defaultCity]
     );
 
-    if (patch.avatarUrl !== undefined) {
+    const hasMetaPatch =
+      patch.gender !== undefined ||
+      patch.birthDay !== undefined ||
+      patch.birthMonth !== undefined ||
+      patch.birthYear !== undefined ||
+      patch.birthDateJalali !== undefined;
+
+    if (patch.avatarUrl !== undefined || hasMetaPatch) {
       try {
         await ensureExtendedMetaTables(client);
         const cleanPhone = toEnglishDigits(actorUser.phone || '').replace(/\D/g, '');
-        if (cleanPhone) {
+        if (cleanPhone && patch.avatarUrl !== undefined) {
           const kvRes = await client.query(
             `SELECT value_json FROM platform_kv_store WHERE key = 'customer_profile_avatars_v1' LIMIT 1`
           );
@@ -11169,6 +11850,63 @@ export async function updateCustomerProfileInDb(
             [JSON.stringify(currentMap)]
           );
         }
+
+        if (cleanPhone && hasMetaPatch) {
+          const metaRes = await client.query(
+            `SELECT value_json FROM platform_kv_store WHERE key = 'customer_profile_meta_v1' LIMIT 1`
+          );
+          const currentMetaMap: Record<string, Record<string, unknown>> =
+            metaRes.rows[0]?.value_json &&
+            typeof metaRes.rows[0].value_json === 'object' &&
+            !Array.isArray(metaRes.rows[0].value_json)
+              ? {
+                  ...(metaRes.rows[0].value_json as Record<
+                    string,
+                    Record<string, unknown>
+                  >),
+                }
+              : {};
+          const prevUserMeta =
+            currentMetaMap[cleanPhone] &&
+            typeof currentMetaMap[cleanPhone] === 'object'
+              ? { ...currentMetaMap[cleanPhone] }
+              : {};
+
+          const nextMeta: Record<string, unknown> = { ...prevUserMeta };
+          if (patch.gender === 'MALE' || patch.gender === 'FEMALE') {
+            nextMeta.gender = patch.gender;
+          }
+          if (patch.birthDay !== undefined) {
+            const v = String(patch.birthDay || '').trim();
+            if (v) nextMeta.birthDay = v;
+            else delete nextMeta.birthDay;
+          }
+          if (patch.birthMonth !== undefined) {
+            const v = String(patch.birthMonth || '').trim();
+            if (v) nextMeta.birthMonth = v;
+            else delete nextMeta.birthMonth;
+          }
+          if (patch.birthYear !== undefined) {
+            const v = String(patch.birthYear || '').trim();
+            if (v) nextMeta.birthYear = v;
+            else delete nextMeta.birthYear;
+          }
+          if (patch.birthDateJalali !== undefined) {
+            const v = String(patch.birthDateJalali || '').trim();
+            if (v) nextMeta.birthDateJalali = v;
+            else delete nextMeta.birthDateJalali;
+          }
+          currentMetaMap[cleanPhone] = nextMeta;
+
+          await client.query(
+            `
+            INSERT INTO platform_kv_store (key, value_json, updated_at)
+            VALUES ('customer_profile_meta_v1', $1::jsonb, NOW())
+            ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+            `,
+            [JSON.stringify(currentMetaMap)]
+          );
+        }
       } catch {
         // ignore if kv store is not mocked in minimal tests
       }
@@ -11191,6 +11929,19 @@ export async function updateCustomerProfileInDb(
                 ? patch.avatarUrl.trim()
                 : undefined,
           }
+        : {}),
+      ...(patch.gender !== undefined ? { gender: patch.gender } : {}),
+      ...(patch.birthDay !== undefined
+        ? { birthDay: patch.birthDay || undefined }
+        : {}),
+      ...(patch.birthMonth !== undefined
+        ? { birthMonth: patch.birthMonth || undefined }
+        : {}),
+      ...(patch.birthYear !== undefined
+        ? { birthYear: patch.birthYear || undefined }
+        : {}),
+      ...(patch.birthDateJalali !== undefined
+        ? { birthDateJalali: patch.birthDateJalali || undefined }
         : {}),
     };
   } finally {
@@ -14293,6 +15044,1096 @@ export async function validateDiscountCodeInDb(
     client.release();
   }
 }
+
+const MAX_COURSE_MEDIA_DATAURL_LEN = 2_400_000;
+
+function sanitizeBoundedCourseMediaUrl(raw?: string | null): string {
+  const safe = sanitizeCourseMediaUrl(raw);
+  if (!safe) return '';
+  if (safe.startsWith('data:') && safe.length > MAX_COURSE_MEDIA_DATAURL_LEN) {
+    return '';
+  }
+  return safe;
+}
+
+export function sanitizeAcademyConfigServer(
+  cfg?: WorkshopAcademyConfig
+): WorkshopAcademyConfig | undefined {
+  if (!cfg || typeof cfg !== 'object') return undefined;
+  return {
+    spotPlayerEnabled: Boolean(cfg.spotPlayerEnabled),
+    spotPlayerCourseCode:
+      typeof cfg.spotPlayerCourseCode === 'string'
+        ? cfg.spotPlayerCourseCode.trim().slice(0, 120)
+        : undefined,
+    spotPlayerDownloadUrl:
+      sanitizeBoundedCourseMediaUrl(cfg.spotPlayerDownloadUrl) || undefined,
+    liveClassUrl: sanitizeBoundedCourseMediaUrl(cfg.liveClassUrl) || undefined,
+    supportGroupUrl:
+      sanitizeBoundedCourseMediaUrl(cfg.supportGroupUrl) || undefined,
+    singleDeviceLockEnabled: cfg.singleDeviceLockEnabled !== false,
+    maxAllowedDevices: Math.max(
+      1,
+      Math.min(5, Math.round(Number(cfg.maxAllowedDevices) || 1))
+    ),
+    autoLockOnOverdue: cfg.autoLockOnOverdue !== false,
+    installmentGraceDays: Math.max(
+      0,
+      Math.min(30, Math.round(Number(cfg.installmentGraceDays ?? 3)))
+    ),
+    autoWelcomeSmsEnabled: cfg.autoWelcomeSmsEnabled !== false,
+    modules: Array.isArray(cfg.modules)
+      ? cfg.modules.slice(0, 40).map((mod, mIdx) => ({
+          id: String(mod?.id || `mod-${Date.now()}-${mIdx}`).trim(),
+          title: String(mod?.title || 'سرفصل آموزشی').trim().slice(0, 160),
+          description:
+            typeof mod?.description === 'string'
+              ? mod.description.trim().slice(0, 600)
+              : undefined,
+          orderIndex:
+            typeof mod?.orderIndex === 'number' ? mod.orderIndex : mIdx + 1,
+          lessons: Array.isArray(mod?.lessons)
+            ? mod.lessons.slice(0, 40).map((les, lIdx) => {
+                const mediaUrl =
+                  sanitizeBoundedCourseMediaUrl(les?.mediaUrl) || undefined;
+                const downloadUrl =
+                  sanitizeBoundedCourseMediaUrl(les?.downloadUrl) || undefined;
+                return {
+                  id: String(les?.id || `les-${Date.now()}-${mIdx}-${lIdx}`).trim(),
+                  title: String(les?.title || 'جلسه آموزشی').trim().slice(0, 180),
+                  type:
+                    les?.type === 'SPOTPLAYER' ||
+                    les?.type === 'IMAGE_GUIDE' ||
+                    les?.type === 'PDF_HANDOUT' ||
+                    les?.type === 'TEXT_NOTE'
+                      ? les.type
+                      : 'CLOUD_VIDEO',
+                  videoProvider:
+                    les?.videoProvider === 'ARVAN' ||
+                    les?.videoProvider === 'APARAT' ||
+                    les?.videoProvider === 'SPOTPLAYER' ||
+                    les?.videoProvider === 'DIRECT_HLS_MP4'
+                      ? les.videoProvider
+                      : 'OTHER',
+                  mediaUrl,
+                  downloadUrl,
+                  durationMinutes:
+                    typeof les?.durationMinutes === 'number' &&
+                    les.durationMinutes > 0
+                      ? Math.min(600, Math.round(les.durationMinutes))
+                      : undefined,
+                  noteText:
+                    typeof les?.noteText === 'string'
+                      ? les.noteText.trim().slice(0, 3000)
+                      : undefined,
+                  isFreePreview: Boolean(les?.isFreePreview),
+                };
+              })
+            : [],
+        }))
+      : [],
+    requiredTools: Array.isArray(cfg.requiredTools)
+      ? cfg.requiredTools.slice(0, 60).map((tool, idx) => ({
+          id: String(tool?.id || `tool-${Date.now()}-${idx}`).trim(),
+          title: String(tool?.title || 'ابزار دوره').trim().slice(0, 160),
+          note:
+            typeof tool?.note === 'string'
+              ? tool.note.trim().slice(0, 300)
+              : undefined,
+          isMandatory: Boolean(tool?.isMandatory),
+        }))
+      : [],
+    announcements: Array.isArray(cfg.announcements)
+      ? cfg.announcements.slice(0, 40).map((ann, idx) => ({
+          id: String(ann?.id || `ann-${Date.now()}-${idx}`).trim(),
+          title: String(ann?.title || 'اطلاعیه دوره').trim().slice(0, 180),
+          body: String(ann?.body || '').trim().slice(0, 2000),
+          createdAtJalali: String(
+            ann?.createdAtJalali || getTodayJalaliString()
+          ).trim(),
+          isPinned: Boolean(ann?.isPinned),
+        }))
+      : [],
+  };
+}
+
+export async function getAllWorkshopsFromDb(
+  clientOrPool: PoolClient | Pool
+): Promise<BusinessWorkshopItem[]> {
+  try {
+    const res = await clientOrPool.query(
+      `SELECT value_json FROM platform_kv_store WHERE key = $1 LIMIT 1`,
+      [SHARED_PLATFORM_STATE_KEYS.platformWorkshops]
+    );
+    return Array.isArray(res.rows[0]?.value_json)
+      ? (res.rows[0].value_json as BusinessWorkshopItem[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveAllWorkshopsInDb(
+  clientOrPool: PoolClient | Pool,
+  list: BusinessWorkshopItem[]
+): Promise<void> {
+  await ensureExtendedMetaTables(clientOrPool);
+  await clientOrPool.query(
+    `
+    INSERT INTO platform_kv_store (key, value_json, updated_at)
+    VALUES ($1, $2::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+    `,
+    [SHARED_PLATFORM_STATE_KEYS.platformWorkshops, JSON.stringify(list.slice(0, 400))]
+  );
+}
+
+export async function getAllWorkshopRegistrationsFromDb(
+  clientOrPool: PoolClient | Pool
+): Promise<WorkshopRegistrationItem[]> {
+  try {
+    const res = await clientOrPool.query(
+      `SELECT value_json FROM platform_kv_store WHERE key = $1 LIMIT 1`,
+      [SHARED_PLATFORM_STATE_KEYS.platformWorkshopRegistrations]
+    );
+    return Array.isArray(res.rows[0]?.value_json)
+      ? (res.rows[0].value_json as WorkshopRegistrationItem[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveAllWorkshopRegistrationsInDb(
+  clientOrPool: PoolClient | Pool,
+  list: WorkshopRegistrationItem[]
+): Promise<void> {
+  await ensureExtendedMetaTables(clientOrPool);
+  await clientOrPool.query(
+    `
+    INSERT INTO platform_kv_store (key, value_json, updated_at)
+    VALUES ($1, $2::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+    `,
+    [
+      SHARED_PLATFORM_STATE_KEYS.platformWorkshopRegistrations,
+      JSON.stringify(list.slice(0, 2000)),
+    ]
+  );
+}
+
+export async function listBusinessWorkshopsManageInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  businessIdOrSlug: string
+): Promise<{
+  workshops: BusinessWorkshopItem[];
+  registrations: WorkshopRegistrationItem[];
+}> {
+  const client = await pool.connect();
+  try {
+    const biz = await resolveBusinessUuid(client, businessIdOrSlug);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    const bizWorkshops = allWorkshops
+      .filter(
+        (w) =>
+          w.businessId === biz.externalId ||
+          w.businessId === biz.id ||
+          w.businessSlug === biz.slug
+      )
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+    const wsIds = new Set(bizWorkshops.map((w) => w.id));
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const bizRegs = allRegs
+      .filter((r) => wsIds.has(r.workshopId) || r.businessId === biz.externalId)
+      .sort((a, b) => b.registeredAtMs - a.registeredAtMs);
+    return { workshops: bizWorkshops, registrations: bizRegs };
+  } finally {
+    client.release();
+  }
+}
+
+export async function upsertWorkshopInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  input: Partial<BusinessWorkshopItem> & { businessId: string; title: string }
+): Promise<BusinessWorkshopItem> {
+  const client = await pool.connect();
+  try {
+    const biz = await resolveBusinessUuid(client, input.businessId);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+
+    const title = String(input.title || '').trim().slice(0, 200);
+    if (!title) throw new Error('INVALID_INPUT_PAYLOAD');
+
+    const pricingType =
+      input.pricingType === 'FREE' ||
+      input.pricingType === 'PAID_FULL' ||
+      input.pricingType === 'PAID_DEPOSIT'
+        ? input.pricingType
+        : 'PAID_FULL';
+    const priceToman =
+      pricingType === 'FREE'
+        ? 0
+        : Math.max(10000, Math.round(Number(input.priceToman) || 0));
+    const depositToman =
+      pricingType === 'PAID_DEPOSIT'
+        ? Math.max(
+            5000,
+            Math.min(
+              priceToman - 1000,
+              Math.round(Number(input.depositToman) || Math.round(priceToman * 0.3))
+            )
+          )
+        : 0;
+
+    const existingList = await getAllWorkshopsFromDb(client);
+    const targetId = String(input.id || '').trim();
+    const prev = targetId
+      ? existingList.find((w) => w.id === targetId)
+      : undefined;
+    if (
+      prev &&
+      prev.businessId !== biz.externalId &&
+      prev.businessId !== biz.id
+    ) {
+      throw new Error('FORBIDDEN_BUSINESS_ACCESS');
+    }
+
+    const nextItem: BusinessWorkshopItem = {
+      id: prev?.id || targetId || `ws-${Date.now()}-${crypto.randomInt(100, 999)}`,
+      businessId: biz.externalId,
+      businessSlug: biz.slug,
+      businessName: biz.name,
+      title,
+      instructorName: String(
+        input.instructorName || prev?.instructorName || actorUser.fullName || 'مدرس دوره'
+      )
+        .trim()
+        .slice(0, 140),
+      categoryLabel: String(input.categoryLabel || prev?.categoryLabel || 'آموزش تخصصی')
+        .trim()
+        .slice(0, 100),
+      mode:
+        input.mode === 'ONLINE' ||
+        input.mode === 'HYBRID' ||
+        input.mode === 'IN_PERSON'
+          ? input.mode
+          : prev?.mode || 'HYBRID',
+      dateJalali: String(input.dateJalali || prev?.dateJalali || getTodayJalaliString()).trim(),
+      timeLabel: String(input.timeLabel || prev?.timeLabel || '۱۰:۰۰').trim(),
+      durationLabel: String(input.durationLabel || prev?.durationLabel || '۴ ساعت').trim(),
+      locationText: String(
+        input.locationText || prev?.locationText || 'برگزاری آنلاین / حضوری'
+      )
+        .trim()
+        .slice(0, 220),
+      capacity: Math.max(1, Math.min(500, Math.round(Number(input.capacity ?? prev?.capacity) || 15))),
+      pricingType,
+      priceToman,
+      depositToman,
+      level: input.level || prev?.level || 'ALL',
+      installmentCount:
+        input.installmentCount === 3
+          ? 3
+          : input.installmentCount === 2 || pricingType === 'PAID_DEPOSIT'
+            ? 2
+            : 1,
+      secondInstallmentDateJalali:
+        typeof input.secondInstallmentDateJalali === 'string'
+          ? input.secondInstallmentDateJalali.trim()
+          : prev?.secondInstallmentDateJalali,
+      thirdInstallmentDateJalali:
+        typeof input.thirdInstallmentDateJalali === 'string'
+          ? input.thirdInstallmentDateJalali.trim()
+          : prev?.thirdInstallmentDateJalali,
+      syllabus: String(input.syllabus ?? prev?.syllabus ?? '').trim().slice(0, 4000),
+      coverUrl: sanitizeBoundedCourseMediaUrl(input.coverUrl ?? prev?.coverUrl) || undefined,
+      certificateIncluded:
+        input.certificateIncluded !== undefined
+          ? Boolean(input.certificateIncluded)
+          : prev?.certificateIncluded ?? true,
+      isPublished:
+        input.isPublished !== undefined
+          ? Boolean(input.isPublished)
+          : prev?.isPublished ?? true,
+      isCompleted:
+        input.isCompleted !== undefined
+          ? Boolean(input.isCompleted)
+          : prev?.isCompleted ?? false,
+      createdAtJalali: prev?.createdAtJalali || getTodayJalaliString(),
+      createdAtMs: prev?.createdAtMs || Date.now(),
+      academyConfig:
+        input.academyConfig !== undefined
+          ? sanitizeAcademyConfigServer(input.academyConfig)
+          : prev?.academyConfig,
+    };
+
+    const nextList = prev
+      ? existingList.map((w) => (w.id === prev.id ? nextItem : w))
+      : [nextItem, ...existingList];
+
+    await saveAllWorkshopsInDb(client, nextList);
+    return nextItem;
+  } finally {
+    client.release();
+  }
+}
+
+export async function deleteWorkshopInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  workshopId: string
+): Promise<boolean> {
+  const cleanId = String(workshopId || '').trim();
+  if (!cleanId) return false;
+  const client = await pool.connect();
+  try {
+    const existingList = await getAllWorkshopsFromDb(client);
+    const target = existingList.find((w) => w.id === cleanId);
+    if (!target) return false;
+    const biz = await resolveBusinessUuid(client, target.businessId);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+    await saveAllWorkshopsInDb(
+      client,
+      existingList.filter((w) => w.id !== cleanId)
+    );
+    return true;
+  } finally {
+    client.release();
+  }
+}
+
+export async function listMyWorkshopRegistrationsInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser
+): Promise<{
+  registrations: WorkshopRegistrationItem[];
+  workshops: BusinessWorkshopItem[];
+}> {
+  const client = await pool.connect();
+  try {
+    const actorPhone = normalizeIranMobileStrictServer(actorUser.phone);
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const myRegs = allRegs
+      .filter((r) => {
+        if (r.customerUserId && r.customerUserId === actorUser.userId) return true;
+        const regPhone = normalizeIranMobileStrictServer(r.attendeePhone);
+        return Boolean(actorPhone && regPhone && regPhone === actorPhone);
+      })
+      .sort((a, b) => b.registeredAtMs - a.registeredAtMs);
+
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    const myWorkshopIds = new Set(myRegs.map((r) => r.workshopId));
+    const relatedWorkshops = allWorkshops
+      .filter((w) => myWorkshopIds.has(w.id))
+      .map((w) => {
+        const reg = myRegs.find((r) => r.workshopId === w.id);
+        if (!reg) return redactWorkshopCurriculumForPublic(w);
+        const access = resolveWorkshopClassroomAccess({
+          workshop: w,
+          registration: reg,
+        });
+        return access.accessState === 'UNLOCKED'
+          ? w
+          : redactWorkshopCurriculumForPublic(w);
+      });
+
+    return {
+      registrations: myRegs,
+      workshops: relatedWorkshops,
+    };
+  } finally {
+    client.release();
+  }
+}
+
+export async function ensureWorkshopRegistrationInDb(
+  pool: Pool,
+  input: {
+    workshopId: string;
+    businessId?: string;
+    customerUserId?: string;
+    attendeeName: string;
+    attendeePhone: string;
+    paymentStatus?: 'FREE' | 'PAID' | 'DEPOSIT_PAID';
+    amountPaidToman?: number;
+    trackingCode?: string;
+    note?: string;
+    workshopSnapshot?: Partial<BusinessWorkshopItem>;
+  }
+): Promise<{
+  persisted: boolean;
+  alreadyRegistered?: boolean;
+  registration?: WorkshopRegistrationItem;
+  workshop?: BusinessWorkshopItem;
+  ownerPhone?: string;
+  error?: string;
+}> {
+  const client = await pool.connect();
+  try {
+    const cleanPhone = normalizeIranMobileStrictServer(input.attendeePhone);
+    const cleanName = String(input.attendeeName || 'هنرجو').trim().slice(0, 120);
+    if (!/^09\d{9}$/.test(cleanPhone)) {
+      return { persisted: false, error: 'INVALID_IRAN_MOBILE_PHONE' };
+    }
+
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    let ws = allWorkshops.find((w) => w.id === input.workshopId);
+    if (!ws && input.workshopSnapshot && input.businessId) {
+      ws = {
+        id: input.workshopId,
+        businessId: input.businessId,
+        businessSlug: input.workshopSnapshot.businessSlug || '',
+        businessName: input.workshopSnapshot.businessName || 'آکادمی زیبایی',
+        title: input.workshopSnapshot.title || 'دوره آموزشی',
+        instructorName: input.workshopSnapshot.instructorName || 'مدرس',
+        categoryLabel: input.workshopSnapshot.categoryLabel || 'آموزش',
+        mode: input.workshopSnapshot.mode || 'HYBRID',
+        dateJalali: input.workshopSnapshot.dateJalali || getTodayJalaliString(),
+        timeLabel: input.workshopSnapshot.timeLabel || '۱۰:۰۰',
+        durationLabel: input.workshopSnapshot.durationLabel || '۴ ساعت',
+        locationText: input.workshopSnapshot.locationText || 'برگزاری آنلاین / حضوری',
+        capacity: Math.max(1, Number(input.workshopSnapshot.capacity) || 20),
+        pricingType: input.workshopSnapshot.pricingType || 'PAID_FULL',
+        priceToman: Math.max(0, Number(input.workshopSnapshot.priceToman) || 0),
+        depositToman: Math.max(0, Number(input.workshopSnapshot.depositToman) || 0),
+        installmentCount: input.workshopSnapshot.installmentCount || 1,
+        syllabus: input.workshopSnapshot.syllabus || '',
+        certificateIncluded: input.workshopSnapshot.certificateIncluded ?? true,
+        isPublished: true,
+        createdAtJalali: getTodayJalaliString(),
+        createdAtMs: Date.now(),
+      };
+    }
+
+    if (!ws) {
+      return { persisted: false, error: 'WORKSHOP_NOT_FOUND' };
+    }
+
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const trackTrim = String(input.trackingCode || '').trim();
+    if (trackTrim) {
+      const byTrack = allRegs.find(
+        (r) => r.trackingCode && r.trackingCode === trackTrim
+      );
+      if (byTrack) {
+        return {
+          persisted: true,
+          alreadyRegistered: true,
+          registration: byTrack,
+          workshop: ws,
+        };
+      }
+    }
+
+    const existingSameAttendee = allRegs.find(
+      (r) =>
+        r.workshopId === ws!.id &&
+        normalizeIranMobileStrictServer(r.attendeePhone) === cleanPhone
+    );
+    if (existingSameAttendee) {
+      return {
+        persisted: true,
+        alreadyRegistered: true,
+        registration: existingSameAttendee,
+        workshop: ws,
+      };
+    }
+
+    const wsRegs = allRegs.filter((r) => r.workshopId === ws!.id);
+    const capStats = computeWorkshopCapacityStats(ws, wsRegs);
+    if (capStats.isFull) {
+      return { persisted: false, error: 'WORKSHOP_CAPACITY_FULL' };
+    }
+
+    const pricing = getWorkshopPricingSummary(ws);
+    const effPaymentStatus = input.paymentStatus || pricing.paymentStatusOnSuccess;
+    const effPaid =
+      typeof input.amountPaidToman === 'number'
+        ? Math.max(0, Math.round(input.amountPaidToman))
+        : pricing.payableNowToman;
+    const regDateJalali = getTodayJalaliString();
+    const installments = buildWorkshopInstallmentSchedule({
+      workshop: ws,
+      initialPaymentStatus: effPaymentStatus,
+      amountPaidToman: effPaid,
+      registeredAtJalali: regDateJalali,
+      trackingCode: trackTrim || undefined,
+      nowMs: Date.now(),
+    });
+
+    const newReg: WorkshopRegistrationItem = {
+      id: `wreg-${Date.now()}-${crypto.randomInt(100, 999)}`,
+      workshopId: ws.id,
+      businessId: ws.businessId,
+      customerUserId: input.customerUserId,
+      attendeeName: cleanName,
+      attendeePhone: toPersianDigitsServer(cleanPhone),
+      paymentStatus: effPaymentStatus,
+      amountPaidToman: effPaid,
+      trackingCode: trackTrim || `FREE-${crypto.randomInt(10000, 99999)}`,
+      registeredAtJalali: regDateJalali,
+      registeredAtMs: Date.now(),
+      attended: false,
+      notes: input.note ? String(input.note).trim().slice(0, 400) : undefined,
+      installments,
+      completedLessonIds: [],
+      checkedToolIds: [],
+      homeworkSubmissions: [],
+      welcomeSmsSent: false,
+      installmentReminderSentStages: [],
+    };
+
+    await saveAllWorkshopRegistrationsInDb(client, [newReg, ...allRegs]);
+
+    let ownerPhone: string | undefined;
+    try {
+      const bizRes = await client.query(
+        `SELECT u.phone AS owner_phone, b.phone_display, bme.extra_json
+         FROM businesses b
+         LEFT JOIN users u ON u.id = b.owner_user_id
+         LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
+         WHERE b.id::text = $1 OR b.legacy_demo_id = $1 OR b.slug = $2
+         LIMIT 1`,
+        [ws.businessId, ws.businessSlug]
+      );
+      const bRow = bizRes.rows[0];
+      if (bRow) {
+        const extra =
+          bRow.extra_json && typeof bRow.extra_json === 'object'
+            ? (bRow.extra_json as Record<string, unknown>)
+            : {};
+        ownerPhone =
+          normalizeIranMobileStrictServer(extra.ownerPhone) ||
+          normalizeIranMobileStrictServer(bRow.owner_phone) ||
+          normalizeIranMobileStrictServer(bRow.phone_display) ||
+          undefined;
+      }
+    } catch {
+      // ignore optional lookup
+    }
+
+    return {
+      persisted: true,
+      alreadyRegistered: false,
+      registration: newReg,
+      workshop: ws,
+      ownerPhone,
+    };
+  } finally {
+    client.release();
+  }
+}
+
+export async function recordWorkshopInstallmentPaymentInDb(
+  pool: Pool,
+  input: {
+    registrationId: string;
+    installmentNumber?: number;
+    trackingCode?: string;
+    paidAmountToman?: number;
+  }
+): Promise<{
+  persisted: boolean;
+  registration?: WorkshopRegistrationItem;
+  workshop?: BusinessWorkshopItem;
+  settledInstallmentNumber?: number;
+  settledAmountToman?: number;
+  ownerPhone?: string;
+  error?: string;
+}> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const idx = allRegs.findIndex((r) => r.id === input.registrationId);
+    if (idx < 0) {
+      return { persisted: false, error: 'WORKSHOP_REGISTRATION_NOT_FOUND' };
+    }
+    const current = allRegs[idx];
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    const ws = allWorkshops.find((w) => w.id === current.workshopId);
+
+    const schedule =
+      current.installments && current.installments.length > 0
+        ? current.installments
+        : ws
+          ? buildWorkshopInstallmentSchedule({
+              workshop: ws,
+              initialPaymentStatus: current.paymentStatus,
+              amountPaidToman: current.amountPaidToman,
+              registeredAtJalali: current.registeredAtJalali,
+              trackingCode: current.trackingCode,
+              nowMs: current.registeredAtMs,
+            })
+          : [];
+
+    const targetInst =
+      typeof input.installmentNumber === 'number'
+        ? schedule.find((i) => i.installmentNumber === input.installmentNumber)
+        : schedule.find((i) => i.status === 'OVERDUE' || i.status === 'PENDING');
+
+    if (!targetInst) {
+      return {
+        persisted: true,
+        registration: current,
+        workshop: ws,
+      };
+    }
+
+    if (targetInst.status === 'PAID') {
+      return {
+        persisted: true,
+        registration: current,
+        workshop: ws,
+        settledInstallmentNumber: targetInst.installmentNumber,
+        settledAmountToman: targetInst.amountToman,
+      };
+    }
+
+    const nowMs = Date.now();
+    const updatedSchedule = schedule.map((inst) =>
+      inst.installmentNumber === targetInst.installmentNumber
+        ? {
+            ...inst,
+            status: 'PAID' as const,
+            paidAtMs: nowMs,
+            trackingCode: input.trackingCode || inst.trackingCode,
+          }
+        : inst
+    );
+
+    const totalPaid = updatedSchedule
+      .filter((i) => i.status === 'PAID' || i.status === 'WAIVED')
+      .reduce((s, i) => s + (i.amountToman || 0), 0);
+    const allPaid = updatedSchedule.every(
+      (i) => i.status === 'PAID' || i.status === 'WAIVED'
+    );
+
+    const updatedReg: WorkshopRegistrationItem = {
+      ...current,
+      installments: updatedSchedule,
+      amountPaidToman: Math.max(current.amountPaidToman, totalPaid),
+      paymentStatus: allPaid ? 'PAID' : 'DEPOSIT_PAID',
+    };
+
+    const nextRegs = [...allRegs];
+    nextRegs[idx] = updatedReg;
+    await saveAllWorkshopRegistrationsInDb(client, nextRegs);
+
+    return {
+      persisted: true,
+      registration: updatedReg,
+      workshop: ws,
+      settledInstallmentNumber: targetInst.installmentNumber,
+      settledAmountToman: targetInst.amountToman,
+    };
+  } finally {
+    client.release();
+  }
+}
+
+async function assertWorkshopRegAccess(
+  client: PoolClient,
+  actorUser: AuthenticatedUser,
+  reg: WorkshopRegistrationItem
+): Promise<{ isBusinessActor: boolean; isStudentActor: boolean }> {
+  const actorPhone = normalizeIranMobileStrictServer(actorUser.phone);
+  const regPhone = normalizeIranMobileStrictServer(reg.attendeePhone);
+  const isStudentActor = Boolean(
+    (reg.customerUserId && reg.customerUserId === actorUser.userId) ||
+      (actorPhone && regPhone && actorPhone === regPhone)
+  );
+  let isBusinessActor = actorUser.isPlatformAdmin;
+  if (!isBusinessActor) {
+    try {
+      const biz = await resolveBusinessUuid(client, reg.businessId);
+      await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+        'OWNER',
+        'MANAGER',
+      ]);
+      isBusinessActor = true;
+    } catch {
+      isBusinessActor = false;
+    }
+  }
+  if (!isStudentActor && !isBusinessActor) {
+    throw new Error('FORBIDDEN_RESOURCE_ACCESS');
+  }
+  return { isBusinessActor, isStudentActor };
+}
+
+export async function verifyWorkshopClassroomAccessInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  registrationId: string,
+  deviceToken?: string,
+  deviceLabel?: string
+): Promise<{
+  registration: WorkshopRegistrationItem;
+  workshop: BusinessWorkshopItem;
+  accessSummary: ReturnType<typeof resolveWorkshopClassroomAccess>;
+  deviceLockedOut: boolean;
+  isBusinessActor: boolean;
+}> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const idx = allRegs.findIndex((r) => r.id === registrationId);
+    if (idx < 0) throw new Error('WORKSHOP_REGISTRATION_NOT_FOUND');
+    let reg = allRegs[idx];
+
+    const { isBusinessActor } = await assertWorkshopRegAccess(client, actorUser, reg);
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    const ws = allWorkshops.find((w) => w.id === reg.workshopId);
+    if (!ws) throw new Error('WORKSHOP_NOT_FOUND');
+
+    const accessSummary = resolveWorkshopClassroomAccess({
+      workshop: ws,
+      registration: reg,
+    });
+
+    let deviceLockedOut = false;
+    const cleanToken = String(deviceToken || '').trim().slice(0, 120);
+    const singleLockOn = ws.academyConfig?.singleDeviceLockEnabled !== false;
+    const maxDevices = Math.max(1, Number(ws.academyConfig?.maxAllowedDevices) || 1);
+
+    if (
+      !isBusinessActor &&
+      accessSummary.accessState === 'UNLOCKED' &&
+      singleLockOn &&
+      cleanToken
+    ) {
+      if (!reg.activeDeviceToken) {
+        reg = {
+          ...reg,
+          activeDeviceToken: cleanToken,
+          lastDeviceLabel: deviceLabel ? String(deviceLabel).slice(0, 120) : reg.lastDeviceLabel,
+          deviceSwitchCount: reg.deviceSwitchCount || 0,
+        };
+        const nextRegs = [...allRegs];
+        nextRegs[idx] = reg;
+        await saveAllWorkshopRegistrationsInDb(client, nextRegs);
+      } else if (reg.activeDeviceToken !== cleanToken) {
+        const switches = reg.deviceSwitchCount || 0;
+        if (switches < Math.max(0, maxDevices - 1)) {
+          reg = {
+            ...reg,
+            activeDeviceToken: cleanToken,
+            deviceSwitchCount: switches + 1,
+            lastDeviceLabel: deviceLabel ? String(deviceLabel).slice(0, 120) : reg.lastDeviceLabel,
+          };
+          const nextRegs = [...allRegs];
+          nextRegs[idx] = reg;
+          await saveAllWorkshopRegistrationsInDb(client, nextRegs);
+        } else {
+          deviceLockedOut = true;
+        }
+      }
+    }
+
+    const canSeeFull =
+      isBusinessActor ||
+      (accessSummary.accessState === 'UNLOCKED' && !deviceLockedOut);
+
+    return {
+      registration: reg,
+      workshop: canSeeFull ? ws : redactWorkshopCurriculumForPublic(ws),
+      accessSummary,
+      deviceLockedOut,
+      isBusinessActor,
+    };
+  } finally {
+    client.release();
+  }
+}
+
+export async function toggleWorkshopStudentProgressInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  registrationId: string,
+  kind: 'LESSON' | 'TOOL',
+  targetId: string
+): Promise<WorkshopRegistrationItem> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const idx = allRegs.findIndex((r) => r.id === registrationId);
+    if (idx < 0) throw new Error('WORKSHOP_REGISTRATION_NOT_FOUND');
+    const reg = allRegs[idx];
+    await assertWorkshopRegAccess(client, actorUser, reg);
+
+    const cleanTarget = String(targetId || '').trim();
+    if (!cleanTarget) throw new Error('INVALID_INPUT_PAYLOAD');
+
+    const prevList =
+      kind === 'LESSON'
+        ? reg.completedLessonIds || []
+        : reg.checkedToolIds || [];
+    const exists = prevList.includes(cleanTarget);
+    const nextList = exists
+      ? prevList.filter((id) => id !== cleanTarget)
+      : [...prevList, cleanTarget];
+
+    const updated: WorkshopRegistrationItem =
+      kind === 'LESSON'
+        ? { ...reg, completedLessonIds: nextList }
+        : { ...reg, checkedToolIds: nextList };
+
+    const nextRegs = [...allRegs];
+    nextRegs[idx] = updated;
+    await saveAllWorkshopRegistrationsInDb(client, nextRegs);
+    return updated;
+  } finally {
+    client.release();
+  }
+}
+
+export async function submitWorkshopHomeworkInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  registrationId: string,
+  input: {
+    lessonId?: string;
+    lessonTitle?: string;
+    note: string;
+    imageUrl?: string;
+  }
+): Promise<WorkshopRegistrationItem> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const idx = allRegs.findIndex((r) => r.id === registrationId);
+    if (idx < 0) throw new Error('WORKSHOP_REGISTRATION_NOT_FOUND');
+    const reg = allRegs[idx];
+    await assertWorkshopRegAccess(client, actorUser, reg);
+
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    const ws = allWorkshops.find((w) => w.id === reg.workshopId);
+    if (ws) {
+      const access = resolveWorkshopClassroomAccess({
+        workshop: ws,
+        registration: reg,
+      });
+      if (access.accessState !== 'UNLOCKED') {
+        throw new Error('CLASSROOM_LOCKED_OVERDUE');
+      }
+    }
+
+    const cleanNote = String(input.note || '').trim().slice(0, 1500);
+    const cleanImg = sanitizeBoundedCourseMediaUrl(input.imageUrl) || undefined;
+    if (!cleanNote && !cleanImg) {
+      throw new Error('INVALID_INPUT_PAYLOAD');
+    }
+
+    const submission: WorkshopHomeworkSubmission = {
+      id: `hw-${Date.now()}-${crypto.randomInt(100, 999)}`,
+      lessonId: input.lessonId ? String(input.lessonId).trim() : undefined,
+      lessonTitle: input.lessonTitle
+        ? String(input.lessonTitle).trim().slice(0, 160)
+        : undefined,
+      note: cleanNote,
+      imageUrl: cleanImg,
+      submittedAtJalali: getTodayJalaliString(),
+      submittedAtMs: Date.now(),
+      status: 'PENDING_REVIEW',
+    };
+
+    const updated: WorkshopRegistrationItem = {
+      ...reg,
+      homeworkSubmissions: [
+        submission,
+        ...(reg.homeworkSubmissions || []),
+      ].slice(0, 50),
+    };
+    const nextRegs = [...allRegs];
+    nextRegs[idx] = updated;
+    await saveAllWorkshopRegistrationsInDb(client, nextRegs);
+    return updated;
+  } finally {
+    client.release();
+  }
+}
+
+export async function reviewWorkshopHomeworkInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  registrationId: string,
+  homeworkId: string,
+  input: {
+    status: 'APPROVED' | 'NEEDS_REVISION';
+    feedback?: string;
+  }
+): Promise<WorkshopRegistrationItem> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const idx = allRegs.findIndex((r) => r.id === registrationId);
+    if (idx < 0) throw new Error('WORKSHOP_REGISTRATION_NOT_FOUND');
+    const reg = allRegs[idx];
+    const biz = await resolveBusinessUuid(client, reg.businessId);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+
+    const nextHw = (reg.homeworkSubmissions || []).map((hw) =>
+      hw.id === homeworkId
+        ? {
+            ...hw,
+            status:
+              input.status === 'APPROVED'
+                ? ('APPROVED' as const)
+                : ('NEEDS_REVISION' as const),
+            instructorFeedback: input.feedback
+              ? String(input.feedback).trim().slice(0, 1200)
+              : undefined,
+            reviewedAtMs: Date.now(),
+          }
+        : hw
+    );
+    const updated: WorkshopRegistrationItem = {
+      ...reg,
+      homeworkSubmissions: nextHw,
+    };
+    const nextRegs = [...allRegs];
+    nextRegs[idx] = updated;
+    await saveAllWorkshopRegistrationsInDb(client, nextRegs);
+    return updated;
+  } finally {
+    client.release();
+  }
+}
+
+export async function updateWorkshopRegistrationAdminInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  registrationId: string,
+  patch: {
+    manualAccessOverride?: boolean;
+    resetDeviceLock?: boolean;
+    spotPlayerLicenseKey?: string;
+    attended?: boolean;
+    markInstallmentPaidNumber?: number;
+  }
+): Promise<WorkshopRegistrationItem> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const idx = allRegs.findIndex((r) => r.id === registrationId);
+    if (idx < 0) throw new Error('WORKSHOP_REGISTRATION_NOT_FOUND');
+    let reg = allRegs[idx];
+    const biz = await resolveBusinessUuid(client, reg.businessId);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+
+    if (typeof patch.manualAccessOverride === 'boolean') {
+      reg = { ...reg, manualAccessOverride: patch.manualAccessOverride };
+    }
+    if (patch.resetDeviceLock) {
+      reg = {
+        ...reg,
+        activeDeviceToken: undefined,
+        deviceSwitchCount: 0,
+      };
+    }
+    if (typeof patch.spotPlayerLicenseKey === 'string') {
+      reg = {
+        ...reg,
+        spotPlayerLicenseKey: patch.spotPlayerLicenseKey.trim().slice(0, 240) || undefined,
+      };
+    }
+    if (typeof patch.attended === 'boolean') {
+      reg = { ...reg, attended: patch.attended };
+    }
+
+    const nextRegs = [...allRegs];
+    nextRegs[idx] = reg;
+    await saveAllWorkshopRegistrationsInDb(client, nextRegs);
+
+    if (typeof patch.markInstallmentPaidNumber === 'number') {
+      const paidRes = await recordWorkshopInstallmentPaymentInDb(pool, {
+        registrationId: reg.id,
+        installmentNumber: patch.markInstallmentPaidNumber,
+        trackingCode: `MANUAL-${Date.now().toString().slice(-6)}`,
+      });
+      if (paidRes.registration) {
+        return paidRes.registration;
+      }
+    }
+
+    return reg;
+  } finally {
+    client.release();
+  }
+}
+
+export async function getWorkshopRegistrationAndWorkshopByIdInDb(
+  pool: Pool,
+  registrationId: string
+): Promise<{
+  registration: WorkshopRegistrationItem | null;
+  workshop: BusinessWorkshopItem | null;
+}> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const registration = allRegs.find((r) => r.id === registrationId) || null;
+    if (!registration) return { registration: null, workshop: null };
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    const workshop =
+      allWorkshops.find((w) => w.id === registration.workshopId) || null;
+    return { registration, workshop };
+  } finally {
+    client.release();
+  }
+}
+
+export async function recordWorkshopSmsDeliveryInDb(
+  pool: Pool,
+  registrationId: string,
+  kind: 'WELCOME' | 'INSTALLMENT_REMINDER',
+  installmentNumber?: number
+): Promise<WorkshopRegistrationItem | null> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const idx = allRegs.findIndex((r) => r.id === registrationId);
+    if (idx < 0) return null;
+    const current = allRegs[idx];
+    const updated: WorkshopRegistrationItem =
+      kind === 'WELCOME'
+        ? { ...current, welcomeSmsSent: true }
+        : {
+            ...current,
+            installmentReminderSentStages: Array.from(
+              new Set([
+                ...(current.installmentReminderSentStages || []),
+                ...(typeof installmentNumber === 'number' ? [installmentNumber] : []),
+              ])
+            ),
+          };
+    const nextRegs = [...allRegs];
+    nextRegs[idx] = updated;
+    await saveAllWorkshopRegistrationsInDb(client, nextRegs);
+    return updated;
+  } finally {
+    client.release();
+  }
+}
+
 
 
 

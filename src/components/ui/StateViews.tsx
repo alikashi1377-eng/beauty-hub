@@ -329,7 +329,7 @@ export const NotFoundState: React.FC<{ attemptedPath?: string }> = ({
           dir="ltr"
           className="text-[11px] font-semibold text-[#94A3B8] tracking-wide"
         >
-          POWERED BY <span className="font-extrabold text-[#475569]">timeto.ir</span>
+          POWERED BY <span className="font-extrabold text-[#475569]">timeto24.ir</span>
         </p>
       </footer>
     </div>

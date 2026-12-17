@@ -58,6 +58,7 @@ import {
   AppointmentStatus,
   BusinessItem,
   BusinessWorkshopItem,
+  FlashSlotOfferItem,
   TimeSlotAvailabilityItem,
 } from '../../types';
 import { doesServiceBelongToBusiness } from '../../utils/serviceIntegrity';
@@ -117,6 +118,7 @@ import {
   filterBusinessGalleryItems,
   parseMinimalBookingStepParam,
   reconcileBookingStepHistoryStack,
+  resolveBusinessRatingDisplay,
   resolveValidMinimalBookingStep,
 } from '../../utils/customerPortalLogic';
 import {
@@ -125,9 +127,15 @@ import {
   getPublicVisibleWorkshopsForBusiness,
   getWorkshopModeLabel,
   getWorkshopPricingSummary,
+  redactWorkshopCurriculumForPublic,
 } from '../../utils/workshopLogic';
 import { useCustomerTheme } from '../../utils/customerTheme';
-import { realApiClient } from '../../services/apiClient';
+import { getSavedSessionToken, realApiClient } from '../../services/apiClient';
+import {
+  computeFlashOfferPricing,
+  formatFlashCountdownPersian,
+  resolveEffectiveFlashOfferStatus,
+} from '../../utils/flashSlotOfferLogic';
 
 type MinimalBookingStep = 1 | 2 | 3 | 4;
 
@@ -187,10 +195,70 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     submitBooking,
     customerWalletBalanceToman,
     payFromCustomerWallet,
+    refundCustomerWallet,
     topUpCustomerWallet,
     syncAdminLiveNow,
+    refreshMyWorkshopsFromServer,
     showToast,
   } = usePrototypeData();
+
+  const flashOfferTokenParam = searchParams.get('flashOffer')?.trim() || '';
+  const [activeFlashOffer, setActiveFlashOffer] =
+    useState<FlashSlotOfferItem | null>(null);
+  const [flashNowMs, setFlashNowMs] = useState(() => Date.now());
+  const appliedFlashOfferTokenRef = useRef<string>('');
+  const processedZibalTrackIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!flashOfferTokenParam) {
+      setActiveFlashOffer(null);
+      return;
+    }
+    let alive = true;
+    const loadFlashOffer = async () => {
+      try {
+        if (dataMode === 'real') {
+          const res = await realApiClient.getPublicFlashSlotOffer(
+            flashOfferTokenParam
+          );
+          if (alive && res?.item) {
+            setActiveFlashOffer(res.item);
+            return;
+          }
+        }
+      } catch {
+        // fallback to local mock store
+      }
+      try {
+        const raw = window.localStorage.getItem('timeto_flash_slot_offers_v1');
+        if (raw) {
+          const list = JSON.parse(raw) as FlashSlotOfferItem[];
+          const found = list.find(
+            (o) =>
+              o.token === flashOfferTokenParam || o.id === flashOfferTokenParam
+          );
+          if (alive && found) {
+            setActiveFlashOffer({
+              ...found,
+              status: resolveEffectiveFlashOfferStatus(found),
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+    void loadFlashOffer();
+    return () => {
+      alive = false;
+    };
+  }, [flashOfferTokenParam, dataMode]);
+
+  useEffect(() => {
+    if (!activeFlashOffer) return;
+    const timer = window.setInterval(() => setFlashNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeFlashOffer]);
 
   const requestedTabParam = searchParams.get('tab');
   const requestedWorkshopId = searchParams.get('workshop') || '';
@@ -343,6 +411,9 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   const [realSlots, setRealSlots] = useState<TimeSlotAvailabilityItem[] | null>(
     null
   );
+  const [realSlotsByDateKey, setRealSlotsByDateKey] = useState<
+    Record<string, TimeSlotAvailabilityItem[]>
+  >({});
   const [isLoadingSlots, setIsLoadingSlots] = useState(false);
 
   const [discountInput, setDiscountInput] = useState(
@@ -760,6 +831,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 ? payload.notes
                 : pendingWorkshop?.notes,
           });
+          void refreshMyWorkshopsFromServer();
           setSelectedWorkshopForModal(finalWorkshop);
           setWorkshopSuccessReg({
             workshop: finalWorkshop,
@@ -1021,13 +1093,74 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     activeLinkedSpecialistBusiness ??
     business;
 
+  const activeFlashOfferRemainingMs = activeFlashOffer
+    ? Math.max(0, activeFlashOffer.expiresAtMs - flashNowMs)
+    : 0;
+  const isFlashOfferUsable = Boolean(
+    activeFlashOffer &&
+      resolveEffectiveFlashOfferStatus(activeFlashOffer, flashNowMs) ===
+        'ACTIVE' &&
+      activeFlashOfferRemainingMs > 0
+  );
+
+  useEffect(() => {
+    if (
+      !business ||
+      !activeFlashOffer ||
+      !isFlashOfferUsable ||
+      appliedFlashOfferTokenRef.current === activeFlashOffer.token
+    ) {
+      return;
+    }
+    appliedFlashOfferTokenRef.current = activeFlashOffer.token;
+    const matchedSrv =
+      bizServices.find((s) => s.id === activeFlashOffer.serviceId) ||
+      bizServices.find((s) => s.title === activeFlashOffer.serviceTitle) ||
+      bizServices[0];
+    updateBookingDraft({
+      businessSlug: business.slug,
+      serviceId: matchedSrv?.id || activeFlashOffer.serviceId,
+      serviceIds: matchedSrv?.id
+        ? [matchedSrv.id]
+        : activeFlashOffer.serviceId
+          ? [activeFlashOffer.serviceId]
+          : [],
+      specialistId:
+        activeFlashOffer.specialistId || allHostSpecialists[0]?.id || '',
+      dateJalali: activeFlashOffer.dateJalali,
+      timeSlot: activeFlashOffer.timeSlot,
+      flashOfferToken: activeFlashOffer.token,
+    });
+    setStep(3);
+  }, [
+    business,
+    activeFlashOffer,
+    isFlashOfferUsable,
+    bizServices,
+    allHostSpecialists,
+  ]);
+
   const rawTotalServicePriceToman =
     selectedServiceIds.length > 0 ? selectedServicesSummary.totalPriceToman : 0;
 
-  const effectiveDiscountAmountToman =
-    appliedDiscount && appliedDiscount.discountAmountToman > 0
-      ? Math.min(rawTotalServicePriceToman, appliedDiscount.discountAmountToman)
+  const flashOfferDiscountToman =
+    isFlashOfferUsable && activeFlashOffer && rawTotalServicePriceToman > 0
+      ? computeFlashOfferPricing({
+          servicePriceToman: rawTotalServicePriceToman,
+          discountType: activeFlashOffer.discountType,
+          discountValue: activeFlashOffer.discountValue,
+        }).discountAmountToman
       : 0;
+
+  const effectiveDiscountAmountToman = Math.min(
+    rawTotalServicePriceToman,
+    Math.max(
+      appliedDiscount && appliedDiscount.discountAmountToman > 0
+        ? appliedDiscount.discountAmountToman
+        : 0,
+      flashOfferDiscountToman
+    )
+  );
 
   const netServicePriceAfterDiscountToman = Math.max(
     0,
@@ -1068,7 +1201,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
   const selectedServiceIdsKey = selectedServiceIds.join(',');
 
-  // استعلام زمان‌های آزاد واقعی در حالت Real
+  // استعلام زمان‌های آزاد واقعی در حالت Real و همگام‌سازی کش کارت روزها
   useEffect(() => {
     if (dataMode !== 'real' || !activeScheduleBusiness) {
       setRealSlots(null);
@@ -1076,6 +1209,11 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     }
     let cancelled = false;
     setIsLoadingSlots(true);
+    const selectedCacheKey = `${activeScheduleBusiness.slug}|${normalizeJalaliDateKey(
+      bookingDraft.dateJalali
+    )}|${selectedServiceIdsKey}|${
+      activeLinkedSpecialistBusiness ? '' : selectedSpecialist?.id || ''
+    }`;
     void realApiClient
       .fetchBusinessAvailability(activeScheduleBusiness.slug, {
         dateJalali: bookingDraft.dateJalali,
@@ -1088,12 +1226,17 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       .then((res) => {
         if (cancelled) return;
         if (res.data?.slots) {
-          setRealSlots(res.data.slots);
-          const validCur = res.data.slots.find(
+          const slots = res.data.slots;
+          setRealSlots(slots);
+          setRealSlotsByDateKey((prev) => ({
+            ...prev,
+            [selectedCacheKey]: slots,
+          }));
+          const validCur = slots.find(
             (s) => s.time === bookingDraft.timeSlot && s.available
           );
           if (!validCur) {
-            const firstFree = res.data.slots.find((s) => s.available);
+            const firstFree = slots.find((s) => s.available);
             updateBookingDraft({ timeSlot: firstFree ? firstFree.time : '' });
           }
         }
@@ -1116,6 +1259,87 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     primaryService?.id,
     selectedServiceIdsKey,
     selectedSpecialist?.id,
+  ]);
+
+  // پیش‌بارگذاری ظرفیت واقعی روزهای پیش‌رو در مرحله ۲ تا عدد «X خالی» کارت هر روز با اسلات‌های واقعی یکسان باشد
+  useEffect(() => {
+    if (
+      step !== 2 ||
+      dataMode !== 'real' ||
+      !activeScheduleBusiness ||
+      upcomingDays.length === 0
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const specialistKey = activeLinkedSpecialistBusiness
+      ? ''
+      : selectedSpecialist?.id || '';
+    const daysToPrefetch = upcomingDays
+      .slice(0, 10)
+      .filter((dayItem) => {
+        if (
+          normalizeJalaliDateKey(dayItem.date) ===
+          normalizeJalaliDateKey(bookingDraft.dateJalali)
+        ) {
+          return false;
+        }
+        const key = `${activeScheduleBusiness.slug}|${normalizeJalaliDateKey(
+          dayItem.date
+        )}|${selectedServiceIdsKey}|${specialistKey}`;
+        return !realSlotsByDateKey[key];
+      });
+    if (daysToPrefetch.length === 0) return;
+
+    void Promise.all(
+      daysToPrefetch.map(async (dayItem) => {
+        try {
+          const res = await realApiClient.fetchBusinessAvailability(
+            activeScheduleBusiness.slug,
+            {
+              dateJalali: dayItem.date,
+              serviceId: primaryService?.id,
+              serviceIds:
+                selectedServiceIds.length > 0 ? selectedServiceIds : undefined,
+              specialistId: activeLinkedSpecialistBusiness
+                ? undefined
+                : selectedSpecialist?.id,
+            }
+          );
+          if (cancelled || !res.data?.slots) return null;
+          const key = `${activeScheduleBusiness.slug}|${normalizeJalaliDateKey(
+            dayItem.date
+          )}|${selectedServiceIdsKey}|${specialistKey}`;
+          return [key, res.data.slots] as const;
+        } catch {
+          return null;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const updates: Record<string, TimeSlotAvailabilityItem[]> = {};
+      for (const entry of entries) {
+        if (entry) {
+          updates[entry[0]] = entry[1];
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        setRealSlotsByDateKey((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    step,
+    dataMode,
+    activeScheduleBusiness?.slug,
+    activeLinkedSpecialistBusiness?.id,
+    primaryService?.id,
+    selectedServiceIdsKey,
+    selectedSpecialist?.id,
+    upcomingDays,
   ]);
 
   const totalSelectedDurationMinutes = Math.max(
@@ -1279,14 +1503,47 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     const orderIdParam = searchParams.get('orderId')?.trim() || '';
     if ((!isBookingCb && !isWalletCb) || !trackId) return;
 
-    let cancelled = false;
+    // جلوگیری از اجرای تکراری یا لغو ناخواسته در صورت تغییر searchParams حین استعلام
+    const verifyKey = `${isWalletCb ? 'w' : 'b'}:${trackId}`;
+    if (processedZibalTrackIdsRef.current.has(verifyKey)) return;
+    processedZibalTrackIdsRef.current.add(verifyKey);
+
     void (async () => {
       setIsVerifyingZibal(true);
       setFormError('');
       try {
+        let pendingLocalDraft: Partial<typeof bookingDraft> | undefined;
+        let pendingLocalDeposit: number | undefined;
+        try {
+          const rawPending = window.localStorage.getItem(
+            PENDING_MINIMAL_BOOKING_KEY
+          );
+          if (rawPending) {
+            const parsed = JSON.parse(rawPending) as {
+              depositAmountToman?: number;
+              bookingDraft?: Partial<typeof bookingDraft>;
+            };
+            pendingLocalDraft = parsed?.bookingDraft;
+            if (typeof parsed?.depositAmountToman === 'number') {
+              pendingLocalDeposit = parsed.depositAmountToman;
+            }
+          }
+        } catch {
+          // ignore
+        }
+
+        const token = getSavedSessionToken();
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+
         const res = await fetch('/api/v1/payments/zibal/verify', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers,
           body: JSON.stringify({
             trackId,
             orderId: orderIdParam,
@@ -1294,6 +1551,30 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
               paymentConfig.zibalMerchantId ||
               paymentConfig.zarinpalMerchantId ||
               '',
+            businessId: business.id,
+            businessSlug: business.slug,
+            businessName: business.name,
+            amountToman: pendingLocalDeposit ?? depositAmountToman,
+            customerPhone:
+              pendingLocalDraft?.customerPhone ||
+              bookingDraft.customerPhone ||
+              authUser?.phone ||
+              '',
+            customerName:
+              pendingLocalDraft?.customerName ||
+              bookingDraft.customerName ||
+              authUser?.fullName ||
+              '',
+            bookingDraft: isBookingCb
+              ? {
+                  ...bookingDraft,
+                  ...(pendingLocalDraft || {}),
+                  businessId: business.id,
+                  businessSlug: business.slug,
+                  businessName: business.name,
+                  depositAmountToman: pendingLocalDeposit ?? depositAmountToman,
+                }
+              : undefined,
           }),
         });
         const data = (await res.json()) as {
@@ -1312,7 +1593,6 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             bookingDraft?: Partial<typeof bookingDraft>;
           } | null;
         };
-        if (cancelled) return;
 
         const applyCleanStepUrl = (targetStep: MinimalBookingStep) => {
           const cleanParams = new URLSearchParams(searchParams);
@@ -1375,29 +1655,13 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         }
 
         let savedDraft: Partial<typeof bookingDraft> = {
+          ...(pendingLocalDraft || {}),
           ...(data?.orderMeta?.bookingDraft || {}),
         };
-        let resolvedDeposit = depositAmountToman;
-        try {
-          const rawPending = window.localStorage.getItem(
-            PENDING_MINIMAL_BOOKING_KEY
-          );
-          if (rawPending) {
-            const parsed = JSON.parse(rawPending) as {
-              depositAmountToman?: number;
-              bookingDraft?: Partial<typeof bookingDraft>;
-            };
-            if (typeof parsed?.depositAmountToman === 'number') {
-              resolvedDeposit = parsed.depositAmountToman;
-            }
-            if (parsed?.bookingDraft) {
-              savedDraft = { ...parsed.bookingDraft, ...savedDraft };
-            }
-            window.localStorage.removeItem(PENDING_MINIMAL_BOOKING_KEY);
-          }
-        } catch {
-          // ignore
-        }
+        const resolvedDeposit =
+          typeof pendingLocalDeposit === 'number'
+            ? pendingLocalDeposit
+            : data?.orderMeta?.amountToman || depositAmountToman;
 
         const createdApt = await submitBooking(
           {
@@ -1413,6 +1677,11 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             businessName: business.name,
           }
         );
+        try {
+          window.localStorage.removeItem(PENDING_MINIMAL_BOOKING_KEY);
+        } catch {
+          // ignore
+        }
         void syncAdminLiveNow().catch(() => undefined);
         const resolvedStatus = createdApt.status || AppointmentStatus.Pending;
         setReceipt({
@@ -1440,33 +1709,18 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         setStep(4);
         applyCleanStepUrl(4);
       } catch (err) {
-        if (!cancelled) {
-          setStep(3);
-          const cleanParams = new URLSearchParams(searchParams);
-          cleanParams.delete('zibal_booking');
-          cleanParams.delete('zibal_wallet');
-          cleanParams.delete('trackId');
-          cleanParams.delete('success');
-          cleanParams.delete('status');
-          cleanParams.delete('orderId');
-          pushedStepHistoryRef.current = [3];
-          setSearchParams(buildBookingStepSearchParams(cleanParams, 3), {
-            replace: true,
-          });
-          setFormError(
-            err instanceof Error && err.message
-              ? err.message
-              : 'خطا در استعلام تاییدیه پرداخت از درگاه زیبال. لطفاً دوباره بررسی کنید.'
-          );
-        }
+        // در خطای شبکه، trackId را از آدرس پاک نمی‌کنیم و اجازه تلاش مجدد با رفرش صفحه می‌دهیم
+        processedZibalTrackIdsRef.current.delete(verifyKey);
+        setStep(3);
+        setFormError(
+          err instanceof Error && err.message
+            ? `${err.message} (کد رهگیری زیبال: ${trackId} — با رفرش صفحه مجدداً بررسی می‌شود)`
+            : `خطا در استعلام تاییدیه پرداخت از درگاه زیبال (کد رهگیری: ${trackId}). لطفاً صفحه را رفرش کنید.`
+        );
       } finally {
-        if (!cancelled) setIsVerifyingZibal(false);
+        setIsVerifyingZibal(false);
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
   }, [searchParams, isLoadingInitialData, business?.slug]);
 
   const instagramInfo = useMemo(
@@ -1619,6 +1873,17 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
   }
 
   const upcomingDaysAvailability = upcomingDays.map((dayItem, dayIdx) => {
+    const isSelectedDay =
+      normalizeJalaliDateKey(dayItem.date) ===
+      normalizeJalaliDateKey(selectedDayObj?.date);
+    if (isSelectedDay && !isLoadingSlots) {
+      return {
+        ...dayItem,
+        isOpen: Boolean(effectiveDayWorkingHour?.isOpen),
+        freeCount: timeSlotOptions.filter((s) => s.available).length,
+      };
+    }
+
     const wh = findWorkingHourForDay(effectiveWorkingHours, dayItem.dayName);
     const blocked = getBlockedIntervalsForDay(
       (activeScheduleBusiness || business)?.blockedTimeSlots,
@@ -1629,9 +1894,17 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         serviceIds: selectedServiceIds,
       }
     );
+    const dayCacheKey = `${activeScheduleBusiness?.slug || ''}|${normalizeJalaliDateKey(
+      dayItem.date
+    )}|${selectedServiceIdsKey}|${
+      activeLinkedSpecialistBusiness ? '' : selectedSpecialist?.id || ''
+    }`;
+    const cachedDaySlots =
+      dataMode === 'real' ? realSlotsByDateKey[dayCacheKey] ?? null : null;
     const daySchedule = buildCustomerBookingTimeSlots({
       dayWorkingHour: wh,
-      serverSlots: null,
+      serverSlots:
+        cachedDaySlots && cachedDaySlots.length > 0 ? cachedDaySlots : null,
       durationMinutes: totalSelectedDurationMinutes,
       bookedAppointments: buildBookedForDate(dayItem.date),
       blockedIntervals: blocked,
@@ -1997,6 +2270,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         return;
       }
       setIsSubmitting(true);
+      let walletDebitedTrackingCode = '';
       try {
         const walletRes = payFromCustomerWallet(
           totalOnlinePayableToman,
@@ -2007,6 +2281,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           setFormError('موجودی کیف پول کافی نیست.');
           return;
         }
+        walletDebitedTrackingCode = walletRes.trackingCode;
         const apt = await submitBooking({
           depositPaidToman: depositAmountToman,
           paymentMethod: 'WALLET',
@@ -2019,8 +2294,18 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
           walletRes.trackingCode
         );
       } catch (err) {
+        if (walletDebitedTrackingCode) {
+          refundCustomerWallet(
+            totalOnlinePayableToman,
+            `بازگشت خودکار بیعانه ناموفق — ${business.name}`,
+            'عدم ثبت نهایی نوبت روی سرور؛ مبلغ بلافاصله به کیف پول بازگردانده شد.',
+            `RF-${walletDebitedTrackingCode}`
+          );
+        }
         setFormError(
-          err instanceof Error ? err.message : 'خطا در ثبت نوبت با کیف پول.'
+          err instanceof Error
+            ? `${err.message} (در صورت کسر از کیف پول، مبلغ بلافاصله به موجودی شما بازگردانده شد.)`
+            : 'خطا در ثبت نوبت با کیف پول. مبلغ به کیف پول شما بازگردانده شد.'
         );
       } finally {
         setIsSubmitting(false);
@@ -2108,6 +2393,9 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
               60,
             servicePriceToman: netServicePriceAfterDiscountToman,
             depositAmountToman,
+            flashOfferToken:
+              bookingDraft.flashOfferToken ||
+              (isFlashOfferUsable ? activeFlashOffer?.token : undefined),
           },
         }),
       });
@@ -2613,11 +2901,35 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                       className="inline-flex items-center gap-1 font-extrabold bg-white/15 hover:bg-white/25 backdrop-blur-xs px-2 py-0.5 rounded-full transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                       title="مشاهده نظرات و ثبت امتیاز ستاره‌ای"
                     >
-                      <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B] shrink-0" />
-                      <span>{toPersianDigits((business.rating || 4.8).toFixed(1))}</span>
-                      <span className="text-[10px] text-white/80 font-bold">
-                        ({toPersianDigits(bizReviews.length || business.reviewCount || 0)} نظر)
-                      </span>
+                      {(() => {
+                        const ratingInfo = resolveBusinessRatingDisplay({
+                          rating: business.rating,
+                          reviewCount: business.reviewCount,
+                          actualReviewsCount: bizReviews.length,
+                        });
+                        if (!ratingInfo.hasReviews) {
+                          return (
+                            <>
+                              <Star className="w-3 h-3 text-amber-300/85 shrink-0" />
+                              <span>بدون نظر</span>
+                              <span className="text-[10px] text-white/80 font-bold">
+                                (۰ نظر)
+                              </span>
+                            </>
+                          );
+                        }
+                        return (
+                          <>
+                            <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B] shrink-0" />
+                            <span>
+                              {toPersianDigits(ratingInfo.rating.toFixed(1))}
+                            </span>
+                            <span className="text-[10px] text-white/80 font-bold">
+                              ({toPersianDigits(ratingInfo.reviewCount)} نظر)
+                            </span>
+                          </>
+                        );
+                      })()}
                     </button>
                     <span className="shrink-0 text-white/70">·</span>
                     <span className="inline-flex items-center gap-0.5 min-w-0 truncate whitespace-nowrap">
@@ -2764,10 +3076,29 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                     className="w-full min-h-[44px] rounded-2xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#FDE68A] dark:border-amber-800/50 px-3 py-2 flex items-center justify-between gap-2 text-right transition-colors cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#92400E] dark:text-amber-300">
-                      <Star className="w-3.5 h-3.5 fill-[#F59E0B] text-[#F59E0B] shrink-0" />
-                      <span>
-                        امتیاز {toPersianDigits((business.rating || 4.8).toFixed(1))} از ۵ ({toPersianDigits(bizReviews.length || business.reviewCount || 0)} دیدگاه)
-                      </span>
+                      {(() => {
+                        const ratingInfo = resolveBusinessRatingDisplay({
+                          rating: business.rating,
+                          reviewCount: business.reviewCount,
+                          actualReviewsCount: bizReviews.length,
+                        });
+                        if (!ratingInfo.hasReviews) {
+                          return (
+                            <>
+                              <Star className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                              <span>هنوز دیدگاهی ثبت نشده است (۰ دیدگاه)</span>
+                            </>
+                          );
+                        }
+                        return (
+                          <>
+                            <Star className="w-3.5 h-3.5 fill-[#F59E0B] text-[#F59E0B] shrink-0" />
+                            <span>
+                              امتیاز {toPersianDigits(ratingInfo.rating.toFixed(1))} از ۵ ({toPersianDigits(ratingInfo.reviewCount)} دیدگاه)
+                            </span>
+                          </>
+                        );
+                      })()}
                     </span>
                     <span className="text-[11px] font-black text-[#0057FF] dark:text-[#38BDF8] inline-flex items-center gap-0.5 shrink-0">
                       <span>ثبت ستاره و نظر</span>
@@ -2882,6 +3213,38 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                         ) : null}
                       </div>
                     ) : null}
+
+                    {(() => {
+                      const safePreview = redactWorkshopCurriculumForPublic(w);
+                      const modList = safePreview.academyConfig?.modules || [];
+                      const totalLes = modList.reduce(
+                        (s, m) => s + (m.lessons?.length || 0),
+                        0
+                      );
+                      const freePreviews = modList.flatMap((m) =>
+                        (m.lessons || []).filter((l) => l.isFreePreview)
+                      );
+                      const toolsCount =
+                        safePreview.academyConfig?.requiredTools?.length || 0;
+                      if (totalLes === 0 && toolsCount === 0) return null;
+                      return (
+                        <div className="rounded-2xl bg-[#F5F9FF] dark:bg-blue-950/20 border border-[#DBEAFE] dark:border-blue-900/40 p-3 space-y-1.5 text-[11px] text-[#334155] dark:text-slate-200">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-extrabold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
+                            <span>
+                              کلاس آنلاین اختصاصی · {toPersianDigits(modList.length)} فصل ({toPersianDigits(totalLes)} جلسه)
+                            </span>
+                            {toolsCount > 0 ? (
+                              <span>چک‌لیست {toPersianDigits(toolsCount)} ابزار</span>
+                            ) : null}
+                          </div>
+                          {freePreviews.length > 0 ? (
+                            <p className="text-[10.5px] text-[#475569] dark:text-slate-300">
+                              پیش‌نمایش رایگان: {freePreviews.map((l) => l.title).slice(0, 2).join(' · ')}
+                            </p>
+                          ) : null}
+                        </div>
+                      );
+                    })()}
 
                     <div className="pt-2.5 border-t border-[#F1F5F9] dark:border-slate-800 flex items-center justify-between gap-2 tabular-nums">
                       <div className="text-right space-y-0.5">
@@ -3175,12 +3538,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                           </span>
                           <span>·</span>
                           <span className="font-extrabold text-[#061138] dark:text-white inline-flex flex-wrap items-center gap-1.5">
-                            <span>
-                              {srv.requiresConsultation || srv.priceToman > 0
-                                ? formatServicePriceDisplay(srv)
-                                : 'قیمت توافقی'}
-                            </span>
-                            {srv.requiresConsultation ? null : srv.pricingType === 'RANGE' ? (
+                            <span>{formatServicePriceDisplay(srv)}</span>
+                            {srv.pricingType === 'RANGE' ? (
                               <span className="text-[10px] font-bold text-[#B45309] dark:text-amber-400">
                                 (بازه‌ای)
                               </span>
@@ -3533,6 +3892,32 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             data-testid="minimal-booking-step-3"
             className={`space-y-4 ${stepAnimClass}`}
           >
+            {isFlashOfferUsable && activeFlashOffer ? (
+              <div className="rounded-[20px] border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 flex items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-black text-amber-900 dark:text-amber-300">
+                    پیشنهاد ساعت خالی فوری فعال است
+                  </div>
+                  <div className="text-[11px] font-semibold text-amber-800/90 dark:text-amber-200/80">
+                    {flashOfferDiscountToman > 0
+                      ? `${formatPriceToman(flashOfferDiscountToman)} تخفیف ویژه به صورت خودکار اعمال شد`
+                      : 'پیش از پایان مهلت، پرداخت بیعانه را تکمیل کنید'}
+                  </div>
+                </div>
+                <span
+                  dir="ltr"
+                  className="text-sm font-black text-amber-900 dark:text-amber-300 tabular-nums shrink-0"
+                >
+                  {
+                    formatFlashCountdownPersian(
+                      activeFlashOffer.expiresAtMs,
+                      flashNowMs
+                    ).compactClock
+                  }
+                </span>
+              </div>
+            ) : null}
+
             {/* خلاصه نوبت انتخابی */}
             <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
@@ -3997,7 +4382,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 data-testid="minimal-booking-next-step2"
                 className="px-6 h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
               >
-                <span>تایید و پرداخت بیعانه</span>
+                <span>ادامه به تایید و پرداخت</span>
                 <ChevronLeft className="w-4 h-4" />
               </button>
             ) : (
@@ -4383,80 +4768,91 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             </div>
 
             {/* خلاصه امتیاز */}
-            <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 border border-[#E8EEF6] dark:border-slate-700 p-4 flex items-center justify-between gap-4">
-              <div className="text-center shrink-0">
-                <p className="text-2xl font-black text-[#061138] dark:text-white tabular-nums">
-                  {toPersianDigits((business.rating || 4.8).toFixed(1))}
-                </p>
-                <div className="flex items-center justify-center gap-0.5 mt-1">
-                  {[1, 2, 3, 4, 5].map((s) => (
-                    <Star
-                      key={s}
-                      className={`w-3.5 h-3.5 ${
-                        s <= Math.round(business.rating || 4.8)
-                          ? 'fill-[#F59E0B] text-[#F59E0B]'
-                          : 'text-slate-300 dark:text-slate-600'
-                      }`}
-                    />
-                  ))}
-                </div>
-                <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 mt-1 tabular-nums">
-                  {toPersianDigits(bizReviews.length || business.reviewCount || 0)} دیدگاه
-                </p>
-              </div>
-              <div className="flex-1 space-y-1.5 text-[10.5px] tabular-nums">
-                {[
-                  {
-                    label: '۵ ستاره',
-                    pct:
-                      bizReviews.length > 0
-                        ? Math.round(
-                            (bizReviews.filter((r) => r.rating === 5).length /
-                              bizReviews.length) *
-                              100
-                          )
-                        : 86,
-                  },
-                  {
-                    label: '۴ ستاره',
-                    pct:
-                      bizReviews.length > 0
-                        ? Math.round(
-                            (bizReviews.filter((r) => r.rating === 4).length /
-                              bizReviews.length) *
-                              100
-                          )
-                        : 11,
-                  },
-                  {
-                    label: '۳ و کمتر',
-                    pct:
-                      bizReviews.length > 0
-                        ? Math.round(
-                            (bizReviews.filter((r) => r.rating <= 3).length /
-                              bizReviews.length) *
-                              100
-                          )
-                        : 3,
-                  },
-                ].map((bar) => (
-                  <div key={bar.label} className="flex items-center gap-2">
-                    <span className="w-12 text-[#64748B] dark:text-slate-400">
-                      {bar.label}
-                    </span>
-                    <div className="flex-1 h-1.5 rounded-full bg-white dark:bg-slate-700 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[#F59E0B]"
-                        style={{ width: `${bar.pct}%` }}
-                      />
+            {(() => {
+              const ratingInfo = resolveBusinessRatingDisplay({
+                rating: business.rating,
+                reviewCount: business.reviewCount,
+                actualReviewsCount: bizReviews.length,
+              });
+              return (
+                <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 border border-[#E8EEF6] dark:border-slate-700 p-4 flex items-center justify-between gap-4">
+                  <div className="text-center shrink-0">
+                    <p className="text-2xl font-black text-[#061138] dark:text-white tabular-nums">
+                      {ratingInfo.hasReviews
+                        ? toPersianDigits(ratingInfo.rating.toFixed(1))
+                        : '—'}
+                    </p>
+                    <div className="flex items-center justify-center gap-0.5 mt-1">
+                      {[1, 2, 3, 4, 5].map((s) => (
+                        <Star
+                          key={s}
+                          className={`w-3.5 h-3.5 ${
+                            ratingInfo.hasReviews && s <= Math.round(ratingInfo.rating)
+                              ? 'fill-[#F59E0B] text-[#F59E0B]'
+                              : 'text-slate-300 dark:text-slate-600'
+                          }`}
+                        />
+                      ))}
                     </div>
-                    <span className="w-8 text-left font-bold text-[#061138] dark:text-white">
-                      {toPersianDigits(bar.pct)}٪
-                    </span>
+                    <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 mt-1 tabular-nums">
+                      {toPersianDigits(ratingInfo.reviewCount)} دیدگاه
+                    </p>
                   </div>
-                ))}
-              </div>
-            </div>
+                  <div className="flex-1 space-y-1.5 text-[10.5px] tabular-nums">
+                    {[
+                      {
+                        label: '۵ ستاره',
+                        pct:
+                          bizReviews.length > 0
+                            ? Math.round(
+                                (bizReviews.filter((r) => r.rating === 5).length /
+                                  bizReviews.length) *
+                                  100
+                              )
+                            : 0,
+                      },
+                      {
+                        label: '۴ ستاره',
+                        pct:
+                          bizReviews.length > 0
+                            ? Math.round(
+                                (bizReviews.filter((r) => r.rating === 4).length /
+                                  bizReviews.length) *
+                                  100
+                              )
+                            : 0,
+                      },
+                      {
+                        label: '۳ و کمتر',
+                        pct:
+                          bizReviews.length > 0
+                            ? Math.round(
+                                (bizReviews.filter((r) => r.rating <= 3).length /
+                                  bizReviews.length) *
+                                  100
+                              )
+                            : 0,
+                      },
+                    ].map((bar) => (
+                      <div key={bar.label} className="flex items-center gap-2">
+                        <span className="w-12 text-[#64748B] dark:text-slate-400">
+                          {bar.label}
+                        </span>
+                        <div className="flex-1 h-1.5 rounded-full bg-white dark:bg-slate-700 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#F59E0B]"
+                            style={{ width: `${bar.pct}%` }}
+                          />
+                        </div>
+                        <span className="w-8 text-left font-bold text-[#061138] dark:text-white">
+                          {toPersianDigits(bar.pct)}٪
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* باکس ثبت ستاره و نظر */}
             <div className="rounded-2xl border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-3">
@@ -4746,19 +5142,20 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                   </div>
 
                   <div className="space-y-2">
+                    <Link
+                      to="/me/appointments?tab=workshops"
+                      data-testid="minimal-workshop-go-classroom"
+                      className="w-full h-11 rounded-full bg-[#0057FF] hover:bg-blue-600 text-white text-xs font-extrabold flex items-center justify-center transition-colors"
+                    >
+                      ورود به کلاس درس و دوره‌های من
+                    </Link>
                     <button
                       type="button"
                       onClick={closeMinimalWorkshopModal}
-                      className="w-full h-11 rounded-full bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer transition-colors"
+                      className="w-full h-11 rounded-full bg-[#061138] dark:bg-slate-800 hover:bg-[#0057FF] text-white text-xs font-extrabold cursor-pointer transition-colors"
                     >
                       بازگشت به لیست دوره‌ها
                     </button>
-                    <Link
-                      to="/me"
-                      className="w-full h-11 rounded-full bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-extrabold flex items-center justify-center"
-                    >
-                      بازگشت به داشبورد
-                    </Link>
                   </div>
                 </div>
               ) : (
@@ -4786,6 +5183,11 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                       )}
                       {pricing.subLabel ? ` · ${pricing.subLabel}` : ''}
                     </p>
+                    {w.installmentCount && w.installmentCount > 1 && w.pricingType === 'PAID_DEPOSIT' ? (
+                      <p className="text-[10.5px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                        امکان پرداخت باقیمانده شهریه در {toPersianDigits(w.installmentCount)} مرحله و دسترسی فوری پس از ثبت‌نام
+                      </p>
+                    ) : null}
                   </div>
 
                   <div className="space-y-3 text-xs">

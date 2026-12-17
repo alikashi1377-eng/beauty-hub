@@ -20,6 +20,11 @@ export interface AuthenticatedUser {
   userId: string;
   phone: string;
   fullName: string;
+  gender?: 'FEMALE' | 'MALE';
+  birthDay?: string;
+  birthMonth?: string;
+  birthYear?: string;
+  birthDateJalali?: string;
   defaultCity: string | null;
   avatarUrl?: string;
   roles: PlatformRole[];
@@ -247,16 +252,52 @@ export async function loadUserPermissionsByUserId(
   }
 
   let avatarUrl: string | undefined;
+  let profileMeta: {
+    gender?: 'FEMALE' | 'MALE';
+    birthDay?: string;
+    birthMonth?: string;
+    birthYear?: string;
+    birthDateJalali?: string;
+  } = {};
   try {
-    const avatarRes = await clientOrPool.query(
-      `SELECT value_json FROM platform_kv_store WHERE key = 'customer_profile_avatars_v1' LIMIT 1`
+    const cleanPhone = String(uRow.phone || '').replace(/\D/g, '');
+    const kvRes = await clientOrPool.query(
+      `SELECT key, value_json FROM platform_kv_store WHERE key IN ('customer_profile_avatars_v1', 'customer_profile_meta_v1')`
     );
-    const avatarMap = avatarRes.rows[0]?.value_json;
-    if (avatarMap && typeof avatarMap === 'object' && !Array.isArray(avatarMap)) {
-      const cleanPhone = String(uRow.phone || '').replace(/\D/g, '');
-      const rawUrl = (avatarMap as Record<string, unknown>)[cleanPhone];
-      if (typeof rawUrl === 'string' && rawUrl.trim()) {
-        avatarUrl = rawUrl.trim();
+    for (const row of kvRes.rows) {
+      if (row.key === 'customer_profile_avatars_v1') {
+        const avatarMap = row.value_json;
+        if (avatarMap && typeof avatarMap === 'object' && !Array.isArray(avatarMap)) {
+          const rawUrl = (avatarMap as Record<string, unknown>)[cleanPhone];
+          if (typeof rawUrl === 'string' && rawUrl.trim()) {
+            avatarUrl = rawUrl.trim();
+          }
+        }
+      } else if (row.key === 'customer_profile_meta_v1') {
+        const metaMap = row.value_json;
+        if (metaMap && typeof metaMap === 'object' && !Array.isArray(metaMap)) {
+          const rawMeta = (metaMap as Record<string, unknown>)[cleanPhone];
+          if (rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)) {
+            const m = rawMeta as Record<string, unknown>;
+            profileMeta = {
+              ...(m.gender === 'MALE' || m.gender === 'FEMALE'
+                ? { gender: m.gender }
+                : {}),
+              ...(typeof m.birthDay === 'string' && m.birthDay.trim()
+                ? { birthDay: m.birthDay.trim() }
+                : {}),
+              ...(typeof m.birthMonth === 'string' && m.birthMonth.trim()
+                ? { birthMonth: m.birthMonth.trim() }
+                : {}),
+              ...(typeof m.birthYear === 'string' && m.birthYear.trim()
+                ? { birthYear: m.birthYear.trim() }
+                : {}),
+              ...(typeof m.birthDateJalali === 'string' && m.birthDateJalali.trim()
+                ? { birthDateJalali: m.birthDateJalali.trim() }
+                : {}),
+            };
+          }
+        }
       }
     }
   } catch {
@@ -270,6 +311,7 @@ export async function loadUserPermissionsByUserId(
     fullName: String(uRow.full_name),
     defaultCity: uRow.default_city ? String(uRow.default_city) : null,
     ...(avatarUrl ? { avatarUrl } : {}),
+    ...profileMeta,
     roles,
     isPlatformAdmin,
     businessMemberships,
