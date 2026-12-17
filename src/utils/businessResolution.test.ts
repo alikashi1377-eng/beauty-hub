@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveCurrentUserBusiness } from './businessResolution';
+import {
+  evaluateBusinessOwnerRouteAccess,
+  resolveCurrentUserBusiness,
+} from './businessResolution';
 import { BusinessItem, BusinessType, SubscriptionStatus } from '../types';
 import { AuthenticatedSessionUser } from '../services/apiClient';
 
@@ -178,4 +181,87 @@ test('resolveCurrentUserBusiness prioritizes completed business over an older in
   assert.equal(resolved?.id, 'biz-completed-2');
   assert.equal(resolved?.slug, 'orkideh-salon-ab12');
 });
+
+test('evaluateBusinessOwnerRouteAccess waits with LOADING instead of kicking owner to onboarding when initial data is loading and currentBusiness is synthetic placeholder', () => {
+  const ownerUser: AuthenticatedSessionUser = {
+    sessionId: 'sess-owner-loading',
+    userId: 'user-owner-loading',
+    fullName: 'سارا محمدی',
+    phone: '09137778899',
+    defaultCity: 'اصفهان',
+    roles: ['CUSTOMER', 'BUSINESS_OWNER'],
+    isPlatformAdmin: false,
+    businessMemberships: [],
+  };
+
+  const syntheticPlaceholder = resolveCurrentUserBusiness({
+    authUser: ownerUser,
+    ownedBusinessId: null,
+    businesses: [],
+    fallbackWorkingHours: fallbackHours,
+  });
+
+  const decisionWhileLoading = evaluateBusinessOwnerRouteAccess({
+    authUser: ownerUser,
+    currentBusiness: syntheticPlaceholder,
+    businesses: [],
+    isLoadingInitialData: true,
+    isLoggingOut: false,
+    dataMode: 'real',
+  });
+  assert.equal(decisionWhileLoading, 'LOADING');
+
+  const decisionAfterLoadStillIncomplete = evaluateBusinessOwnerRouteAccess({
+    authUser: ownerUser,
+    currentBusiness: syntheticPlaceholder,
+    businesses: [],
+    isLoadingInitialData: false,
+    isLoggingOut: false,
+    dataMode: 'real',
+  });
+  assert.equal(decisionAfterLoadStillIncomplete, 'REDIRECT_ONBOARDING');
+});
+
+test('evaluateBusinessOwnerRouteAccess allows owner into /app if any owned business has completed onboarding', () => {
+  const ownerUser: AuthenticatedSessionUser = {
+    sessionId: 'sess-owner-multi',
+    userId: 'user-owner-multi',
+    fullName: 'سارا محمدی',
+    phone: '09137778899',
+    defaultCity: 'اصفهان',
+    roles: ['CUSTOMER', 'BUSINESS_OWNER'],
+    isPlatformAdmin: false,
+    businessMemberships: [],
+  };
+
+  const incompleteDraft: BusinessItem = {
+    ...otherOwnerBusiness,
+    id: 'biz-draft-1',
+    ownerPhone: '09137778899',
+    phoneDisplay: '09137778899',
+    address: '',
+    workingHoursConfigured: false,
+  };
+
+  const completedBiz: BusinessItem = {
+    ...otherOwnerBusiness,
+    id: 'biz-done-2',
+    ownerPhone: '09137778899',
+    phoneDisplay: '09137778899',
+    address: 'اصفهان، خیابان نظر',
+    workingHoursConfigured: true,
+  };
+
+  const decision = evaluateBusinessOwnerRouteAccess({
+    authUser: ownerUser,
+    currentBusiness: incompleteDraft,
+    businesses: [incompleteDraft, completedBiz],
+    isLoadingInitialData: false,
+    isLoggingOut: false,
+    dataMode: 'real',
+  });
+
+  assert.equal(decision, 'ALLOW');
+});
+
 

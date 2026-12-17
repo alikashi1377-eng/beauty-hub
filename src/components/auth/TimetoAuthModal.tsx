@@ -28,6 +28,10 @@ import {
   toPersianDigits,
 } from '../../utils/formatters';
 import {
+  doesBusinessBelongToUser,
+  isBusinessOnboardingComplete,
+} from '../../utils/businessResolution';
+import {
   AccountRoleChoice,
   applyOtpDigitChange,
   AuthFlowScreen,
@@ -1003,7 +1007,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                   : [specialistSpecialty.categorySlug || 'hair-color'];
       const primarySlug = resolvedSlugs[0] || 'hair-color';
 
-      await completeUnifiedAuthSession({
+      const registeredUser = await completeUnifiedAuthSession({
         phone: normalizedPhone,
         password: regPassword || loginPassword || suggestedPassword,
         firstName: firstName.trim() || salonName.trim(),
@@ -1042,7 +1046,14 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
           neighborhood: salonNeighborhood.trim(),
         },
       });
-      finishWithWelcomeRedirect('/app');
+      const alreadyCompletedOwner = businesses.some(
+        (b) =>
+          doesBusinessBelongToUser(b, registeredUser) &&
+          isBusinessOnboardingComplete(b)
+      );
+      finishWithWelcomeRedirect(
+        alreadyCompletedOwner ? '/app' : '/business/onboarding'
+      );
     } finally {
       setIsSubmitting(false);
     }

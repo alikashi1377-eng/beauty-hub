@@ -33,6 +33,7 @@ import {
 } from './utils/customerPortalLogic';
 import {
   doesBusinessBelongToUser,
+  evaluateBusinessOwnerRouteAccess,
   isBusinessOnboardingComplete,
 } from './utils/businessResolution';
 import {
@@ -503,18 +504,20 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
     businesses,
   } = usePrototypeData();
 
-  if (isLoggingOut) {
+  const decision = evaluateBusinessOwnerRouteAccess({
+    authUser,
+    currentBusiness,
+    businesses,
+    isLoadingInitialData,
+    isLoggingOut,
+    dataMode,
+  });
+
+  if (decision === 'LOGGING_OUT') {
     return null;
   }
 
-  const hasCachedBusinessContext = Boolean(
-    authUser &&
-      (Boolean(authUser.isPlatformAdmin && authUser.roles.includes('PLATFORM_ADMIN')) ||
-        Boolean(currentBusiness && doesBusinessBelongToUser(currentBusiness, authUser)) ||
-        businesses.some((b) => doesBusinessBelongToUser(b, authUser)))
-  );
-
-  if (isLoadingInitialData && !hasCachedBusinessContext) {
+  if (decision === 'LOADING') {
     return (
       <div
         role="status"
@@ -533,11 +536,7 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
     );
   }
 
-  if (dataMode === 'mock' && isAutoPreviewDemoUser(authUser)) {
-    return <>{children}</>;
-  }
-
-  if (!authUser) {
+  if (decision === 'REDIRECT_LOGIN') {
     const redirectTarget = `${location.pathname}${location.search || ''}`;
     return (
       <Navigate
@@ -547,38 +546,11 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
     );
   }
 
-  const isSuperAdmin =
-    Boolean(authUser.isPlatformAdmin) &&
-    authUser.roles.includes('PLATFORM_ADMIN');
-
-  if (isSuperAdmin) {
-    return <>{children}</>;
-  }
-
-  const ownsRealBusiness =
-    Boolean(currentBusiness && doesBusinessBelongToUser(currentBusiness, authUser)) ||
-    businesses.some((b) => doesBusinessBelongToUser(b, authUser));
-
-  const hasBusinessRole =
-    authUser.roles.includes('BUSINESS_OWNER') ||
-    (authUser.businessMemberships || []).length > 0;
-
-  if (!ownsRealBusiness && !hasBusinessRole) {
+  if (decision === 'REDIRECT_CUSTOMER') {
     return <Navigate to="/me" replace />;
   }
 
-  const isCompleted =
-    isBusinessOnboardingComplete(currentBusiness) ||
-    businesses.some(
-      (b) =>
-        doesBusinessBelongToUser(b, authUser) &&
-        isBusinessOnboardingComplete(b)
-    );
-  const isStaffMemberOnly =
-    (authUser.businessMemberships || []).length > 0 &&
-    !authUser.roles.includes('BUSINESS_OWNER');
-
-  if (!isStaffMemberOnly && !isCompleted) {
+  if (decision === 'REDIRECT_ONBOARDING') {
     return <Navigate to="/business/onboarding" replace />;
   }
 

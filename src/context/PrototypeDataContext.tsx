@@ -182,7 +182,11 @@ import {
   dispatchCustomerPushNotification,
   findUpcomingCustomerReminders,
 } from '../utils/customerNotifications';
-import { resolveCurrentUserBusiness } from '../utils/businessResolution';
+import {
+  doesBusinessBelongToUser,
+  isBusinessOnboardingComplete,
+  resolveCurrentUserBusiness,
+} from '../utils/businessResolution';
 import {
   computeAppointmentReminderSchedule,
   findDueAppointmentReminders,
@@ -2560,18 +2564,19 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (isOwner) {
       if (wsOutcome.status === 'fulfilled' && wsOutcome.value) {
         const wsRes = wsOutcome.value;
-        const ownedBiz = wsRes.data.business;
-        if (ownedBiz) {
-          setOwnedBusinessId(ownedBiz.id);
-        }
+        const rawOwnedBiz = wsRes.data.business;
+        const mergedOwnedBiz = rawOwnedBiz
+          ? mergeBusinessOverrides([rawOwnedBiz], undefined, true)[0] ||
+            rawOwnedBiz
+          : null;
 
         // ادغام ایمن خدمات فضای کاری سالن بدون پاک کردن خدمات سایر سالن‌های بازارچه
         const nextMergedServices = applySavedServiceSortOrder(
           mergeWorkspaceServicesPreservingOthers({
             previousServices: latestLoadedServices,
             workspaceServices: wsRes.data.services,
-            workspaceBusinessId: ownedBiz?.id,
-            workspaceBusinessSlug: ownedBiz?.slug,
+            workspaceBusinessId: mergedOwnedBiz?.id,
+            workspaceBusinessSlug: mergedOwnedBiz?.slug,
           })
         );
         latestLoadedServices = nextMergedServices;
@@ -2580,8 +2585,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             mergeWorkspaceServicesPreservingOthers({
               previousServices: prev.length > 0 ? prev : nextMergedServices,
               workspaceServices: wsRes.data.services,
-              workspaceBusinessId: ownedBiz?.id,
-              workspaceBusinessSlug: ownedBiz?.slug,
+              workspaceBusinessId: mergedOwnedBiz?.id,
+              workspaceBusinessSlug: mergedOwnedBiz?.slug,
             })
           );
           try {
@@ -2596,10 +2601,40 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         });
 
         let updatedBusinessesSnapshot: BusinessItem[] = businesses;
+        let resolvedOwnedForPointer: BusinessItem | null = mergedOwnedBiz;
         setBusinesses((prev) => {
           const map = new Map(prev.map((b) => [b.id, b]));
-          if (ownedBiz) {
-            map.set(ownedBiz.id, ownedBiz);
+          if (mergedOwnedBiz) {
+            const existingPrev =
+              map.get(mergedOwnedBiz.id) ||
+              Array.from(map.values()).find(
+                (b) => b.slug && b.slug === mergedOwnedBiz.slug
+              );
+            const safeOwnedBiz: BusinessItem = existingPrev
+              ? {
+                  ...mergedOwnedBiz,
+                  workingHoursConfigured:
+                    mergedOwnedBiz.workingHoursConfigured ||
+                    (existingPrev.workingHoursConfigured &&
+                      String(mergedOwnedBiz.approvalStatus || '') !==
+                        'PENDING_INCOMPLETE')
+                      ? true
+                      : mergedOwnedBiz.workingHoursConfigured,
+                  workingHours:
+                    Array.isArray(mergedOwnedBiz.workingHours) &&
+                    mergedOwnedBiz.workingHours.length > 0
+                      ? mergedOwnedBiz.workingHours
+                      : existingPrev.workingHours,
+                  address: mergedOwnedBiz.address?.trim()
+                    ? mergedOwnedBiz.address
+                    : existingPrev.address,
+                  name: mergedOwnedBiz.name?.trim()
+                    ? mergedOwnedBiz.name
+                    : existingPrev.name,
+                }
+              : mergedOwnedBiz;
+            resolvedOwnedForPointer = safeOwnedBiz;
+            map.set(safeOwnedBiz.id, safeOwnedBiz);
           }
           const synced = syncStartingPricesWithServices(
             Array.from(map.values()),
@@ -2608,10 +2643,29 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           updatedBusinessesSnapshot = synced;
           return synced;
         });
-        const freshBizPool = ownedBiz
+
+        if (resolvedOwnedForPointer) {
+          const hasAlreadyCompletedOther = updatedBusinessesSnapshot.some(
+            (b) =>
+              b.id !== resolvedOwnedForPointer!.id &&
+              doesBusinessBelongToUser(b, currentUser) &&
+              isBusinessOnboardingComplete(b)
+          );
+          if (
+            preferredBusinessId ||
+            isBusinessOnboardingComplete(resolvedOwnedForPointer) ||
+            !hasAlreadyCompletedOther
+          ) {
+            setOwnedBusinessId(resolvedOwnedForPointer.id);
+          }
+        }
+
+        const freshBizPool = resolvedOwnedForPointer
           ? [
-              ownedBiz,
-              ...updatedBusinessesSnapshot.filter((b) => b.id !== ownedBiz.id),
+              resolvedOwnedForPointer,
+              ...updatedBusinessesSnapshot.filter(
+                (b) => b.id !== resolvedOwnedForPointer!.id
+              ),
             ]
           : updatedBusinessesSnapshot;
 
@@ -2636,9 +2690,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         });
         setCustomers(mergeManualCustomers(wsRes.data.customers));
         setCampaigns(wsRes.data.campaigns);
-        if (ownedBiz?.id) {
+        if (resolvedOwnedForPointer?.id) {
           void realApiClient
-            .fetchBusinessWorkshopsManage(ownedBiz.id)
+            .fetchBusinessWorkshopsManage(resolvedOwnedForPointer.id)
             .then((bizWs) => {
               if (Array.isArray(bizWs.workshops) && bizWs.workshops.length > 0) {
                 setWorkshops((prev) => {
@@ -11733,8 +11787,42 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const persistStickyWorkingHours = (
       bizIdKey: string,
-      bizSlugKey?: string
+      bizSlugKey?: string,
+      extraAddress?: string,
+      extraName?: string
     ) => {
+      try {
+        const overridesRaw =
+          window.localStorage.getItem('timeto_biz_overrides_v2') || '{}';
+        const overrides = JSON.parse(overridesRaw);
+        const ovPatch: Partial<BusinessItem> = {
+          workingHoursConfigured: true,
+          ...(Array.isArray(effectiveOnboardingDraft.workingHours) &&
+          effectiveOnboardingDraft.workingHours.length > 0
+            ? { workingHours: effectiveOnboardingDraft.workingHours }
+            : {}),
+          ...(extraAddress && extraAddress.trim()
+            ? { address: extraAddress.trim() }
+            : {}),
+          ...(extraName && extraName.trim() ? { name: extraName.trim() } : {}),
+        };
+        if (bizIdKey) {
+          overrides[bizIdKey] = { ...(overrides[bizIdKey] || {}), ...ovPatch };
+        }
+        if (bizSlugKey) {
+          overrides[bizSlugKey] = {
+            ...(overrides[bizSlugKey] || {}),
+            ...ovPatch,
+          };
+        }
+        window.localStorage.setItem(
+          'timeto_biz_overrides_v2',
+          JSON.stringify(overrides)
+        );
+      } catch {
+        // ignore
+      }
+
       if (
         !Array.isArray(effectiveOnboardingDraft.workingHours) ||
         effectiveOnboardingDraft.workingHours.length === 0
@@ -11759,12 +11847,27 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     };
 
+    beginServerMutation();
+    try {
     if (dataMode === 'real') {
       try {
         const res = await realApiClient.onboardBusiness(
           effectiveOnboardingDraft
         );
-        persistStickyWorkingHours(res.businessId, res.slug);
+        persistStickyWorkingHours(
+          res.businessId,
+          res.slug,
+          effectiveOnboardingDraft.address,
+          effectiveOnboardingDraft.businessName
+        );
+        if (fallbackBiz?.id && fallbackBiz.id !== res.businessId) {
+          persistStickyWorkingHours(
+            fallbackBiz.id,
+            fallbackBiz.slug,
+            effectiveOnboardingDraft.address,
+            effectiveOnboardingDraft.businessName
+          );
+        }
         setOwnedBusinessId(res.businessId);
         if (res.slug) {
           setOnboardingDraft((prev) => ({ ...prev, slug: res.slug }));
@@ -11804,6 +11907,29 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         if (res.user) {
           setAuthUser(res.user);
+        } else if (authUserRef.current) {
+          const prevUser = authUserRef.current;
+          const hasMembership = (prevUser.businessMemberships || []).some(
+            (m) => m.businessId === res.businessId || m.businessUuid === res.businessId
+          );
+          const nextRoles = prevUser.roles.includes('BUSINESS_OWNER')
+            ? prevUser.roles
+            : ([...prevUser.roles, 'BUSINESS_OWNER'] as AuthenticatedSessionUser['roles']);
+          setAuthUser({
+            ...prevUser,
+            roles: nextRoles,
+            businessMemberships: hasMembership
+              ? prevUser.businessMemberships
+              : [
+                  ...(prevUser.businessMemberships || []),
+                  {
+                    businessUuid: res.businessId,
+                    businessId: res.businessId,
+                    businessSlug: res.slug || '',
+                    memberRole: 'OWNER',
+                  },
+                ],
+          });
         }
 
         // بارگذاری فضای کاری پنل و ارسال دعوت‌نامه متخصصان در پس‌زمینه تا صفحه جشن بدون تاخیر باز شود
@@ -11850,7 +11976,31 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         return true;
       } catch {
-        // اگر به هر دلیل ارتباط با سرور برقرار نشد، در حافظه محلی هم ذخیره شود تا کاربر متوقف نشود
+        // تلاش پشتیبان برای ثبت مستقیم در پروفایل کسب‌وکار موجود سرور تا همگام‌سازی بعدی آن را پاک نکند
+        if (fallbackBiz && !/^biz-(owner|onb)-/.test(fallbackBiz.id)) {
+          try {
+            await realApiClient.updateBusinessProfile(fallbackBiz.id, {
+              name: effectiveOnboardingDraft.businessName,
+              city: effectiveOnboardingDraft.city,
+              neighborhood: effectiveOnboardingDraft.neighborhood,
+              address: effectiveOnboardingDraft.address,
+              shortDescription: effectiveOnboardingDraft.shortDescription,
+              workingHours: effectiveOnboardingDraft.workingHours,
+              workingHoursConfigured: true,
+              depositPercent: effectiveOnboardingDraft.depositPercent,
+              cancellationDeadlineHours:
+                effectiveOnboardingDraft.cancellationDeadlineHours,
+              lateCancellationPenaltyPercent:
+                effectiveOnboardingDraft.lateCancellationPenaltyPercent,
+              minAdvanceNoticeMinutes:
+                effectiveOnboardingDraft.minAdvanceNoticeMinutes,
+              maxFutureBookingDays:
+                effectiveOnboardingDraft.maxFutureBookingDays,
+            });
+          } catch {
+            // ادامه با ذخیره پایدار محلی
+          }
+        }
       }
     }
 
@@ -12039,7 +12189,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch {
       // ignore
     }
-    persistStickyWorkingHours(newBizId, cleanSlug);
+    persistStickyWorkingHours(
+      newBizId,
+      cleanSlug,
+      newBiz.address,
+      newBiz.name
+    );
 
     if (onboardingDraft.services.length > 0) {
       for (const draftSrv of onboardingDraft.services) {
@@ -12221,6 +12376,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       `کسب‌وکار «${newBiz.name}» با موفقیت راه‌اندازی و آنلاین شد!`
     );
     return true;
+    } finally {
+      endServerMutation();
+    }
   };
 
   const updateBookingDraft = (patch: Partial<BookingDraft>) => {

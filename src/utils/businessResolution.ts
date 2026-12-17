@@ -270,3 +270,98 @@ export function resolveCurrentUserBusiness(params: {
 
   return null;
 }
+
+export type BusinessOwnerRouteDecision =
+  | 'LOGGING_OUT'
+  | 'LOADING'
+  | 'ALLOW'
+  | 'REDIRECT_LOGIN'
+  | 'REDIRECT_CUSTOMER'
+  | 'REDIRECT_ONBOARDING';
+
+export function evaluateBusinessOwnerRouteAccess(params: {
+  authUser: AuthenticatedSessionUser | null;
+  currentBusiness: BusinessItem | null;
+  businesses: BusinessItem[];
+  isLoadingInitialData: boolean;
+  isLoggingOut: boolean;
+  dataMode: 'real' | 'mock';
+}): BusinessOwnerRouteDecision {
+  const {
+    authUser,
+    currentBusiness,
+    businesses,
+    isLoadingInitialData,
+    isLoggingOut,
+    dataMode,
+  } = params;
+
+  if (isLoggingOut) {
+    return 'LOGGING_OUT';
+  }
+
+  const isSuperAdmin = Boolean(
+    authUser &&
+      authUser.isPlatformAdmin &&
+      authUser.roles.includes('PLATFORM_ADMIN')
+  );
+
+  const isCompleted = Boolean(
+    authUser &&
+      (isBusinessOnboardingComplete(currentBusiness) ||
+        businesses.some(
+          (b) =>
+            doesBusinessBelongToUser(b, authUser) &&
+            isBusinessOnboardingComplete(b)
+        ))
+  );
+
+  const isStaffMemberOnly = Boolean(
+    authUser &&
+      (authUser.businessMemberships || []).length > 0 &&
+      !authUser.roles.includes('BUSINESS_OWNER')
+  );
+
+  const hasCachedBusinessContext = Boolean(
+    authUser &&
+      (isSuperAdmin ||
+        isCompleted ||
+        isStaffMemberOnly ||
+        businesses.some((b) => doesBusinessBelongToUser(b, authUser)))
+  );
+
+  if (isLoadingInitialData && !hasCachedBusinessContext) {
+    return 'LOADING';
+  }
+
+  if (dataMode === 'mock' && isAutoPreviewDemoUser(authUser)) {
+    return 'ALLOW';
+  }
+
+  if (!authUser) {
+    return 'REDIRECT_LOGIN';
+  }
+
+  if (isSuperAdmin) {
+    return 'ALLOW';
+  }
+
+  const ownsRealBusiness =
+    Boolean(currentBusiness && doesBusinessBelongToUser(currentBusiness, authUser)) ||
+    businesses.some((b) => doesBusinessBelongToUser(b, authUser));
+
+  const hasBusinessRole =
+    authUser.roles.includes('BUSINESS_OWNER') ||
+    (authUser.businessMemberships || []).length > 0;
+
+  if (!ownsRealBusiness && !hasBusinessRole) {
+    return 'REDIRECT_CUSTOMER';
+  }
+
+  if (!isStaffMemberOnly && !isCompleted) {
+    return 'REDIRECT_ONBOARDING';
+  }
+
+  return 'ALLOW';
+}
+

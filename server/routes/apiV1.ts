@@ -2981,18 +2981,21 @@ export function createApiV1Router(
 
       const bizRes = await pool.query(
         `
-        SELECT b.id, b.name, b.address, b.status,
+        SELECT b.id, b.name, b.address, b.status, b.approval_status,
+               COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) AS wh_configured,
                EXISTS (
                  SELECT 1 FROM business_working_hours wh WHERE wh.business_id = b.id
                ) AS has_hours
         FROM business_members bm
         JOIN businesses b ON b.id = bm.business_id
+        LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
         WHERE bm.user_id = $1 AND bm.is_active = TRUE
         ORDER BY
           CASE
             WHEN COALESCE(b.status, '') <> 'PENDING_INCOMPLETE'
+              AND COALESCE(b.approval_status, '') <> 'PENDING_INCOMPLETE'
               AND btrim(COALESCE(b.address, '')) <> ''
-              AND EXISTS (SELECT 1 FROM business_working_hours wh WHERE wh.business_id = b.id)
+              AND COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = TRUE
             THEN 0
             ELSE 1
           END ASC,
@@ -3007,12 +3010,13 @@ export function createApiV1Router(
       if (bizRow) {
         const hasName = String(bizRow.name || '').trim().length > 0;
         const hasAddr = String(bizRow.address || '').trim().length > 0;
-        const hasHours = Boolean(bizRow.has_hours);
+        const hasHoursConfigured = Boolean(bizRow.wh_configured);
         hasCompletedOnboarding =
           hasName &&
           hasAddr &&
-          hasHours &&
-          String(bizRow.status || '') !== 'PENDING_INCOMPLETE';
+          hasHoursConfigured &&
+          String(bizRow.status || '') !== 'PENDING_INCOMPLETE' &&
+          String(bizRow.approval_status || '') !== 'PENDING_INCOMPLETE';
       }
 
       let hasPassword = false;

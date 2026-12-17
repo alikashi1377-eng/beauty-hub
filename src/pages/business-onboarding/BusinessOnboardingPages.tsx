@@ -113,6 +113,7 @@ import {
 } from '../../utils/businessOnboardingCatalog';
 import { isBusinessAccountUser } from '../../utils/landingRedirectLogic';
 import {
+  doesBusinessBelongToUser,
   isBusinessOnboardingComplete,
   isSampleBusiness,
 } from '../../utils/businessResolution';
@@ -1735,8 +1736,15 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   const isFinishingWizardRef = useRef(false);
   const [isFinishingWizard, setIsFinishingWizard] = useState(false);
   const isBusinessAlreadyCompleted = useMemo(
-    () => isBusinessOnboardingComplete(currentBusiness),
-    [currentBusiness]
+    () =>
+      isBusinessOnboardingComplete(currentBusiness) ||
+      (Boolean(authUser) &&
+        businesses.some(
+          (b) =>
+            doesBusinessBelongToUser(b, authUser!) &&
+            isBusinessOnboardingComplete(b)
+        )),
+    [currentBusiness, businesses, authUser]
   );
 
   const [stage, setStage] = useState<OnboardingWizardStage>(() => {

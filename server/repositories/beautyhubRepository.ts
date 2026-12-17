@@ -1043,15 +1043,20 @@ async function ensureRegisteredOwnerBusinessesInDb(
       const persianPhone = toPersianDigitsServer(cleanPhone);
       const existingBizRes = await client.query(
         `
-        SELECT id, approval_status
-        FROM businesses
+        SELECT b.id, b.approval_status
+        FROM businesses b
+        LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
         WHERE (
-          owner_user_id = $1
-          OR phone_display = $2
-          OR phone_display = $3
-          OR (legacy_demo_id IS NOT NULL AND legacy_demo_id = $4)
+          b.owner_user_id = $1
+          OR b.phone_display = $2
+          OR b.phone_display = $3
+          OR (b.legacy_demo_id IS NOT NULL AND b.legacy_demo_id = $4)
         )
-        AND (legacy_demo_id IS NULL OR legacy_demo_id NOT IN ('biz-1','biz-2','biz-3','biz-4','biz-5','biz-6','biz-7','biz-8'))
+        AND (b.legacy_demo_id IS NULL OR b.legacy_demo_id NOT IN ('biz-1','biz-2','biz-3','biz-4','biz-5','biz-6','biz-7','biz-8'))
+        ORDER BY
+          COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) DESC,
+          b.updated_at DESC,
+          b.created_at DESC
         LIMIT 1
         `,
         [
@@ -9743,8 +9748,17 @@ export async function onboardBusinessInDb(
       SELECT b.id, b.slug, COALESCE(b.legacy_demo_id, b.id::text) AS external_id
       FROM businesses b
       LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
-      WHERE b.owner_user_id = $1
-        AND COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = FALSE
+      WHERE (
+        b.owner_user_id = $1
+        OR EXISTS (
+          SELECT 1 FROM business_members bm
+          WHERE bm.business_id = b.id
+            AND bm.user_id = $1
+            AND bm.member_role = 'OWNER'
+            AND bm.is_active = TRUE
+        )
+      )
+      AND COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = FALSE
       ORDER BY b.created_at DESC
       LIMIT 1
       `,
@@ -10340,8 +10354,34 @@ export async function getBusinessWorkspacePayloadInDb(
       );
       targetBusinessUuid = biz.id;
     } else {
-      const firstMembership = actorUser.businessMemberships[0];
-      if (firstMembership) {
+      const prioritizedBizRes = await client.query(
+        `
+        SELECT
+          b.id,
+          COALESCE(bm.member_role, 'OWNER') AS member_role
+        FROM businesses b
+        LEFT JOIN business_members bm
+          ON bm.business_id = b.id AND bm.user_id = $1 AND bm.is_active = TRUE
+        LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
+        WHERE (bm.user_id = $1 OR b.owner_user_id = $1)
+          AND COALESCE(b.legacy_demo_id, '') NOT IN ('biz-1','biz-2','biz-3','biz-4','biz-5','biz-6','biz-7','biz-8')
+        ORDER BY
+          COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) DESC,
+          CASE WHEN btrim(COALESCE(b.address, '')) <> '' THEN 0 ELSE 1 END ASC,
+          b.updated_at DESC,
+          b.created_at DESC
+        LIMIT 1
+        `,
+        [actorUser.userId]
+      );
+      if (prioritizedBizRes.rowCount && prioritizedBizRes.rows[0]) {
+        targetBusinessUuid = String(prioritizedBizRes.rows[0].id);
+        memberRole = (String(prioritizedBizRes.rows[0].member_role || 'OWNER') as BusinessMemberRole);
+      } else {
+        const firstMembership = actorUser.businessMemberships[0];
+        if (!firstMembership) {
+          throw new Error('BUSINESS_ACCESS_DENIED');
+        }
         memberRole = await assertUserHasBusinessAccess(
           client,
           actorUser,
@@ -10349,17 +10389,6 @@ export async function getBusinessWorkspacePayloadInDb(
           ['OWNER', 'MANAGER', 'STAFF']
         );
         targetBusinessUuid = firstMembership.businessUuid;
-      } else {
-        // Fallback: check if user owns a business directly in businesses table
-        const ownedRes = await client.query(
-          `SELECT id FROM businesses WHERE owner_user_id = $1 ORDER BY created_at DESC LIMIT 1`,
-          [actorUser.userId]
-        );
-        if (!ownedRes.rowCount || !ownedRes.rows[0]) {
-          throw new Error('BUSINESS_ACCESS_DENIED');
-        }
-        targetBusinessUuid = String(ownedRes.rows[0].id);
-        memberRole = 'OWNER';
       }
     }
 
