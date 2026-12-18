@@ -498,6 +498,7 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
   const {
     authUser,
     isLoadingInitialData,
+    isBusinessWorkspaceLoading,
     isLoggingOut,
     dataMode,
     currentBusiness,
@@ -509,6 +510,7 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
     currentBusiness,
     businesses,
     isLoadingInitialData,
+    isWorkspaceSyncing: isBusinessWorkspaceLoading,
     isLoggingOut,
     dataMode,
   });

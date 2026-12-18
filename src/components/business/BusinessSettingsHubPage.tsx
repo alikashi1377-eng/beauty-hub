@@ -1,38 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  Ban,
-  BarChart3,
   Building2,
-  CalendarClock,
   Check,
   ChevronLeft,
   Clock,
   Copy,
   CreditCard,
   Crown,
-  Edit3,
   ExternalLink,
-  GraduationCap,
   HelpCircle,
-  Home,
   Image as ImageIcon,
-  Lock,
   LogOut,
-  Megaphone,
-  Scissors,
   Settings,
   Sparkles,
-  Tag,
-  Users,
-  Wand2,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
-import { formatPriceToman, toPersianDigits } from '../../utils/formatters';
+import { toPersianDigits } from '../../utils/formatters';
 import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
 import { computeBusinessProfileCompletion } from './BusinessProfileCompletionWidget';
-import { isWorkshopsAddonActive } from '../../utils/workshopLogic';
-import { AppointmentStatus } from '../../types';
 import { ThemeToggleIconButton } from '../ui/ThemeToggleIconButton';
 import { PWAProfileInstallRow } from '../ui/PWAInstallPrompt';
 
@@ -63,8 +49,6 @@ export const BusinessSettingsHubPage: React.FC = () => {
     gallery,
     plans,
     appointments,
-    discountCodes,
-    campaigns,
     activePlanId,
     logoutUser,
     showToast,
@@ -102,67 +86,19 @@ export const BusinessSettingsHubPage: React.FC = () => {
 
   const metrics = useMemo(() => {
     const bizId = biz?.id;
-    const bizServices = bizId
-      ? services.filter((s) => s.businessId === bizId)
-      : services;
-    const bizSpecialists = bizId
-      ? specialists.filter((sp) => sp.businessId === bizId)
-      : specialists;
     const bizGallery = bizId
       ? gallery.filter((g) => g.businessId === bizId)
       : gallery;
-    const bizAppointments = bizId
-      ? appointments.filter(
-          (a) =>
-            a.businessId === bizId ||
-            a.businessSlug === biz?.slug ||
-            a.businessName === biz?.name
-        )
-      : appointments;
-
-    const confirmedOrDoneRevenue = bizAppointments
-      .filter(
-        (a) =>
-          a.status === AppointmentStatus.Confirmed ||
-          a.status === AppointmentStatus.Completed
-      )
-      .reduce(
-        (sum, a) =>
-          sum +
-          Math.max(0, (a.priceToman ?? 0) - (a.discountAmountToman ?? 0)),
-        0
-      );
-
-    const activeDiscountCount = discountCodes.filter((d) => {
-      if (bizId && d.businessId !== bizId) return false;
-      if (!d.isActive) return false;
-      if (d.expiresAtMs && d.expiresAtMs <= Date.now()) {
-        return false;
-      }
-      return true;
-    }).length;
 
     const incompleteStepIds = new Set(
       completionSummary.steps.filter((s) => !s.completed).map((s) => s.id)
     );
 
     return {
-      servicesCount: bizServices.length,
-      specialistsCount: bizSpecialists.length,
       galleryCount: bizGallery.length,
-      confirmedOrDoneRevenue,
-      activeDiscountCount,
       incompleteStepIds,
     };
-  }, [
-    biz,
-    services,
-    specialists,
-    gallery,
-    appointments,
-    discountCodes,
-    completionSummary.steps,
-  ]);
+  }, [biz, gallery, completionSummary.steps]);
 
   const handleCopyBookingLink = async () => {
     if (!businessSlug || typeof window === 'undefined') return;
@@ -179,25 +115,17 @@ export const BusinessSettingsHubPage: React.FC = () => {
     window.setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  const workshopsActive = useMemo(() => isWorkshopsAddonActive(biz), [biz]);
-
   const sections: HubCategorySection[] = [
     {
-      id: 'general',
-      title: 'عمومی',
+      id: 'account-brand',
+      title: 'حساب و هویت برند',
       rows: [
         {
           id: 'brand-info',
           to: '/app/profile',
-          label: 'اطلاعات برند و سالن',
+          label: 'پروفایل و امنیت حساب',
           icon: <Building2 className="w-[18px] h-[18px] text-[#0057FF]" />,
           attentionDot: metrics.incompleteStepIds.has('basic_location'),
-        },
-        {
-          id: 'account-security',
-          to: '/app/profile#security',
-          label: 'امنیت و رمز عبور حساب',
-          icon: <Lock className="w-[18px] h-[18px] text-[#0057FF]" />,
         },
         {
           id: 'brand-gallery',
@@ -210,73 +138,11 @@ export const BusinessSettingsHubPage: React.FC = () => {
               : undefined,
           attentionDot: metrics.incompleteStepIds.has('media_bio'),
         },
-        {
-          id: 'brand-stories',
-          to: '/app/story-maker',
-          label: 'استوری‌ساز و کمپین‌های ویژه',
-          icon: <Wand2 className="w-[18px] h-[18px] text-[#0057FF]" />,
-          metric: '۵ قالب آماده',
-        },
-        {
-          id: 'discounts',
-          to: '/app/discounts',
-          label: 'کدهای تخفیف خدمات',
-          icon: <Tag className="w-[18px] h-[18px] text-[#0057FF]" />,
-          metric:
-            metrics.activeDiscountCount > 0
-              ? `${toPersianDigits(metrics.activeDiscountCount)} فعال`
-              : undefined,
-        },
-        {
-          id: 'sms-club',
-          to: '/app/sms',
-          label: 'پیامک‌ها و اعلان‌های خودکار',
-          icon: <Megaphone className="w-[18px] h-[18px] text-[#0057FF]" />,
-        },
-        {
-          id: 'campaigns',
-          to: '/app/campaigns',
-          label: 'کمپین‌های تخفیف',
-          icon: <Sparkles className="w-[18px] h-[18px] text-[#0057FF]" />,
-          metric:
-            campaigns.length > 0
-              ? `${toPersianDigits(campaigns.length)} کمپین`
-              : undefined,
-        },
       ],
     },
     {
-      id: 'services',
-      title: 'خدمات و تیم',
-      rows: [
-        {
-          id: 'services-catalog',
-          to: '/app/services',
-          label: 'خدمات و تعرفه‌ها',
-          icon: <Scissors className="w-[18px] h-[18px] text-[#0057FF]" />,
-          metric: `${toPersianDigits(metrics.servicesCount)} خدمت`,
-          attentionDot: metrics.incompleteStepIds.has('services'),
-        },
-        {
-          id: 'staff',
-          to: '/app/staff',
-          label: 'متخصصان و تخصیص لاین',
-          icon: <Users className="w-[18px] h-[18px] text-[#0057FF]" />,
-          metric: `${toPersianDigits(metrics.specialistsCount)} متخصص`,
-          attentionDot: metrics.incompleteStepIds.has('specialists'),
-        },
-        {
-          id: 'workshops',
-          to: '/app/workshops',
-          label: 'دوره‌ها و ورکشاپ‌های آموزشی',
-          icon: <GraduationCap className="w-[18px] h-[18px] text-[#0057FF]" />,
-          metric: workshopsActive ? 'فعال' : 'افزونه ویژه',
-        },
-      ],
-    },
-    {
-      id: 'booking',
-      title: 'رزرو و زمان‌بندی',
+      id: 'booking-finance',
+      title: 'رزرو و امور مالی',
       rows: [
         {
           id: 'booking-rules',
@@ -285,28 +151,12 @@ export const BusinessSettingsHubPage: React.FC = () => {
           icon: <Settings className="w-[18px] h-[18px] text-[#0057FF]" />,
         },
         {
-          id: 'time-blocker',
-          to: '/app/time-blocker',
-          label: 'بستن ساعت و مرخصی',
-          icon: <Ban className="w-[18px] h-[18px] text-[#0057FF]" />,
-          metric:
-            (biz?.blockedTimeSlots?.filter((s) => s.isActive).length || 0) > 0
-              ? `${toPersianDigits(biz?.blockedTimeSlots?.filter((s) => s.isActive).length || 0)} بازه`
-              : undefined,
+          id: 'wallet-iban',
+          to: '/app/subscription',
+          label: 'کیف پول، شبا و تسویه',
+          icon: <CreditCard className="w-[18px] h-[18px] text-[#0057FF]" />,
+          attentionDot: metrics.incompleteStepIds.has('financial_info'),
         },
-        {
-          id: 'working-hours',
-          to: '/app/working-hours',
-          label: 'روزها و ساعات کاری',
-          icon: <CalendarClock className="w-[18px] h-[18px] text-[#0057FF]" />,
-          attentionDot: metrics.incompleteStepIds.has('working_hours'),
-        },
-      ],
-    },
-    {
-      id: 'finance',
-      title: 'بانک و مالی',
-      rows: [
         {
           id: 'subscription-plans',
           to: '/app/subscription?tab=plans',
@@ -321,23 +171,12 @@ export const BusinessSettingsHubPage: React.FC = () => {
               : `${toPersianDigits(quotaStatus.remainingBookingsCount)} نوبت`,
           attentionDot: quotaStatus.isQuotaExhausted,
         },
-        {
-          id: 'wallet-iban',
-          to: '/app/subscription',
-          label: 'کیف پول، شبا و تسویه',
-          icon: <CreditCard className="w-[18px] h-[18px] text-[#0057FF]" />,
-          attentionDot: metrics.incompleteStepIds.has('financial_info'),
-        },
-        {
-          id: 'analytics',
-          to: '/app/analytics',
-          label: 'گزارش درآمد و دخل روزانه',
-          icon: <BarChart3 className="w-[18px] h-[18px] text-[#0057FF]" />,
-          metric:
-            metrics.confirmedOrDoneRevenue > 0
-              ? formatPriceToman(metrics.confirmedOrDoneRevenue)
-              : undefined,
-        },
+      ],
+    },
+    {
+      id: 'growth-support',
+      title: 'رشد و پشتیبانی',
+      rows: [
         {
           id: 'sponsored',
           to: '/app/sponsored',
@@ -345,23 +184,11 @@ export const BusinessSettingsHubPage: React.FC = () => {
           icon: <Sparkles className="w-[18px] h-[18px] text-[#0057FF]" />,
           metric: biz?.isSponsored ? 'فعال' : undefined,
         },
-      ],
-    },
-    {
-      id: 'support',
-      title: 'پشتیبانی و راهنما',
-      rows: [
         {
           id: 'help-center',
           to: '/help',
           label: 'مرکز راهنما و سوالات متداول',
           icon: <HelpCircle className="w-[18px] h-[18px] text-[#0057FF]" />,
-        },
-        {
-          id: 'public-home',
-          to: '/intro',
-          label: 'صفحه اصلی تایم‌تو',
-          icon: <Home className="w-[18px] h-[18px] text-[#0057FF]" />,
         },
       ],
     },
@@ -372,7 +199,7 @@ export const BusinessSettingsHubPage: React.FC = () => {
       data-testid="business-settings-hub-page"
       className="max-w-[680px] mx-auto space-y-5 pb-4"
     >
-      {/* کارت خلاصه برند و ویرایش اطلاعات */}
+      {/* کارت خلاصه برند */}
       <section className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E2E8F0] dark:border-slate-800 p-4 shadow-2xs transition-colors">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -400,13 +227,6 @@ export const BusinessSettingsHubPage: React.FC = () => {
                   @{businessSlug}
                 </p>
               ) : null}
-              <Link
-                to="/app/profile"
-                className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] hover:underline pt-0.5"
-              >
-                <Edit3 className="w-3 h-3" />
-                <span>ویرایش اطلاعات</span>
-              </Link>
             </div>
           </div>
 

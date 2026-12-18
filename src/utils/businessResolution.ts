@@ -284,6 +284,7 @@ export function evaluateBusinessOwnerRouteAccess(params: {
   currentBusiness: BusinessItem | null;
   businesses: BusinessItem[];
   isLoadingInitialData: boolean;
+  isWorkspaceSyncing?: boolean;
   isLoggingOut: boolean;
   dataMode: 'real' | 'mock';
 }): BusinessOwnerRouteDecision {
@@ -292,6 +293,7 @@ export function evaluateBusinessOwnerRouteAccess(params: {
     currentBusiness,
     businesses,
     isLoadingInitialData,
+    isWorkspaceSyncing = false,
     isLoggingOut,
     dataMode,
   } = params;
@@ -322,15 +324,11 @@ export function evaluateBusinessOwnerRouteAccess(params: {
       !authUser.roles.includes('BUSINESS_OWNER')
   );
 
-  const hasCachedBusinessContext = Boolean(
-    authUser &&
-      (isSuperAdmin ||
-        isCompleted ||
-        isStaffMemberOnly ||
-        businesses.some((b) => doesBusinessBelongToUser(b, authUser)))
+  const hasAuthoritativePanelContext = Boolean(
+    authUser && (isSuperAdmin || isCompleted || isStaffMemberOnly)
   );
 
-  if (isLoadingInitialData && !hasCachedBusinessContext) {
+  if ((isLoadingInitialData || isWorkspaceSyncing) && !hasAuthoritativePanelContext) {
     return 'LOADING';
   }
 

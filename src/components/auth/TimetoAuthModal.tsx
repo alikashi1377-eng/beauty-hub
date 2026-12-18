@@ -94,6 +94,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
     authUser,
     adminUsers,
     businesses,
+    isUserBusinessOnboardingCompleted,
     customers,
     requestOtpLogin,
     verifyOtpLogin,
@@ -627,11 +628,19 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
         (user.isPlatformAdmin && user.roles.includes('PLATFORM_ADMIN')) ||
         normalizedPhone === '09138201042';
       const isBizOwner = user.roles.includes('BUSINESS_OWNER');
-      const dest = resolvePostAuthDestination({
+      let dest = resolvePostAuthDestination({
         redirectTo,
         isPlatformAdmin: isSuperAdmin,
         isBusinessOwner: isBizOwner,
       });
+      if (
+        isBizOwner &&
+        !isSuperAdmin &&
+        (!dest || dest.startsWith('/app')) &&
+        !isUserBusinessOnboardingCompleted(user)
+      ) {
+        dest = '/business/onboarding';
+      }
       finishWithWelcomeRedirect(dest);
     } catch (err) {
       setError(
@@ -865,11 +874,20 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
           return;
         }
 
-        const dest = resolvePostAuthDestination({
+        let dest = resolvePostAuthDestination({
           redirectTo,
           isPlatformAdmin: roleChoice === 'CUSTOMER' ? false : isSuperAdmin,
           isBusinessOwner: roleChoice === 'CUSTOMER' ? false : isBiz,
         });
+        if (
+          isBiz &&
+          roleChoice !== 'CUSTOMER' &&
+          !isSuperAdmin &&
+          (!dest || dest.startsWith('/app')) &&
+          !isUserBusinessOnboardingCompleted(user)
+        ) {
+          dest = '/business/onboarding';
+        }
         finishWithWelcomeRedirect(dest);
         return;
       }

@@ -1,8 +1,13 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Bell, Check } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
 import { toPersianDigits } from '../../utils/formatters';
+import {
+  isBusinessWelcomeNotice,
+  normalizePlatformBusinessNotice,
+} from '../../utils/businessNotifications';
 import {
   AddStoryCircleButton,
   DEFAULT_STORY_COVER_URL,
@@ -94,35 +99,68 @@ export const BusinessStoriesBar: React.FC = () => {
           </div>
 
           <div className="space-y-2">
-            {unreadAdminNotices.slice(0, 4).map((notice) => (
-              <div
-                key={notice.id}
-                className="p-3 rounded-2xl bg-[#EFF6FF]/75 border border-[#BFDBFE] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
-              >
-                <div className="space-y-0.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-extrabold text-[#061138]">
-                      {notice.title}
-                    </span>
-                    <span className="text-[10px] text-[#64748B]">
-                      {notice.createdAtJalali}
-                    </span>
-                  </div>
-                  <p className="text-xs leading-relaxed text-[#334155]">
-                    {notice.message}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => markPlatformBusinessNoticeRead(notice.id, bizId)}
-                  className="inline-flex items-center justify-center gap-1 px-3.5 py-1.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] font-extrabold shrink-0 cursor-pointer transition-colors"
+            {unreadAdminNotices.slice(0, 4).map((rawNotice) => {
+              const notice = normalizePlatformBusinessNotice(rawNotice);
+              const isWelcome = isBusinessWelcomeNotice(notice);
+              return (
+                <div
+                  key={notice.id}
+                  className="p-3 rounded-2xl bg-[#EFF6FF]/75 border border-[#BFDBFE] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>خواندم</span>
-                </button>
-              </div>
-            ))}
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-extrabold text-[#061138]">
+                        {notice.title}
+                      </span>
+                      <span className="text-[10px] text-[#64748B]">
+                        {notice.createdAtJalali}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-[#334155]">
+                      {notice.message}
+                    </p>
+                    {isWelcome ? (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-[#475569]">
+                        <span className="font-bold">شروع سریع:</span>
+                        <Link
+                          to="/app/discounts"
+                          className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap"
+                        >
+                          کد تخفیف
+                        </Link>
+                        <span aria-hidden="true" className="text-[#94A3B8]">
+                          ·
+                        </span>
+                        <Link
+                          to="/app/story-maker"
+                          className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap"
+                        >
+                          استوری‌ساز
+                        </Link>
+                        <span aria-hidden="true" className="text-[#94A3B8]">
+                          ·
+                        </span>
+                        <Link
+                          to="/app/campaigns"
+                          className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap"
+                        >
+                          کمپین تخفیف
+                        </Link>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => markPlatformBusinessNoticeRead(notice.id, bizId)}
+                    className="inline-flex items-center justify-center gap-1 px-3.5 py-1.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] font-extrabold shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>خواندم</span>
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </section>
       ) : null}

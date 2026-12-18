@@ -264,4 +264,57 @@ test('evaluateBusinessOwnerRouteAccess allows owner into /app if any owned busin
   assert.equal(decision, 'ALLOW');
 });
 
+test('evaluateBusinessOwnerRouteAccess waits with LOADING when stale cached business appears incomplete while workspace is still syncing', () => {
+  const ownerUser: AuthenticatedSessionUser = {
+    sessionId: 'sess-owner-stale',
+    userId: 'user-owner-stale',
+    fullName: 'سارا محمدی',
+    phone: '09137778899',
+    defaultCity: 'اصفهان',
+    roles: ['CUSTOMER', 'BUSINESS_OWNER'],
+    isPlatformAdmin: false,
+    businessMemberships: [
+      {
+        businessId: 'biz-stale-1',
+        businessUuid: 'biz-stale-1',
+        businessSlug: 'sara-salon',
+        memberRole: 'OWNER',
+      },
+    ],
+  };
+
+  const staleIncompleteBiz: BusinessItem = {
+    ...otherOwnerBusiness,
+    id: 'biz-stale-1',
+    slug: 'sara-salon',
+    ownerPhone: '09137778899',
+    phoneDisplay: '09137778899',
+    address: '',
+    workingHoursConfigured: false,
+  };
+
+  const decisionWhileSyncing = evaluateBusinessOwnerRouteAccess({
+    authUser: ownerUser,
+    currentBusiness: staleIncompleteBiz,
+    businesses: [staleIncompleteBiz],
+    isLoadingInitialData: false,
+    isWorkspaceSyncing: true,
+    isLoggingOut: false,
+    dataMode: 'real',
+  });
+  assert.equal(decisionWhileSyncing, 'LOADING');
+
+  const decisionAfterSyncComplete = evaluateBusinessOwnerRouteAccess({
+    authUser: ownerUser,
+    currentBusiness: staleIncompleteBiz,
+    businesses: [staleIncompleteBiz],
+    isLoadingInitialData: false,
+    isWorkspaceSyncing: false,
+    isLoggingOut: false,
+    dataMode: 'real',
+  });
+  assert.equal(decisionAfterSyncComplete, 'REDIRECT_ONBOARDING');
+});
+
+
 

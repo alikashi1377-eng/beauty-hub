@@ -63,6 +63,11 @@ import {
   isLightweightMarketingRoute,
 } from '../utils/landingRedirectLogic';
 import {
+  BUSINESS_WELCOME_NOTICE_MESSAGE,
+  BUSINESS_WELCOME_NOTICE_TITLE,
+  normalizePlatformBusinessNotice,
+} from '../utils/businessNotifications';
+import {
   AdPackageItem,
   AdminNotificationItem,
   AdminNotificationSettings,
@@ -274,6 +279,10 @@ interface PrototypeDataContextValue {
   dataMode: 'mock' | 'real';
   databaseError: string | null;
   isLoadingInitialData: boolean;
+  isBusinessWorkspaceLoading: boolean;
+  isUserBusinessOnboardingCompleted: (
+    user?: AuthenticatedSessionUser | null
+  ) => boolean;
   authUser: AuthenticatedSessionUser | null;
   isLoggingOut: boolean;
   ownedBusinessId: string | null;
@@ -871,6 +880,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const [isLoadingInitialData, setIsLoadingInitialData] = useState<boolean>(
     () => !shouldSkipInitialBootstrapAtBoot() && !hasWarmBootCache
   );
+  const [isBusinessWorkspaceLoading, setIsBusinessWorkspaceLoading] =
+    useState<boolean>(() => {
+      if (typeof window === 'undefined') return false;
+      if (shouldSkipInitialBootstrapAtBoot()) return false;
+      try {
+        const savedRaw = window.localStorage.getItem(PERSISTED_SESSION_USER_KEY);
+        const savedUser = savedRaw ? (JSON.parse(savedRaw) as AuthenticatedSessionUser) : null;
+        const hasOwnerIntent = Boolean(
+          (savedUser?.roles && savedUser.roles.includes('BUSINESS_OWNER')) ||
+            window.localStorage.getItem('timeto_owned_business_id_v1')
+        );
+        return hasOwnerIntent;
+      } catch {
+        return false;
+      }
+    });
   const hasHydratedFullDataRef = useRef<boolean>(false);
   const isHydratingFullDataRef = useRef<boolean>(false);
   const logoutEpochRef = useRef<number>(0);
@@ -1530,9 +1555,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   };
 
-  const [businesses, setBusinesses] = useState<BusinessItem[]>(
+  const [businesses, setBusinessesState] = useState<BusinessItem[]>(
     () => initialRealSnapshot?.businesses ?? []
   );
+  const businessesRef = useRef<BusinessItem[]>(businesses);
+  const setBusinesses: React.Dispatch<React.SetStateAction<BusinessItem[]>> = (
+    updater
+  ) => {
+    setBusinessesState((prev) => {
+      const next =
+        typeof updater === 'function'
+          ? (updater as (p: BusinessItem[]) => BusinessItem[])(prev)
+          : updater;
+      businessesRef.current = next;
+      return next;
+    });
+  };
   const [affiliations, setAffiliations] = useState<
     BusinessSpecialistAffiliation[]
   >(() => {
@@ -2195,7 +2233,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       );
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map((item) => normalizePlatformBusinessNotice(item));
+        }
       }
     } catch {
       // ignore
@@ -2464,6 +2504,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       shouldCustomerBootstrapOverwriteAppointments(currentUser.roles);
     const isOwner = currentUser.roles.includes('BUSINESS_OWNER');
     const isAdmin = currentUser.roles.includes('PLATFORM_ADMIN');
+    if (isOwner) {
+      setIsBusinessWorkspaceLoading(true);
+    }
+    try {
 
     // اجرای همزمان درخواست‌های نقش‌های کاربر به‌جای زنجیره پشت‌سرهم برای سرعت بیشتر
     const [meOutcome, walletOutcome, wsOutcome, adminOutcome, myWorkshopsOutcome] =
@@ -2789,6 +2833,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             'warning'
           );
         }
+      }
+    }
+    } finally {
+      if (isOwner) {
+        setIsBusinessWorkspaceLoading(false);
       }
     }
   };
@@ -3161,7 +3210,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           setPlatformBusinessNotices(() => {
             const byId = new Map<string, PlatformBusinessNoticeItem>();
             for (const n of resolvedNotices || []) {
-              if (n && n.id) byId.set(n.id, n);
+              if (n && n.id) byId.set(n.id, normalizePlatformBusinessNotice(n));
             }
             const merged = applyLocalReadNotices(Array.from(byId.values()));
             try {
@@ -3320,6 +3369,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               customerPhone: effectiveUser.phone || prev.customerPhone,
             }));
             // رندر صفحه را معطل دریافت داده‌های ثانویه (نوبت‌ها/کیف پول) نکنیم
+            if (effectiveUser.roles.includes('BUSINESS_OWNER')) {
+              setIsBusinessWorkspaceLoading(true);
+            } else {
+              setIsBusinessWorkspaceLoading(false);
+            }
             setIsLoadingInitialData(false);
             void loadAuthenticatedRoleData(effectiveUser, nextServices);
           } else {
@@ -3340,6 +3394,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             }
             setAuthUser(null);
             setOwnedBusinessId(null);
+            setIsBusinessWorkspaceLoading(false);
           }
         } else {
           const err = sessionStatusResult.error;
@@ -3354,13 +3409,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               }
             }
             setAuthUser(null);
+            setIsBusinessWorkspaceLoading(false);
           } else {
             setAuthUser(localPersistedUser);
+            if (localPersistedUser.roles.includes('BUSINESS_OWNER')) {
+              setIsBusinessWorkspaceLoading(true);
+            } else {
+              setIsBusinessWorkspaceLoading(false);
+            }
             setIsLoadingInitialData(false);
             void loadAuthenticatedRoleData(localPersistedUser, nextServices);
           }
         }
       } else if (response.mode === 'mock') {
+        setIsBusinessWorkspaceLoading(false);
         clearRealBootstrapSnapshot();
         setDataMode('mock');
         setDatabaseError(null);
@@ -3460,10 +3522,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           }));
         }
       } else {
+        setIsBusinessWorkspaceLoading(false);
         setDataMode('real');
         setDatabaseError('پاسخ سرور نامعتبر است؛ به داده‌های آزمایشی بازگشت داده نمی‌شود.');
       }
     } catch (err) {
+      setIsBusinessWorkspaceLoading(false);
       const errorMessage =
         err instanceof ApiClientError || err instanceof Error
           ? err.message
@@ -4584,9 +4648,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         sendPlatformBusinessNotice({
           targetBusinessId: newBizId,
           targetBusinessName: salonName,
-          title: 'خوش آمدید! تکمیل پروفایل و تایید قرارداد جهت نمایش عمومی الزامی است',
-          message:
-            'کسب‌وکار شما ثبت اولیه شد. تا زمان تکمیل گام‌های الزامی (۱. آدرس و موقعیت نقشه، ۲. حداقل یک خدمت، ۳. ساعت کاری، ۴. معرفی متخصص، و ۵. ثبت شبا + تیک تایید مفاد قرارداد همکاری)، پروفایل شما در ویترین عمومی نمایش داده نمی‌شود.',
+          title: BUSINESS_WELCOME_NOTICE_TITLE,
+          message: BUSINESS_WELCOME_NOTICE_MESSAGE,
         });
 
         try {
@@ -11783,6 +11846,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         fallbackBiz?.address?.trim() ||
         'اصفهان، مرکز شهر',
       slug: onboardingDraft.slug?.trim() || fallbackBiz?.slug || '',
+      workingHours:
+        Array.isArray(onboardingDraft.workingHours) &&
+        onboardingDraft.workingHours.length > 0
+          ? onboardingDraft.workingHours
+          : fallbackBiz?.workingHours && fallbackBiz.workingHours.length > 0
+            ? fallbackBiz.workingHours
+            : INITIAL_ONBOARDING_DRAFT.workingHours,
     };
 
     const persistStickyWorkingHours = (
@@ -11896,6 +11966,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             : b
         );
         setBusinesses(hydratedBusinesses);
+        writeRealBootstrapSnapshot({
+          businesses: hydratedBusinesses,
+          services:
+            Array.isArray(res.data.services) && res.data.services.length > 0
+              ? applySavedServiceSortOrder(res.data.services)
+              : services,
+          specialists:
+            Array.isArray(res.data.specialists) &&
+            res.data.specialists.length > 0
+              ? res.data.specialists
+              : specialists,
+          categories: res.data.categories,
+          reviews,
+          gallery,
+          plans,
+        });
         if (Array.isArray(res.data.services) && res.data.services.length > 0) {
           setServices(applySavedServiceSortOrder(res.data.services));
         }
@@ -11977,9 +12063,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         return true;
       } catch {
         // تلاش پشتیبان برای ثبت مستقیم در پروفایل کسب‌وکار موجود سرور تا همگام‌سازی بعدی آن را پاک نکند
-        if (fallbackBiz && !/^biz-(owner|onb)-/.test(fallbackBiz.id)) {
+        const serverOwnedTarget =
+          (fallbackBiz && !/^biz-(owner|onb)-/.test(fallbackBiz.id)
+            ? fallbackBiz
+            : null) ||
+          (authUserRef.current
+            ? businessesRef.current.find(
+                (b) =>
+                  doesBusinessBelongToUser(b, authUserRef.current!) &&
+                  !/^biz-(owner|onb)-/.test(b.id)
+              )
+            : null);
+        if (serverOwnedTarget) {
           try {
-            await realApiClient.updateBusinessProfile(fallbackBiz.id, {
+            await realApiClient.updateBusinessProfile(serverOwnedTarget.id, {
               name: effectiveOnboardingDraft.businessName,
               city: effectiveOnboardingDraft.city,
               neighborhood: effectiveOnboardingDraft.neighborhood,
@@ -14747,12 +14844,26 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return () => window.clearInterval(timer);
     }, [authUser, appointments, workshopRegistrations, workshops]);
 
+    const isUserBusinessOnboardingCompleted = (
+      userArg?: AuthenticatedSessionUser | null
+    ): boolean => {
+      const targetUser = userArg ?? authUserRef.current;
+      if (!targetUser) return false;
+      return businessesRef.current.some(
+        (b) =>
+          doesBusinessBelongToUser(b, targetUser) &&
+          isBusinessOnboardingComplete(b)
+      );
+    };
+
     return (
       <PrototypeDataContext.Provider
         value={{
           dataMode,
           databaseError,
           isLoadingInitialData,
+          isBusinessWorkspaceLoading,
+          isUserBusinessOnboardingCompleted,
           authUser,
           isLoggingOut,
           ownedBusinessId,

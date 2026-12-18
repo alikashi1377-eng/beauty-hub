@@ -110,6 +110,10 @@ export const SETTINGS_HUB_SUBPAGE_META: Record<
     category: 'افزونه‌های تخصصی',
     title: 'دوره‌ها و ورکشاپ‌های آموزشی',
   },
+  '/app/customers': {
+    category: 'مشتریان',
+    title: 'مدیریت مشتریان',
+  },
   '/app/settings': {
     category: 'رزرو و زمان‌بندی',
     title: 'قوانین و تنظیمات رزرو',
@@ -612,8 +616,21 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
  */
 export const BusinessCategorySubTabs: React.FC = () => {
   const location = useLocation();
+  const navigate = useNavigate();
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/app';
   const activeGroup = resolveActiveBusinessGroup(normalizedPath);
+
+  const handleBackToPreviousSection = (
+    e: React.MouseEvent<HTMLAnchorElement>
+  ) => {
+    if (
+      typeof window !== 'undefined' &&
+      ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0
+    ) {
+      e.preventDefault();
+      navigate(-1);
+    }
+  };
 
   // نوار بازگشت مینیمال برای زیرصفحه‌های داخل بخش «تنظیمات و مدیریت» در موبایل
   // صفحه استوری‌ساز هدر کپسولی مرحله‌ای اختصاصی خود را دارد؛ پس هدر تکراری بالا را نمایش نمی‌دهیم
@@ -624,7 +641,10 @@ export const BusinessCategorySubTabs: React.FC = () => {
     return null;
   }
 
-  if (activeGroup.id === 'more' && normalizedPath !== '/app/more') {
+  if (
+    (activeGroup.id === 'more' && normalizedPath !== '/app/more') ||
+    normalizedPath === '/app/customers'
+  ) {
     let meta = SETTINGS_HUB_SUBPAGE_META[normalizedPath];
     if (normalizedPath === '/app/marketing') {
       const tab = new URLSearchParams(location.search).get('tab')?.toLowerCase();
@@ -646,8 +666,9 @@ export const BusinessCategorySubTabs: React.FC = () => {
       >
         <div className="max-w-[680px] mx-auto bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-full border border-[#E8EEF6] dark:border-slate-800 shadow-[0_6px_20px_-14px_rgba(6,17,56,0.1)] px-3 py-1.5 flex items-center justify-between gap-2 transition-colors">
           <Link
-            to="/app/more"
-            aria-label="بازگشت به تنظیمات"
+            to="/app"
+            onClick={handleBackToPreviousSection}
+            aria-label="بازگشت به بخش قبل"
             className="w-9 h-9 rounded-full flex items-center justify-center text-[#475569] dark:text-slate-300 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 hover:text-[#061138] dark:hover:text-white active:bg-[#E0ECFF] transition-colors shrink-0"
           >
             <ChevronRight className="w-5 h-5" />

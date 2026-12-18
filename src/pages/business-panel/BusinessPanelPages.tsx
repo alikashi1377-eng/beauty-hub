@@ -6686,6 +6686,17 @@ export const BusinessCustomersPage: React.FC = () => {
         ]}
       />
 
+      <div className="hidden lg:flex items-center justify-between gap-3 pb-2.5 border-b border-[#E2E8F0] dark:border-slate-800">
+        <div className="min-w-0">
+          <h1 className="text-base font-black text-[#061138] dark:text-white">
+            مدیریت مشتریان
+          </h1>
+          <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+            مشتریان حضوری و آنلاین خود را مدیریت کنید
+          </p>
+        </div>
+      </div>
+
       {/* نوار جمع‌وجور آمار کل + وفادار و جست‌وجوی سریع مشتریان */}
       <div className="grid grid-cols-2 md:grid-cols-12 gap-2 sm:gap-3 items-stretch">
         <div className="md:col-span-3 rounded-2xl bg-white border border-[#E2E8F0] px-3 py-2 sm:py-2.5 flex items-center justify-between gap-2">
@@ -13573,7 +13584,7 @@ export const BusinessAnalyticsPage: React.FC = () => {
 /** ۱۲. اطلاعات بانکی (شبا/کارت) و تعیین درصد بیعانه (/app/subscription) */
 export const BusinessSubscriptionPage: React.FC = () => {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const showPlansView = searchParams.get('tab') === 'plans';
 
   const {
@@ -13603,19 +13614,6 @@ export const BusinessSubscriptionPage: React.FC = () => {
   const [bankAccountHolder, setBankAccountHolder] = useState(
     currentBiz?.bankAccountHolder ?? ''
   );
-  const [depositPercentRule, setDepositPercentRule] = useState<number>(() =>
-    normalizeDepositPercent(currentBiz?.depositPercent)
-  );
-  const [cancellationDeadlineHours, setCancellationDeadlineHours] =
-    useState<number>(currentBiz?.cancellationDeadlineHours ?? 24);
-  const [lateCancellationPenaltyPercent, setLateCancellationPenaltyPercent] =
-    useState<number>(currentBiz?.lateCancellationPenaltyPercent ?? 30);
-  const [minAdvanceNoticeMinutes, setMinAdvanceNoticeMinutes] = useState<number>(
-    currentBiz?.minAdvanceNoticeMinutes ?? 60
-  );
-  const [maxFutureBookingDays, setMaxFutureBookingDays] = useState<number>(
-    currentBiz?.maxFutureBookingDays ?? 30
-  );
   const [validationError, setValidationError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [referralInput, setReferralInput] = useState('');
@@ -13636,13 +13634,6 @@ export const BusinessSubscriptionPage: React.FC = () => {
     setBankCardNumber(currentBiz.bankCardNumber ?? '');
     setBankShebaNumber(currentBiz.bankShebaNumber ?? '');
     setBankAccountHolder(currentBiz.bankAccountHolder ?? '');
-    setDepositPercentRule(normalizeDepositPercent(currentBiz.depositPercent));
-    setCancellationDeadlineHours(currentBiz.cancellationDeadlineHours ?? 24);
-    setLateCancellationPenaltyPercent(
-      currentBiz.lateCancellationPenaltyPercent ?? 30
-    );
-    setMinAdvanceNoticeMinutes(currentBiz.minAdvanceNoticeMinutes ?? 60);
-    setMaxFutureBookingDays(currentBiz.maxFutureBookingDays ?? 30);
   }, [currentBiz?.id]);
 
   if (!currentBiz) {
@@ -13727,21 +13718,15 @@ export const BusinessSubscriptionPage: React.FC = () => {
       return;
     }
 
-    const safeDepositPercent = normalizeDepositPercent(depositPercentRule);
     const updatedBizSnapshot = {
       ...currentBiz,
       bankCardNumber: cleanCardDigits || undefined,
       bankShebaNumber: `IR${cleanShebaDigits}`,
       bankAccountHolder: bankAccountHolder.trim() || undefined,
       depositEnabled: true,
-      depositPercent: safeDepositPercent,
       contractAccepted: true,
       contractAcceptedAtJalali:
         currentBiz.contractAcceptedAtJalali || '۱۴۰۵/۰۸/۲۴',
-      cancellationDeadlineHours,
-      lateCancellationPenaltyPercent,
-      minAdvanceNoticeMinutes,
-      maxFutureBookingDays,
     };
 
     const isReadyNow = computeBusinessProfileCompletion({
@@ -13769,13 +13754,8 @@ export const BusinessSubscriptionPage: React.FC = () => {
         bankShebaNumber: updatedBizSnapshot.bankShebaNumber,
         bankAccountHolder: updatedBizSnapshot.bankAccountHolder,
         depositEnabled: true,
-        depositPercent: safeDepositPercent,
         contractAccepted: true,
         contractAcceptedAtJalali: updatedBizSnapshot.contractAcceptedAtJalali,
-        cancellationDeadlineHours,
-        lateCancellationPenaltyPercent,
-        minAdvanceNoticeMinutes,
-        maxFutureBookingDays,
         ...trialStartFields,
       },
       { silentToast: true }
@@ -13807,12 +13787,12 @@ export const BusinessSubscriptionPage: React.FC = () => {
     }
 
     if (cameFromDashboardSetup) {
-      showToast('اطلاعات بانکی و درصد بیعانه ذخیره شد ✓');
+      showToast('اطلاعات بانکی ذخیره شد ✓');
       setTimeout(() => navigate('/app'), 250);
       return;
     }
 
-    showToast('اطلاعات بانکی و درصد بیعانه با موفقیت ذخیره شد ✓');
+    showToast('اطلاعات بانکی با موفقیت ذخیره شد ✓');
   };
 
   const activeReferralOwner: ResolvedReferralOwner | null = useMemo(() => {
@@ -13919,18 +13899,6 @@ export const BusinessSubscriptionPage: React.FC = () => {
               : 'شبا و تعیین بیعانه',
           },
         ]}
-        actions={
-          showPlansView ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setSearchParams({})}
-            >
-              <span>بازگشت به تنظیمات شبا و بیعانه ←</span>
-            </Button>
-          ) : null
-        }
       />
 
       {showPlansView ? (
@@ -14728,236 +14696,23 @@ export const BusinessSubscriptionPage: React.FC = () => {
               </FormField>
             </div>
 
-            {/* بخش ۲: درصد بیعانه آنلاین */}
-            <div className="p-4 sm:p-6 border-t border-[#F0EBF9] space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[11px] font-extrabold text-[#7C3AED]">
-                    ۲
-                  </span>
-                  <span className="text-[#D4C9E8]">·</span>
-                  <h3 className="text-sm font-black text-[#1E1433]">
-                    درصد بیعانه آنلاین
-                  </h3>
-                  <ClickPopover
-                    iconOnly
-                    tone="blue"
-                    title="نحوه محاسبه بیعانه آنلاین"
-                  >
-                    <p>
-                      مشتری هنگام رزرو این درصد از مبلغ خدمت را آنلاین می‌پردازد تا حضورش قطعی شود و وقت شما نسوزد؛ مابقی مبلغ پس از انجام کار در سالن دریافت می‌شود.
-                    </p>
-                  </ClickPopover>
-                </div>
-                <span className="text-xs font-black text-[#5B21B6] tabular-nums shrink-0">
-                  {toPersianDigits(depositPercentRule)}٪ فعال
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {ALLOWED_DEPOSIT_PERCENTS.map((pct) => {
-                  const isSelected = depositPercentRule === pct;
-                  const subtitleMap: Record<number, string> = {
-                    20: 'حداقل',
-                    30: 'متعادل · پیشنهادی',
-                    50: 'نصف مبلغ',
-                    100: 'پرداخت کامل',
-                  };
-                  return (
-                    <button
-                      key={pct}
-                      id={`sub-deposit-preset-${pct}`}
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() => {
-                        setDepositPercentRule(pct);
-                        updateBusinessProfile(currentBiz.id, {
-                          depositEnabled: true,
-                          depositPercent: pct,
-                        });
-                      }}
-                      className={`relative p-3 rounded-2xl border text-center transition-all cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#FAF8FF] border-[#6D28D9] ring-1 ring-[#6D28D9]/20'
-                          : 'bg-white border-[#E6E0F5] hover:border-[#C4B5FD] hover:bg-[#FCFBFF]'
-                      }`}
-                    >
-                      {isSelected ? (
-                        <span className="w-4 h-4 rounded-full bg-[#6D28D9] text-white flex items-center justify-center absolute top-2 left-2">
-                          <Check className="w-2.5 h-2.5" />
-                        </span>
-                      ) : null}
-                      <p
-                        className={`text-base font-black tabular-nums ${
-                          isSelected ? 'text-[#5B21B6]' : 'text-[#1E1433]'
-                        }`}
-                      >
-                        {toPersianDigits(pct)}٪
-                      </p>
-                      <p className="text-[11px] font-bold text-[#7D6B99] mt-0.5">
-                        {subtitleMap[pct] || ''}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* بخش ۳: قوانین لغو و بازگشت بیعانه */}
-            <div className="p-4 sm:p-6 border-t border-[#F0EBF9] space-y-4">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-extrabold text-[#7C3AED]">
-                  ۳
-                </span>
-                <span className="text-[#D4C9E8]">·</span>
-                <h3 className="text-sm font-black text-[#1E1433]">
-                  قوانین لغو نوبت
-                </h3>
-                <ClickPopover
-                  iconOnly
-                  tone="blue"
-                  title="قانون لغو و عودت خودکار بیعانه"
-                >
-                  <p>
-                    اگر مشتری پیش از مهلت تعیین‌شده نوبت را لغو کند، ۱۰۰٪ بیعانه به کیف پول او برمی‌گردد. در لغو دیرهنگام، درصد خسارت انتخابی شما به نفع سالن کسر و مابقی به کیف پول مشتری عودت داده می‌شود.
-                  </p>
-                </ClickPopover>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <FormField
-                  id="sub-cancel-deadline"
-                  label="مهلت لغو رایگان"
-                >
-                  <Select
-                    id="sub-cancel-deadline"
-                    value={String(cancellationDeadlineHours)}
-                    onChange={(e) => {
-                      const hrs = Number(e.target.value);
-                      setCancellationDeadlineHours(hrs);
-                      updateBusinessProfile(currentBiz.id, {
-                        cancellationDeadlineHours: hrs,
-                      });
-                    }}
-                    options={[
-                      { value: '3', label: 'تا ۳ ساعت قبل از نوبت' },
-                      { value: '6', label: 'تا ۶ ساعت قبل از نوبت' },
-                      { value: '12', label: 'تا ۱۲ ساعت قبل از نوبت' },
-                      {
-                        value: '24',
-                        label: 'تا ۲۴ ساعت قبل (پیشنهادی)',
-                      },
-                      { value: '48', label: 'تا ۴۸ ساعت قبل از نوبت' },
-                    ]}
-                  />
-                </FormField>
-
-                <FormField
-                  id="sub-late-penalty"
-                  label="جریمه لغو دیرهنگام"
-                >
-                  <Select
-                    id="sub-late-penalty"
-                    value={String(lateCancellationPenaltyPercent)}
-                    onChange={(e) => {
-                      const pen = Number(e.target.value);
-                      setLateCancellationPenaltyPercent(pen);
-                      updateBusinessProfile(currentBiz.id, {
-                        lateCancellationPenaltyPercent: pen,
-                      });
-                    }}
-                    options={[
-                      {
-                        value: '0',
-                        label: 'بدون جریمه (بازگشت کامل)',
-                      },
-                      {
-                        value: '30',
-                        label: 'کسر ۳۰٪ برای سالن',
-                      },
-                      {
-                        value: '50',
-                        label: 'کسر ۵۰٪ برای سالن',
-                      },
-                      {
-                        value: '100',
-                        label: 'عدم بازگشت بیعانه (کل بیعانه برای سالن)',
-                      },
-                    ]}
-                  />
-                </FormField>
-
-                <FormField
-                  id="sub-min-advance-notice"
-                  label="حداقل فاصله زمانی مجاز قبل از نوبت"
-                >
-                  <Select
-                    id="sub-min-advance-notice"
-                    value={String(minAdvanceNoticeMinutes)}
-                    onChange={(e) => {
-                      const mins = Number(e.target.value);
-                      setMinAdvanceNoticeMinutes(mins);
-                      updateBusinessProfile(currentBiz.id, {
-                        minAdvanceNoticeMinutes: mins,
-                      });
-                    }}
-                    options={[
-                      { value: '0', label: 'رزرو آنی (بدون محدودیت)' },
-                      { value: '30', label: 'حداقل ۳۰ دقیقه قبل از نوبت' },
-                      { value: '60', label: 'حداقل ۱ ساعت قبل از نوبت (پیشنهادی)' },
-                      { value: '120', label: 'حداقل ۲ ساعت قبل از نوبت' },
-                      { value: '240', label: 'حداقل ۴ ساعت قبل از نوبت' },
-                      { value: '360', label: 'حداقل ۶ ساعت قبل از نوبت' },
-                      { value: '720', label: 'حداقل ۱۲ ساعت قبل از نوبت' },
-                      { value: '1440', label: 'حداقل ۲۴ ساعت قبل از نوبت' },
-                      { value: '2880', label: 'حداقل ۴۸ ساعت قبل از نوبت' },
-                    ]}
-                  />
-                </FormField>
-
-                <FormField
-                  id="sub-max-future-days"
-                  label="حداکثر بازه رزرو در آینده"
-                >
-                  <Select
-                    id="sub-max-future-days"
-                    value={String(maxFutureBookingDays)}
-                    onChange={(e) => {
-                      const days = Number(e.target.value);
-                      setMaxFutureBookingDays(days);
-                      updateBusinessProfile(currentBiz.id, {
-                        maxFutureBookingDays: days,
-                      });
-                    }}
-                    options={[
-                      { value: '7', label: 'تا ۷ روز آینده' },
-                      { value: '14', label: 'تا ۱۴ روز آینده' },
-                      { value: '30', label: 'تا ۳۰ روز آینده (پیشنهادی)' },
-                      { value: '60', label: 'تا ۶۰ روز آینده' },
-                      { value: '90', label: 'تا ۹۰ روز آینده' },
-                    ]}
-                  />
-                </FormField>
-              </div>
-            </div>
-
             {/* دکمه ذخیره */}
-            <div className="px-4 sm:px-6 py-4 border-t border-[#F0EBF9] bg-[#FCFBFF] rounded-b-3xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div
+              className={`px-4 sm:px-6 py-4 border-t border-[#F0EBF9] bg-[#FCFBFF] rounded-b-3xl flex flex-col sm:flex-row sm:items-center gap-3 ${
+                savedNotice ? 'justify-between' : 'justify-end'
+              }`}
+            >
               {savedNotice ? (
                 <span className="text-xs font-extrabold text-[#059669]">
-                  ✓ تنظیمات بانکی و بیعانه ذخیره شد
+                  ✓ اطلاعات بانکی ذخیره شد
                 </span>
-              ) : (
-                <span className="text-[11px] text-[#7D6B99]">
-                  تغییرات درصد بیعانه و قوانین لغو بلافاصله اعمال می‌شوند
-                </span>
-              )}
+              ) : null}
               <Button
                 type="submit"
                 variant="primary"
                 className="w-full sm:w-auto"
               >
-                ذخیره اطلاعات بانکی و بیعانه
+                ذخیره اطلاعات بانکی
               </Button>
             </div>
           </form>

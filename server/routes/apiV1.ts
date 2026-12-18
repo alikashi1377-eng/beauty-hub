@@ -2981,25 +2981,24 @@ export function createApiV1Router(
 
       const bizRes = await pool.query(
         `
-        SELECT b.id, b.name, b.address, b.status, b.approval_status,
-               COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) AS wh_configured,
-               EXISTS (
-                 SELECT 1 FROM business_working_hours wh WHERE wh.business_id = b.id
-               ) AS has_hours
-        FROM business_members bm
-        JOIN businesses b ON b.id = bm.business_id
+        SELECT b.id, b.name, b.address, b.approval_status,
+               COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) AS wh_configured
+        FROM businesses b
+        LEFT JOIN business_members bm
+          ON bm.business_id = b.id AND bm.user_id = $1 AND bm.is_active = TRUE
         LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
-        WHERE bm.user_id = $1 AND bm.is_active = TRUE
+        WHERE (bm.user_id = $1 OR b.owner_user_id = $1)
+          AND COALESCE(b.legacy_demo_id, '') NOT IN ('biz-1','biz-2','biz-3','biz-4','biz-5','biz-6','biz-7','biz-8')
         ORDER BY
           CASE
-            WHEN COALESCE(b.status, '') <> 'PENDING_INCOMPLETE'
-              AND COALESCE(b.approval_status, '') <> 'PENDING_INCOMPLETE'
+            WHEN COALESCE(b.approval_status, '') <> 'PENDING_INCOMPLETE'
               AND btrim(COALESCE(b.address, '')) <> ''
               AND COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = TRUE
             THEN 0
             ELSE 1
           END ASC,
-          bm.created_at DESC
+          bm.created_at DESC NULLS LAST,
+          b.updated_at DESC
         LIMIT 1
         `,
         [userRow.id]
@@ -3015,7 +3014,6 @@ export function createApiV1Router(
           hasName &&
           hasAddr &&
           hasHoursConfigured &&
-          String(bizRow.status || '') !== 'PENDING_INCOMPLETE' &&
           String(bizRow.approval_status || '') !== 'PENDING_INCOMPLETE';
       }
 

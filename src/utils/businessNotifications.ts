@@ -1,3 +1,44 @@
+import type { PlatformBusinessNoticeItem } from '../types';
+
+export const BUSINESS_WELCOME_NOTICE_TITLE =
+  'به تایم‌تو خوش آمدید! کسب‌وکار شما آماده جذب مشتری است';
+export const BUSINESS_WELCOME_NOTICE_MESSAGE =
+  'صفحه رزرو آنلاین شما فعال است و مشتریان می‌توانند مستقیم نوبت بگیرند. برای جذب سریع‌تر مشتری، از کد تخفیف، استوری‌ساز اینستاگرام و کمپین‌ها استفاده کنید.';
+
+export function isLegacyBusinessWelcomeNotice(
+  notice: Pick<PlatformBusinessNoticeItem, 'title' | 'message'>
+): boolean {
+  const t = (notice.title || '').trim();
+  const m = (notice.message || '').trim();
+  return (
+    t.includes('تکمیل پروفایل و تایید قرارداد') ||
+    m.includes('تیک تایید مفاد قرارداد همکاری') ||
+    m.includes('کسب‌وکار شما ثبت اولیه شد')
+  );
+}
+
+export function isBusinessWelcomeNotice(
+  notice: Pick<PlatformBusinessNoticeItem, 'title' | 'message'>
+): boolean {
+  return (
+    (notice.title || '').trim() === BUSINESS_WELCOME_NOTICE_TITLE ||
+    isLegacyBusinessWelcomeNotice(notice)
+  );
+}
+
+export function normalizePlatformBusinessNotice(
+  notice: PlatformBusinessNoticeItem
+): PlatformBusinessNoticeItem {
+  if (!isLegacyBusinessWelcomeNotice(notice)) {
+    return notice;
+  }
+  return {
+    ...notice,
+    title: BUSINESS_WELCOME_NOTICE_TITLE,
+    message: BUSINESS_WELCOME_NOTICE_MESSAGE,
+  };
+}
+
 export interface BusinessPushPreferences {
   enabled: boolean;
   onNewBooking: boolean;
