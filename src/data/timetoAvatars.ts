@@ -1,12 +1,12 @@
-import avatarF1 from '../assets/images/timeto_avatar_f1_1796738948788.webp';
-import avatarF2 from '../assets/images/timeto_avatar_f2_1796738945196.webp';
-import avatarF3 from '../assets/images/timeto_avatar_f3_1796738950008.webp';
-import avatarF4 from '../assets/images/timeto_avatar_f4_1796738947004.webp';
+import avatarF1 from '../assets/images/timeto_avatar_f1_1796738948788.webp?inline';
+import avatarF2 from '../assets/images/timeto_avatar_f2_1796738945196.webp?inline';
+import avatarF3 from '../assets/images/timeto_avatar_f3_1796738950008.webp?inline';
+import avatarF4 from '../assets/images/timeto_avatar_f4_1796738947004.webp?inline';
 
-import avatarM1 from '../assets/images/timeto_avatar_m1_1796739143985.webp';
-import avatarM2 from '../assets/images/timeto_avatar_m2_1796739147142.webp';
-import avatarM3 from '../assets/images/timeto_avatar_m3_1796739158681.webp';
-import avatarM4 from '../assets/images/timeto_avatar_m4_1796739146509.webp';
+import avatarM1 from '../assets/images/timeto_avatar_m1_1796739143985.webp?inline';
+import avatarM2 from '../assets/images/timeto_avatar_m2_1796739147142.webp?inline';
+import avatarM3 from '../assets/images/timeto_avatar_m3_1796739158681.webp?inline';
+import avatarM4 from '../assets/images/timeto_avatar_m4_1796739146509.webp?inline';
 
 import customerHeroBanner from '../assets/images/timeto_customer_banner_1796738948484.webp';
 import customerSloganBanner from '../assets/images/timeto_slogan_banner_1797072636086.webp';
@@ -110,6 +110,26 @@ export function getOrderedAvatarsForGender(
   gender: 'FEMALE' | 'MALE'
 ): TimetoCustomerAvatar[] {
   return getAvatarsForGender(gender);
+}
+
+let avatarPreloadStarted = false;
+
+/**
+ * پیش‌بارگذاری و رمزگشایی فوری آواتارها در حافظه مرورگر تا هنگام باز شدن مرحله انتخاب آواتار بدون مکث نمایش داده شوند.
+ */
+export function preloadCustomerAvatars(): void {
+  if (avatarPreloadStarted || typeof window === 'undefined') return;
+  avatarPreloadStarted = true;
+  TIMETO_CUSTOMER_AVATARS.forEach((avatar) => {
+    const img = new Image();
+    img.decoding = 'sync';
+    img.src = avatar.src;
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => {
+        // ignore decode rejection on older browsers
+      });
+    }
+  });
 }
 
 function extractTimetoAvatarId(value?: string | null): string | undefined {

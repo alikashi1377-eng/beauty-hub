@@ -88,6 +88,7 @@ import {
   isBusinessOpenToday,
   isWorkshopVisibleForCity,
   matchesSelectedCity,
+  matchesSelectedNeighborhood,
   resolveBusinessDistanceKm,
   sortBusinessesByDistance,
   WorkshopDeliveryFilter,
@@ -184,11 +185,13 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
 
   const {
     selectedCity,
+    selectedNeighborhood,
     hasExplicitChoice,
     gpsPromptDismissed,
     userCoords,
     gpsStatus,
     selectCity,
+    selectCityAndNeighborhood,
     dismissGpsPrompt,
     requestGpsLocation,
   } = useUserLocation();
@@ -204,6 +207,7 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
   const activeCategoryFiltersCount = useMemo(() => {
     let count = 0;
     if (selectedCity && selectedCity !== 'ALL') count += 1;
+    if (selectedNeighborhood && selectedNeighborhood !== 'ALL') count += 1;
     if (sortByTopRated) count += 1;
     if (activeCategoryMeta?.id === 'workshops') {
       if (workshopDeliveryFilter !== 'ALL') count += 1;
@@ -244,7 +248,10 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
       setSortByNearest(true);
       return;
     }
-    const res = await requestGpsLocation({ autoSelectCity: !hasExplicitChoice });
+    const res = await requestGpsLocation({
+      autoSelectCity: !hasExplicitChoice,
+      businesses,
+    });
     if (res.status === 'granted') {
       setSortByTopRated(false);
       setSortByNearest(true);
@@ -260,7 +267,7 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
   };
 
   const handleInitialGpsDetect = async () => {
-    const res = await requestGpsLocation({ autoSelectCity: true });
+    const res = await requestGpsLocation({ autoSelectCity: true, businesses });
     if (res.status === 'granted' && res.city) {
       showToast(`شهر شما به‌صورت خودکار روی «${res.city}» تنظیم شد.`, 'success');
     } else if (res.message) {
@@ -416,6 +423,13 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
 
     const refined = base.filter((biz) => {
       if (activeCategoryMeta.id !== 'workshops') {
+        if (
+          selectedNeighborhood &&
+          selectedNeighborhood !== 'ALL' &&
+          !matchesSelectedNeighborhood(biz.neighborhood, selectedNeighborhood)
+        ) {
+          return false;
+        }
         if (openTodayOnly && !isBusinessOpenToday(biz)) return false;
         if (hasDiscountOnly) {
           const hasPromo = services.some(
@@ -453,6 +467,7 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
     categorySearch,
     workshops,
     selectedCity,
+    selectedNeighborhood,
     workshopDeliveryFilter,
     openTodayOnly,
     hasDiscountOnly,
@@ -462,15 +477,18 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
   ]);
 
   const groupedStories = useMemo(() => {
-    const cityBusinesses =
-      !selectedCity || selectedCity === 'ALL'
-        ? businesses
-        : businesses.filter((b) => matchesSelectedCity(b.city, selectedCity));
+    const cityBusinesses = businesses.filter((b) => {
+      if (!matchesSelectedCity(b.city, selectedCity)) return false;
+      if (!matchesSelectedNeighborhood(b.neighborhood, selectedNeighborhood)) {
+        return false;
+      }
+      return true;
+    });
     return groupActiveBusinessStories({
       stories: businessStories || [],
       businesses: cityBusinesses,
     });
-  }, [businessStories, businesses, selectedCity]);
+  }, [businessStories, businesses, selectedCity, selectedNeighborhood]);
 
   const selectedStoryGroup = useMemo(
     () =>
@@ -516,10 +534,11 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
         {!activeCategoryMeta ? (
           /* نمای اصلی داشبورد مشتری */
           <div className="space-y-5">
-            {/* نوار انتخاب سریع شهر در بالای داشبورد */}
+            {/* نوار انتخاب سریع شهر/محله و تشخیص موقعیت در بالای داشبورد */}
             <div className="flex items-center justify-between gap-2 px-0.5">
               <CitySelectorPill
                 selectedCity={selectedCity}
+                selectedNeighborhood={selectedNeighborhood}
                 hasCoords={Boolean(userCoords)}
                 onClick={() => setCityPickerOpen(true)}
                 testId="customer-dashboard-city-pill"
@@ -528,16 +547,23 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                 type="button"
                 onClick={() => void handleInitialGpsDetect()}
                 disabled={gpsStatus === 'loading'}
-                className="h-9 px-3 rounded-full bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 hover:border-[#0057FF]/45 text-[11px] font-bold text-[#475569] dark:text-slate-300 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                aria-label="تشخیص خودکار موقعیت مکانی"
+                className={`h-10 px-3.5 rounded-full border text-[11.5px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all shrink-0 disabled:opacity-60 shadow-[0_3px_10px_-5px_rgba(6,17,56,0.12)] ${
+                  userCoords
+                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 hover:border-emerald-300'
+                    : 'bg-white dark:bg-slate-900 border-[#DCE5F2] dark:border-slate-700 hover:border-[#0057FF]/50 hover:bg-[#F8FAFF] dark:hover:bg-slate-800/80 text-[#334155] dark:text-slate-200'
+                }`}
               >
                 <LocateFixed
-                  className={`w-3.5 h-3.5 ${
-                    userCoords
-                      ? 'text-emerald-500'
-                      : 'text-[#0057FF] dark:text-[#38BDF8]'
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    gpsStatus === 'loading'
+                      ? 'animate-spin text-[#0057FF]'
+                      : userCoords
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-[#0057FF] dark:text-[#38BDF8]'
                   }`}
                 />
-                <span>
+                <span className="whitespace-nowrap">
                   {gpsStatus === 'loading'
                     ? 'در حال تشخیص...'
                     : userCoords
@@ -823,6 +849,7 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                 >
                   <CitySelectorPill
                     selectedCity={selectedCity}
+                    selectedNeighborhood={selectedNeighborhood}
                     hasCoords={Boolean(userCoords)}
                     compact
                     onClick={() => setCityPickerOpen(true)}
@@ -983,7 +1010,9 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                       )
                     : rawBizPublicWorkshops;
                   const primaryWorkshop = bizPublicWorkshops[0] || null;
-                  const bizDistanceKm = resolveBusinessDistanceKm(biz, userCoords);
+                  const bizDistanceKm = sortByNearest
+                    ? resolveBusinessDistanceKm(biz, userCoords)
+                    : null;
                   const isFav = favoriteBusinessIds.includes(biz.id);
                   const minimalBookingHref = `/me/book/${biz.slug}`;
                   const minimalWorkshopsHubHref = `/me/book/${biz.slug}?tab=workshops`;
@@ -1435,6 +1464,7 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
         isOpen={cityPickerOpen}
         onClose={() => setCityPickerOpen(false)}
         selectedCity={selectedCity}
+        selectedNeighborhood={selectedNeighborhood}
         businesses={businesses}
         onSelectCity={(city) => {
           selectCity(city);
@@ -1444,8 +1474,15 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
             showToast('مراکز همه شهرهای فعال نمایش داده می‌شوند.', 'info');
           }
         }}
+        onSelectNeighborhood={(city, neighborhood) => {
+          selectCityAndNeighborhood(city, neighborhood);
+          showToast(`محله «${neighborhood}» در ${city} انتخاب شد.`, 'info');
+        }}
         onRequestGps={async () => {
-          const res = await requestGpsLocation({ autoSelectCity: true });
+          const res = await requestGpsLocation({
+            autoSelectCity: true,
+            businesses,
+          });
           if (res.status === 'granted' && res.city) {
             showToast(`شهر شما به‌صورت خودکار روی «${res.city}» تنظیم شد.`, 'success');
           }

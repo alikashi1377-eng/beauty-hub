@@ -21,6 +21,8 @@ export interface UserCoords {
 export interface SavedUserLocationState {
   /** نام شهر انتخاب‌شده یا 'ALL' برای همه شهرها */
   selectedCity: string;
+  /** نام محله انتخاب‌شده یا 'ALL' برای همه محله‌ها */
+  selectedNeighborhood?: string;
   /** آیا کاربر خودش یا GPS این شهر را انتخاب کرده است */
   hasExplicitChoice: boolean;
   /** آیا بنر اولیه تشخیص موقعیت رد شده است */
@@ -155,10 +157,14 @@ export function formatDistancePersian(distanceKm: number): string {
 }
 
 /**
- * پیدا کردن نزدیک‌ترین شهر ایران به مختصات GPS کاربر
+ * پیدا کردن نزدیک‌ترین شهر ایران به مختصات GPS کاربر.
+ * علاوه بر فهرست شهرهای ایران، مختصات مراکز ثبت‌شده (حتی در شهرهای کوچک مثل درچه) را هم بررسی می‌کند.
  * در صورت خارج بودن از ایران (فاصله بیش از ۳۰۰ کیلومتر از همه شهرها) null برمی‌گرداند.
  */
-export function resolveNearestIranCity(coords: UserCoords): {
+export function resolveNearestIranCity(
+  coords: UserCoords,
+  businesses?: Array<Pick<BusinessItem, 'city' | 'mapLat' | 'mapLng'>>
+): {
   city: string;
   province: string;
   distanceKm: number;
@@ -166,10 +172,11 @@ export function resolveNearestIranCity(coords: UserCoords): {
   if (!Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) {
     return null;
   }
-  let best = IRAN_CITY_DIRECTORY[0];
+  let bestCity = IRAN_CITY_DIRECTORY[0].name;
+  let bestProvince = IRAN_CITY_DIRECTORY[0].province;
   let bestDist = calculateHaversineDistanceKm(coords, {
-    lat: best.lat,
-    lng: best.lng,
+    lat: IRAN_CITY_DIRECTORY[0].lat,
+    lng: IRAN_CITY_DIRECTORY[0].lng,
   });
 
   for (let i = 1; i < IRAN_CITY_DIRECTORY.length; i++) {
@@ -179,8 +186,27 @@ export function resolveNearestIranCity(coords: UserCoords): {
       lng: candidate.lng,
     });
     if (d < bestDist) {
-      best = candidate;
+      bestCity = candidate.name;
+      bestProvince = candidate.province;
       bestDist = d;
+    }
+  }
+
+  // اولویت با مراکز واقعی ثبت‌شده در نزدیکی کاربر (مثلاً شهرهای کوچک‌تر)
+  if (Array.isArray(businesses) && businesses.length > 0) {
+    for (const biz of businesses) {
+      if (!isValidIranCoords(biz.mapLat, biz.mapLng)) continue;
+      const bizCity = (biz.city || '').trim();
+      if (!bizCity) continue;
+      const d = calculateHaversineDistanceKm(coords, {
+        lat: biz.mapLat as number,
+        lng: biz.mapLng as number,
+      });
+      if (d < bestDist) {
+        bestCity = bizCity;
+        bestProvince = findIranCityEntry(bizCity)?.province || 'سایر استان‌ها';
+        bestDist = d;
+      }
     }
   }
 
@@ -188,8 +214,8 @@ export function resolveNearestIranCity(coords: UserCoords): {
     return null;
   }
   return {
-    city: best.name,
-    province: best.province,
+    city: bestCity,
+    province: bestProvince,
     distanceKm: bestDist,
   };
 }
@@ -216,6 +242,21 @@ export function matchesSelectedCity(
   if (!active || active === 'all' || active === 'همه') return true;
   const bizCity = normalizePersianSearchText(entityCity || 'اصفهان');
   return bizCity === active;
+}
+
+export function matchesSelectedNeighborhood(
+  entityNeighborhood: string | undefined | null,
+  selectedNeighborhood: string | undefined | null
+): boolean {
+  const active = normalizePersianSearchText(selectedNeighborhood);
+  if (!active || active === 'all' || active === 'همه') return true;
+  const bizNeighborhood = normalizePersianSearchText(entityNeighborhood || '');
+  if (!bizNeighborhood) return false;
+  return (
+    bizNeighborhood === active ||
+    bizNeighborhood.includes(active) ||
+    active.includes(bizNeighborhood)
+  );
 }
 
 /**
@@ -351,10 +392,41 @@ export function extractActiveCitiesWithCounts(
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'fa'));
 }
 
+/**
+ * استخراج محله‌های دارای سالن یا متخصص فعال همراه با نام شهر و تعداد مراکز
+ * در صورت انتخاب یک شهر، فقط محله‌های همان شهر را برمی‌گرداند.
+ */
+export function extractActiveNeighborhoodsWithCounts(
+  businesses: BusinessItem[],
+  selectedCity?: string | null
+): Array<{ name: string; city: string; count: number }> {
+  const map = new Map<string, { name: string; city: string; count: number }>();
+  for (const biz of businesses) {
+    const cityName = (biz.city || 'اصفهان').trim();
+    if (!matchesSelectedCity(cityName, selectedCity)) continue;
+    const rawNeighborhood = (biz.neighborhood || '').trim();
+    if (!rawNeighborhood) continue;
+    const key = `${normalizePersianSearchText(cityName)}::${normalizePersianSearchText(rawNeighborhood)}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      map.set(key, { name: rawNeighborhood, city: cityName, count: 1 });
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) =>
+      b.count - a.count ||
+      a.city.localeCompare(b.city, 'fa') ||
+      a.name.localeCompare(b.name, 'fa')
+  );
+}
+
 export function readSavedUserLocation(): SavedUserLocationState {
   if (typeof window === 'undefined') {
     return {
       selectedCity: 'ALL',
+      selectedNeighborhood: 'ALL',
       hasExplicitChoice: false,
       gpsPromptDismissed: false,
       coords: null,
@@ -365,6 +437,7 @@ export function readSavedUserLocation(): SavedUserLocationState {
     if (!raw) {
       return {
         selectedCity: 'ALL',
+        selectedNeighborhood: 'ALL',
         hasExplicitChoice: false,
         gpsPromptDismissed: false,
         coords: null,
@@ -381,6 +454,11 @@ export function readSavedUserLocation(): SavedUserLocationState {
         typeof parsed.selectedCity === 'string' && parsed.selectedCity.trim()
           ? parsed.selectedCity.trim()
           : 'ALL',
+      selectedNeighborhood:
+        typeof parsed.selectedNeighborhood === 'string' &&
+        parsed.selectedNeighborhood.trim()
+          ? parsed.selectedNeighborhood.trim()
+          : 'ALL',
       hasExplicitChoice: Boolean(parsed.hasExplicitChoice),
       gpsPromptDismissed: Boolean(parsed.gpsPromptDismissed),
       coords: validCoords,
@@ -388,6 +466,7 @@ export function readSavedUserLocation(): SavedUserLocationState {
   } catch {
     return {
       selectedCity: 'ALL',
+      selectedNeighborhood: 'ALL',
       hasExplicitChoice: false,
       gpsPromptDismissed: false,
       coords: null,

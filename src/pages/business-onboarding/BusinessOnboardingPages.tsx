@@ -38,7 +38,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { IRAN_PROVINCES_GROUPED } from '../../data/iranGeo';
+import { findIranCityEntry, IRAN_PROVINCES_GROUPED } from '../../data/iranGeo';
 import { BusinessType, ServiceAddonItem, SubscriptionPlanItem } from '../../types';
 import {
   formatDurationMinutes,
@@ -2143,6 +2143,31 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     useState(false);
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedProvince, setSelectedProvince] = useState<string>(
+    () => findIranCityEntry(onboardingDraft.city || 'اصفهان')?.province || 'اصفهان'
+  );
+  const [customCityMode, setCustomCityMode] = useState<boolean>(() => {
+    const cityVal = (onboardingDraft.city || '').trim();
+    if (!cityVal) return false;
+    return !findIranCityEntry(cityVal);
+  });
+
+  useEffect(() => {
+    if (customCityMode) return;
+    const cityVal = (onboardingDraft.city || '').trim();
+    if (!cityVal) return;
+    const entry = findIranCityEntry(cityVal);
+    if (entry) {
+      setSelectedProvince(entry.province);
+    }
+  }, [onboardingDraft.city, customCityMode]);
+
+  const activeProvinceCities = useMemo(() => {
+    return (
+      IRAN_PROVINCES_GROUPED.find((g) => g.province === selectedProvince)
+        ?.cities || IRAN_PROVINCES_GROUPED[0].cities
+    );
+  }, [selectedProvince]);
 
   const selectedServiceTitlesSet = useMemo(
     () => new Set(onboardingDraft.services.map((s) => s.title.trim())),
@@ -4665,35 +4690,117 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                 />
               </div>
 
-              {/* شهر و استان */}
-              <div className="space-y-1.5 pt-4 border-t border-[#E2E8F0]">
-                <label
-                  htmlFor="wiz-city"
-                  className="block text-xs font-extrabold text-[#334155]"
-                >
-                  استان و شهر
-                </label>
-                <select
-                  id="wiz-city"
-                  value={onboardingDraft.city || 'اصفهان'}
-                  onChange={(e) =>
-                    updateOnboardingDraft({
-                      city: e.target.value,
-                      neighborhood: '',
-                    })
-                  }
-                  className="w-full rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] px-4 py-3 text-sm font-extrabold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF]"
-                >
-                  {IRAN_PROVINCES_GROUPED.map((group) => (
-                    <optgroup key={group.province} label={group.province}>
-                      {group.cities.map((city) => (
-                        <option key={`${group.province}-${city}`} value={city}>
+              {/* استان و شهر — دو فیلد مجزا و آبشاری + پشتیبانی از شهر دلخواه */}
+              <div className="space-y-3 pt-4 border-t border-[#E2E8F0]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="wiz-province"
+                      className="block text-xs font-extrabold text-[#334155]"
+                    >
+                      استان
+                    </label>
+                    <select
+                      id="wiz-province"
+                      value={selectedProvince}
+                      onChange={(e) => {
+                        const nextProvince = e.target.value;
+                        setSelectedProvince(nextProvince);
+                        const provinceCities =
+                          IRAN_PROVINCES_GROUPED.find(
+                            (g) => g.province === nextProvince
+                          )?.cities || [];
+                        const firstCity = provinceCities[0] || '';
+                        setCustomCityMode(false);
+                        updateOnboardingDraft({
+                          city: firstCity,
+                          neighborhood: '',
+                        });
+                      }}
+                      className="w-full rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] px-4 py-3 text-sm font-extrabold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF]"
+                    >
+                      {IRAN_PROVINCES_GROUPED.map((group) => (
+                        <option key={group.province} value={group.province}>
+                          {group.province}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="wiz-city"
+                      className="block text-xs font-extrabold text-[#334155]"
+                    >
+                      شهر
+                    </label>
+                    <select
+                      id="wiz-city"
+                      value={
+                        customCityMode
+                          ? '__CUSTOM__'
+                          : activeProvinceCities.includes(
+                                onboardingDraft.city || 'اصفهان'
+                              )
+                            ? onboardingDraft.city || 'اصفهان'
+                            : '__CUSTOM__'
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '__CUSTOM__') {
+                          setCustomCityMode(true);
+                          const currentInList = activeProvinceCities.includes(
+                            onboardingDraft.city || ''
+                          );
+                          updateOnboardingDraft({
+                            city: currentInList ? '' : onboardingDraft.city || '',
+                            neighborhood: '',
+                          });
+                          return;
+                        }
+                        setCustomCityMode(false);
+                        updateOnboardingDraft({
+                          city: val,
+                          neighborhood: '',
+                        });
+                      }}
+                      className="w-full rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] px-4 py-3 text-sm font-extrabold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF]"
+                    >
+                      {activeProvinceCities.map((city) => (
+                        <option key={`${selectedProvince}-${city}`} value={city}>
                           {city}
                         </option>
                       ))}
-                    </optgroup>
-                  ))}
-                </select>
+                      <option value="__CUSTOM__">
+                        سایر شهرها (وارد کردن دستی)
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                {customCityMode ? (
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="wiz-custom-city"
+                      className="block text-xs font-bold text-[#475569]"
+                    >
+                      نام شهر شما در استان {selectedProvince}
+                    </label>
+                    <input
+                      id="wiz-custom-city"
+                      type="text"
+                      placeholder="مثلاً درچه، قهدریجان یا نام شهر خودتان..."
+                      value={onboardingDraft.city || ''}
+                      onChange={(e) =>
+                        updateOnboardingDraft({
+                          city: e.target.value,
+                          neighborhood: '',
+                        })
+                      }
+                      className="w-full rounded-2xl border border-[#93C5FD] bg-[#F8FAFF] px-4 py-3 text-sm font-bold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF]"
+                    />
+                  </div>
+                ) : null}
               </div>
 
               {/* محله / منطقه */}

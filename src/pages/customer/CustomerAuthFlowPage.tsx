@@ -5,6 +5,7 @@ import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../../components/ui/TimetoLogo';
 import {
   getAvatarsForGender,
+  preloadCustomerAvatars,
   TIMETO_CUSTOMER_AVATARS,
 } from '../../data/timetoAvatars';
 import {
@@ -75,6 +76,10 @@ export const CustomerAuthFlowPage: React.FC = () => {
 
   const inviteHostParam = (searchParams.get('inviteHost') || '').trim();
   const inviteHostSlug = inviteHostParam || readPendingInviteHostSlug();
+
+  useEffect(() => {
+    preloadCustomerAvatars();
+  }, []);
 
   useEffect(() => {
     if (inviteHostParam) {
@@ -1552,7 +1557,12 @@ export const CustomerAuthFlowPage: React.FC = () => {
                   <img
                     src={selectedAvatar.src}
                     alt={selectedAvatar.label}
-                    className="w-full h-full rounded-full object-cover"
+                    width={104}
+                    height={104}
+                    loading="eager"
+                    decoding="sync"
+                    fetchPriority="high"
+                    className="w-full h-full rounded-full object-cover select-none"
                   />
                   <span className="absolute bottom-0.5 right-0.5 w-7 h-7 rounded-full bg-[#0057FF] text-white border-2 border-white flex items-center justify-center shadow-sm">
                     <Check className="w-3.5 h-3.5" strokeWidth={3} />
@@ -1575,16 +1585,21 @@ export const CustomerAuthFlowPage: React.FC = () => {
                       aria-label={avatar.label}
                       data-testid={`customer-avatar-option-${avatar.id}`}
                       style={{ backgroundColor: avatar.ringBg }}
-                      className={`relative aspect-square rounded-full p-0.5 transition-all cursor-pointer ${
+                      className={`relative aspect-square rounded-full p-0.5 overflow-hidden transition-all cursor-pointer ${
                         isActive
                           ? 'ring-3 ring-[#0057FF] scale-105 shadow-[0_8px_18px_rgba(0,87,255,0.28)]'
-                          : 'ring-1 ring-[#E2E8F0] hover:scale-105 opacity-90 hover:opacity-100'
+                          : 'ring-1 ring-[#E2E8F0] hover:scale-105 opacity-95 hover:opacity-100'
                       }`}
                     >
                       <img
                         src={avatar.src}
                         alt={avatar.label}
-                        className="w-full h-full rounded-full object-cover"
+                        width={72}
+                        height={72}
+                        loading="eager"
+                        decoding="sync"
+                        fetchPriority="high"
+                        className="w-full h-full rounded-full object-cover select-none"
                       />
                     </button>
                   );

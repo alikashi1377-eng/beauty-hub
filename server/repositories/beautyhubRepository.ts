@@ -4389,6 +4389,11 @@ function mergeBusinessRowWithExtra(
       typeof extra.freeTrialDurationDays === 'number'
         ? extra.freeTrialDurationDays
         : 7,
+    freeTrialBonusBookings:
+      typeof extra.freeTrialBonusBookings === 'number' &&
+      Number.isFinite(extra.freeTrialBonusBookings)
+        ? Math.max(0, Math.min(5000, Math.round(extra.freeTrialBonusBookings)))
+        : 0,
     createdAtMs:
       typeof extra.createdAtMs === 'number'
         ? extra.createdAtMs
@@ -6310,6 +6315,11 @@ export async function createSpecialistInDb(
                 typeof extra.freeTrialDurationDays === 'number'
                   ? extra.freeTrialDurationDays
                   : undefined,
+              freeTrialBonusBookings:
+                typeof extra.freeTrialBonusBookings === 'number' &&
+                Number.isFinite(extra.freeTrialBonusBookings)
+                  ? Math.max(0, Math.min(5000, Math.round(extra.freeTrialBonusBookings)))
+                  : undefined,
               createdAtMs:
                 typeof extra.createdAtMs === 'number'
                   ? extra.createdAtMs
@@ -6968,6 +6978,7 @@ export async function updateBusinessProfileInDb(
       'trialDaysRemaining',
       'freeTrialStartedAtMs',
       'freeTrialDurationDays',
+      'freeTrialBonusBookings',
       'planCycleStartedAtMs',
       'planExpiresAtMs',
       'businessReferralCode',
@@ -7012,14 +7023,34 @@ export async function updateBusinessProfileInDb(
       'workshopsAddonUnlocked',
       'workshopsAddonExpiresAtMs',
     ];
+    const isPlatformAdmin = actorUser.roles.includes('PLATFORM_ADMIN');
+    const adminOnlyExtKeys = new Set<keyof BusinessItem>([
+      'freeTrialBonusBookings',
+    ]);
     for (const k of extKeys) {
       if (patch[k] !== undefined) {
-        extPatch[k] =
-          k === 'blockedTimeSlots'
-            ? sanitizeBlockedTimeSlots(patch[k])
-            : k === 'slug'
-              ? nextSlug
-              : patch[k];
+        if (adminOnlyExtKeys.has(k) && !isPlatformAdmin) {
+          continue;
+        }
+        if (k === 'blockedTimeSlots') {
+          extPatch[k] = sanitizeBlockedTimeSlots(patch[k]);
+        } else if (k === 'slug') {
+          extPatch[k] = nextSlug;
+        } else if (k === 'freeTrialBonusBookings') {
+          const num = Number(patch[k]);
+          extPatch[k] = Number.isFinite(num)
+            ? Math.max(0, Math.min(5000, Math.round(num)))
+            : 0;
+        } else if (k === 'freeTrialDurationDays') {
+          const num = Number(patch[k]);
+          if (Number.isFinite(num)) {
+            extPatch[k] = isPlatformAdmin
+              ? Math.max(1, Math.min(365, Math.round(num)))
+              : Math.max(1, Math.min(7, Math.round(num)));
+          }
+        } else {
+          extPatch[k] = patch[k];
+        }
       }
     }
     if (Array.isArray(patch.categorySlugs) && patch.categorySlugs.length > 0) {
@@ -7988,6 +8019,11 @@ export async function createAppointmentInDb(
               freeTrialDurationDays:
                 typeof extra.freeTrialDurationDays === 'number'
                   ? extra.freeTrialDurationDays
+                  : undefined,
+              freeTrialBonusBookings:
+                typeof extra.freeTrialBonusBookings === 'number' &&
+                Number.isFinite(extra.freeTrialBonusBookings)
+                  ? Math.max(0, Math.min(5000, Math.round(extra.freeTrialBonusBookings)))
                   : undefined,
               createdAtMs:
                 typeof extra.createdAtMs === 'number'

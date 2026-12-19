@@ -49,6 +49,15 @@ export const IRAN_CITY_DIRECTORY: IranCityEntry[] = [
   { name: 'دماوند', province: 'تهران', lat: 35.701, lng: 52.058 },
   { name: 'لواسان', province: 'تهران', lat: 35.818, lng: 51.629 },
   { name: 'رباط‌کریم', province: 'تهران', lat: 35.485, lng: 51.083 },
+  { name: 'قرچک', province: 'تهران', lat: 35.439, lng: 51.569 },
+  { name: 'پاکدشت', province: 'تهران', lat: 35.479, lng: 51.68 },
+  { name: 'قدس', province: 'تهران', lat: 35.721, lng: 51.109 },
+  { name: 'ملارد', province: 'تهران', lat: 35.666, lng: 50.977 },
+  { name: 'اندیشه', province: 'تهران', lat: 35.687, lng: 51.023 },
+  { name: 'نسیم‌شهر', province: 'تهران', lat: 35.565, lng: 51.165 },
+  { name: 'بومهن', province: 'تهران', lat: 35.729, lng: 51.862 },
+  { name: 'رودهن', province: 'تهران', lat: 35.734, lng: 51.908 },
+  { name: 'فیروزکوه', province: 'تهران', lat: 35.756, lng: 52.771 },
 
   // استان اصفهان
   {
@@ -80,6 +89,34 @@ export const IRAN_CITY_DIRECTORY: IranCityEntry[] = [
   { name: 'شاهین‌شهر', province: 'اصفهان', lat: 32.86, lng: 51.552 },
   { name: 'شهرضا', province: 'اصفهان', lat: 32.008, lng: 51.867 },
   { name: 'فولادشهر', province: 'اصفهان', lat: 32.492, lng: 51.42 },
+  { name: 'درچه', province: 'اصفهان', lat: 32.615, lng: 51.556 },
+  { name: 'فلاورجان', province: 'اصفهان', lat: 32.555, lng: 51.506 },
+  { name: 'زرین‌شهر', province: 'اصفهان', lat: 32.389, lng: 51.377 },
+  { name: 'مبارکه', province: 'اصفهان', lat: 32.346, lng: 51.505 },
+  { name: 'دولت‌آباد', province: 'اصفهان', lat: 32.799, lng: 51.695 },
+  { name: 'بهارستان', province: 'اصفهان', lat: 32.487, lng: 51.773 },
+  { name: 'گزبرخوار', province: 'اصفهان', lat: 32.804, lng: 51.621 },
+  { name: 'خورزوق', province: 'اصفهان', lat: 32.775, lng: 51.653 },
+  { name: 'قهدریجان', province: 'اصفهان', lat: 32.577, lng: 51.454 },
+  { name: 'ابریشم', province: 'اصفهان', lat: 32.557, lng: 51.568 },
+  { name: 'اصغرآباد', province: 'اصفهان', lat: 32.681, lng: 51.471 },
+  { name: 'پیربکران', province: 'اصفهان', lat: 32.467, lng: 51.559 },
+  { name: 'تیران', province: 'اصفهان', lat: 32.702, lng: 51.154 },
+  { name: 'آران و بیدگل', province: 'اصفهان', lat: 34.058, lng: 51.484 },
+  { name: 'گلپایگان', province: 'اصفهان', lat: 33.454, lng: 50.288 },
+  { name: 'خوانسار', province: 'اصفهان', lat: 33.22, lng: 50.315 },
+  { name: 'نائین', province: 'اصفهان', lat: 32.86, lng: 53.087 },
+  { name: 'نطنز', province: 'اصفهان', lat: 33.511, lng: 51.918 },
+  { name: 'بادرود', province: 'اصفهان', lat: 33.688, lng: 52.012 },
+  { name: 'اردستان', province: 'اصفهان', lat: 33.376, lng: 52.369 },
+  { name: 'سمیرم', province: 'اصفهان', lat: 31.414, lng: 51.569 },
+  { name: 'دهاقان', province: 'اصفهان', lat: 31.94, lng: 51.648 },
+  { name: 'چمگردان', province: 'اصفهان', lat: 32.404, lng: 51.335 },
+  { name: 'سده لنجان', province: 'اصفهان', lat: 32.374, lng: 51.318 },
+  { name: 'کلیشاد و سودرجان', province: 'اصفهان', lat: 32.556, lng: 51.522 },
+  { name: 'ورزنه', province: 'اصفهان', lat: 32.421, lng: 52.648 },
+  { name: 'کوهپایه', province: 'اصفهان', lat: 32.712, lng: 52.435 },
+  { name: 'چادگان', province: 'اصفهان', lat: 32.768, lng: 50.629 },
 
   // استان خراسان رضوی
   {
@@ -103,6 +140,11 @@ export const IRAN_CITY_DIRECTORY: IranCityEntry[] = [
   { name: 'نیشابور', province: 'خراسان رضوی', lat: 36.2133, lng: 58.7958 },
   { name: 'سبزوار', province: 'خراسان رضوی', lat: 36.2126, lng: 57.6819 },
   { name: 'تربت‌حیدریه', province: 'خراسان رضوی', lat: 35.274, lng: 59.219 },
+  { name: 'طرقبه', province: 'خراسان رضوی', lat: 36.311, lng: 59.373 },
+  { name: 'شاندیز', province: 'خراسان رضوی', lat: 36.395, lng: 59.295 },
+  { name: 'چناران', province: 'خراسان رضوی', lat: 36.645, lng: 59.121 },
+  { name: 'کاشمر', province: 'خراسان رضوی', lat: 35.238, lng: 58.466 },
+  { name: 'قوچان', province: 'خراسان رضوی', lat: 37.106, lng: 58.509 },
 
   // استان فارس
   {
@@ -127,6 +169,12 @@ export const IRAN_CITY_DIRECTORY: IranCityEntry[] = [
   { name: 'جهرم', province: 'فارس', lat: 28.5, lng: 53.5605 },
   { name: 'کازرون', province: 'فارس', lat: 29.6195, lng: 51.6541 },
   { name: 'فسا', province: 'فارس', lat: 28.9383, lng: 53.6482 },
+  { name: 'زرقان', province: 'فارس', lat: 29.773, lng: 52.719 },
+  { name: 'صدرا', province: 'فارس', lat: 29.811, lng: 52.501 },
+  { name: 'لار', province: 'فارس', lat: 27.684, lng: 54.341 },
+  { name: 'آباده', province: 'فارس', lat: 31.161, lng: 52.651 },
+  { name: 'داراب', province: 'فارس', lat: 28.752, lng: 54.544 },
+  { name: 'سپیدان', province: 'فارس', lat: 30.26, lng: 51.984 },
 
   // استان البرز
   {
@@ -149,6 +197,10 @@ export const IRAN_CITY_DIRECTORY: IranCityEntry[] = [
   { name: 'فردیس', province: 'البرز', lat: 35.724, lng: 50.988 },
   { name: 'هشتگرد', province: 'البرز', lat: 35.962, lng: 50.68 },
   { name: 'نظرآباد', province: 'البرز', lat: 35.952, lng: 50.607 },
+  { name: 'کمال‌شهر', province: 'البرز', lat: 35.862, lng: 50.87 },
+  { name: 'ماهدشت', province: 'البرز', lat: 35.729, lng: 50.813 },
+  { name: 'محمدشهر', province: 'البرز', lat: 35.764, lng: 50.916 },
+  { name: 'اشتهارد', province: 'البرز', lat: 35.726, lng: 50.366 },
 
   // استان آذربایجان شرقی
   {
@@ -212,6 +264,11 @@ export const IRAN_CITY_DIRECTORY: IranCityEntry[] = [
   { name: 'لاهیجان', province: 'گیلان', lat: 37.2071, lng: 50.0038 },
   { name: 'بندرانزلی', province: 'گیلان', lat: 37.4727, lng: 49.4622 },
   { name: 'لنگرود', province: 'گیلان', lat: 37.197, lng: 50.153 },
+  { name: 'تالش', province: 'گیلان', lat: 37.801, lng: 48.906 },
+  { name: 'آستارا', province: 'گیلان', lat: 38.429, lng: 48.872 },
+  { name: 'فومن', province: 'گیلان', lat: 37.224, lng: 49.313 },
+  { name: 'صومعه‌سرا', province: 'گیلان', lat: 37.311, lng: 49.322 },
+  { name: 'آستانه‌اشرفیه', province: 'گیلان', lat: 37.263, lng: 49.944 },
 
   // استان مازندران
   {
@@ -477,12 +534,29 @@ export const IRAN_PROVINCES_GROUPED: IranProvinceGroup[] = (() => {
   }));
 })();
 
+function normalizeCityLookupKey(value?: string | null): string {
+  if (!value) return '';
+  return String(value)
+    .toLowerCase()
+    .replace(/\u200c/g, ' ')
+    .replace(/\u064a/g, 'ی')
+    .replace(/\u0649/g, 'ی')
+    .replace(/\u0643/g, 'ک')
+    .replace(/\u0622/g, 'آ')
+    .replace(/[\u0623\u0625]/g, 'ا')
+    .replace(/[\u064b-\u0652\u0670]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function findIranCityEntry(cityName?: string | null): IranCityEntry | null {
-  const target = (cityName || '').trim();
+  const target = normalizeCityLookupKey(cityName);
   if (!target) return null;
   return (
-    IRAN_CITY_DIRECTORY.find((c) => c.name === target) ||
-    IRAN_CITY_DIRECTORY.find((c) => target.includes(c.name)) ||
+    IRAN_CITY_DIRECTORY.find((c) => normalizeCityLookupKey(c.name) === target) ||
+    IRAN_CITY_DIRECTORY.find((c) =>
+      target.includes(normalizeCityLookupKey(c.name))
+    ) ||
     null
   );
 }

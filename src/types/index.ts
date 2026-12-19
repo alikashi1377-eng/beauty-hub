@@ -190,6 +190,7 @@ export interface BusinessItem {
   trialDaysRemaining?: number;
   freeTrialStartedAtMs?: number;
   freeTrialDurationDays?: number;
+  freeTrialBonusBookings?: number;
   createdAtMs?: number;
   planCycleStartedAtMs?: number;
   planExpiresAtMs?: number;

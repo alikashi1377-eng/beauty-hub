@@ -379,7 +379,10 @@ export const SearchPage: React.FC = () => {
 
   const handleSelectSort = async (nextSort: SortOption) => {
     if (nextSort === 'distance_asc' && !userCoords) {
-      const res = await requestGpsLocation({ autoSelectCity: !hasExplicitChoice });
+      const res = await requestGpsLocation({
+        autoSelectCity: !hasExplicitChoice,
+        businesses: publicReadyBusinesses,
+      });
       if (res.status === 'granted') {
         setSortBy('distance_asc');
         showToast(
@@ -1025,7 +1028,10 @@ export const SearchPage: React.FC = () => {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {finalFiltered.map((biz) => {
-              const distKm = resolveBusinessDistanceKm(biz, userCoords);
+              const distKm =
+                sortBy === 'distance_asc'
+                  ? resolveBusinessDistanceKm(biz, userCoords)
+                  : null;
               return (
                 <div key={biz.id} className="space-y-1">
                   <BusinessCard
@@ -1051,6 +1057,7 @@ export const SearchPage: React.FC = () => {
         isOpen={cityPickerOpen}
         onClose={() => setCityPickerOpen(false)}
         selectedCity={selectedCity}
+        selectedNeighborhood={neighborhoodFilter}
         businesses={publicReadyBusinesses}
         onSelectCity={(city) => {
           selectCity(city);
@@ -1061,8 +1068,16 @@ export const SearchPage: React.FC = () => {
             showToast('مراکز همه شهرهای فعال نمایش داده می‌شوند.', 'info');
           }
         }}
+        onSelectNeighborhood={(city, neighborhood) => {
+          selectCity(city);
+          setNeighborhoodFilter(neighborhood);
+          showToast(`محله «${neighborhood}» در ${city} انتخاب شد.`, 'info');
+        }}
         onRequestGps={async () => {
-          const res = await requestGpsLocation({ autoSelectCity: true });
+          const res = await requestGpsLocation({
+            autoSelectCity: true,
+            businesses: publicReadyBusinesses,
+          });
           if (res.status === 'granted' && res.city) {
             setNeighborhoodFilter('ALL');
             showToast(`شهر شما به‌صورت خودکار روی «${res.city}» تنظیم شد.`, 'success');

@@ -275,6 +275,7 @@ export interface BusinessSubscriptionQuotaStatus {
   usagePercent: number;
   isNearQuotaLimit: boolean;
   freeTrialDaysLimit: number;
+  freeTrialBonusBookings: number;
   trialDaysRemaining: number;
   trialStartedAtMs: number | null;
   trialExpiresAtMs: number | null;
@@ -309,6 +310,7 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
             | 'trialDaysRemaining'
             | 'freeTrialStartedAtMs'
             | 'freeTrialDurationDays'
+            | 'freeTrialBonusBookings'
             | 'createdAtMs'
             | 'planCycleStartedAtMs'
             | 'planExpiresAtMs'
@@ -368,7 +370,11 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
 
   if (!matchedPackage) {
     const usedBookingsCount = allNonCancelledBizAppointments.length;
-    const quotaLimit = FREE_TRIAL_BOOKING_QUOTA;
+    const freeTrialBonusBookings = Math.max(
+      0,
+      Math.round(Number(business?.freeTrialBonusBookings) || 0)
+    );
+    const quotaLimit = FREE_TRIAL_BOOKING_QUOTA + freeTrialBonusBookings;
     const freeTrialDaysLimit = Math.max(
       1,
       Math.round(Number(business?.freeTrialDurationDays) || FREE_TRIAL_DAYS_QUOTA)
@@ -431,6 +437,7 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
       usagePercent,
       isNearQuotaLimit,
       freeTrialDaysLimit,
+      freeTrialBonusBookings,
       trialDaysRemaining,
       trialStartedAtMs,
       trialExpiresAtMs,
@@ -524,6 +531,7 @@ export function resolveBusinessSubscriptionQuotaStatus(params: {
     usagePercent,
     isNearQuotaLimit,
     freeTrialDaysLimit: FREE_TRIAL_DAYS_QUOTA,
+    freeTrialBonusBookings: 0,
     trialDaysRemaining: planDaysRemaining,
     trialStartedAtMs: null,
     trialExpiresAtMs: planExpiresAtMs,

@@ -6,6 +6,7 @@ import {
   BarChart3,
   Bell,
   Building2,
+  CalendarPlus,
   Check,
   CheckCircle2,
   Copy,
@@ -14,11 +15,17 @@ import {
   Database,
   Download,
   Edit3,
+  ExternalLink,
+  Eye,
+  Gift,
   GraduationCap,
   KeyRound,
+  MapPin,
   Megaphone,
   MessageSquare,
+  PauseCircle,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -52,6 +59,7 @@ import {
   serializeAdminReportsCsv,
 } from '../../utils/panelBusinessLogic';
 import { isPaidWorkshopsAddonActive } from '../../utils/workshopLogic';
+import { extractActiveCitiesWithCounts } from '../../utils/locationGeoLogic';
 import { getSavedSessionToken } from '../../services/apiClient';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { Button } from '../../components/ui/Button';
@@ -63,7 +71,10 @@ import { ResponsiveTable } from '../../components/ui/ResponsiveTable';
 import { Select } from '../../components/ui/Select';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { Pagination } from '../../components/ui/MarketplaceComponents';
-import { BusinessFinancialDossierTable } from './AdminPages';
+import {
+  BusinessFinancialDossierTable,
+  BusinessFullInspectModal,
+} from './AdminPages';
 
 const isRealPlatformBusiness = (b: {
   id: string;
@@ -105,6 +116,7 @@ export const AdminSubscriptionsPage: React.FC = () => {
     businesses,
     appointments,
     updateBusinessProfile,
+    updateBusinessApproval,
     grantBusinessPlanOrAdByAdmin,
     paymentOrders,
     reviewPaymentOrder,
@@ -149,7 +161,15 @@ export const AdminSubscriptionsPage: React.FC = () => {
   const [bizSponsoredLabel, setBizSponsoredLabel] = useState('');
   const [bizExtraSms, setBizExtraSms] = useState('0');
   const [bizPlanName, setBizPlanName] = useState('');
-  const [bizTrialDays, setBizTrialDays] = useState('0');
+  const [bizTrialDays, setBizTrialDays] = useState('7');
+  const [bizTrialBonusBookings, setBizTrialBonusBookings] = useState('0');
+  const [bizPaidPlanDays, setBizPaidPlanDays] = useState('30');
+  const [bizSubStatus, setBizSubStatus] = useState<SubscriptionStatus>(
+    SubscriptionStatus.Trial
+  );
+  const [inspectingBusinessId, setInspectingBusinessId] = useState<
+    string | null
+  >(null);
 
   useEffect(() => {
     void syncAdminLiveNow();
@@ -194,25 +214,42 @@ export const AdminSubscriptionsPage: React.FC = () => {
     [realActiveBusinesses, appointments]
   );
 
+  const activeCitiesSummary = useMemo(
+    () => extractActiveCitiesWithCounts(realActiveBusinesses),
+    [realActiveBusinesses]
+  );
+
+  const inspectingBusiness = useMemo(
+    () =>
+      inspectingBusinessId
+        ? businesses.find((b) => b.id === inspectingBusinessId) || null
+        : null,
+    [businesses, inspectingBusinessId]
+  );
+
   const kpis = useMemo(() => {
     let paidCount = 0;
     let trialCount = 0;
     let exhaustedCount = 0;
+    let expiringSoonCount = 0;
     let sponsoredCount = 0;
     for (const row of businessRows) {
       if (row.hasPaidPlan) paidCount += 1;
       else trialCount += 1;
       if (row.quotaInfo.isQuotaExhausted) exhaustedCount += 1;
+      else if (row.quotaInfo.isNearQuotaLimit) expiringSoonCount += 1;
       if (row.isSponsoredActive) sponsoredCount += 1;
     }
     return {
       paidCount,
       trialCount,
       exhaustedCount,
+      expiringSoonCount,
       sponsoredCount,
+      activeCitiesCount: activeCitiesSummary.length,
       pendingOrdersCount: realPendingOrders.length,
     };
-  }, [businessRows, realPendingOrders.length]);
+  }, [businessRows, activeCitiesSummary.length, realPendingOrders.length]);
 
   const filteredRows = useMemo(() => {
     const q = normalizeAdminSearchText(bizSearch);
@@ -291,7 +328,112 @@ export const AdminSubscriptionsPage: React.FC = () => {
     setEditingAdPkg(null);
   };
 
+  const handleExtendTrialDays = (biz: BusinessItem, addDays: number) => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const quota = resolveBusinessSubscriptionQuotaStatus({
+      business: biz,
+      appointments,
+    });
+    const currentStart = quota.trialStartedAtMs || nowMs;
+    const currentExpiry = currentStart + quota.freeTrialDaysLimit * dayMs;
+    const isExpiredOrMissing =
+      biz.subscriptionStatus === SubscriptionStatus.Expired ||
+      !quota.trialStartedAtMs ||
+      currentExpiry <= nowMs;
+    const nextStart = isExpiredOrMissing ? nowMs : currentStart;
+    const nextDuration = isExpiredOrMissing
+      ? addDays
+      : quota.freeTrialDaysLimit + addDays;
+    updateBusinessProfile(
+      biz.id,
+      {
+        subscriptionStatus: SubscriptionStatus.Trial,
+        freeTrialStartedAtMs: nextStart,
+        freeTrialDurationDays: nextDuration,
+        trialDaysRemaining: isExpiredOrMissing
+          ? addDays
+          : Math.max(addDays, quota.trialDaysRemaining + addDays),
+      },
+      { silentToast: true }
+    );
+    showToast(
+      `مهلت هدیه شروع «${biz.name}» به مدت +${toPersianDigits(addDays)} روز تمدید شد.`
+    );
+  };
+
+  const handleExtendTrialBookings = (biz: BusinessItem, addBookings: number) => {
+    const currentBonus = Math.max(
+      0,
+      Math.round(Number(biz.freeTrialBonusBookings) || 0)
+    );
+    const nextBonus = currentBonus + addBookings;
+    const nextLimit = FREE_TRIAL_BOOKING_QUOTA + nextBonus;
+    updateBusinessProfile(
+      biz.id,
+      {
+        freeTrialBonusBookings: nextBonus,
+        subscriptionStatus:
+          biz.subscriptionStatus === SubscriptionStatus.Expired
+            ? SubscriptionStatus.Trial
+            : biz.subscriptionStatus,
+      },
+      { silentToast: true }
+    );
+    showToast(
+      `+${toPersianDigits(addBookings)} نوبت رایگان به «${biz.name}» اضافه شد (سقف جدید: ${toPersianDigits(nextLimit)} نوبت).`
+    );
+  };
+
+  const handleResetTrialGift = (biz: BusinessItem) => {
+    updateBusinessProfile(
+      biz.id,
+      {
+        subscriptionPlan: '۱۰ نوبت رایگان هدیه شروع طی ۷ روز (کارمزد ۰٪)',
+        subscriptionStatus: SubscriptionStatus.Trial,
+        trialDaysRemaining: FREE_TRIAL_DAYS_QUOTA,
+        freeTrialDurationDays: FREE_TRIAL_DAYS_QUOTA,
+        freeTrialBonusBookings: 0,
+        freeTrialStartedAtMs: Date.now(),
+      },
+      { silentToast: true }
+    );
+    showToast(
+      `هدیه شروع «${biz.name}» روی ۷ روز و ۱۰ نوبت تازه بازنشانی شد.`
+    );
+  };
+
+  const handleExtendPaidPlanDays = (biz: BusinessItem, addDays: number) => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const baseExpiry =
+      typeof biz.planExpiresAtMs === 'number' && biz.planExpiresAtMs > nowMs
+        ? biz.planExpiresAtMs
+        : nowMs;
+    const nextExpiry = baseExpiry + addDays * dayMs;
+    updateBusinessProfile(
+      biz.id,
+      {
+        subscriptionStatus: SubscriptionStatus.Active,
+        planCycleStartedAtMs:
+          biz.planExpiresAtMs && biz.planExpiresAtMs > nowMs
+            ? biz.planCycleStartedAtMs || nowMs
+            : nowMs,
+        planExpiresAtMs: nextExpiry,
+        trialDaysRemaining: Math.ceil((nextExpiry - nowMs) / dayMs),
+      },
+      { silentToast: true }
+    );
+    showToast(
+      `اعتبار اشتراک «${biz.name}» به مدت +${toPersianDigits(addDays)} روز تمدید شد.`
+    );
+  };
+
   const openManageBizModal = (biz: BusinessItem) => {
+    const q = resolveBusinessSubscriptionQuotaStatus({
+      business: biz,
+      appointments,
+    });
     setManagingBiz(biz);
     setBizSponsoredActive(Boolean(biz.isSponsored));
     setBizPlacementSlot(biz.sponsoredPlacement || 'SEARCH_TOP');
@@ -300,49 +442,101 @@ export const AdminSubscriptionsPage: React.FC = () => {
     setBizSponsoredLabel(biz.sponsoredLabel || 'پیشنهاد ویژه رزرو آنلاین');
     setBizExtraSms(String(biz.extraSmsBalance ?? 0));
     setBizPlanName(biz.subscriptionPlan);
-    setBizTrialDays(String(biz.trialDaysRemaining ?? 0));
+    setBizTrialDays(String(q.isFreeTrial ? q.trialDaysRemaining : 7));
+    setBizTrialBonusBookings(String(Math.max(0, Number(biz.freeTrialBonusBookings) || 0)));
+    setBizPaidPlanDays(String(!q.isFreeTrial ? Math.max(0, q.trialDaysRemaining) : 30));
+    setBizSubStatus(biz.subscriptionStatus || SubscriptionStatus.Trial);
   };
 
   const handleSaveBizPlacement = (e: React.FormEvent) => {
     e.preventDefault();
     if (!managingBiz) return;
+    const dayMs = 24 * 60 * 60 * 1000;
     const daysNum = Math.max(0, Math.min(14, Number(bizSponsoredDays) || 0));
     const orderNum = Math.max(1, Number(bizSponsoredOrder) || 1);
-    const trialNum = Math.max(0, Number(bizTrialDays) || 0);
     const nowMs = Date.now();
-    updateBusinessProfile(
-      managingBiz.id,
-      {
-        isSponsored: bizSponsoredActive && daysNum > 0,
-        featured:
-          bizSponsoredActive &&
-          daysNum > 0 &&
-          (bizPlacementSlot === 'HOME_BANNER' ||
-            bizPlacementSlot === 'HERO_SPOTLIGHT')
-            ? true
-            : managingBiz.featured,
-        sponsoredPlacement: bizPlacementSlot,
-        sponsoredOrder: orderNum,
-        sponsoredDaysRemaining: daysNum,
-        sponsoredExpiresAtMs:
-          bizSponsoredActive && daysNum > 0
-            ? nowMs + daysNum * 24 * 60 * 60 * 1000
-            : undefined,
-        sponsoredLabel: bizSponsoredLabel.trim() || 'پیشنهاد ویژه',
-        extraSmsBalance: Math.max(0, Number(bizExtraSms) || 0),
-        subscriptionPlan: bizPlanName || managingBiz.subscriptionPlan,
-        trialDaysRemaining: trialNum,
-        planExpiresAtMs:
-          trialNum > 0
-            ? nowMs + trialNum * 24 * 60 * 60 * 1000
-            : nowMs + 30 * 24 * 60 * 60 * 1000,
-        subscriptionStatus:
-          trialNum > 0 ? SubscriptionStatus.Trial : SubscriptionStatus.Active,
-      },
-      { silentToast: true }
-    );
+    const nextPlanName = bizPlanName || managingBiz.subscriptionPlan;
+    const isTrialSelected =
+      nextPlanName.includes('رایگان') ||
+      nextPlanName.includes('هدیه') ||
+      nextPlanName.includes('شروع');
+
+    if (isTrialSelected) {
+      const targetTrialRemaining = Math.max(0, Math.min(365, Math.round(Number(bizTrialDays) || 0)));
+      const bonusBookingsNum = Math.max(
+        0,
+        Math.min(5000, Math.round(Number(bizTrialBonusBookings) || 0))
+      );
+      const nextTrialStatus =
+        bizSubStatus === SubscriptionStatus.Expired || targetTrialRemaining === 0
+          ? SubscriptionStatus.Expired
+          : SubscriptionStatus.Trial;
+      updateBusinessProfile(
+        managingBiz.id,
+        {
+          isSponsored: bizSponsoredActive && daysNum > 0,
+          featured:
+            bizSponsoredActive &&
+            daysNum > 0 &&
+            (bizPlacementSlot === 'HOME_BANNER' ||
+              bizPlacementSlot === 'HERO_SPOTLIGHT')
+              ? true
+              : managingBiz.featured,
+          sponsoredPlacement: bizPlacementSlot,
+          sponsoredOrder: orderNum,
+          sponsoredDaysRemaining: daysNum,
+          sponsoredExpiresAtMs:
+            bizSponsoredActive && daysNum > 0
+              ? nowMs + daysNum * dayMs
+              : undefined,
+          sponsoredLabel: bizSponsoredLabel.trim() || 'پیشنهاد ویژه',
+          extraSmsBalance: Math.max(0, Number(bizExtraSms) || 0),
+          subscriptionPlan: nextPlanName,
+          subscriptionStatus: nextTrialStatus,
+          trialDaysRemaining: targetTrialRemaining,
+          freeTrialStartedAtMs: nowMs,
+          freeTrialDurationDays: Math.max(1, targetTrialRemaining || FREE_TRIAL_DAYS_QUOTA),
+          freeTrialBonusBookings: bonusBookingsNum,
+        },
+        { silentToast: true }
+      );
+    } else {
+      const paidDaysNum = Math.max(0, Math.min(365, Math.round(Number(bizPaidPlanDays) || 0)));
+      const nextPaidStatus =
+        bizSubStatus === SubscriptionStatus.Expired || paidDaysNum === 0
+          ? SubscriptionStatus.Expired
+          : SubscriptionStatus.Active;
+      updateBusinessProfile(
+        managingBiz.id,
+        {
+          isSponsored: bizSponsoredActive && daysNum > 0,
+          featured:
+            bizSponsoredActive &&
+            daysNum > 0 &&
+            (bizPlacementSlot === 'HOME_BANNER' ||
+              bizPlacementSlot === 'HERO_SPOTLIGHT')
+              ? true
+              : managingBiz.featured,
+          sponsoredPlacement: bizPlacementSlot,
+          sponsoredOrder: orderNum,
+          sponsoredDaysRemaining: daysNum,
+          sponsoredExpiresAtMs:
+            bizSponsoredActive && daysNum > 0
+              ? nowMs + daysNum * dayMs
+              : undefined,
+          sponsoredLabel: bizSponsoredLabel.trim() || 'پیشنهاد ویژه',
+          extraSmsBalance: Math.max(0, Number(bizExtraSms) || 0),
+          subscriptionPlan: nextPlanName,
+          subscriptionStatus: nextPaidStatus,
+          planCycleStartedAtMs: managingBiz.planCycleStartedAtMs || nowMs,
+          planExpiresAtMs: nowMs + paidDaysNum * dayMs,
+          trialDaysRemaining: paidDaysNum,
+        },
+        { silentToast: true }
+      );
+    }
     showToast(
-      `تنظیمات اشتراک، جایگاه تبلیغاتی و پیامک «${managingBiz.name}» ذخیره شد.`
+      `تنظیمات اشتراک، هدیه شروع، جایگاه تبلیغاتی و پیامک «${managingBiz.name}» ذخیره شد.`
     );
     setManagingBiz(null);
   };
@@ -412,7 +606,14 @@ export const AdminSubscriptionsPage: React.FC = () => {
 
       {/* نوار ۴ کارت KPI هم‌تراز */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200 rounded-2xl overflow-hidden border border-slate-200">
-        <div className="bg-white p-4 sm:p-5 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('businesses');
+            setBizFilter('PAID_PLAN');
+          }}
+          className="bg-white p-4 sm:p-5 space-y-1.5 text-right hover:bg-slate-50/80 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span className="font-semibold">اشتراک‌های پولی فعال</span>
             <Crown className="w-4 h-4 text-[#0057FF]" />
@@ -421,26 +622,42 @@ export const AdminSubscriptionsPage: React.FC = () => {
             {toPersianDigits(kpis.paidCount)}
           </p>
           <p className="text-[11px] text-slate-500 tabular-nums">
-            از {toPersianDigits(realActiveBusinesses.length)} مرکز فعال
+            از {toPersianDigits(realActiveBusinesses.length)} مرکز در{' '}
+            {toPersianDigits(kpis.activeCitiesCount)} شهر
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white p-4 sm:p-5 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('businesses');
+            setBizFilter('TRIAL');
+          }}
+          className="bg-white p-4 sm:p-5 space-y-1.5 text-right hover:bg-slate-50/80 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span className="font-semibold">دوره هدیه شروع</span>
-            <Sparkles className="w-4 h-4 text-slate-400" />
+            <Gift className="w-4 h-4 text-emerald-600" />
           </div>
           <p className="text-xl sm:text-2xl font-black text-[#061138] tabular-nums">
             {toPersianDigits(kpis.trialCount)}
           </p>
           <p className="text-[11px] text-slate-500 tabular-nums">
-            سهمیه پایه {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت
+            پایه {toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت ·{' '}
+            {toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز (قابل تمدید)
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white p-4 sm:p-5 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('businesses');
+            setBizFilter('QUOTA_EXHAUSTED');
+          }}
+          className="bg-white p-4 sm:p-5 space-y-1.5 text-right hover:bg-slate-50/80 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span className="font-semibold">سهمیه تکمیل‌شده</span>
+            <span className="font-semibold">سهمیه تکمیل / رو به اتمام</span>
             <AlertCircle
               className={`w-4 h-4 ${
                 kpis.exhaustedCount > 0 ? 'text-rose-600' : 'text-slate-400'
@@ -454,12 +671,20 @@ export const AdminSubscriptionsPage: React.FC = () => {
           >
             {toPersianDigits(kpis.exhaustedCount)}
           </p>
-          <p className="text-[11px] text-slate-500">
-            نیازمند تمدید یا ارتقای پکیج
+          <p className="text-[11px] text-slate-500 tabular-nums">
+            {kpis.expiringSoonCount > 0
+              ? `${toPersianDigits(kpis.expiringSoonCount)} مرکز نزدیک به اتمام`
+              : 'آماده تمدید هدیه یا ارتقا'}
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white p-4 sm:p-5 space-y-1.5">
+        <button
+          type="button"
+          onClick={() =>
+            setActiveTab(kpis.pendingOrdersCount > 0 ? 'orders' : 'businesses')
+          }
+          className="bg-white p-4 sm:p-5 space-y-1.5 text-right hover:bg-slate-50/80 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span className="font-semibold">تبلیغات و سفارش باز</span>
             <Megaphone
@@ -474,7 +699,7 @@ export const AdminSubscriptionsPage: React.FC = () => {
           <p className="text-[11px] text-slate-500 tabular-nums">
             {toPersianDigits(kpis.pendingOrdersCount)} سفارش در انتظار تایید
           </p>
-        </div>
+        </button>
       </div>
 
       {/* نوار تب‌های اصلی */}
@@ -592,13 +817,22 @@ export const AdminSubscriptionsPage: React.FC = () => {
                   key: 'business',
                   header: 'کسب‌وکار و موقعیت',
                   render: ({ biz }) => (
-                    <div className="space-y-0.5 min-w-[160px]">
-                      <span className="font-extrabold text-[#061138] text-xs sm:text-sm block">
-                        {biz.name}
-                      </span>
-                      <span className="text-[11px] text-slate-500 block">
-                        {biz.ownerName || 'صاحب کسب‌وکار'} · {biz.city} (
-                        {biz.neighborhood})
+                    <div className="space-y-0.5 min-w-[175px]">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setInspectingBusinessId(biz.id)}
+                          className="font-extrabold text-[#061138] hover:text-[#0057FF] text-xs sm:text-sm text-right cursor-pointer transition-colors"
+                        >
+                          {biz.name}
+                        </button>
+                      </div>
+                      <span className="text-[11px] text-slate-500 flex items-center gap-1">
+                        <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span>
+                          {biz.ownerName || 'صاحب کسب‌وکار'} · {biz.city} (
+                          {biz.neighborhood})
+                        </span>
                       </span>
                       <span className="text-[11px] text-slate-500 tabular-nums block">
                         بیعانه: {toPersianDigits(normalizeDepositPercent(biz.depositPercent))}٪ · پیامک اضافه:{' '}
@@ -630,12 +864,12 @@ export const AdminSubscriptionsPage: React.FC = () => {
                           )
                         : 0;
                     return (
-                      <div className="space-y-1.5 min-w-[195px]">
+                      <div className="space-y-1.5 min-w-[205px]">
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-bold text-[#061138]">
                             {quotaInfo.activePackage
                               ? quotaInfo.activePackage.shortTitle
-                              : `${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت · ${toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز`}
+                              : `${toPersianDigits(quotaInfo.quotaLimit)} نوبت · ${toPersianDigits(quotaInfo.freeTrialDaysLimit)} روز`}
                           </span>
                           <span
                             className={`text-[11px] font-bold tabular-nums ${
@@ -661,20 +895,39 @@ export const AdminSubscriptionsPage: React.FC = () => {
                           />
                         </div>
                         {quotaInfo.isFreeTrial ? (
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] tabular-nums">
+                            <span
+                              className={`font-bold ${
+                                quotaInfo.isTrialTimeExpired
+                                  ? 'text-rose-700'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {!quotaInfo.isTrialStarted
+                                ? `در انتظار شروع ${toPersianDigits(quotaInfo.freeTrialDaysLimit)} روز`
+                                : quotaInfo.isTrialTimeExpired
+                                  ? `مهلت ${toPersianDigits(quotaInfo.freeTrialDaysLimit)} روزه منقضی`
+                                  : `${toPersianDigits(quotaInfo.trialDaysRemaining)} از ${toPersianDigits(quotaInfo.freeTrialDaysLimit)} روز مانده`}
+                            </span>
+                            {quotaInfo.freeTrialBonusBookings > 0 ? (
+                              <span className="font-bold text-emerald-700">
+                                +{toPersianDigits(quotaInfo.freeTrialBonusBookings)} هدیه
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : (
                           <span
                             className={`text-[10.5px] font-bold tabular-nums block ${
                               quotaInfo.isTrialTimeExpired
                                 ? 'text-rose-700'
-                                : 'text-slate-500'
+                                : 'text-[#0057FF]'
                             }`}
                           >
-                            {!quotaInfo.isTrialStarted
-                              ? 'در انتظار تکمیل پروفایل برای شروع ۷ روز'
-                              : quotaInfo.isTrialTimeExpired
-                                ? 'مهلت ۷ روزه منقضی شده (پذیرش متوقف)'
-                                : `${toPersianDigits(quotaInfo.trialDaysRemaining)} از ${toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز مانده`}
+                            {quotaInfo.isTrialTimeExpired
+                              ? 'اشتراک منقضی شده (نیاز به تمدید)'
+                              : `${toPersianDigits(quotaInfo.trialDaysRemaining)} روز اعتبار مانده`}
                           </span>
-                        ) : null}
+                        )}
                       </div>
                     );
                   },
@@ -707,90 +960,127 @@ export const AdminSubscriptionsPage: React.FC = () => {
                 },
                 {
                   key: 'quickPlan',
-                  header: 'تغییر سریع پکیج ماهانه',
+                  header: 'تغییر پلن و تمدید هدیه شروع',
                   render: ({ biz, quotaInfo }) => (
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-[240px]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          updateBusinessProfile(
-                            biz.id,
-                            {
-                              subscriptionPlan:
-                                '۱۰ نوبت رایگان هدیه شروع طی ۷ روز (کارمزد ۰٪)',
-                              subscriptionStatus: SubscriptionStatus.Trial,
-                              trialDaysRemaining: FREE_TRIAL_DAYS_QUOTA,
-                              freeTrialDurationDays: FREE_TRIAL_DAYS_QUOTA,
-                              freeTrialStartedAtMs: Date.now(),
-                            },
-                            { silentToast: true }
+                    <div className="space-y-1.5 min-w-[250px]">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleResetTrialGift(biz)}
+                          className={`h-7 px-2 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                            !quotaInfo.activePackage
+                              ? 'bg-[#061138] text-white border-[#061138]'
+                              : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          هدیه شروع
+                        </button>
+                        {TIMETO_MONTHLY_PACKAGES.map((pkg) => {
+                          const selected = quotaInfo.activePackage?.id === pkg.id;
+                          const compactLabel =
+                            pkg.id === 'plan-independent'
+                              ? 'پایه'
+                              : pkg.id === 'plan-professional'
+                                ? 'حرفه‌ای'
+                                : 'VIP';
+                          return (
+                            <button
+                              key={pkg.id}
+                              type="button"
+                              onClick={() => {
+                                grantBusinessPlanOrAdByAdmin({
+                                  businessId: biz.id,
+                                  grantType:
+                                    pkg.id === 'plan-vip-brand'
+                                      ? 'VIP_AMBASSADOR'
+                                      : 'PLAN',
+                                  planId: pkg.id,
+                                  durationDays: 30,
+                                  bonusSmsCount: pkg.freeMarketingSmsMonthly,
+                                  isTrialGift: false,
+                                  isVipPartner: pkg.id === 'plan-vip-brand',
+                                  vipCommissionPercent: 0,
+                                });
+                              }}
+                              className={`h-7 px-2.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                selected
+                                  ? 'bg-[#0057FF] text-white border-[#0057FF]'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:border-[#0057FF] hover:text-[#0057FF]'
+                              }`}
+                            >
+                              {compactLabel}
+                            </button>
                           );
-                          showToast(
-                            `سهمیه «${biz.name}» روی ۱۰ نوبت هدیه شروع (۷ روزه) تنظیم شد.`
-                          );
-                        }}
-                        className={`h-7 px-2 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                          !quotaInfo.activePackage
-                            ? 'bg-[#061138] text-white border-[#061138]'
-                            : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        هدیه شروع
-                      </button>
-                      {TIMETO_MONTHLY_PACKAGES.map((pkg) => {
-                        const selected = quotaInfo.activePackage?.id === pkg.id;
-                        const compactLabel =
-                          pkg.id === 'plan-independent'
-                            ? 'پایه'
-                            : pkg.id === 'plan-professional'
-                              ? 'حرفه‌ای'
-                              : 'VIP';
-                        return (
+                        })}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {quotaInfo.isFreeTrial ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleExtendTrialDays(biz, 7)}
+                              className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10.5px] font-bold hover:bg-emerald-600 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <CalendarPlus className="w-3 h-3" />
+                              <span>+۷ روز</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleExtendTrialBookings(biz, 10)}
+                              className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-blue-50 border border-blue-200 text-[#0057FF] text-[10.5px] font-bold hover:bg-[#0057FF] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Gift className="w-3 h-3" />
+                              <span>+۱۰ نوبت</span>
+                            </button>
+                          </>
+                        ) : (
                           <button
-                            key={pkg.id}
                             type="button"
-                            onClick={() => {
-                              grantBusinessPlanOrAdByAdmin({
-                                businessId: biz.id,
-                                grantType:
-                                  pkg.id === 'plan-vip-brand'
-                                    ? 'VIP_AMBASSADOR'
-                                    : 'PLAN',
-                                planId: pkg.id,
-                                durationDays: 30,
-                                bonusSmsCount: pkg.freeMarketingSmsMonthly,
-                                isTrialGift: false,
-                                isVipPartner: pkg.id === 'plan-vip-brand',
-                                vipCommissionPercent: 0,
-                              });
-                            }}
-                            className={`h-7 px-2.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                              selected
-                                ? 'bg-[#0057FF] text-white border-[#0057FF]'
-                                : 'bg-white text-slate-600 border-slate-200 hover:border-[#0057FF] hover:text-[#0057FF]'
-                            }`}
+                            onClick={() => handleExtendPaidPlanDays(biz, 30)}
+                            className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-blue-50 border border-blue-200 text-[#0057FF] text-[10.5px] font-bold hover:bg-[#0057FF] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
                           >
-                            {compactLabel}
+                            <CalendarPlus className="w-3 h-3" />
+                            <span>تمدید +۳۰ روز</span>
                           </button>
-                        );
-                      })}
+                        )}
+                      </div>
                     </div>
                   ),
                 },
                 {
                   key: 'actions',
-                  header: 'عملیات',
+                  header: 'عملیات و پروفایل',
                   align: 'left',
                   render: ({ biz }) => (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => openManageBizModal(biz)}
-                    >
-                      <SlidersHorizontal className="w-3.5 h-3.5" />
-                      <span>مدیریت جایگاه</span>
-                    </Button>
+                    <div className="flex flex-col items-end gap-1.5 whitespace-nowrap">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => openManageBizModal(biz)}
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>مدیریت پلن و هدیه</span>
+                      </Button>
+                      <div className="flex items-center gap-2 text-[11px] font-bold text-slate-600">
+                        <button
+                          type="button"
+                          onClick={() => setInspectingBusinessId(biz.id)}
+                          className="inline-flex items-center gap-1 hover:text-[#0057FF] cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>پروفایل کامل</span>
+                        </button>
+                        <span className="text-slate-300">·</span>
+                        <Link
+                          to={`/me/book/${biz.slug || biz.id}`}
+                          className="inline-flex items-center gap-0.5 hover:text-[#0057FF]"
+                        >
+                          <span>صفحه رزرو</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </Link>
+                      </div>
+                    </div>
                   ),
                 },
               ]}
@@ -1319,14 +1609,49 @@ export const AdminSubscriptionsPage: React.FC = () => {
         </form>
       </Modal>
 
-      {/* مودال ۳: مدیریت جایگاه تبلیغاتی، اشتراک و پیامک یک کسب‌وکار */}
+      {/* مودال ۳: مدیریت اشتراک، هدیه شروع (۷ روز / ۱۰ نوبت)، جایگاه تبلیغاتی و پیامک یک کسب‌وکار */}
       <Modal
         isOpen={Boolean(managingBiz)}
         onClose={() => setManagingBiz(null)}
-        title={`تنظیم جایگاه و اشتراک: ${managingBiz?.name ?? ''}`}
-        description="انتخاب جایگاه نمایش بنر، رتبه اولویت، مدت تبلیغ (حداکثر ۱۴ روز) و شارژ پیامک"
+        title={`مدیریت پلن، هدیه شروع و جایگاه: ${managingBiz?.name ?? ''}`}
+        description="تمدید هدیه ۷ روزه و ۱۰ نوبت رایگان، تغییر یا تمدید اشتراک پولی، تنظیم بنر تبلیغاتی و دسترسی سریع به پروفایل"
       >
         <form onSubmit={handleSaveBizPlacement} className="space-y-4">
+          {managingBiz ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+              <div className="min-w-0">
+                <p className="font-extrabold text-[#061138] truncate">
+                  {managingBiz.name} · {managingBiz.city} ({managingBiz.neighborhood})
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                  مالک: {managingBiz.ownerName || 'صاحب کسب‌وکار'} ·{' '}
+                  {managingBiz.ownerPhone || managingBiz.phoneDisplay}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = managingBiz.id;
+                    setManagingBiz(null);
+                    setInspectingBusinessId(id);
+                  }}
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-[#061138] text-[11px] font-bold hover:border-[#0057FF] hover:text-[#0057FF] cursor-pointer whitespace-nowrap"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>پروفایل کامل</span>
+                </button>
+                <Link
+                  to={`/me/book/${managingBiz.slug || managingBiz.id}`}
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-[#061138] text-white text-[11px] font-bold hover:bg-[#0057FF] whitespace-nowrap"
+                >
+                  <span>صفحه رزرو</span>
+                  <ExternalLink className="w-3 h-3" />
+                </Link>
+              </div>
+            </div>
+          ) : null}
+
           <FormField
             id="modal-select-business"
             label="انتخاب کسب‌وکار"
@@ -1347,6 +1672,210 @@ export const AdminSubscriptionsPage: React.FC = () => {
               }))}
             />
           </FormField>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <FormField id="biz-plan-select" label="پکیج اشتراک فعال">
+              <Select
+                id="biz-plan-select"
+                value={bizPlanName}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setBizPlanName(nextVal);
+                  const isTrialNext =
+                    nextVal.includes('رایگان') ||
+                    nextVal.includes('هدیه') ||
+                    nextVal.includes('شروع');
+                  setBizSubStatus(
+                    isTrialNext
+                      ? SubscriptionStatus.Trial
+                      : SubscriptionStatus.Active
+                  );
+                }}
+                options={[
+                  {
+                    value: '۱۰ نوبت رایگان هدیه شروع طی ۷ روز (کارمزد ۰٪)',
+                    label: 'هدیه شروع (۱۰ نوبت پایه · ۷ روز)',
+                  },
+                  ...TIMETO_MONTHLY_PACKAGES.map((p) => ({
+                    value: p.name,
+                    label: `${p.name} (${formatPriceToman(p.monthlyPriceToman)})`,
+                  })),
+                ]}
+              />
+            </FormField>
+
+            <FormField id="biz-sub-status" label="وضعیت اشتراک">
+              <Select
+                id="biz-sub-status"
+                value={bizSubStatus}
+                onChange={(e) =>
+                  setBizSubStatus(e.target.value as SubscriptionStatus)
+                }
+                options={[
+                  { value: SubscriptionStatus.Trial, label: 'دوره هدیه شروع (فعال)' },
+                  { value: SubscriptionStatus.Active, label: 'اشتراک پولی (فعال)' },
+                  { value: SubscriptionStatus.Expired, label: 'متوقف / منقضی‌شده' },
+                ]}
+              />
+            </FormField>
+          </div>
+
+          {bizPlanName.includes('رایگان') ||
+          bizPlanName.includes('هدیه') ||
+          bizPlanName.includes('شروع') ? (
+            <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                  <Gift className="w-4 h-4 text-emerald-600" />
+                  <span>مدیریت و تمدید هدیه شروع (۷ روز / ۱۰ نوبت رایگان)</span>
+                </span>
+                {managingBiz ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBizTrialDays(String(FREE_TRIAL_DAYS_QUOTA));
+                      setBizTrialBonusBookings('0');
+                      setBizSubStatus(SubscriptionStatus.Trial);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>بازنشانی پایه</span>
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <FormField id="biz-trial-days" label="روزهای باقی‌مانده هدیه از امروز">
+                    <Input
+                      id="biz-trial-days"
+                      dir="ltr"
+                      type="number"
+                      min={0}
+                      max={365}
+                      value={bizTrialDays}
+                      onChange={(e) => setBizTrialDays(e.target.value)}
+                    />
+                  </FormField>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[3, 7, 14, 30].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => {
+                          setBizTrialDays(
+                            String((Math.max(0, Number(bizTrialDays) || 0)) + d)
+                          );
+                          setBizSubStatus(SubscriptionStatus.Trial);
+                        }}
+                        className="h-6 px-2 rounded-md bg-white border border-emerald-200 text-emerald-800 text-[10.5px] font-bold hover:bg-emerald-600 hover:text-white transition-colors cursor-pointer"
+                      >
+                        +{toPersianDigits(d)} روز
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <FormField
+                    id="biz-trial-bonus"
+                    label={`نوبت رایگان اضافه (روی پایه ${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت)`}
+                  >
+                    <Input
+                      id="biz-trial-bonus"
+                      dir="ltr"
+                      type="number"
+                      min={0}
+                      max={5000}
+                      value={bizTrialBonusBookings}
+                      onChange={(e) => setBizTrialBonusBookings(e.target.value)}
+                    />
+                  </FormField>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[5, 10, 20].map((bCount) => (
+                      <button
+                        key={bCount}
+                        type="button"
+                        onClick={() => {
+                          setBizTrialBonusBookings(
+                            String(
+                              Math.max(0, Number(bizTrialBonusBookings) || 0) +
+                                bCount
+                            )
+                          );
+                          setBizSubStatus(SubscriptionStatus.Trial);
+                        }}
+                        className="h-6 px-2 rounded-md bg-white border border-blue-200 text-[#0057FF] text-[10.5px] font-bold hover:bg-[#0057FF] hover:text-white transition-colors cursor-pointer"
+                      >
+                        +{toPersianDigits(bCount)} نوبت
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <p className="text-[11px] text-emerald-900 tabular-nums">
+                سقف نهایی نوبت هدیه پس از ذخیره:{' '}
+                <strong>
+                  {toPersianDigits(
+                    FREE_TRIAL_BOOKING_QUOTA +
+                      Math.max(0, Math.round(Number(bizTrialBonusBookings) || 0))
+                  )}{' '}
+                  نوبت رایگان
+                </strong>{' '}
+                طی{' '}
+                <strong>
+                  {toPersianDigits(Math.max(0, Math.round(Number(bizTrialDays) || 0)))}{' '}
+                  روز
+                </strong>
+              </p>
+            </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-[#061138] flex items-center gap-1.5">
+                  <Crown className="w-4 h-4 text-[#0057FF]" />
+                  <span>مدت اعتبار اشتراک پولی (روز از امروز)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBizSubStatus(SubscriptionStatus.Expired)}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
+                >
+                  <PauseCircle className="w-3.5 h-3.5" />
+                  <span>توقف / انقضا</span>
+                </button>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <Input
+                  id="biz-paid-days"
+                  dir="ltr"
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={bizPaidPlanDays}
+                  onChange={(e) => setBizPaidPlanDays(e.target.value)}
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {[15, 30, 90].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => {
+                        setBizPaidPlanDays(
+                          String(Math.max(0, Number(bizPaidPlanDays) || 0) + d)
+                        );
+                        setBizSubStatus(SubscriptionStatus.Active);
+                      }}
+                      className="h-9 px-2.5 rounded-lg bg-white border border-blue-200 text-[#0057FF] text-xs font-bold hover:bg-[#0057FF] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      +{toPersianDigits(d)} روز
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
             <div>
@@ -1370,7 +1899,7 @@ export const AdminSubscriptionsPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <FormField id="biz-slot" label="محل نمایش تبلیغ" required>
               <Select
                 id="biz-slot"
@@ -1412,7 +1941,7 @@ export const AdminSubscriptionsPage: React.FC = () => {
 
             <FormField
               id="biz-days"
-              label="مدت تبلیغ باقی‌مانده (حداکثر ۱۴ روز)"
+              label="مدت تبلیغ (حداکثر ۱۴ روز)"
               required
             >
               <Input
@@ -1425,29 +1954,11 @@ export const AdminSubscriptionsPage: React.FC = () => {
                 onChange={(e) => setBizSponsoredDays(e.target.value)}
               />
             </FormField>
-
-            <FormField id="biz-plan-select" label="پکیج اشتراک فعال">
-              <Select
-                id="biz-plan-select"
-                value={bizPlanName}
-                onChange={(e) => setBizPlanName(e.target.value)}
-                options={[
-                  {
-                    value: '۱۰ نوبت رایگان هدیه شروع (کارمزد ۰٪)',
-                    label: '۱۰ نوبت رایگان هدیه شروع',
-                  },
-                  ...TIMETO_MONTHLY_PACKAGES.map((p) => ({
-                    value: p.name,
-                    label: `${p.name} (${formatPriceToman(p.monthlyPriceToman)})`,
-                  })),
-                ]}
-              />
-            </FormField>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-bold text-slate-500">
-              انتخاب سریع مدت تبلیغ:
+              مدت سریع تبلیغ:
             </span>
             {[3, 7, 10, 14].map((d) => (
               <button
@@ -1516,6 +2027,13 @@ export const AdminSubscriptionsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <BusinessFullInspectModal
+        business={inspectingBusiness}
+        onClose={() => setInspectingBusinessId(null)}
+        onApprove={(id) => updateBusinessApproval(id, 'APPROVED')}
+        onReject={(id) => updateBusinessApproval(id, 'REJECTED')}
+      />
     </div>
   );
 };

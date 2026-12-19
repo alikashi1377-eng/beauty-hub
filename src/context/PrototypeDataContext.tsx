@@ -1399,6 +1399,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             typeof safeOv.freeTrialDurationDays === 'number'
               ? safeOv.freeTrialDurationDays
               : b.freeTrialDurationDays ?? FREE_TRIAL_DAYS_QUOTA,
+          freeTrialBonusBookings:
+            typeof safeOv.freeTrialBonusBookings === 'number' &&
+            Number.isFinite(safeOv.freeTrialBonusBookings)
+              ? Math.max(0, Math.round(safeOv.freeTrialBonusBookings))
+              : b.freeTrialBonusBookings ?? 0,
           createdAtMs:
             typeof safeOv.createdAtMs === 'number'
               ? safeOv.createdAtMs
