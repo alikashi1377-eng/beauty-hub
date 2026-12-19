@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  Eye,
   FileText,
   Image as ImageIcon,
   KeyRound,
@@ -41,6 +42,7 @@ import {
 } from '../../utils/workshopLogic';
 import { formatPriceToman, toPersianDigits } from '../../utils/formatters';
 import { Modal } from '../ui/Modal';
+import { WorkshopVideoUploadAssistant } from './WorkshopInstructorGuideSection';
 
 interface WorkshopAcademyManagerModalProps {
   isOpen: boolean;
@@ -56,6 +58,12 @@ interface WorkshopAcademyManagerModalProps {
     homeworkId: string,
     input: { status: 'APPROVED' | 'NEEDS_REVISION'; feedback?: string }
   ) => Promise<void>;
+  onAnswerLessonQuestion?: (
+    workshopId: string,
+    questionId: string,
+    answerText: string
+  ) => Promise<BusinessWorkshopItem | null>;
+  onPreviewStudentView?: (workshop: BusinessWorkshopItem) => void;
   onUpdateRegistrationAdmin: (
     registrationId: string,
     patch: {
@@ -137,10 +145,13 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
   registrations,
   onSaveAcademyConfig,
   onReviewHomework,
+  onAnswerLessonQuestion,
+  onPreviewStudentView,
   onUpdateRegistrationAdmin,
   onSendInstallmentReminderSms,
 }) => {
   const [activeTab, setActiveTab] = useState<ManagerTab>('CURRICULUM');
+  const [qaSubTab, setQaSubTab] = useState<'QUESTIONS' | 'HOMEWORKS'>('QUESTIONS');
   const [config, setConfig] = useState<WorkshopAcademyConfig>(DEFAULT_ACADEMY_CONFIG);
   const [saving, setSaving] = useState(false);
 
@@ -149,7 +160,7 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
   const [activeModuleIdForLesson, setActiveModuleIdForLesson] = useState<string | null>(null);
   const [lessonTitle, setLessonTitle] = useState('');
   const [lessonType, setLessonType] = useState<WorkshopLessonType>('CLOUD_VIDEO');
-  const [lessonProvider, setLessonProvider] = useState<WorkshopVideoProvider>('ARVAN');
+  const [lessonProvider, setLessonProvider] = useState<WorkshopVideoProvider>('APARAT');
   const [lessonMediaUrl, setLessonMediaUrl] = useState('');
   const [lessonDuration, setLessonDuration] = useState('25');
   const [lessonNote, setLessonNote] = useState('');
@@ -164,8 +175,10 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
   const [newAnnBody, setNewAnnBody] = useState('');
   const [newAnnPinned, setNewAnnPinned] = useState(true);
 
-  // Homework review feedback drafts & SpotPlayer license drafts
+  // Homework review feedback drafts, Q&A answer drafts & SpotPlayer license drafts
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
+  const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
+  const [answeringQuestionId, setAnsweringQuestionId] = useState<string | null>(null);
   const [licenseDrafts, setLicenseDrafts] = useState<Record<string, string>>({});
   const [busyRegId, setBusyRegId] = useState<string | null>(null);
 
@@ -186,11 +199,12 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
         modules: base.modules || [],
         requiredTools: base.requiredTools || [],
         announcements: base.announcements || [],
+        lessonQuestions: base.lessonQuestions || [],
       });
       setActiveModuleIdForLesson(base.modules?.[0]?.id || null);
       setMediaUploadError(null);
     }
-  }, [isOpen, workshop?.id]);
+  }, [isOpen, workshop?.id, workshop?.academyConfig?.lessonQuestions?.length]);
 
   const workshopRegs = useMemo(() => {
     if (!workshop) return [];
@@ -214,6 +228,22 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
     () => allHomeworks.filter((x) => x.hw.status === 'PENDING_REVIEW').length,
     [allHomeworks]
   );
+
+  const lessonQuestions = useMemo(
+    () =>
+      [...(config.lessonQuestions || [])].sort(
+        (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+      ),
+    [config.lessonQuestions]
+  );
+
+  const unansweredQuestionsCount = useMemo(
+    () => lessonQuestions.filter((q) => !q.answerText?.trim()).length,
+    [lessonQuestions]
+  );
+
+  const totalActionAttentionCount =
+    pendingHomeworkCount + unansweredQuestionsCount;
 
   if (!workshop) return null;
 
@@ -360,64 +390,83 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
       size="lg"
     >
       <div className="space-y-4">
-        {/* تب‌های مدیریت هاب دوره */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3">
-          <button
-            type="button"
-            onClick={() => setActiveTab('CURRICULUM')}
-            className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-              activeTab === 'CURRICULUM'
-                ? 'bg-[#0057FF] text-white'
-                : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>سرفصل‌ها و ویدیوها</span>
-          </button>
+        {/* نوار پیش‌نمایش سریع هنرجو + تب‌های مدیریت */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab('CURRICULUM')}
+              className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'CURRICULUM'
+                  ? 'bg-[#0057FF] text-white'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>سرفصل‌ها و ویدیوها</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('TOOLS_AND_NOTICES')}
-            className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-              activeTab === 'TOOLS_AND_NOTICES'
-                ? 'bg-[#0057FF] text-white'
-                : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Wrench className="w-3.5 h-3.5" />
-            <span>ابزار، اطلاعیه‌ها و قفل هوشمند</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('HOMEWORK')}
+              className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'HOMEWORK'
+                  ? 'bg-[#0057FF] text-white'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>پرسش‌وپاسخ و تمرین</span>
+              {totalActionAttentionCount > 0 ? (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-[#061138] text-[10px] font-black tabular-nums">
+                  {toPersianDigits(totalActionAttentionCount)}
+                </span>
+              ) : null}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('HOMEWORK')}
-            className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-              activeTab === 'HOMEWORK'
-                ? 'bg-[#0057FF] text-white'
-                : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>تمرین هنرجویان</span>
-            {pendingHomeworkCount > 0 ? (
-              <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-[#061138] text-[10px] font-black tabular-nums">
-                {toPersianDigits(pendingHomeworkCount)}
-              </span>
-            ) : null}
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('TOOLS_AND_NOTICES')}
+              className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'TOOLS_AND_NOTICES'
+                  ? 'bg-[#0057FF] text-white'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>تنظیمات و امنیت</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('INSTALLMENTS')}
-            className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-              activeTab === 'INSTALLMENTS'
-                ? 'bg-[#0057FF] text-white'
-                : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <CreditCard className="w-3.5 h-3.5" />
-            <span>اقساط، پیامک و دستگاه‌ها ({toPersianDigits(workshopRegs.length)})</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('INSTALLMENTS')}
+              className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'INSTALLMENTS'
+                  ? 'bg-[#0057FF] text-white'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>هنرجویان و اقساط ({toPersianDigits(workshopRegs.length)})</span>
+            </button>
+          </div>
+
+          {onPreviewStudentView ? (
+            <button
+              type="button"
+              data-testid="academy-preview-student-view-btn"
+              onClick={() =>
+                onPreviewStudentView({
+                  ...workshop,
+                  academyConfig: config,
+                })
+              }
+              className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[#061138] dark:text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#0057FF]" />
+              <span>پیش‌نمایش نمای هنرجو</span>
+            </button>
+          ) : null}
         </div>
 
         {/* تب ۱: سرفصل‌ها و محتوای آموزشی */}
@@ -583,28 +632,47 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
                           </div>
 
                           {lessonType === 'CLOUD_VIDEO' ? (
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                              <select
-                                value={lessonProvider}
-                                onChange={(e) =>
-                                  setLessonProvider(
-                                    e.target.value as WorkshopVideoProvider
-                                  )
-                                }
-                                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-[#061138]"
-                              >
-                                <option value="ARVAN">آروان کلود</option>
-                                <option value="APARAT">آپارات</option>
-                                <option value="DIRECT_HLS_MP4">لینک مستقیم MP4 / HLS</option>
-                                <option value="OTHER">سایر سرویس‌های ویدیو</option>
-                              </select>
-                              <input
-                                type="url"
-                                dir="ltr"
-                                value={lessonMediaUrl}
-                                onChange={(e) => setLessonMediaUrl(e.target.value)}
-                                placeholder="https://www.aparat.com/v/... or https://.../video.m3u8"
-                                className="sm:col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-[#061138] focus:border-[#0057FF] focus:outline-none"
+                            <div className="space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <select
+                                  value={lessonProvider}
+                                  onChange={(e) =>
+                                    setLessonProvider(
+                                      e.target.value as WorkshopVideoProvider
+                                    )
+                                  }
+                                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-[#061138] dark:text-white"
+                                >
+                                  <option value="APARAT">آپارات (رایگان)</option>
+                                  <option value="ARVAN">آروان کلود</option>
+                                  <option value="DIRECT_HLS_MP4">لینک مستقیم MP4 / HLS</option>
+                                  <option value="OTHER">سایر سرویس‌ها / گوگل‌درایو</option>
+                                </select>
+                                <input
+                                  type="url"
+                                  dir="ltr"
+                                  value={lessonMediaUrl}
+                                  onChange={(e) => {
+                                    const nextUrl = e.target.value;
+                                    setLessonMediaUrl(nextUrl);
+                                    const lower = nextUrl.toLowerCase();
+                                    if (lower.includes('aparat.com')) {
+                                      setLessonProvider('APARAT');
+                                    } else if (lower.includes('arvan')) {
+                                      setLessonProvider('ARVAN');
+                                    } else if (/\.(mp4|m3u8|webm)(\?|$)/i.test(lower)) {
+                                      setLessonProvider('DIRECT_HLS_MP4');
+                                    }
+                                  }}
+                                  placeholder="https://www.aparat.com/v/..."
+                                  className="sm:col-span-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                                />
+                              </div>
+
+                              <WorkshopVideoUploadAssistant
+                                selectedProvider={lessonProvider}
+                                mediaUrl={lessonMediaUrl}
+                                onSelectProvider={setLessonProvider}
                               />
                             </div>
                           ) : null}
@@ -1049,22 +1117,176 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
           </div>
         ) : null}
 
-        {/* تب ۳: بررسی تمرین هنرجویان */}
+        {/* تب ۳: صندوق پرسش و پاسخ جلسات و بررسی تمرین هنرجویان */}
         {activeTab === 'HOMEWORK' ? (
-          <div className="space-y-3">
-            {allHomeworks.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
+          <div className="space-y-4">
+            {/* زیرتب تمیز بین پرسش و پاسخ هر جلسه و تمرین‌ها */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setQaSubTab('QUESTIONS')}
+                data-testid="manager-qa-subtab"
+                className={`h-9 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  qaSubTab === 'QUESTIONS'
+                    ? 'bg-white dark:bg-slate-900 text-[#061138] dark:text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <span>پرسش و پاسخ جلسات ({toPersianDigits(lessonQuestions.length)})</span>
+                {unansweredQuestionsCount > 0 ? (
+                  <span className="text-[10px] font-black text-amber-600 dark:text-amber-400 tabular-nums">
+                    · {toPersianDigits(unansweredQuestionsCount)} بی‌پاسخ
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setQaSubTab('HOMEWORKS')}
+                data-testid="manager-homework-subtab"
+                className={`h-9 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  qaSubTab === 'HOMEWORKS'
+                    ? 'bg-white dark:bg-slate-900 text-[#061138] dark:text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <span>تکالیف ارسالی ({toPersianDigits(allHomeworks.length)})</span>
+                {pendingHomeworkCount > 0 ? (
+                  <span className="text-[10px] font-black text-amber-600 dark:text-amber-400 tabular-nums">
+                    · {toPersianDigits(pendingHomeworkCount)} جدید
+                  </span>
+                ) : null}
+              </button>
+            </div>
+
+            {qaSubTab === 'QUESTIONS' ? (
+              lessonQuestions.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  هنوز سوالی زیر جلسات این دوره ثبت نشده است. وقتی هنرجو زیر یک جلسه سوال بپرسد، اینجا برای پاسخ‌گویی ظاهر می‌شود.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {lessonQuestions.map((q) => {
+                    const draft = answerDrafts[q.id] ?? q.answerText ?? '';
+                    const isBusy = answeringQuestionId === q.id;
+                    return (
+                      <div
+                        key={q.id}
+                        data-testid={`manager-lesson-question-${q.id}`}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-black text-[#061138] dark:text-white">
+                              {q.studentName}
+                            </span>
+                            {q.lessonTitle ? (
+                              <>
+                                <span className="text-slate-300">·</span>
+                                <span className="font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                                  {q.lessonTitle}
+                                </span>
+                              </>
+                            ) : null}
+                          </div>
+                          <span
+                            className={`text-[11px] font-extrabold ${
+                              q.answerText
+                                ? 'text-[#059669] dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {q.answerText ? 'پاسخ داده‌شده ✓' : 'در انتظار پاسخ شما'}
+                          </span>
+                        </div>
+
+                        <p className="text-slate-700 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-slate-800/60 rounded-xl p-3">
+                          {q.questionText}
+                        </p>
+
+                        <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={draft}
+                            onChange={(e) =>
+                              setAnswerDrafts((p) => ({
+                                ...p,
+                                [q.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="پاسخ خود را بنویسید تا زیر همان جلسه نمایش داده شود..."
+                            className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-medium text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              const clean = draft.trim();
+                              if (clean.length < 2) return;
+                              setAnsweringQuestionId(q.id);
+                              try {
+                                if (onAnswerLessonQuestion) {
+                                  const resWs = await onAnswerLessonQuestion(
+                                    workshop.id,
+                                    q.id,
+                                    clean
+                                  );
+                                  if (resWs?.academyConfig) {
+                                    setConfig(resWs.academyConfig);
+                                  }
+                                } else {
+                                  setConfig((p) => ({
+                                    ...p,
+                                    lessonQuestions: (p.lessonQuestions || []).map(
+                                      (item) =>
+                                        item.id === q.id
+                                          ? {
+                                              ...item,
+                                              answerText: clean,
+                                              answeredAtJalali:
+                                                getTodayJalaliString(),
+                                              answeredAtMs: Date.now(),
+                                              answeredByName:
+                                                workshop.instructorName,
+                                            }
+                                          : item
+                                    ),
+                                  }));
+                                }
+                              } finally {
+                                setAnsweringQuestionId(null);
+                              }
+                            }}
+                            className="h-9 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>
+                              {isBusy
+                                ? 'در حال ثبت...'
+                                : q.answerText
+                                  ? 'ویرایش پاسخ'
+                                  : 'ثبت پاسخ'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : allHomeworks.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 هنوز تمرینی توسط هنرجویان این دوره ارسال نشده است. هنرجویان از بخش «ارسال تمرین» داخل کلاس درس عکس و توضیح کار خود را می‌فرستند.
               </div>
             ) : (
               allHomeworks.map(({ reg, hw }) => (
                 <div
                   key={hw.id}
-                  className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 text-xs"
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 text-xs"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <span className="font-black text-[#061138]">
+                      <span className="font-black text-[#061138] dark:text-white">
                         {reg.attendeeName}
                       </span>
                       <span className="text-slate-400 mx-1.5">·</span>
@@ -1096,7 +1318,7 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
                   </div>
 
                   {hw.note ? (
-                    <p className="text-slate-700 leading-relaxed bg-slate-50 rounded-xl p-3">
+                    <p className="text-slate-700 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-slate-800/60 rounded-xl p-3">
                       {hw.note}
                     </p>
                   ) : null}
@@ -1105,7 +1327,7 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
                     <img
                       src={hw.imageUrl}
                       alt={hw.lessonTitle || 'تمرین هنرجو'}
-                      className="max-h-56 rounded-xl border border-slate-200 object-contain bg-slate-50"
+                      className="max-h-56 rounded-xl border border-slate-200 dark:border-slate-700 object-contain bg-slate-50"
                     />
                   ) : null}
 
@@ -1122,7 +1344,7 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
                         }))
                       }
                       placeholder="بازخورد اصلاحی یا تشویقی مدرس برای این تمرین..."
-                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-[#061138]"
+                      className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-medium text-[#061138] dark:text-white"
                     />
                     <div className="flex items-center gap-2 shrink-0">
                       <button

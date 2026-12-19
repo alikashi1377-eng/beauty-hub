@@ -1022,6 +1022,7 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
     toggleWorkshopStudentLessonDone,
     toggleWorkshopStudentToolChecked,
     submitWorkshopHomework,
+    askWorkshopLessonQuestion,
     payWorkshopInstallment,
     showToast,
   } = usePrototypeData();
@@ -1851,6 +1852,7 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
             onToggleLessonDone={toggleWorkshopStudentLessonDone}
             onToggleToolChecked={toggleWorkshopStudentToolChecked}
             onSubmitHomework={submitWorkshopHomework}
+            onAskQuestion={askWorkshopLessonQuestion}
             onPayInstallmentMock={payWorkshopInstallment}
             onNotify={showToast}
           />

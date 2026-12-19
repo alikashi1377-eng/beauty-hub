@@ -1637,6 +1637,45 @@ export const realApiClient = {
       }
     );
   },
+
+  async askWorkshopLessonQuestion(
+    registrationId: string,
+    payload: {
+      lessonId: string;
+      lessonTitle?: string;
+      questionText: string;
+    }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    workshop: BusinessWorkshopItem;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/registrations/${encodeURIComponent(registrationId)}/questions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async answerWorkshopLessonQuestion(
+    workshopId: string,
+    questionId: string,
+    payload: { answerText: string }
+  ): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    workshop: BusinessWorkshopItem;
+  }> {
+    return requestJson(
+      `/api/v1/workshops/${encodeURIComponent(workshopId)}/questions/${encodeURIComponent(questionId)}/answer`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
 };
 
 export interface BeautyHubDataService {

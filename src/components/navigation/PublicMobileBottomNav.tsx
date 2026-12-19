@@ -28,6 +28,7 @@ export const PublicMobileBottomNav: React.FC = () => {
 
   const navItems = [
     {
+      id: 'home',
       to: '/',
       label: 'خانه',
       icon: Home,
@@ -35,6 +36,7 @@ export const PublicMobileBottomNav: React.FC = () => {
       isActive: pathname === '/',
     },
     {
+      id: 'search',
       to: '/me?cat=all',
       label: 'جست‌وجو',
       icon: Search,
@@ -42,6 +44,7 @@ export const PublicMobileBottomNav: React.FC = () => {
       isActive: pathname === '/me' && location.search.includes('cat=all'),
     },
     {
+      id: 'categories',
       to: '/me',
       label: 'دسته‌ها',
       icon: LayoutGrid,
@@ -49,6 +52,7 @@ export const PublicMobileBottomNav: React.FC = () => {
       isActive: pathname === '/me' && !location.search.includes('cat=all'),
     },
     {
+      id: 'appointments',
       to: '/me/appointments',
       label: 'نوبت‌ها',
       icon: CalendarCheck,
@@ -59,12 +63,12 @@ export const PublicMobileBottomNav: React.FC = () => {
         pathname.startsWith('/booking'),
     },
     {
+      id: 'profile',
       to: '/me',
       label: authUser ? 'پروفایل' : 'حساب من',
       icon: User,
       requiresAuth: true,
       isActive:
-        pathname === '/me' ||
         pathname.startsWith('/me/profile') ||
         pathname.startsWith('/me/favorites') ||
         pathname.startsWith('/login'),
@@ -87,7 +91,7 @@ export const PublicMobileBottomNav: React.FC = () => {
           const IconComponent = item.icon;
           return (
             <NavLink
-              key={item.to}
+              key={item.id}
               to={item.to}
               onClick={(e) => {
                 if (item.requiresAuth && !authUser) {

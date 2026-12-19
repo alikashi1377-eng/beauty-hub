@@ -36,6 +36,8 @@ import {
   normalizeServerServiceSlug,
 } from '../../src/utils/serviceIntegrity';
 import {
+  answerWorkshopLessonQuestionInDb,
+  askWorkshopLessonQuestionInDb,
   assertSlotNotBlockedByTimeBlockerInDb,
   assertUserHasBusinessAccess,
   cancelFlashSlotOfferInDb,
@@ -130,6 +132,13 @@ import {
   formatFlashCountdownPersian,
 } from '../../src/utils/flashSlotOfferLogic';
 import { validateCustomerWalletTxInput } from '../services/customerWalletLedger';
+import {
+  getAdminWebPushPublicKey,
+  listAdminPushSubscriptions,
+  removeAdminPushSubscription,
+  sendAdminWebPushNotification,
+  upsertAdminPushSubscription,
+} from '../services/webPushService';
 import {
   DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
   resolveEffectiveSmsConfig,
@@ -248,10 +257,21 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
     return;
   }
 
+  if (errMsg === 'BUSINESS_SLUG_TAKEN') {
+    res.status(409).json({
+      ok: false,
+      mode: 'real',
+      errorCode: errMsg,
+      message: 'این آدرس اختصاصی پروفایل قبلاً برای کسب‌وکار دیگری ثبت شده است.',
+    });
+    return;
+  }
+
   if (
     errMsg === 'INVALID_IRAN_MOBILE_PHONE' ||
     errMsg === 'INVALID_OTP_CODE_FORMAT' ||
     errMsg === 'BUSINESS_ID_REQUIRED' ||
+    errMsg === 'BUSINESS_SLUG_INVALID' ||
     errMsg === 'INVALID_INPUT_PAYLOAD' ||
     errMsg === 'INVALID_APPOINTMENT_STATUS' ||
     errMsg === 'BUSINESS_NOT_APPROVED' ||
@@ -274,7 +294,9 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
       mode: 'real',
       errorCode: errMsg,
       message:
-        errMsg === 'INVALID_IRAN_MOBILE_PHONE'
+        errMsg === 'BUSINESS_SLUG_INVALID'
+          ? 'آدرس اختصاصی پروفایل باید حداقل ۳ کاراکتر انگلیسی (حروف، عدد یا خط تیره) و غیرتکراری باشد.'
+          : errMsg === 'INVALID_IRAN_MOBILE_PHONE'
           ? 'شماره موبایل واردشده معتبر نیست (فرمت صحیح: 09123456789).'
           : errMsg === 'INVALID_OTP_CODE_FORMAT'
             ? 'کد تایید باید یک عدد ۶ رقمی معتبر باشد.'
@@ -1195,6 +1217,18 @@ export function createApiV1Router(
             nodeEnv: config.nodeEnv,
           }).catch(() => {});
         }
+        const salonTitleForPush = String(
+          req.body?.businessName || created.slug || 'کسب‌وکار جدید'
+        ).trim();
+        const ownerLabelForPush = String(req.body?.ownerName || '').trim();
+        const cityLabelForPush = String(req.body?.city || '').trim();
+        void sendAdminWebPushNotification(pool, {
+          title: `ثبت‌نام کسب‌وکار جدید: ${salonTitleForPush}`,
+          body: `${ownerLabelForPush ? `${ownerLabelForPush} · ` : ''}${salonTitleForPush}${cityLabelForPush ? ` (${cityLabelForPush})` : ''} ثبت‌نام کرد.`,
+          url: '/admin/businesses',
+          tag: `timeto-admin-biz-${created.businessId}`,
+        }).catch(() => {});
+
         const data = await getBootstrapPayload(pool, { skipOwnerSync: true });
         res.status(201).json({
           ok: true,
@@ -1968,6 +2002,40 @@ export function createApiV1Router(
       }
     } catch {
       // خطای ارسال پیامک جانبی مانع ثبت نوبت نشود
+    }
+
+    try {
+      const config = customEnv ?? loadServerEnv();
+      const dbPool =
+        customPool ??
+        (config.dataMode === 'real' ? getOrCreatePool(config) : null);
+      const pushDedupKey = baseDedupKey ? `push:admin:${baseDedupKey}` : '';
+      if (
+        dbPool &&
+        (!pushDedupKey || !recentBookingDispatchMap.has(pushDedupKey))
+      ) {
+        if (pushDedupKey) {
+          recentBookingDispatchMap.set(pushDedupKey, Date.now());
+        }
+        const custLabelPush = String(params.customerName || 'مشتری').trim();
+        const srvLabelPush = String(params.serviceTitle || 'خدمات زیبایی').trim();
+        const safeDatePush =
+          dateStr || ensureResult?.appointment?.dateJalali || 'تاریخ ثبت‌شده';
+        const safeTimePush =
+          timeStr || ensureResult?.appointment?.timeSlot || 'ساعت ثبت‌شده';
+        void sendAdminWebPushNotification(dbPool, {
+          title: `رزرو جدید برای «${resolvedBizName}»`,
+          body: `${custLabelPush} · ${srvLabelPush} (${safeDatePush} ساعت ${safeTimePush})`,
+          url: '/admin?tab=bookings',
+          tag: `timeto-admin-book-${
+            params.referenceCode ||
+            ensureResult?.appointment?.referenceCode ||
+            Date.now()
+          }`,
+        }).catch(() => {});
+      }
+    } catch {
+      // خطای ارسال وب‌پوش مانع ثبت نوبت نشود
     }
 
     return { ownerSmsSent, customerSmsSent, ensureResult };
@@ -2894,6 +2962,116 @@ export function createApiV1Router(
           [JSON.stringify(updated)]
         );
         res.status(200).json({ ok: true, mode: 'real' });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.get(
+    '/admin/push/status',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+
+      try {
+        const publicKey = await getAdminWebPushPublicKey(pool);
+        const subs = await listAdminPushSubscriptions(pool);
+        const queryEndpoint =
+          typeof req.query.endpoint === 'string' ? req.query.endpoint.trim() : '';
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          publicKey,
+          subscribedCount: subs.length,
+          hasEndpoint: queryEndpoint
+            ? subs.some((s) => s.endpoint === queryEndpoint)
+            : subs.length > 0,
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/push/subscribe',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+
+      try {
+        const sub = (req.body?.subscription ?? req.body) as {
+          endpoint?: string;
+          keys?: { p256dh?: string; auth?: string };
+        };
+        const result = await upsertAdminPushSubscription(pool, {
+          endpoint: String(sub?.endpoint || ''),
+          keys: {
+            p256dh: String(sub?.keys?.p256dh || ''),
+            auth: String(sub?.keys?.auth || ''),
+          },
+          userId: req.authUser?.userId,
+          userAgent: String(req.headers['user-agent'] || '').slice(0, 240),
+        });
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          subscribedCount: result.count,
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/push/unsubscribe',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+
+      try {
+        const endpoint =
+          typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+        const result = await removeAdminPushSubscription(pool, endpoint);
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          subscribedCount: result.count,
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/push/test',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (_req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+
+      try {
+        const result = await sendAdminWebPushNotification(pool, {
+          title: 'تست اعلان گوشی تایم‌تو',
+          body: 'اتصال برقرار است! از این پس اعلان ثبت کسب‌وکارها و رزروهای جدید روی گوشی شما ارسال می‌شود.',
+          url: '/admin',
+          tag: `timeto-admin-test-${Date.now()}`,
+        });
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          ...result,
+        });
       } catch (err) {
         handleRealModeRouteError(res, err);
       }
@@ -7212,6 +7390,63 @@ export function createApiV1Router(
           sent: Boolean(delivery.sent),
           registration: updatedReg,
         });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/registrations/:regId/questions',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const regId = String(req.params.regId || '').trim();
+        const body = (req.body || {}) as Record<string, unknown>;
+        const result = await askWorkshopLessonQuestionInDb(
+          pool,
+          req.authUser!,
+          regId,
+          {
+            lessonId: String(body.lessonId || '').trim(),
+            lessonTitle:
+              typeof body.lessonTitle === 'string'
+                ? body.lessonTitle
+                : undefined,
+            questionText: String(body.questionText || ''),
+          }
+        );
+        invalidateBootstrapCache();
+        res.status(201).json({ ok: true, mode: 'real', ...result });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/workshops/:id/questions/:qId/answer',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+      try {
+        const workshopId = String(req.params.id || '').trim();
+        const questionId = String(req.params.qId || '').trim();
+        const body = (req.body || {}) as Record<string, unknown>;
+        const result = await answerWorkshopLessonQuestionInDb(
+          pool,
+          req.authUser!,
+          workshopId,
+          questionId,
+          {
+            answerText: String(body.answerText || ''),
+          }
+        );
+        invalidateBootstrapCache();
+        res.status(200).json({ ok: true, mode: 'real', ...result });
       } catch (err) {
         handleRealModeRouteError(res, err);
       }

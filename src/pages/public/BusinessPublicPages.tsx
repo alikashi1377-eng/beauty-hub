@@ -2738,6 +2738,8 @@ export const BusinessPublicProfileView: React.FC<{
           slug={business.slug}
           city={business.city}
           neighborhood={business.neighborhood}
+          businessType={business.type}
+          typeLabel={business.typeLabel}
           compact
           showPosterDownload={isCurrentSalonOwner}
         />

@@ -819,6 +819,22 @@ export interface WorkshopAnnouncementItem {
   createdAtMs?: number;
 }
 
+export interface WorkshopLessonQuestion {
+  id: string;
+  lessonId: string;
+  lessonTitle?: string;
+  registrationId?: string;
+  studentName: string;
+  studentPhoneMasked?: string;
+  questionText: string;
+  createdAtJalali: string;
+  createdAtMs: number;
+  answerText?: string;
+  answeredAtJalali?: string;
+  answeredAtMs?: number;
+  answeredByName?: string;
+}
+
 export interface WorkshopAcademyConfig {
   enableClassroomHub?: boolean;
   spotPlayerEnabled?: boolean;
@@ -836,6 +852,7 @@ export interface WorkshopAcademyConfig {
   requiredTools?: WorkshopToolChecklistItem[];
   toolsChecklist?: WorkshopToolChecklistItem[];
   announcements: WorkshopAnnouncementItem[];
+  lessonQuestions?: WorkshopLessonQuestion[];
 }
 
 export interface WorkshopInstallmentItem {

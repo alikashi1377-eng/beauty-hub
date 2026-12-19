@@ -2099,7 +2099,7 @@ export function buildAdminNavBadges(params: {
     isSampleShowcase?: boolean;
     approvalStatus?: string;
   }>;
-  adminNotifications: Array<{ isRead?: boolean }>;
+  adminNotifications: Array<{ isRead?: boolean; type?: string }>;
   supportTickets: Array<{ status?: string }>;
   reviews?: Array<{ isReportedBySalon?: boolean }>;
   paymentOrders?: Array<{
@@ -2123,7 +2123,9 @@ export function buildAdminNavBadges(params: {
   ).length;
 
   const unreadNotificationsCount = (params.adminNotifications || []).filter(
-    (n) => !n.isRead
+    (n) =>
+      !n.isRead &&
+      (!n.type || n.type === 'NEW_BUSINESS' || n.type === 'NEW_BOOKING')
   ).length;
 
   const openSupportTicketsCount = (params.supportTickets || []).filter(

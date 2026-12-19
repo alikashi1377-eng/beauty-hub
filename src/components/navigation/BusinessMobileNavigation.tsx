@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Copy,
   ExternalLink,
+  GraduationCap,
   HelpCircle,
   Home,
   LayoutDashboard,
@@ -550,6 +551,16 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
                   >
                     <Store className="w-4 h-4 text-[#0057FF]" />
                     <span>ویرایش اطلاعات سالن</span>
+                  </Link>
+
+                  <Link
+                    to="/app/workshops"
+                    onClick={closeMenu}
+                    data-testid="business-mobile-drawer-workshops"
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#061138] hover:bg-[#F3F6FC] transition-colors"
+                  >
+                    <GraduationCap className="w-4 h-4 text-[#0057FF]" />
+                    <span>دوره‌ها و ورکشاپ‌های آموزشی</span>
                   </Link>
 
                   <Link

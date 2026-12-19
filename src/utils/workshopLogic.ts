@@ -726,6 +726,7 @@ export function redactWorkshopCurriculumForPublic(
       supportGroupUrl: undefined,
       spotPlayerCourseCode: undefined,
       announcements: [],
+      lessonQuestions: [],
       modules: (workshop.academyConfig.modules || []).map((mod) => ({
         ...mod,
         lessons: (mod.lessons || []).map((les) =>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Plus,
   Check,
@@ -12,6 +12,9 @@ import {
   Copy,
   CheckCircle2,
   AlertCircle,
+  Bell,
+  BellRing,
+  Smartphone,
   Sparkles,
   Edit3,
   Megaphone,
@@ -83,6 +86,13 @@ import {
   rankAdminDossiersByMetric,
 } from '../../utils/panelBusinessLogic';
 import { getSavedSessionToken } from '../../services/apiClient';
+import {
+  disableAdminWebPush,
+  enableAdminWebPush,
+  getAdminWebPushStatus,
+  sendAdminTestPush,
+  type AdminWebPushStatus,
+} from '../../utils/adminWebPush';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -1022,13 +1032,13 @@ export const BusinessFullInspectModal: React.FC<{
 
 /** ۱. داشبورد مدیریت کلان (/admin) — مرکز فرماندهی یکپارچه با آمار ۱۰۰٪ تراز و ساختار تب‌بندی‌شده بدون شلوغی */
 export const AdminDashboardPage: React.FC = () => {
+  const location = useLocation();
   const {
     businesses,
     appointments,
     services,
     specialists,
     paymentOrders,
-    reviewPaymentOrder,
     paymentConfig,
     settlementRequests,
     supportTickets,
@@ -1046,8 +1056,12 @@ export const AdminDashboardPage: React.FC = () => {
   const [analyticsMetric, setAnalyticsMetric] =
     useState<AdminAnalyticsMetric>('bookings');
   const [isNotifExpanded, setIsNotifExpanded] = useState(() =>
-    adminNotifications.some((n) => !n.isRead && n.type === 'NEW_PAYMENT_ORDER')
+    adminNotifications.some(
+      (n) => !n.isRead && (n.type === 'NEW_BUSINESS' || n.type === 'NEW_BOOKING')
+    )
   );
+  const [pushStatus, setPushStatus] = useState<AdminWebPushStatus | null>(null);
+  const [isPushBusy, setIsPushBusy] = useState(false);
   const [bookingSearch, setBookingSearch] = useState('');
   const [bookingStatusFilter, setBookingStatusFilter] = useState<
     'ALL' | AppointmentStatus
@@ -1061,6 +1075,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   useEffect(() => {
     void syncAdminLiveNow();
+    void getAdminWebPushStatus(dataMode).then(setPushStatus);
   }, []);
 
   // منبع واحد و قطعی تمامی شاخص‌های کلان و پرونده مالی کسب‌وکارها
@@ -1074,7 +1089,14 @@ export const AdminDashboardPage: React.FC = () => {
   });
 
   const realBusinesses = platformSummary.realBusinesses;
-  const unreadNotifications = adminNotifications.filter((n) => !n.isRead);
+  const relevantNotifications = adminNotifications.filter(
+    (n) => n.type === 'NEW_BUSINESS' || n.type === 'NEW_BOOKING'
+  );
+  const unreadNotifications = relevantNotifications.filter((n) => !n.isRead);
+  const visibleNotifications =
+    unreadNotifications.length > 0
+      ? unreadNotifications
+      : relevantNotifications.slice(0, 8);
 
   // تجمیع دقیق شاخص‌های مدیریتی و رادار اقدامات فوری
   const dossierInputs = platformSummary.businessDossiers.map((d) => {
@@ -1100,26 +1122,66 @@ export const AdminDashboardPage: React.FC = () => {
     unreadNotificationsCount: unreadNotifications.length,
   });
 
-  const [activeTab, setActiveTab] = useState<AdminExecutiveTab>(
-    executiveMetrics.recommendedTab
-  );
-  const [hasUserPickedTab, setHasUserPickedTab] = useState(false);
-
-  // تا پیش از انتخاب دستی کاربر، اگر صف تایید کسب‌وکار باز شد به اولویت اول هدایت می‌شود
-  useEffect(() => {
-    if (!hasUserPickedTab) {
-      setActiveTab(executiveMetrics.recommendedTab);
+  const resolveInitialTab = (): Exclude<AdminExecutiveTab, 'approval'> => {
+    const params = new URLSearchParams(location.search);
+    const qTab = params.get('tab');
+    if (qTab === 'bookings' || qTab === 'analytics' || qTab === 'financial') {
+      return qTab;
     }
-  }, [executiveMetrics.recommendedTab, hasUserPickedTab]);
+    return 'financial';
+  };
+
+  const [activeTab, setActiveTab] = useState<Exclude<AdminExecutiveTab, 'approval'>>(
+    resolveInitialTab
+  );
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const qTab = params.get('tab');
+    if (qTab === 'bookings' || qTab === 'analytics' || qTab === 'financial') {
+      setActiveTab(qTab);
+    }
+  }, [location.search]);
 
   // بازگردانی صفحه دفتر نوبت‌ها به ۱ هنگام تغییر فیلتر یا جست‌وجو
   useEffect(() => {
     setBookingsPage(1);
   }, [bookingSearch, bookingStatusFilter]);
 
-  const handleSelectTab = (tab: AdminExecutiveTab) => {
-    setHasUserPickedTab(true);
+  const handleSelectTab = (tab: Exclude<AdminExecutiveTab, 'approval'>) => {
     setActiveTab(tab);
+  };
+
+  const handleEnablePhonePush = async () => {
+    setIsPushBusy(true);
+    try {
+      const res = await enableAdminWebPush(dataMode);
+      setPushStatus(res.status);
+      showToast(res.message, res.ok ? 'success' : 'warning');
+    } finally {
+      setIsPushBusy(false);
+    }
+  };
+
+  const handleDisablePhonePush = async () => {
+    setIsPushBusy(true);
+    try {
+      const res = await disableAdminWebPush(dataMode);
+      setPushStatus(res.status);
+      showToast(res.message, 'info');
+    } finally {
+      setIsPushBusy(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    setIsPushBusy(true);
+    try {
+      const res = await sendAdminTestPush(dataMode);
+      showToast(res.message, res.ok ? 'success' : 'warning');
+    } finally {
+      setIsPushBusy(false);
+    }
   };
 
   const handleHeaderInstantSync = async () => {
@@ -1275,208 +1337,245 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       </div>
 
-      {/* ۲. نوار اعلان‌های خوانده‌نشده (فشرده و جمع‌شونده تا فضای داشبورد را اشغال نکند) */}
-      {unreadNotifications.length > 0 ? (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-amber-900">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span className="tabular-nums">
-                {toPersianDigits(unreadNotifications.length)} اعلان جدید ثبت شده است
+      {/* ۲. نوار اعلان‌های ثبت کسب‌وکار و رزروها + اتصال اعلان مستقیم گوشی */}
+      <div
+        className={`rounded-2xl border p-3.5 sm:px-4 sm:py-3 space-y-3 transition-colors ${
+          unreadNotifications.length > 0
+            ? 'border-amber-200 bg-amber-50/70'
+            : 'border-slate-200 bg-white'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-2.5">
+          <div className="flex items-start sm:items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 sm:gap-2 min-w-0">
+              <span
+                className={`w-8 h-8 sm:w-auto sm:h-auto rounded-xl sm:rounded-none flex items-center justify-center shrink-0 ${
+                  unreadNotifications.length > 0
+                    ? 'bg-amber-100 text-amber-600 sm:bg-transparent'
+                    : 'bg-[#EFF6FF] text-[#0057FF] sm:bg-transparent'
+                }`}
+              >
+                {unreadNotifications.length > 0 ? (
+                  <BellRing className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Bell className="w-4 h-4 shrink-0" />
+                )}
+              </span>
+              <span className="text-xs sm:text-sm font-extrabold sm:font-bold text-[#061138] leading-snug tabular-nums">
+                {unreadNotifications.length > 0
+                  ? `${toPersianDigits(unreadNotifications.length)} اعلان جدید (ثبت کسب‌وکار و رزرو)`
+                  : 'اعلان‌های ثبت کسب‌وکار و رزروها'}
               </span>
             </div>
-            <div className="flex items-center gap-2">
+
+            {pushStatus?.isSubscribedOnDevice ? (
+              <span className="inline-flex items-center gap-1 px-2 py-1 sm:py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700 shrink-0 whitespace-nowrap">
+                <Smartphone className="w-3 h-3 shrink-0" />
+                <span>اعلان گوشی فعال</span>
+              </span>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
+            {pushStatus?.isSubscribedOnDevice ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isPushBusy}
+                  onClick={() => void handleSendTestPush()}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-0 px-2.5 py-1.5 rounded-xl sm:rounded-lg bg-white border border-emerald-200 text-[11px] sm:text-xs font-bold text-emerald-700 hover:bg-emerald-50 transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                >
+                  <BellRing className="w-3.5 h-3.5 shrink-0" />
+                  <span>تست اعلان گوشی</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isPushBusy}
+                  onClick={() => void handleDisablePhonePush()}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-0 px-2.5 py-1.5 rounded-xl sm:rounded-lg border border-slate-200 bg-white text-[11px] sm:text-xs font-semibold text-slate-600 hover:text-rose-600 hover:border-rose-200 transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                >
+                  <span>قطع اعلان گوشی</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={isPushBusy}
+                onClick={() => void handleEnablePhonePush()}
+                className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-xl sm:rounded-lg bg-[#0057FF] text-white text-xs font-bold hover:bg-[#0046CC] transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isPushBusy ? 'در حال فعال‌سازی...' : 'دریافت اعلان روی گوشی'}
+                </span>
+              </button>
+            )}
+
+            {visibleNotifications.length > 0 ? (
               <button
                 type="button"
                 onClick={() => setIsNotifExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 text-xs font-bold text-amber-900 hover:bg-amber-100/60 transition-colors whitespace-nowrap cursor-pointer"
+                className={`${
+                  unreadNotifications.length === 0 ? 'col-span-2 sm:col-span-1' : ''
+                } inline-flex items-center justify-center gap-1 min-h-[38px] sm:min-h-0 px-2.5 py-1.5 rounded-xl sm:rounded-lg bg-white border border-slate-200 text-[11px] sm:text-xs font-bold text-[#061138] hover:border-[#0057FF] transition-colors whitespace-nowrap cursor-pointer`}
               >
                 {isNotifExpanded ? (
                   <>
-                    <ChevronUp className="w-3.5 h-3.5" />
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
                     <span>بستن فهرست</span>
                   </>
                 ) : (
                   <>
-                    <ChevronDown className="w-3.5 h-3.5" />
-                    <span>مشاهده اعلان‌ها</span>
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {unreadNotifications.length > 0
+                        ? 'مشاهده اعلان‌ها'
+                        : `تاریخچه اخیر (${toPersianDigits(visibleNotifications.length)})`}
+                    </span>
                   </>
                 )}
               </button>
+            ) : null}
+
+            {unreadNotifications.length > 0 ? (
               <button
                 type="button"
                 onClick={clearAllAdminNotifications}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-900 hover:bg-amber-200/50 transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center justify-center gap-1 min-h-[38px] sm:min-h-0 px-2.5 py-1.5 rounded-xl sm:rounded-lg border border-amber-200/80 sm:border-transparent bg-amber-100/70 sm:bg-transparent text-[11px] sm:text-xs font-bold text-amber-900 hover:bg-amber-200/50 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <span>خواندن همه</span>
               </button>
-            </div>
+            ) : null}
           </div>
+        </div>
 
-          {isNotifExpanded ? (
-            <div className="divide-y divide-amber-200/70 border-t border-amber-200/70 pt-2 max-h-60 overflow-y-auto">
-              {unreadNotifications.map((notif) => {
-                const targetBiz = notif.businessId
-                  ? businesses.find((b) => b.id === notif.businessId) || null
-                  : null;
-                return (
-                  <div
-                    key={notif.id}
-                    className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5 text-[#061138]">
-                        <span className="font-extrabold">{notif.title}</span>
-                        <span aria-hidden="true" className="text-slate-400">·</span>
-                        <span className="text-slate-600">
-                          {notif.type === 'NEW_PAYMENT_ORDER'
-                            ? 'سفارش مالی'
-                            : notif.type === 'NEW_SUPPORT_TICKET'
-                              ? 'تیکت پشتیبانی'
-                              : 'ثبت کسب‌وکار'}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-400">·</span>
-                        <span className="text-slate-500 tabular-nums">{notif.createdAtJalali}</span>
-                      </div>
-                      <p className="text-slate-600">
-                        {notif.message || `${notif.ownerName} · ${notif.ownerPhone}`}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                      {notif.type === 'NEW_PAYMENT_ORDER' ? (
-                        (() => {
-                          const linkedOrder = notif.orderId
-                            ? paymentOrders.find((o) => o.id === notif.orderId)
-                            : undefined;
-                          const isPendingOrder =
-                            linkedOrder?.status === 'PENDING';
-                          const isWorkshopsOrder =
-                            linkedOrder?.itemType === 'WORKSHOPS_ADDON' ||
-                            notif.title.includes('افزونه دوره‌ها');
-                          const isApprovedOrder =
-                            linkedOrder?.status === 'APPROVED' ||
-                            notif.message.includes('آنی فعال شد');
-                          const targetOrdersUrl = isWorkshopsOrder
-                            ? '/admin/payments?tab=orders&type=WORKSHOPS_ADDON'
-                            : '/admin/payments?tab=orders';
-                          return (
-                            <>
-                              {linkedOrder && isPendingOrder ? (
-                                <>
-                                  <Button
-                                    type="button"
-                                    variant="primary"
-                                    size="sm"
-                                    onClick={() =>
-                                      reviewPaymentOrder(
-                                        linkedOrder.id,
-                                        'APPROVED'
-                                      )
-                                    }
-                                  >
-                                    {isWorkshopsOrder
-                                      ? 'تایید و باز کردن قفل'
-                                      : 'تایید و فعال‌سازی'}
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() =>
-                                      reviewPaymentOrder(
-                                        linkedOrder.id,
-                                        'REJECTED'
-                                      )
-                                    }
-                                    className="text-rose-600 hover:bg-rose-50"
-                                  >
-                                    رد
-                                  </Button>
-                                </>
-                              ) : isApprovedOrder ? (
-                                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#059669] font-bold whitespace-nowrap">
-                                  فعال‌شده آنی ✓
-                                </span>
-                              ) : null}
-                              <Link
-                                to={targetOrdersUrl}
-                                onClick={() => markAdminNotificationRead(notif.id)}
-                                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[#061138] font-bold hover:border-[#0057FF] hover:text-[#0057FF] whitespace-nowrap"
-                              >
-                                {isWorkshopsOrder ? 'گزارش در مالی' : 'بررسی سفارش'}
-                              </Link>
-                            </>
-                          );
-                        })()
-                      ) : notif.type === 'NEW_SUPPORT_TICKET' ? (
-                        <Link
-                          to="/admin/support"
-                          onClick={() => markAdminNotificationRead(notif.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#061138] text-white font-bold hover:bg-[#0057FF] whitespace-nowrap"
+        {pushStatus?.isIosBrowserNeedingInstall ? (
+          <p className="text-[11px] leading-relaxed text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+            برای دریافت اعلان پس‌زمینه روی آیفون، از دکمه Share مرورگر Safari گزینه{' '}
+            <strong className="text-[#061138]">Add to Home Screen</strong> را بزنید و سپس از آیکون صفحه اصلی «دریافت اعلان روی گوشی» را فعال کنید.
+          </p>
+        ) : null}
+
+        {isNotifExpanded && visibleNotifications.length > 0 ? (
+          <div
+            className={`divide-y border-t pt-2.5 sm:pt-2 max-h-[60vh] sm:max-h-72 overflow-y-auto ${
+              unreadNotifications.length > 0
+                ? 'divide-amber-200/70 border-amber-200/70'
+                : 'divide-slate-100 border-slate-200'
+            }`}
+          >
+            {visibleNotifications.map((notif) => {
+              const targetBiz = notif.businessId
+                ? businesses.find((b) => b.id === notif.businessId) || null
+                : null;
+              const isBookingNotif = notif.type === 'NEW_BOOKING';
+
+              return (
+                <div
+                  key={notif.id}
+                  className={`py-3 sm:py-2.5 first:pt-1 last:pb-0.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 text-xs ${
+                    notif.isRead ? 'opacity-75' : ''
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex items-center justify-between sm:justify-start gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                            isBookingNotif
+                              ? 'bg-blue-50 text-[#0057FF]'
+                              : 'bg-emerald-50 text-emerald-700'
+                          }`}
                         >
-                          پاسخ به تیکت
-                        </Link>
-                      ) : (
-                        <>
-                          {targetBiz ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setInspectingBusiness(targetBiz)}
-                            >
-                              بررسی
-                            </Button>
-                          ) : null}
-                          <Button
-                            type="button"
-                            variant="primary"
-                            size="sm"
-                            onClick={() => {
-                              if (notif.businessId) {
-                                updateBusinessApproval(notif.businessId, 'APPROVED');
-                              }
-                              markAdminNotificationRead(notif.id);
-                            }}
-                          >
-                            تایید
-                          </Button>
+                          {isBookingNotif ? 'رزرو جدید' : 'ثبت کسب‌وکار'}
+                        </span>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          {notif.createdAtJalali}
+                        </span>
+                      </div>
+
+                      {!notif.isRead ? (
+                        <button
+                          type="button"
+                          onClick={() => markAdminNotificationRead(notif.id)}
+                          aria-label="بستن اعلان"
+                          className="sm:hidden p-1.5 -m-1 rounded-lg text-slate-500 hover:text-[#061138] hover:bg-amber-200/50 cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null}
+                    </div>
+
+                    <p className="text-[13px] sm:text-xs font-extrabold text-[#061138] leading-snug">
+                      {notif.title}
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-slate-600 leading-relaxed break-words">
+                      {notif.message || `${notif.ownerName} · ${notif.ownerPhone}`}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 w-full sm:w-auto sm:shrink-0">
+                    {isBookingNotif ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectTab('bookings');
+                          if (!notif.isRead) {
+                            markAdminNotificationRead(notif.id);
+                          }
+                        }}
+                        className="w-full sm:w-auto inline-flex items-center justify-center min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl sm:rounded-lg border border-slate-300 bg-white text-[#061138] font-bold hover:border-[#0057FF] hover:text-[#0057FF] transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        مشاهده در دفتر نوبت‌ها
+                      </button>
+                    ) : (
+                      <>
+                        {targetBiz ? (
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
-                            onClick={() => {
-                              if (notif.businessId) {
-                                updateBusinessApproval(notif.businessId, 'REJECTED');
-                              }
-                              markAdminNotificationRead(notif.id);
-                            }}
-                            className="text-rose-600 hover:bg-rose-50"
+                            onClick={() => setInspectingBusiness(targetBiz)}
+                            className="flex-1 sm:flex-none justify-center min-h-[36px] sm:min-h-0"
                           >
-                            رد
+                            پرونده
                           </Button>
-                        </>
-                      )}
+                        ) : null}
+                        <Link
+                          to="/admin/businesses"
+                          onClick={() => {
+                            if (!notif.isRead) {
+                              markAdminNotificationRead(notif.id);
+                            }
+                          }}
+                          className="flex-1 sm:flex-none inline-flex items-center justify-center min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl sm:rounded-lg bg-[#061138] text-white font-bold hover:bg-[#0057FF] transition-colors whitespace-nowrap"
+                        >
+                          عملیات در کسب‌وکارها
+                        </Link>
+                      </>
+                    )}
+
+                    {!notif.isRead ? (
                       <button
                         type="button"
                         onClick={() => markAdminNotificationRead(notif.id)}
                         aria-label="بستن اعلان"
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-[#061138] hover:bg-amber-200/50 cursor-pointer"
+                        className="hidden sm:inline-flex p-1.5 rounded-lg text-slate-500 hover:text-[#061138] hover:bg-amber-200/50 cursor-pointer shrink-0"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
-                    </div>
+                    ) : null}
                   </div>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
 
       {/* ۳. نوار شاخص‌های کلیدی ۴ ستونی (۱۰۰٪ تراز با دیتابیس و جدول‌های زیرین، خطوط جداکننده ۱ پیکسلی بدون خطای RTL) */}
       <div className="rounded-2xl bg-slate-200 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px overflow-hidden">
-        {/* شاخص ۱: کسب‌وکارهای تاییدشده و صف بررسی */}
+        {/* شاخص ۱: کسب‌وکارهای ثبت‌شده و فعال */}
         <div className="bg-white p-4 sm:p-5 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-500">
@@ -1485,25 +1584,13 @@ export const AdminDashboardPage: React.FC = () => {
             <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
           <p className="text-xl xl:text-[22px] font-extrabold text-[#061138] tabular-nums whitespace-nowrap">
-            {toPersianDigits(executiveMetrics.approvedBusinessesCount)}{' '}
-            <span className="text-xs font-semibold text-slate-500">تاییدشده</span>
+            {toPersianDigits(executiveMetrics.totalBusinessesCount)}{' '}
+            <span className="text-xs font-semibold text-slate-500">مرکز فعال</span>
           </p>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
-            <span
-              className={
-                executiveMetrics.pendingBusinessesCount > 0
-                  ? 'font-bold text-amber-700'
-                  : 'text-emerald-700 font-semibold'
-              }
-            >
-              {executiveMetrics.pendingBusinessesCount > 0
-                ? `${toPersianDigits(executiveMetrics.pendingBusinessesCount)} در انتظار بررسی`
-                : 'صف بررسی خالی'}
-            </span>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+            <span>{toPersianDigits(salonsCount)} سالن و کلینیک</span>
             <span aria-hidden="true" className="text-slate-300">·</span>
-            <span className="text-slate-500">
-              از {toPersianDigits(executiveMetrics.totalBusinessesCount)} مرکز واقعی
-            </span>
+            <span>{toPersianDigits(specialistsCount)} متخصص مستقل</span>
           </div>
         </div>
 
@@ -1616,33 +1703,22 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       </div>
 
-      {/* ۴. رادار اولویت‌های فوری مدیر کل — دسترسی یک‌کلیکی به ۴ صف عملیاتی */}
+      {/* ۴. رادار اولویت‌های فوری مدیر کل — دسترسی یک‌کلیکی به بخش‌های عملیاتی */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <button
-          type="button"
-          onClick={() => handleSelectTab('approval')}
-          className={`text-right p-3.5 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-            executiveMetrics.pendingBusinessesCount > 0
-              ? 'bg-amber-50/60 border-amber-200 hover:border-amber-400'
-              : 'bg-white border-slate-200 hover:border-slate-300'
-          }`}
+        <Link
+          to="/admin/businesses"
+          className="text-right p-3.5 rounded-xl border bg-white border-slate-200 hover:border-[#0057FF] transition-colors flex items-center justify-between gap-2"
         >
           <div className="space-y-0.5 min-w-0">
             <span className="text-[11px] font-semibold text-slate-500 block truncate">
-              صف تایید کسب‌وکار
+              مدیریت کسب‌وکارها
             </span>
-            <strong
-              className={`text-sm font-extrabold tabular-nums block ${
-                executiveMetrics.pendingBusinessesCount > 0
-                  ? 'text-amber-800'
-                  : 'text-[#061138]'
-              }`}
-            >
-              {toPersianDigits(executiveMetrics.pendingBusinessesCount)} در انتظار بررسی
+            <strong className="text-sm font-extrabold text-[#061138] tabular-nums block">
+              {toPersianDigits(executiveMetrics.totalBusinessesCount)} مرکز ثبت‌شده
             </strong>
           </div>
           <ArrowUpLeft className="w-4 h-4 text-slate-400 shrink-0" />
-        </button>
+        </Link>
 
         <Link
           to={
@@ -1726,7 +1802,7 @@ export const AdminDashboardPage: React.FC = () => {
         </button>
       </div>
 
-      {/* ۵. فضای کاری یکپارچه با ۴ تب متمرکز (حذف اسکرول طولانی و شلوغی جدول‌های هم‌زمان) */}
+      {/* ۵. فضای کاری یکپارچه با ۳ تب متمرکز (حذف صف تایید کسب‌وکار و تمرکز بر امور مالی، نوبت‌ها و تحلیل) */}
       <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
         <div
           role="tablist"
@@ -1735,28 +1811,19 @@ export const AdminDashboardPage: React.FC = () => {
         >
           {[
             {
-              id: 'approval' as const,
-              label: 'صف تایید کسب‌وکار',
-              count: executiveMetrics.pendingBusinessesCount,
-              highlight: executiveMetrics.pendingBusinessesCount > 0,
-            },
-            {
               id: 'financial' as const,
               label: 'پرونده مالی و تسویه شبا',
               count: executiveMetrics.totalBusinessesCount,
-              highlight: false,
             },
             {
               id: 'bookings' as const,
               label: 'دفتر زنده نوبت‌ها',
               count: canonicalBookingRows.length,
-              highlight: false,
             },
             {
               id: 'analytics' as const,
               label: 'تحلیل و مقایسه عملکرد',
               count: null as number | null,
-              highlight: false,
             },
           ].map((tab) => {
             const isSelected = activeTab === tab.id;
@@ -1777,11 +1844,7 @@ export const AdminDashboardPage: React.FC = () => {
                 {tab.count !== null ? (
                   <span
                     className={`text-[11px] font-extrabold ${
-                      tab.highlight
-                        ? 'text-amber-700'
-                        : isSelected
-                          ? 'text-[#0057FF]'
-                          : 'text-slate-400'
+                      isSelected ? 'text-[#0057FF]' : 'text-slate-400'
                     }`}
                   >
                     ({toPersianDigits(tab.count)})
@@ -1793,145 +1856,6 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
 
         <div className="p-4 sm:p-6">
-          {/* تب ۱: صف تایید کسب‌وکارهای در انتظار بررسی (۱۰۰٪ تراز با شمارنده بالای صفحه) */}
-          {activeTab === 'approval' ? (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <h2 className="text-base font-extrabold text-[#061138]">
-                    کسب‌وکارهای در انتظار تایید ({toPersianDigits(executiveMetrics.pendingBusinessesCount)})
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    پس از بررسی خدمات، ساعات کاری و مشخصات مالک، با تایید شما کسب‌وکار بلافاصله در پلتفرم منتشر می‌شود.
-                  </p>
-                </div>
-                <Link
-                  to="/admin/businesses"
-                  className="text-xs font-bold text-[#0057FF] hover:underline whitespace-nowrap"
-                >
-                  مدیریت همه کسب‌وکارها و زباله‌دان ←
-                </Link>
-              </div>
-
-              {executiveMetrics.pendingApprovalBusinesses.length === 0 ? (
-                <div className="py-10 px-4 text-center rounded-xl bg-slate-50/70 border border-slate-200/80 space-y-2.5">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                  <p className="text-sm font-extrabold text-[#061138]">
-                    همه درخواست‌های ثبت کسب‌وکار بررسی شده‌اند
-                  </p>
-                  <p className="text-xs text-slate-500 max-w-md mx-auto">
-                    در حال حاضر کسب‌وکاری در صف انتظار نیست. برای مشاهده یا ویرایش {toPersianDigits(executiveMetrics.approvedBusinessesCount)} مرکز تاییدشده به صفحه مدیریت کسب‌وکارها بروید.
-                  </p>
-                  <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      onClick={() => handleSelectTab('financial')}
-                    >
-                      مشاهده پرونده مالی کسب‌وکارها
-                    </Button>
-                    <Link
-                      to="/admin/businesses"
-                      className="inline-flex items-center justify-center h-9 px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#061138] hover:border-[#0057FF] hover:text-[#0057FF]"
-                    >
-                      لیست کامل سالن‌ها
-                    </Link>
-                  </div>
-                </div>
-              ) : (
-                <ResponsiveTable
-                  keyExtractor={(b) => b.id}
-                  data={executiveMetrics.pendingApprovalBusinesses}
-                  emptyMessage="کسب‌وکاری در انتظار بررسی نیست."
-                  columns={[
-                    {
-                      key: 'name',
-                      header: 'کسب‌وکار و زمان ثبت',
-                      render: (b) => {
-                        const bServices = services.filter((s) => s.businessId === b.id);
-                        const bSpecs = specialists.filter((sp) => sp.businessId === b.id);
-                        return (
-                          <div className="space-y-0.5">
-                            <p className="font-extrabold text-sm text-[#061138]">{b.name}</p>
-                            <p className="text-[11px] text-slate-500 tabular-nums">
-                              {b.createdAtJalali || 'ثبت جدید'} · {toPersianDigits(bServices.length)} خدمت · {toPersianDigits(bSpecs.length)} متخصص
-                            </p>
-                          </div>
-                        );
-                      },
-                    },
-                    {
-                      key: 'owner',
-                      header: 'مالک و تماس',
-                      render: (b) => (
-                        <div className="space-y-0.5 text-xs">
-                          <span className="font-bold text-[#061138] block">
-                            {b.ownerName || 'صاحب کسب‌وکار'}
-                          </span>
-                          <span
-                            dir="ltr"
-                            className="font-mono font-semibold text-[#0057FF] tabular-nums block"
-                          >
-                            {b.ownerPhone || b.phoneDisplay}
-                          </span>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'location',
-                      header: 'نوع فعالیت و موقعیت',
-                      render: (b) => (
-                        <div className="text-xs space-y-0.5">
-                          <span className="font-bold text-[#061138] block">
-                            {b.city} · {b.neighborhood || 'مرکز شهر'}
-                          </span>
-                          <span className="text-slate-500 block">{b.typeLabel}</span>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'actions',
-                      header: 'تصمیم مدیر کل',
-                      render: (b) => (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setInspectingBusiness(b)}
-                            className="whitespace-nowrap"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>بررسی پنل</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="primary"
-                            size="sm"
-                            onClick={() => updateBusinessApproval(b.id, 'APPROVED')}
-                            className="whitespace-nowrap"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>تایید</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => updateBusinessApproval(b.id, 'REJECTED')}
-                            className="text-rose-600 border-rose-200 hover:bg-rose-50 whitespace-nowrap"
-                          >
-                            رد
-                          </Button>
-                        </div>
-                      ),
-                    },
-                  ]}
-                />
-              )}
-            </div>
-          ) : null}
 
           {/* تب ۲: پرونده مالی و تسویه شبا با فیلترهای دقیق */}
           {activeTab === 'financial' ? (

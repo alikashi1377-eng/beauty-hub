@@ -42,6 +42,8 @@ import {
   BookUser,
   Hourglass,
   Upload,
+  QrCode,
+  Loader2,
 } from 'lucide-react';
 import {
   AppointmentItem,
@@ -179,7 +181,10 @@ import {
   InstagramStoryViewerModal,
   STORY_COVER_PRESETS,
 } from '../../components/business/StorySystem';
-import { BusinessQrCodeCard } from '../../components/business/BusinessQrCodeCard';
+import {
+  BusinessQrCodeCard,
+  generateAndDownloadPrintablePoster4K,
+} from '../../components/business/BusinessQrCodeCard';
 import {
   ManualAppointmentModal,
   type ManualAppointmentPrefill,
@@ -194,6 +199,8 @@ import {
   MAX_FUTURE_BOOKING_DAYS_OPTIONS,
   CANCELLATION_DEADLINE_HOURS_OPTIONS,
   LATE_CANCEL_PENALTY_OPTIONS,
+  checkBusinessSlugAvailability,
+  sanitizeBusinessSlugInput,
 } from '../../utils/businessOnboardingCatalog';
 import {
   buildUnifiedSalonCustomers,
@@ -8754,6 +8761,7 @@ export const BusinessProfileEditPage: React.FC = () => {
   const {
     authUser,
     currentBusiness,
+    businesses,
     specialists,
     services,
     affiliations,
@@ -8767,7 +8775,15 @@ export const BusinessProfileEditPage: React.FC = () => {
   } = usePrototypeData();
   const currentBiz = currentBusiness;
 
+  const [activeProfileTab, setActiveProfileTab] = useState<'info' | 'security'>(
+    () =>
+      location.hash === '#security' || searchParams.get('tab') === 'security'
+        ? 'security'
+        : 'info'
+  );
+
   const [name, setName] = useState(currentBiz?.name ?? '');
+  const [profileSlug, setProfileSlug] = useState(currentBiz?.slug ?? '');
   const [businessType, setBusinessType] = useState<BusinessType>(
     currentBiz?.type ?? BusinessType.WomenSalon
   );
@@ -8802,6 +8818,30 @@ export const BusinessProfileEditPage: React.FC = () => {
   const [stepValidationError, setStepValidationError] = useState('');
   const [customLineInput, setCustomLineInput] = useState('');
   const [showInactiveLines, setShowInactiveLines] = useState(false);
+  const [isDownloadingPoster, setIsDownloadingPoster] = useState(false);
+
+  const posterEntityLabel = getBusinessTypeDisplayLabel(businessType);
+
+  const existingSlugs = useMemo(
+    () => businesses.map((b) => b.slug).filter(Boolean),
+    [businesses]
+  );
+
+  const slugCheck = useMemo(
+    () =>
+      checkBusinessSlugAvailability(
+        profileSlug,
+        existingSlugs,
+        currentBiz?.slug
+      ),
+    [profileSlug, existingSlugs, currentBiz?.slug]
+  );
+
+  const isSlugChanged = useMemo(() => {
+    const currentNormalized = sanitizeBusinessSlugInput(currentBiz?.slug || '');
+    const nextNormalized = sanitizeBusinessSlugInput(profileSlug);
+    return Boolean(currentNormalized && nextNormalized !== currentNormalized);
+  }, [currentBiz?.slug, profileSlug]);
 
   const toggleProfileServiceLine = (slug: string) => {
     const isSelected = selectedCategorySlugs.some((item) =>
@@ -8906,17 +8946,22 @@ export const BusinessProfileEditPage: React.FC = () => {
       navigate('/app/subscription', { replace: true });
       return;
     }
-    if (location.hash === '#security') {
-      const target = document.getElementById('security');
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+    if (location.hash === '#security' || searchParams.get('tab') === 'security') {
+      setActiveProfileTab('security');
     }
-  }, [location.hash, navigate]);
+  }, [location.hash, searchParams, navigate]);
+
+  const handleSelectProfileTab = (tab: 'info' | 'security') => {
+    setActiveProfileTab(tab);
+    if (tab === 'info' && (location.hash === '#security' || searchParams.get('tab') === 'security')) {
+      navigate('/app/profile', { replace: true });
+    }
+  };
 
   useEffect(() => {
     if (!currentBiz) return;
     setName(currentBiz.name ?? '');
+    setProfileSlug(currentBiz.slug ?? '');
     setBusinessType(currentBiz.type ?? BusinessType.WomenSalon);
     setSelectedCategorySlugs(getBusinessAllCategorySlugs(currentBiz));
     setMedicalLicenseNumber(currentBiz.medicalLicenseNumber ?? '');
@@ -8968,6 +9013,55 @@ export const BusinessProfileEditPage: React.FC = () => {
     }
   };
 
+  const handleDownloadCustomPoster = async () => {
+    if (!currentBiz || isDownloadingPoster) return;
+
+    let targetSlug = currentBiz.slug;
+    let unsavedSlugPendingSave = false;
+
+    if (isSlugChanged) {
+      if (profileSlug.trim().length >= 3 && slugCheck.isAvailable) {
+        targetSlug = slugCheck.normalizedSlug;
+        unsavedSlugPendingSave = true;
+      } else {
+        showToast(
+          'نام پروفایل جدید هنوز معتبر یا آزاد نیست؛ پوستر با آدرس فعلی پروفایل دانلود می‌شود.',
+          'warning'
+        );
+      }
+    }
+
+    setIsDownloadingPoster(true);
+    try {
+      const ok = await generateAndDownloadPrintablePoster4K({
+        businessName: name.trim() || currentBiz.name,
+        slug: targetSlug,
+        city: currentBiz.city,
+        neighborhood: neighborhood.trim() || currentBiz.neighborhood,
+        businessType,
+        typeLabel: posterEntityLabel,
+      });
+
+      if (!ok) {
+        showToast('امکان آماده‌سازی پوستر چاپی فراهم نشد.', 'warning');
+        return;
+      }
+
+      if (unsavedSlugPendingSave) {
+        showToast(
+          `پوستر چاپی اختصاصی ${posterEntityLabel} دانلود شد. برای فعال شدن آدرس جدید، «ذخیره تغییرات» را بزنید.`,
+          'info'
+        );
+      } else {
+        showToast(
+          `پوستر چاپی اختصاصی ${posterEntityLabel} با کیفیت چاپ A5 دانلود شد ✓`
+        );
+      }
+    } finally {
+      setIsDownloadingPoster(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingProfile) return;
@@ -8980,6 +9074,22 @@ export const BusinessProfileEditPage: React.FC = () => {
       showToast(msg, 'warning');
       return;
     }
+    if (isSlugChanged) {
+      if (!slugCheck.isValidFormat) {
+        const msg =
+          'آدرس اختصاصی پروفایل باید حداقل ۳ کاراکتر انگلیسی (حروف کوچک، عدد یا خط تیره) باشد.';
+        setStepValidationError(msg);
+        showToast(msg, 'warning');
+        return;
+      }
+      if (!slugCheck.isAvailable) {
+        const msg =
+          'این آدرس اختصاصی پروفایل قبلاً برای کسب‌وکار دیگری ثبت شده است.';
+        setStepValidationError(msg);
+        showToast(msg, 'warning');
+        return;
+      }
+    }
     if (!address.trim() || address.trim().length < 4) {
       const msg =
         'لطفاً «نشانی دقیق متنی سالن» را وارد نمایید.';
@@ -8989,6 +9099,9 @@ export const BusinessProfileEditPage: React.FC = () => {
     }
 
     const cleanedInsta = instagramHandle.trim();
+    const resolvedNextSlug = isSlugChanged
+      ? slugCheck.normalizedSlug
+      : currentBiz.slug;
     const resolvedShortDesc =
       shortDesc.trim() ||
       `ارائه خدمات تخصصی زیبایی در ${neighborhood.trim() || 'اصفهان'}`;
@@ -9010,6 +9123,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     const updatedBizSnapshot = {
       ...currentBiz,
       name: name.trim(),
+      slug: resolvedNextSlug,
       type: businessType,
       typeLabel: nextTypeLabel,
       categorySlug: normalizedResult.primaryCategorySlug,
@@ -9037,6 +9151,7 @@ export const BusinessProfileEditPage: React.FC = () => {
         currentBiz.id,
         {
           name: updatedBizSnapshot.name,
+          ...(isSlugChanged ? { slug: resolvedNextSlug } : {}),
           type: updatedBizSnapshot.type,
           typeLabel: updatedBizSnapshot.typeLabel,
           categorySlug: updatedBizSnapshot.categorySlug,
@@ -9071,6 +9186,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     }
     updateOnboardingDraft({
       businessName: updatedBizSnapshot.name,
+      slug: resolvedNextSlug,
       avatarUrl,
       instagramHandle: cleanedInsta,
       neighborhood: updatedBizSnapshot.neighborhood,
@@ -9115,69 +9231,209 @@ export const BusinessProfileEditPage: React.FC = () => {
     <div className="space-y-4 max-w-3xl">
       <PageHeader title="مشخصات و نشانی سالن" />
 
-      <Card padding="lg">
-        <form onSubmit={handleSave} className="space-y-4">
-          {stepValidationError ? (
-            <div
-              role="alert"
-              className="p-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] flex items-start gap-2 text-xs font-extrabold text-[#B91C1C]"
-            >
-              <AlertCircle className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" />
-              <span>{stepValidationError}</span>
-            </div>
-          ) : null}
+      {/* تب‌های بالای صفحه: تفکیک مشخصات و اطلاعات از بخش امنیت */}
+      <div
+        role="tablist"
+        aria-label="بخش‌های پروفایل و امنیت"
+        data-testid="business-profile-tabs"
+        className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#EEF3FA] dark:bg-slate-800/80 border border-[#E2E8F0] dark:border-slate-800"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeProfileTab === 'info'}
+          onClick={() => handleSelectProfileTab('info')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+            activeProfileTab === 'info'
+              ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-xs'
+              : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+          }`}
+        >
+          <Edit3 className="w-4 h-4 shrink-0" />
+          <span>مشخصات و اطلاعات</span>
+        </button>
 
-          <ProfilePhotoUploader
-            value={avatarUrl}
-            businessName={name || currentBiz.name}
-            shape="round"
-            enableCoverBannerOption={true}
-            coverValue={coverUrl}
-            onCoverChange={(newCover) => {
-              setCoverUrl(newCover);
-              void updateBusinessProfile(currentBiz.id, {
-                coverUrl: newCover,
-              });
-            }}
-            onChange={(url) => {
-              setAvatarUrl(url);
-              void updateBusinessProfile(currentBiz.id, {
-                avatarUrl: url,
-              });
-              syncPrimarySpecialistAvatar(url);
-              updateOnboardingDraft({
-                avatarUrl: url,
-              });
-            }}
-            label="تصویر پروفایل سالن"
-          />
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeProfileTab === 'security'}
+          onClick={() => handleSelectProfileTab('security')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+            activeProfileTab === 'security'
+              ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-xs'
+              : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+          }`}
+        >
+          <Lock className="w-4 h-4 shrink-0" />
+          <span>امنیت و رمز عبور</span>
+        </button>
+      </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <FormField
-              id="prof-name"
-              label="نام سالن، کلینیک یا مرکز زیبایی"
-              required
-            >
-              <Input
-                id="prof-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="مثال: سالن زیبایی رویال"
+      {activeProfileTab === 'info' ? (
+        <>
+          <Card padding="lg">
+            <form onSubmit={handleSave} className="space-y-4">
+              {stepValidationError ? (
+                <div
+                  role="alert"
+                  className="p-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] flex items-start gap-2 text-xs font-extrabold text-[#B91C1C]"
+                >
+                  <AlertCircle className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" />
+                  <span>{stepValidationError}</span>
+                </div>
+              ) : null}
+
+              <ProfilePhotoUploader
+                value={avatarUrl}
+                businessName={name || currentBiz.name}
+                shape="round"
+                enableCoverBannerOption={true}
+                coverValue={coverUrl}
+                onCoverChange={(newCover) => {
+                  setCoverUrl(newCover);
+                  void updateBusinessProfile(currentBiz.id, {
+                    coverUrl: newCover,
+                  });
+                }}
+                onChange={(url) => {
+                  setAvatarUrl(url);
+                  void updateBusinessProfile(currentBiz.id, {
+                    avatarUrl: url,
+                  });
+                  syncPrimarySpecialistAvatar(url);
+                  updateOnboardingDraft({
+                    avatarUrl: url,
+                  });
+                }}
+                label="تصویر پروفایل سالن"
               />
-            </FormField>
-            <FormField
-              id="prof-instagram"
-              label="آدرس اینستاگرام (اختیاری)"
-            >
-              <Input
-                id="prof-instagram"
-                dir="ltr"
-                value={instagramHandle}
-                onChange={(e) => setInstagramHandle(e.target.value)}
-                placeholder="@salon_name"
-              />
-            </FormField>
-          </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <FormField
+                  id="prof-name"
+                  label="نام سالن، کلینیک یا مرکز زیبایی"
+                  required
+                >
+                  <Input
+                    id="prof-name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="مثال: سالن زیبایی رویال"
+                  />
+                </FormField>
+                <FormField
+                  id="prof-instagram"
+                  label="آدرس اینستاگرام (اختیاری)"
+                >
+                  <Input
+                    id="prof-instagram"
+                    dir="ltr"
+                    value={instagramHandle}
+                    onChange={(e) => setInstagramHandle(e.target.value)}
+                    placeholder="@salon_name"
+                  />
+                </FormField>
+              </div>
+
+              {/* نام پروفایل (آدرس اختصاصی در تایم‌تو) همراه با دکمه دانلود پوستر چاپی اختصاصی و هشدار تغییر آدرس */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="prof-slug"
+                    className="block text-xs font-extrabold text-[#061138] dark:text-slate-100"
+                  >
+                    نام پروفایل (آدرس اختصاصی در تایم‌تو)
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadCustomPoster()}
+                    disabled={isDownloadingPoster}
+                    title={`دانلود پوستر چاپی اختصاصی ${posterEntityLabel}`}
+                    aria-label={`دانلود پوستر چاپی اختصاصی ${posterEntityLabel}`}
+                    data-testid="download-custom-poster-btn"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#BFDBFE] dark:border-sky-800/80 bg-[#EFF6FF] dark:bg-sky-950/50 text-[#0057FF] dark:text-[#38BDF8] hover:bg-[#DBEAFE] dark:hover:bg-sky-900/60 text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+                  >
+                    {isDownloadingPoster ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <QrCode className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isDownloadingPoster ? 'در حال آماده‌سازی...' : 'دانلود پوستر چاپی'}
+                    </span>
+                    <span className="hidden sm:inline text-[10px] font-bold text-[#3B82F6] dark:text-sky-300">
+                      ({posterEntityLabel})
+                    </span>
+                  </button>
+                </div>
+                <div
+                  dir="ltr"
+                  className="flex items-center rounded-xl border border-[#CBD5E1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800/70 focus-within:bg-white dark:focus-within:bg-slate-900 focus-within:border-[#0057FF] focus-within:ring-2 focus-within:ring-[#0057FF]/15 overflow-hidden transition-all"
+                >
+                  <span className="pl-3 pr-1.5 py-2.5 text-xs font-mono font-bold text-[#64748B] dark:text-slate-400 select-none shrink-0">
+                    timeto24.ir/
+                  </span>
+                  <input
+                    id="prof-slug"
+                    type="text"
+                    dir="ltr"
+                    value={profileSlug}
+                    onChange={(e) =>
+                      setProfileSlug(sanitizeBusinessSlugInput(e.target.value))
+                    }
+                    placeholder="salonsara"
+                    className="w-full py-2.5 pr-3 text-sm font-mono font-extrabold text-[#0057FF] dark:text-[#38BDF8] bg-transparent outline-none"
+                  />
+                </div>
+
+                {isSlugChanged ? (
+                  profileSlug.trim().length < 3 ? (
+                    <p className="text-[11px] font-bold text-[#DC2626]">
+                      نام پروفایل باید حداقل ۳ کاراکتر انگلیسی (حروف، عدد یا خط تیره) باشد.
+                    </p>
+                  ) : slugCheck.isAvailable ? (
+                    <p className="text-[11px] font-bold text-[#059669] flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        آدرس{' '}
+                        <strong dir="ltr">
+                          timeto24.ir/{slugCheck.normalizedSlug}
+                        </strong>{' '}
+                        آزاد است
+                      </span>
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#B45309] bg-[#FFFBEB] px-3 py-1.5 rounded-xl border border-[#FDE68A]">
+                      <span>این آدرس قبلاً ثبت شده؛ پیشنهاد آزاد:</span>
+                      {slugCheck.suggestion ? (
+                        <button
+                          type="button"
+                          onClick={() => setProfileSlug(slugCheck.suggestion!)}
+                          className="font-mono font-black text-[#0057FF] underline cursor-pointer"
+                        >
+                          {slugCheck.suggestion}
+                        </button>
+                      ) : null}
+                    </div>
+                  )
+                ) : null}
+
+                <div
+                  className={`rounded-xl border px-3 py-2 flex items-start gap-2 text-[11px] leading-relaxed transition-colors ${
+                    isSlugChanged
+                      ? 'border-[#F59E0B] bg-[#FFFBEB] dark:bg-amber-950/40 dark:border-amber-600 text-[#92400E] dark:text-amber-200 font-bold'
+                      : 'border-[#FDE68A] bg-[#FFFBEB]/70 dark:bg-amber-950/25 dark:border-amber-800/60 text-[#92400E] dark:text-amber-200'
+                  }`}
+                >
+                  <AlertCircle className="w-3.5 h-3.5 text-[#D97706] dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="font-extrabold">نکته مهم پوستر چاپی:</strong>{' '}
+                    اگر پوستر بارکد (QR) خود را قبلاً چاپ کرده‌اید، با تغییر این نام پروفایل، پوستر قبلی دیگر پروفایل شما را به‌درستی نمایش نمی‌دهد و باید پوستر جدید را دوباره دانلود و چاپ کنید.
+                  </span>
+                </div>
+              </div>
 
           <div className="space-y-1.5">
             <label className="text-xs font-extrabold text-[#061138] block">
@@ -9495,10 +9751,13 @@ export const BusinessProfileEditPage: React.FC = () => {
           slug={currentBiz.slug}
           city={currentBiz.city}
           neighborhood={neighborhood || currentBiz.neighborhood}
+          businessType={businessType}
+          typeLabel={posterEntityLabel}
         />
       ) : null}
-
-      {/* امنیت و رمز عبور حساب کسب‌وکار */}
+        </>
+      ) : (
+      /* امنیت و رمز عبور حساب کسب‌وکار */
       <section
         id="security"
         className="scroll-mt-24 rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
@@ -9651,6 +9910,7 @@ export const BusinessProfileEditPage: React.FC = () => {
           )}
         </div>
       </section>
+      )}
     </div>
   );
 };
@@ -14828,14 +15088,14 @@ export const BusinessSettingsPage: React.FC = () => {
   ]);
 
   const formatMinNoticeSummary = (mins: number): string => {
-    if (mins <= 0) return 'بدون محدودیت (رزرو آنی تا لحظه شروع)';
+    if (mins <= 0) return 'رزرو آنی تا لحظه شروع';
     if (mins >= 1440 && mins % 1440 === 0) {
-      return `حداقل ${toPersianDigits(mins / 1440)} روز قبل از نوبت`;
+      return `حداقل ${toPersianDigits(mins / 1440)} روز قبل`;
     }
     if (mins >= 60 && mins % 60 === 0) {
-      return `حداقل ${toPersianDigits(mins / 60)} ساعت قبل از نوبت`;
+      return `حداقل ${toPersianDigits(mins / 60)} ساعت قبل`;
     }
-    return `حداقل ${toPersianDigits(mins)} دقیقه قبل از نوبت`;
+    return `حداقل ${toPersianDigits(mins)} دقیقه قبل`;
   };
 
   const activePenaltyMeta =
@@ -14904,10 +15164,10 @@ export const BusinessSettingsPage: React.FC = () => {
   };
 
   const optionBtnClass = (selected: boolean) =>
-    `min-h-[40px] px-3 py-2 rounded-xl text-xs font-extrabold border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+    `min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer whitespace-nowrap tabular-nums ${
       selected
-        ? 'bg-[#0057FF] text-white border-[#0057FF]'
-        : 'bg-white dark:bg-slate-900 text-[#061138] dark:text-slate-200 border-[#E2E8F0] dark:border-slate-700 hover:border-[#0057FF]/60'
+        ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-xs'
+        : 'bg-[#F8FAFC] dark:bg-slate-800/70 text-[#061138] dark:text-slate-200 border-[#E2E8F0] dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 hover:border-[#0057FF]/60'
     }`;
 
   return (
@@ -14915,7 +15175,7 @@ export const BusinessSettingsPage: React.FC = () => {
       <PageHeader
         kicker="رزرو و زمان‌بندی"
         title="قوانین و تنظیمات رزرو"
-        subtitle="تعیین بازه مجاز ثبت نوبت، قوانین لغو و درصد بیعانه آنلاین"
+        subtitle="زمان‌بندی رزرو، قوانین لغو و درصد بیعانه آنلاین"
         routePattern="/app/settings"
         breadcrumbs={[
           { label: 'پنل کسب‌وکار', href: '/app' },
@@ -14928,7 +15188,7 @@ export const BusinessSettingsPage: React.FC = () => {
                 قوانین و تنظیمات رزرو
               </h1>
               <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
-                بازه مجاز ثبت نوبت، مهلت لغو و درصد بیعانه آنلاین
+                زمان‌بندی رزرو، قوانین لغو و درصد بیعانه آنلاین
               </p>
             </div>
             <ThemeToggleIconButton testId="business-rules-theme-toggle" />
@@ -14937,26 +15197,39 @@ export const BusinessSettingsPage: React.FC = () => {
       />
 
       <div className="max-w-2xl space-y-4">
-        {/* کارت یکپارچه قوانین رزرو با جداکننده‌های خطی مینیمال */}
-        <section className="rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-[#F1F5F9] dark:divide-slate-800 overflow-hidden">
-          {/* ۱. بازه مجاز ثبت نوبت (کمترین فاصله و حداکثر روز آینده) */}
-          <div className="p-4 sm:p-6 space-y-5">
-            <div>
-              <h2 className="text-sm font-black text-[#061138] dark:text-white">
-                بازه زمانی مجاز رزرو نوبت
-              </h2>
-              <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
-                مشخص کنید مشتری از چه زمانی قبل و تا چند روز جلوتر می‌تواند آنلاین نوبت بگیرد.
-              </p>
+        {/* کارت یکپارچه قوانین رزرو با جداکننده‌های مشخص و پاپ‌اور راهنما */}
+        <section className="rounded-2xl border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 divide-y-2 divide-[#E2E8F0] dark:divide-slate-800 shadow-2xs">
+          {/* ۱. بازه مجاز ثبت نوبت */}
+          <div className="p-4 sm:p-6 space-y-4 rounded-t-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-5 h-5 rounded-md bg-[#EFF6FF] dark:bg-slate-800 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums">
+                  ۱
+                </span>
+                <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                  بازه زمانی مجاز رزرو نوبت
+                </h2>
+                <ClickPopover
+                  iconOnly
+                  iconType="help"
+                  tone="blue"
+                  align="right"
+                  title="بازه زمانی مجاز رزرو"
+                >
+                  <p>
+                    با این دو تنظیم مشخص می‌کنید مشتری از چند دقیقه یا ساعت قبل تا حداکثر چند روز آینده امکان ثبت نوبت آنلاین داشته باشد.
+                  </p>
+                </ClickPopover>
+              </div>
             </div>
 
             {/* کمترین فاصله تا نوبت */}
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <label className="text-xs font-extrabold text-[#061138] dark:text-slate-100">
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-[#334155] dark:text-slate-200">
                   کمترین فاصله تا شروع نوبت
                 </label>
-                <span className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                <span className="text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
                   {formatMinNoticeSummary(minAdvanceNoticeMinutes)}
                 </span>
               </div>
@@ -15012,12 +15285,12 @@ export const BusinessSettingsPage: React.FC = () => {
             </div>
 
             {/* رزرو تا چند روز آینده */}
-            <div className="space-y-2.5 pt-1">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <label className="text-xs font-extrabold text-[#061138] dark:text-slate-100">
+            <div className="space-y-2.5 pt-4 border-t border-dashed border-[#E2E8F0] dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-[#334155] dark:text-slate-200">
                   امکان رزرو تا چند روز جلوتر
                 </label>
-                <span className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                <span className="text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
                   تا {toPersianDigits(maxFutureBookingDays)} روز آینده
                 </span>
               </div>
@@ -15074,23 +15347,36 @@ export const BusinessSettingsPage: React.FC = () => {
           </div>
 
           {/* ۲. قوانین لغو نوبت و خسارت دیرهنگام */}
-          <div className="p-4 sm:p-6 space-y-5">
-            <div>
-              <h2 className="text-sm font-black text-[#061138] dark:text-white">
-                قوانین لغو نوبت
-              </h2>
-              <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
-                مهلت لغو رایگان با بازگشت کامل بیعانه به کیف پول مشتری و میزان خسارت لغو دیرهنگام
-              </p>
+          <div className="p-4 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-5 h-5 rounded-md bg-[#EFF6FF] dark:bg-slate-800 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums">
+                  ۲
+                </span>
+                <h2 className="text-sm font-black text-[#061138] dark:text-white">
+                  قوانین لغو نوبت
+                </h2>
+                <ClickPopover
+                  iconOnly
+                  iconType="help"
+                  tone="blue"
+                  align="right"
+                  title="مهلت لغو رایگان و خسارت"
+                >
+                  <p>
+                    اگر مشتری پیش از مهلت تعیین‌شده نوبت را لغو کند، کل بیعانه به کیف پول او بازمی‌گردد. در لغو دیرهنگام، درصد خسارت انتخابی از بیعانه کسر می‌شود.
+                  </p>
+                </ClickPopover>
+              </div>
             </div>
 
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <label className="text-xs font-extrabold text-[#061138] dark:text-slate-100">
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-[#334155] dark:text-slate-200">
                   مهلت لغو رایگان توسط مشتری
                 </label>
-                <span className="text-[11px] font-bold text-[#0057FF] tabular-nums">
-                  تا {toPersianDigits(cancellationDeadlineHours)} ساعت قبل از نوبت
+                <span className="text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
+                  تا {toPersianDigits(cancellationDeadlineHours)} ساعت قبل
                 </span>
               </div>
 
@@ -15145,10 +15431,26 @@ export const BusinessSettingsPage: React.FC = () => {
               ) : null}
             </div>
 
-            <div className="space-y-2.5 pt-1">
-              <label className="block text-xs font-extrabold text-[#061138] dark:text-slate-100">
-                خسارت لغو دیرهنگام (کمتر از مهلت بالا)
-              </label>
+            <div className="space-y-2.5 pt-4 border-t border-dashed border-[#E2E8F0] dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <label className="text-xs font-extrabold text-[#334155] dark:text-slate-200">
+                    خسارت لغو دیرهنگام
+                  </label>
+                  <ClickPopover
+                    iconOnly
+                    iconType="info"
+                    tone="slate"
+                    align="right"
+                    title="نحوه محاسبه خسارت لغو دیرهنگام"
+                  >
+                    <p>{activePenaltyMeta.summary}</p>
+                  </ClickPopover>
+                </div>
+                <span className="text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
+                  {activePenaltyMeta.label}
+                </span>
+              </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {LATE_CANCEL_PENALTY_OPTIONS.map((opt) => (
@@ -15164,25 +15466,32 @@ export const BusinessSettingsPage: React.FC = () => {
                   </button>
                 ))}
               </div>
-
-              <p className="text-[11px] text-[#64748B] dark:text-slate-400 leading-relaxed">
-                {activePenaltyMeta.summary}
-              </p>
             </div>
           </div>
 
           {/* ۳. درصد بیعانه آنلاین */}
           <div className="p-4 sm:p-6 space-y-3.5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-5 h-5 rounded-md bg-[#EFF6FF] dark:bg-slate-800 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums">
+                  ۳
+                </span>
                 <h2 className="text-sm font-black text-[#061138] dark:text-white">
                   درصد بیعانه آنلاین
                 </h2>
-                <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
-                  هنگام رزرو دریافت و از صورت‌حساب حضوری مشتری کسر می‌شود.
-                </p>
+                <ClickPopover
+                  iconOnly
+                  iconType="help"
+                  tone="blue"
+                  align="right"
+                  title="نحوه دریافت بیعانه آنلاین"
+                >
+                  <p>
+                    این درصد هنگام ثبت رزرو به صورت آنلاین از مشتری دریافت شده و در تسویه حضوری از مبلغ نهایی خدمت کسر می‌شود.
+                  </p>
+                </ClickPopover>
               </div>
-              <span className="text-xs font-black text-[#0057FF] tabular-nums">
+              <span className="text-xs font-black text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
                 {toPersianDigits(depositPercentRule)}٪ مبلغ خدمت
               </span>
             </div>
@@ -15208,11 +15517,9 @@ export const BusinessSettingsPage: React.FC = () => {
           </div>
 
           {/* نوار ذخیره */}
-          <div className="px-4 py-4 sm:px-6 bg-[#FAFBFD] dark:bg-slate-900/60 flex items-center justify-between gap-3">
-            <span className="text-xs text-[#64748B] dark:text-slate-400">
-              {hasUnsavedChanges
-                ? 'تغییرات ذخیره‌نشده دارید'
-                : 'تنظیمات روی صفحه رزرو فعال است'}
+          <div className="px-4 py-3.5 sm:px-6 bg-[#F8FAFC] dark:bg-slate-900/60 rounded-b-2xl flex items-center justify-between gap-3">
+            <span className="text-xs font-bold text-[#B45309] dark:text-amber-400">
+              {hasUnsavedChanges ? 'تغییرات ذخیره‌نشده دارید' : ''}
             </span>
             <Button
               type="button"

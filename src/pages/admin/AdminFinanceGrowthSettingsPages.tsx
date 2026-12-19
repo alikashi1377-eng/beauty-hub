@@ -3620,7 +3620,7 @@ SMS_SENDER=${senderInput.trim() || '50004001'}`;
                       ثبت‌نام کسب‌وکار جدید
                     </span>
                     <span className="text-[11px] text-slate-500">
-                      اعلان آنی برای بررسی و احراز هویت سالن‌های تازه ثبت‌نام‌شده
+                      اطلاع‌رسانی آنی هنگام ثبت‌نام کسب‌وکار یا متخصص جدید در سامانه
                     </span>
                   </div>
                 </label>
@@ -3628,20 +3628,20 @@ SMS_SENDER=${senderInput.trim() || '50004001'}`;
                 <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 cursor-pointer hover:border-slate-300 transition-colors">
                   <input
                     type="checkbox"
-                    checked={adminNotificationSettings.smsOnNewPaymentOrder}
+                    checked={adminNotificationSettings.smsOnNewBooking}
                     onChange={(e) =>
                       updateAdminNotificationSettings({
-                        smsOnNewPaymentOrder: e.target.checked,
+                        smsOnNewBooking: e.target.checked,
                       })
                     }
                     className="mt-0.5 rounded border-slate-300 text-[#0057FF]"
                   />
                   <div>
                     <span className="text-xs font-extrabold text-[#061138] block">
-                      ثبت سفارش اشتراک یا تبلیغ
+                      ثبت رزرو جدید برای کسب‌وکارها
                     </span>
                     <span className="text-[11px] text-slate-500">
-                      اعلان فوری هنگام خرید پکیج ماهانه یا درخواست جایگاه تبلیغاتی
+                      اطلاع‌رسانی فوری رزروهای ثبت‌شده توسط کاربران برای هر کسب‌وکار
                     </span>
                   </div>
                 </label>

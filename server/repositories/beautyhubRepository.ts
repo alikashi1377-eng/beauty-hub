@@ -54,6 +54,7 @@ import {
   WorkingHourItem,
   WorkshopAcademyConfig,
   WorkshopHomeworkSubmission,
+  WorkshopLessonQuestion,
   WorkshopRegistrationItem,
 } from '../../src/types';
 import {
@@ -1233,7 +1234,7 @@ async function ensureRegisteredOwnerBusinessesInDb(
               item.shortDescription ||
               `پذیرش و نوبت‌دهی آنلاین در ${resolvedSalonName} (${city}، ${neighborhood})`
           ),
-          item.approvalStatus === 'APPROVED' ? 'APPROVED' : 'PENDING_REVIEW',
+          item.approvalStatus === 'REJECTED' ? 'REJECTED' : 'APPROVED',
         ]
       );
       const newBizUuid = String(insertedBiz.rows[0].id);
@@ -3375,9 +3376,11 @@ export async function recordBookingOwnerNoticeInDb(
     businessExternalId: string;
     businessName: string;
     customerName: string;
+    customerPhone?: string;
     serviceTitle: string;
     dateJalali: string;
     timeSlot: string;
+    priceToman?: number;
     depositPaidToman?: number;
     referenceCode?: string;
   }
@@ -3396,9 +3399,9 @@ export async function recordBookingOwnerNoticeInDb(
     const noticeId = safeRef
       ? `booking-notice-${safeRef}`
       : `booking-notice-${targetBizId}-${Date.now()}`;
-    if (existingNotices.some((n) => String(n?.id || '') === noticeId)) {
-      return;
-    }
+    const alreadyHadBusinessNotice = existingNotices.some(
+      (n) => String(n?.id || '') === noticeId
+    );
 
     const depositNum = Math.max(0, Math.round(Number(params.depositPaidToman) || 0));
     const depositText =
@@ -3408,27 +3411,75 @@ export async function recordBookingOwnerNoticeInDb(
     const refText = params.referenceCode
       ? ` · کد پیگیری: ${params.referenceCode}`
       : '';
-    const newNotice = {
-      id: noticeId,
-      targetBusinessId: targetBizId,
-      targetBusinessName: params.businessName || 'کسب‌وکار تایم‌تو',
-      title: 'رزرو آنلاین جدید (در انتظار تایید شما)',
-      message: `${params.customerName || 'مشتری جدید'} برای خدمت «${params.serviceTitle || 'خدمات زیبایی'}» در تاریخ ${toPersianDigitsServer(params.dateJalali)} ساعت ${toPersianDigitsServer(params.timeSlot)} نوبت ثبت کرد${depositText}${refText}. لطفاً برای نهایی‌شدن نوبت مشتری، آن را از بخش نوبت‌ها تایید کنید.`,
-      createdAtJalali: `${toPersianDigitsServer(params.dateJalali)} · ${toPersianDigitsServer(params.timeSlot)}`,
-      readByBusinessIds: [] as string[],
-    };
 
-    const nextNotices = [newNotice, ...existingNotices].slice(0, 250);
+    if (!alreadyHadBusinessNotice) {
+      const newNotice = {
+        id: noticeId,
+        targetBusinessId: targetBizId,
+        targetBusinessName: params.businessName || 'کسب‌وکار تایم‌تو',
+        title: 'رزرو آنلاین جدید (در انتظار تایید شما)',
+        message: `${params.customerName || 'مشتری جدید'} برای خدمت «${params.serviceTitle || 'خدمات زیبایی'}» در تاریخ ${toPersianDigitsServer(params.dateJalali)} ساعت ${toPersianDigitsServer(params.timeSlot)} نوبت ثبت کرد${depositText}${refText}. لطفاً برای نهایی‌شدن نوبت مشتری، آن را از بخش نوبت‌ها تایید کنید.`,
+        createdAtJalali: `${toPersianDigitsServer(params.dateJalali)} · ${toPersianDigitsServer(params.timeSlot)}`,
+        readByBusinessIds: [] as string[],
+      };
+
+      const nextNotices = [newNotice, ...existingNotices].slice(0, 250);
+      await poolOrClient.query(
+        `
+        INSERT INTO platform_kv_store (key, value_json, updated_at)
+        VALUES ($1, $2::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+        `,
+        [
+          SHARED_PLATFORM_STATE_KEYS.platformBusinessNotices,
+          JSON.stringify(nextNotices),
+        ]
+      );
+    }
+
+    // ثبت اعلان رزرو جدید برای مدیر کل پلتفرم در جدول platform_kv_store
+    const adminBookNotifId = safeRef
+      ? `notif-book-${safeRef}`
+      : `notif-book-${targetBizId}-${Date.now()}`;
+    const resolvedBizTitle = params.businessName || 'کسب‌وکار تایم‌تو';
+    const resolvedCustName = params.customerName || 'کاربر تایم‌تو';
+    const resolvedSrvTitle = params.serviceTitle || 'خدمات زیبایی';
+    const resolvedCustPhone = params.customerPhone
+      ? toPersianDigitsServer(params.customerPhone)
+      : '';
+    const adminBookNotif = {
+      id: adminBookNotifId,
+      type: 'NEW_BOOKING',
+      title: `رزرو جدید برای «${resolvedBizTitle}»`,
+      message: `${resolvedCustName}${resolvedCustPhone ? ` (${resolvedCustPhone})` : ''} نوبت «${resolvedSrvTitle}» را برای ${toPersianDigitsServer(params.dateJalali)} ساعت ${toPersianDigitsServer(params.timeSlot)} در «${resolvedBizTitle}» ثبت کرد.${depositText}${refText}`,
+      businessId: targetBizId,
+      businessName: resolvedBizTitle,
+      ownerName: resolvedCustName,
+      ownerPhone: resolvedCustPhone || undefined,
+      amountToman:
+        typeof params.priceToman === 'number' && params.priceToman > 0
+          ? Math.round(params.priceToman)
+          : depositNum > 0
+            ? depositNum
+            : undefined,
+      createdAtJalali: `${toPersianDigitsServer(params.dateJalali)} · ${toPersianDigitsServer(params.timeSlot)}`,
+      isRead: false,
+    };
     await poolOrClient.query(
       `
       INSERT INTO platform_kv_store (key, value_json, updated_at)
-      VALUES ($1, $2::jsonb, NOW())
-      ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+      VALUES ('admin_notifications', jsonb_build_array($1::jsonb), NOW())
+      ON CONFLICT (key) DO UPDATE
+      SET value_json = CASE
+        WHEN EXISTS (
+          SELECT 1 FROM jsonb_array_elements(COALESCE(platform_kv_store.value_json, '[]'::jsonb)) elem
+          WHERE elem->>'id' = $2
+        ) THEN platform_kv_store.value_json
+        ELSE jsonb_build_array($1::jsonb) || COALESCE(platform_kv_store.value_json, '[]'::jsonb)
+      END,
+      updated_at = NOW()
       `,
-      [
-        SHARED_PLATFORM_STATE_KEYS.platformBusinessNotices,
-        JSON.stringify(nextNotices),
-      ]
+      [JSON.stringify(adminBookNotif), adminBookNotifId]
     );
   } catch {
     // ignore in minimal mock DBs without platform_kv_store
@@ -3661,11 +3712,17 @@ export async function ensureAppointmentFromNotifyBookingInDb(
         customerName: String(
           existing.customer_name || params.customerName || 'مراجع تایم‌تو'
         ),
+        customerPhone:
+          cleanPhone || (existing.customer_phone ? String(existing.customer_phone) : undefined),
         serviceTitle: String(
           existing.service_title_snapshot || params.serviceTitle || 'خدمات زیبایی'
         ),
         dateJalali: String(existing.date_jalali || dateJalaliRaw),
         timeSlot: String(existing.time_slot_label || normalizedTimeLabel),
+        priceToman:
+          typeof params.priceToman === 'number'
+            ? params.priceToman
+            : Number(existing.service_price_toman_snapshot) || undefined,
         depositPaidToman: params.depositPaidToman,
         referenceCode: existingRef,
       });
@@ -3974,9 +4031,11 @@ export async function ensureAppointmentFromNotifyBookingInDb(
       businessExternalId: String(biz.external_id),
       businessName: String(biz.name || 'سالن زیبایی'),
       customerName,
+      customerPhone: /^09\d{9}$/.test(cleanPhone) ? cleanPhone : undefined,
       serviceTitle: effectiveServiceTitle,
       dateJalali: dateJalaliRaw.slice(0, 10),
       timeSlot: normalizedTimeLabel.slice(0, 10),
+      priceToman,
       depositPaidToman: params.depositPaidToman,
       referenceCode: refCode,
     });
@@ -6671,7 +6730,7 @@ export async function updateBusinessProfileInDb(
           )
           VALUES (
             $1, $2, $3, $4, $5, 'WOMEN_SALON', 'سالن زیبایی زنانه',
-            $6, $7, $8, $9, $10, $11, $12, $13, $14, 'rose', 250000, FALSE, 'PENDING_REVIEW', 'شروع رایگان', 'TRIAL'
+            $6, $7, $8, $9, $10, $11, $12, $13, $14, 'rose', 250000, FALSE, 'APPROVED', 'شروع رایگان', 'TRIAL'
           )
           RETURNING id, COALESCE(legacy_demo_id, id::text) AS external_id, slug, name, city, approval_status
           `,
@@ -6752,6 +6811,49 @@ export async function updateBusinessProfileInDb(
       ? rawSubStatus
       : 'ACTIVE';
 
+    const reservedSlugs = new Set([
+      'app',
+      'admin',
+      'login',
+      'me',
+      'search',
+      'categories',
+      'pricing',
+      'about',
+      'help',
+      'guides',
+      'business',
+      'booking',
+      'salon',
+      'pro',
+    ]);
+
+    let nextSlug = String(current.slug);
+    if (patch.slug !== undefined) {
+      const normalizedPatchSlug = String(patch.slug || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 64);
+
+      if (normalizedPatchSlug.length < 3 || reservedSlugs.has(normalizedPatchSlug)) {
+        throw new Error('BUSINESS_SLUG_INVALID');
+      }
+
+      if (normalizedPatchSlug !== String(current.slug).trim().toLowerCase()) {
+        const conflictRes = await client.query(
+          `SELECT id FROM businesses WHERE LOWER(slug) = $1 AND id <> $2 LIMIT 1`,
+          [normalizedPatchSlug, biz.id]
+        );
+        if (conflictRes.rowCount && conflictRes.rowCount > 0) {
+          throw new Error('BUSINESS_SLUG_TAKEN');
+        }
+      }
+      nextSlug = normalizedPatchSlug;
+    }
+
     const nextName = (patch.name ?? String(current.name)).trim();
     const nextShortDesc = (
       patch.shortDescription ?? String(current.short_description)
@@ -6783,26 +6885,28 @@ export async function updateBusinessProfileInDb(
       UPDATE businesses
       SET
         name = $2,
-        city = $3,
-        neighborhood = $4,
-        address = $5,
-        phone_display = $6,
-        instagram_handle = $7,
-        short_description = $8,
-        about_text = $9,
-        map_lat = $10,
-        map_lng = $11,
-        subscription_plan = $12,
-        subscription_status = $13,
-        is_featured = $14,
-        primary_category_id = $15,
-        type_label = $16,
+        slug = $3,
+        city = $4,
+        neighborhood = $5,
+        address = $6,
+        phone_display = $7,
+        instagram_handle = $8,
+        short_description = $9,
+        about_text = $10,
+        map_lat = $11,
+        map_lng = $12,
+        subscription_plan = $13,
+        subscription_status = $14,
+        is_featured = $15,
+        primary_category_id = $16,
+        type_label = $17,
         updated_at = NOW()
       WHERE id = $1
       `,
       [
         biz.id,
         nextName,
+        nextSlug,
         (patch.city ?? String(current.city)).trim(),
         (patch.neighborhood ?? String(current.neighborhood)).trim(),
         (patch.address ?? String(current.address)).trim(),
@@ -6910,7 +7014,9 @@ export async function updateBusinessProfileInDb(
         extPatch[k] =
           k === 'blockedTimeSlots'
             ? sanitizeBlockedTimeSlots(patch[k])
-            : patch[k];
+            : k === 'slug'
+              ? nextSlug
+              : patch[k];
       }
     }
     if (Array.isArray(patch.categorySlugs) && patch.categorySlugs.length > 0) {
@@ -8747,9 +8853,11 @@ export async function createAppointmentInDb(
           businessExternalId: biz.externalId,
           businessName: biz.name,
           customerName,
+          customerPhone: hasRealIranMobile ? normalizedPhone : undefined,
           serviceTitle: resolvedTitleForUpdate || String(srv.title),
           dateJalali: String(existingRow.date_jalali || dateJalaliRaw),
           timeSlot: String(existingRow.time_slot_label || timeSlotRaw),
+          priceToman,
           depositPaidToman: resolvedExistingDeposit,
           referenceCode: String(existingRow.reference_code),
         });
@@ -9098,9 +9206,11 @@ export async function createAppointmentInDb(
         businessExternalId: biz.externalId,
         businessName: biz.name,
         customerName,
+        customerPhone: hasRealIranMobile ? normalizedPhone : undefined,
         serviceTitle: String(srv.title),
         dateJalali: String(aptRow.date_jalali),
         timeSlot: String(aptRow.time_slot_label),
+        priceToman,
         depositPaidToman: resolvedDepositPaidToman,
         referenceCode: String(aptRow.reference_code),
       });
@@ -9789,7 +9899,7 @@ export async function onboardBusinessInDb(
           short_description = $13,
           about_text = $14,
           starting_price_toman = $15,
-          approval_status = CASE WHEN approval_status = 'APPROVED' THEN 'APPROVED' ELSE 'PENDING_REVIEW' END,
+          approval_status = CASE WHEN approval_status = 'REJECTED' THEN 'REJECTED' ELSE 'APPROVED' END,
           subscription_plan = $16,
           subscription_status = $17,
           license_code = COALESCE($18, license_code),
@@ -9853,7 +9963,7 @@ export async function onboardBusinessInDb(
         )
         VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-          $12, $13, $14, $15, 'rose', $16, FALSE, 'PENDING_REVIEW',
+          $12, $13, $14, $15, 'rose', $16, FALSE, 'APPROVED',
           $17, $18, $19, $20
         )
         RETURNING id, slug, COALESCE(legacy_demo_id, id::text) AS external_id
@@ -9978,7 +10088,7 @@ export async function onboardBusinessInDb(
       id: `notif-${Date.now()}`,
       type: 'NEW_BUSINESS',
       title: `ثبت‌نام کسب‌وکار جدید: ${businessName}`,
-      message: `${ownerNameClean} (${toPersianDigitsServer(normalizedPhone)}) سالن «${businessName}» را در ${city} ثبت کرد و منتظر تایید شماست.`,
+      message: `${ownerNameClean} (${toPersianDigitsServer(normalizedPhone)}) کسب‌وکار «${businessName}» را در ${city} ثبت کرد.`,
       businessId: newBizId,
       businessName,
       ownerName: ownerNameClean,
@@ -15183,6 +15293,44 @@ export function sanitizeAcademyConfigServer(
           isPinned: Boolean(ann?.isPinned),
         }))
       : [],
+    lessonQuestions: Array.isArray(cfg.lessonQuestions)
+      ? cfg.lessonQuestions.slice(0, 150).map((q, idx) => ({
+          id: String(q?.id || `lq-${Date.now()}-${idx}`).trim(),
+          lessonId: String(q?.lessonId || '').trim().slice(0, 120),
+          lessonTitle:
+            typeof q?.lessonTitle === 'string'
+              ? q.lessonTitle.trim().slice(0, 180)
+              : undefined,
+          registrationId:
+            typeof q?.registrationId === 'string'
+              ? q.registrationId.trim().slice(0, 120)
+              : undefined,
+          studentName: String(q?.studentName || 'هنرجو').trim().slice(0, 120),
+          studentPhoneMasked:
+            typeof q?.studentPhoneMasked === 'string'
+              ? q.studentPhoneMasked.trim().slice(0, 30)
+              : undefined,
+          questionText: String(q?.questionText || '').trim().slice(0, 1200),
+          createdAtJalali: String(
+            q?.createdAtJalali || getTodayJalaliString()
+          ).trim(),
+          createdAtMs: Number(q?.createdAtMs) || Date.now(),
+          answerText:
+            typeof q?.answerText === 'string' && q.answerText.trim()
+              ? q.answerText.trim().slice(0, 1500)
+              : undefined,
+          answeredAtJalali:
+            typeof q?.answeredAtJalali === 'string'
+              ? q.answeredAtJalali.trim().slice(0, 40)
+              : undefined,
+          answeredAtMs:
+            typeof q?.answeredAtMs === 'number' ? q.answeredAtMs : undefined,
+          answeredByName:
+            typeof q?.answeredByName === 'string'
+              ? q.answeredByName.trim().slice(0, 120)
+              : undefined,
+        }))
+      : [],
   };
 }
 
@@ -16163,7 +16311,148 @@ export async function recordWorkshopSmsDeliveryInDb(
   }
 }
 
+export async function askWorkshopLessonQuestionInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  registrationId: string,
+  input: {
+    lessonId: string;
+    lessonTitle?: string;
+    questionText: string;
+  }
+): Promise<{
+  workshop: BusinessWorkshopItem;
+  question: WorkshopLessonQuestion;
+}> {
+  const client = await pool.connect();
+  try {
+    const allRegs = await getAllWorkshopRegistrationsFromDb(client);
+    const reg = allRegs.find((r) => r.id === registrationId);
+    if (!reg) throw new Error('WORKSHOP_REGISTRATION_NOT_FOUND');
+    await assertWorkshopRegAccess(client, actorUser, reg);
 
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    const wsIdx = allWorkshops.findIndex((w) => w.id === reg.workshopId);
+    if (wsIdx < 0) throw new Error('WORKSHOP_NOT_FOUND');
+    const ws = allWorkshops[wsIdx];
 
+    const access = resolveWorkshopClassroomAccess({
+      workshop: ws,
+      registration: reg,
+    });
+    if (access.accessState !== 'UNLOCKED') {
+      throw new Error('CLASSROOM_LOCKED_OVERDUE');
+    }
 
+    const cleanQuestion = String(input.questionText || '').trim().slice(0, 1200);
+    const cleanLessonId = String(input.lessonId || '').trim().slice(0, 120);
+    if (cleanQuestion.length < 3 || !cleanLessonId) {
+      throw new Error('INVALID_INPUT_PAYLOAD');
+    }
 
+    const cleanPhone = normalizeIranMobileStrictServer(reg.attendeePhone);
+    const maskedPhone =
+      cleanPhone.length === 11
+        ? `${cleanPhone.slice(0, 4)}***${cleanPhone.slice(-4)}`
+        : undefined;
+
+    const newQ: WorkshopLessonQuestion = {
+      id: `lq-${Date.now()}-${crypto.randomInt(100, 999)}`,
+      lessonId: cleanLessonId,
+      lessonTitle: input.lessonTitle
+        ? String(input.lessonTitle).trim().slice(0, 180)
+        : undefined,
+      registrationId: reg.id,
+      studentName: reg.attendeeName || actorUser.fullName || 'هنرجو',
+      studentPhoneMasked: maskedPhone,
+      questionText: cleanQuestion,
+      createdAtJalali: getTodayJalaliString(),
+      createdAtMs: Date.now(),
+    };
+
+    const prevConfig: WorkshopAcademyConfig = ws.academyConfig || {
+      modules: [],
+      announcements: [],
+    };
+    const nextWs: BusinessWorkshopItem = {
+      ...ws,
+      academyConfig: {
+        ...prevConfig,
+        lessonQuestions: [newQ, ...(prevConfig.lessonQuestions || [])].slice(
+          0,
+          150
+        ),
+      },
+    };
+    const nextWorkshops = [...allWorkshops];
+    nextWorkshops[wsIdx] = nextWs;
+    await saveAllWorkshopsInDb(client, nextWorkshops);
+
+    return { workshop: nextWs, question: newQ };
+  } finally {
+    client.release();
+  }
+}
+
+export async function answerWorkshopLessonQuestionInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  workshopId: string,
+  questionId: string,
+  input: { answerText: string }
+): Promise<{
+  workshop: BusinessWorkshopItem;
+  question: WorkshopLessonQuestion;
+}> {
+  const client = await pool.connect();
+  try {
+    const allWorkshops = await getAllWorkshopsFromDb(client);
+    const wsIdx = allWorkshops.findIndex((w) => w.id === workshopId);
+    if (wsIdx < 0) throw new Error('WORKSHOP_NOT_FOUND');
+    const ws = allWorkshops[wsIdx];
+
+    const biz = await resolveBusinessUuid(client, ws.businessId);
+    await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+      'OWNER',
+      'MANAGER',
+    ]);
+
+    const cleanAnswer = String(input.answerText || '').trim().slice(0, 1500);
+    if (cleanAnswer.length < 2) {
+      throw new Error('INVALID_INPUT_PAYLOAD');
+    }
+
+    const prevConfig: WorkshopAcademyConfig = ws.academyConfig || {
+      modules: [],
+      announcements: [],
+    };
+    const prevQuestions = prevConfig.lessonQuestions || [];
+    const targetQ = prevQuestions.find((q) => q.id === questionId);
+    if (!targetQ) throw new Error('INVALID_INPUT_PAYLOAD');
+
+    const updatedQ: WorkshopLessonQuestion = {
+      ...targetQ,
+      answerText: cleanAnswer,
+      answeredAtJalali: getTodayJalaliString(),
+      answeredAtMs: Date.now(),
+      answeredByName: ws.instructorName || actorUser.fullName || 'مدرس دوره',
+    };
+
+    const nextWs: BusinessWorkshopItem = {
+      ...ws,
+      academyConfig: {
+        ...prevConfig,
+        lessonQuestions: prevQuestions.map((q) =>
+          q.id === questionId ? updatedQ : q
+        ),
+      },
+    };
+    const nextWorkshops = [...allWorkshops];
+    nextWorkshops[wsIdx] = nextWs;
+    await saveAllWorkshopsInDb(client, nextWorkshops);
+
+    return { workshop: nextWs, question: updatedQ };
+  } finally {
+    client.release();
+  }
+}

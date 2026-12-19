@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import QRCode from 'qrcode';
 import { Copy, Check, Download, ExternalLink } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../ui/Button';
 import { TIMETO_LOGO_IMAGE_PATH } from '../ui/TimetoLogo';
 import { buildBusinessShortLink } from '../../utils/formatters';
+import { BusinessType } from '../../types';
 
 /**
  * ضریب بزرگ‌نمایی ۳ برابری (2559×3840 پیکسل — کیفیت 4K / بیش از 440 DPI واقعی در چاپ A5 و 310 DPI در چاپ A4)
@@ -15,129 +16,151 @@ const PRINT_SCALE = 3;
 const BASE_WIDTH = 853;
 const BASE_HEIGHT = 1280;
 
-export interface BusinessQrCodeCardProps {
+export interface PrintablePosterParams {
   businessName: string;
   slug: string;
   city?: string;
   neighborhood?: string;
+  businessType?: BusinessType;
+  typeLabel?: string;
+}
+
+export interface BusinessQrCodeCardProps extends PrintablePosterParams {
   compact?: boolean;
   showPosterDownload?: boolean;
 }
 
-export const BusinessQrCodeCard: React.FC<BusinessQrCodeCardProps> = ({
-  businessName,
-  slug,
-  city = 'اصفهان',
-  neighborhood,
-  compact = false,
-  showPosterDownload = true,
-}) => {
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [copied, setCopied] = useState<boolean>(false);
-  const [isDownloading, setIsDownloading] = useState<boolean>(false);
+interface PosterTailoredCopy {
+  cleanBizName: string;
+  cleanLocation: string;
+  badgeText: string;
+  scanBullet: string;
+  selectBullet: string;
+  instantLine: string;
+  bottomCta: string;
+  fileName: string;
+}
 
-  const shortLink = buildBusinessShortLink(slug, businessName);
-  const profileUrl = shortLink.actualUrl;
-  const cleanBizName = (businessName || 'سالن زیبایی').trim();
+function resolvePosterTailoredCopy(
+  params: PrintablePosterParams
+): PosterTailoredCopy {
+  const {
+    businessName,
+    slug,
+    city = 'اصفهان',
+    neighborhood,
+    businessType,
+    typeLabel,
+  } = params;
+
+  const cleanSlug = (slug || 'profile').trim().replace(/[^a-zA-Z0-9_-]/g, '') || 'profile';
   const cleanLocation = neighborhood
     ? `${city} • ${neighborhood}`
     : `${city} • چهارباغ بالا`;
 
-  useEffect(() => {
-    let active = true;
-    QRCode.toDataURL(profileUrl, {
-      width: 1920,
-      margin: 0,
-      color: {
-        dark: '#041238',
-        light: '#FFFFFF',
-      },
-      errorCorrectionLevel: 'M',
-    })
-      .then((url) => {
-        if (active) setQrDataUrl(url);
-      })
-      .catch(() => {
-        // ignore
-      });
-    return () => {
-      active = false;
+  if (businessType === BusinessType.IndependentSpecialist) {
+    const cleanBizName = (businessName || 'متخصص زیبایی').trim();
+    const shortBizName = cleanBizName.slice(0, 24);
+    const customBadge =
+      typeLabel && typeLabel.trim() && typeLabel.trim() !== 'متخصص زیبایی'
+        ? `پروفایل رسمی ${typeLabel.trim().slice(0, 18)}`
+        : 'پروفایل رسمی متخصص زیبایی';
+    return {
+      cleanBizName,
+      cleanLocation,
+      badgeText: customBadge,
+      scanBullet: `بارکد زیر رو اسکن کن و وارد صفحه «${shortBizName}» شو`,
+      selectBullet: 'خدمت و زمان دلخواهت رو انتخاب کن و مستقیم نوبت بگیر',
+      instantLine: 'رزرو مستقیم با متخصص در تایم‌تو',
+      bottomCta: 'بدون تماس تلفنی، ۲۴ ساعته مستقیم از متخصص نوبت بگیر',
+      fileName: `timeto-poster-A5-specialist-${cleanSlug}.png`,
     };
-  }, [profileUrl]);
+  }
 
-  const handleCopyLink = async () => {
-    try {
-      if (
-        typeof ClipboardItem !== 'undefined' &&
-        navigator.clipboard?.write
-      ) {
-        const htmlBlob = new Blob(
-          [`<a href="${profileUrl}">${shortLink.brandedTitle}</a>`],
-          { type: 'text/html' }
-        );
-        const textBlob = new Blob([profileUrl], { type: 'text/plain' });
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            'text/html': htmlBlob,
-            'text/plain': textBlob,
-          }),
-        ]);
-      } else {
-        await navigator.clipboard.writeText(profileUrl);
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2200);
-    } catch {
-      try {
-        await navigator.clipboard.writeText(profileUrl);
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 2200);
-      } catch {
-        // ignore
-      }
-    }
+  if (businessType === BusinessType.BeautyClinic) {
+    const cleanBizName = (businessName || 'کلینیک زیبایی').trim();
+    const shortBizName = cleanBizName.slice(0, 25);
+    return {
+      cleanBizName,
+      cleanLocation,
+      badgeText: 'پروفایل رسمی کلینیک زیبایی',
+      scanBullet: `بارکد زیر رو اسکن کن و وارد پروفایل «${shortBizName}» شو`,
+      selectBullet: 'سرویس زیبایی و ساعت دلخواهت رو انتخاب کن و آنلاین نوبت بگیر',
+      instantLine: 'تایید فوری نوبت در تایم‌تو',
+      bottomCta: 'بدون تماس تلفنی، ۲۴ ساعته از کلینیک نوبت آنلاین بگیر',
+      fileName: `timeto-poster-A5-clinic-${cleanSlug}.png`,
+    };
+  }
+
+  if (businessType === BusinessType.MenBarbershop) {
+    const cleanBizName = (businessName || 'پیرایش آقایان').trim();
+    const shortBizName = cleanBizName.slice(0, 25);
+    return {
+      cleanBizName,
+      cleanLocation,
+      badgeText: 'پروفایل رسمی پیرایش آقایان',
+      scanBullet: `بارکد زیر رو اسکن کن و وارد پروفایل «${shortBizName}» شو`,
+      selectBullet: 'خدمت اصلاح و ساعت دلخواهت رو انتخاب کن و آنلاین نوبت بگیر',
+      instantLine: 'تایید فوری نوبت در تایم‌تو',
+      bottomCta: 'بدون معطلی و تماس تلفنی، ۲۴ ساعته نوبتت رو رزرو کن',
+      fileName: `timeto-poster-A5-barber-${cleanSlug}.png`,
+    };
+  }
+
+  const cleanBizName = (businessName || 'سالن زیبایی').trim();
+  const shortBizName = cleanBizName.slice(0, 26);
+  return {
+    cleanBizName,
+    cleanLocation,
+    badgeText: 'پروفایل رسمی سالن زیبایی',
+    scanBullet: `بارکد زیر رو اسکن کن و وارد پروفایل «${shortBizName}» شو`,
+    selectBullet: 'خدمت و ساعت دلخواهت رو انتخاب کن و آنلاین نوبت بگیر',
+    instantLine: 'تایید فوری نوبت در تایم‌تو',
+    bottomCta: 'می‌تونی بدون تماس تلفنی، ۲۴ ساعته از ما نوبت بگیری',
+    fileName: `timeto-poster-A5-salon-${cleanSlug}.png`,
   };
+}
 
-  const triggerCanvasDownload = (canvas: HTMLCanvasElement) => {
-    if (canvas.toBlob) {
-      canvas.toBlob(
-        (blob) => {
-          if (!blob) {
-            const fallbackUrl = canvas.toDataURL('image/png', 1.0);
-            const link = document.createElement('a');
-            link.href = fallbackUrl;
-            link.download = `timeto-poster-A5-print-${slug}.png`;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            return;
-          }
-          const objectUrl = URL.createObjectURL(blob);
+const triggerCanvasDownload = (canvas: HTMLCanvasElement, fileName: string) => {
+  if (canvas.toBlob) {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          const fallbackUrl = canvas.toDataURL('image/png', 1.0);
           const link = document.createElement('a');
-          link.href = objectUrl;
-          link.download = `timeto-poster-A5-print-${slug}.png`;
+          link.href = fallbackUrl;
+          link.download = fileName;
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
-          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
-        },
-        'image/png',
-        1.0
-      );
-      return;
-    }
+          return;
+        }
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+      },
+      'image/png',
+      1.0
+    );
+    return;
+  }
 
-    const posterUrl = canvas.toDataURL('image/png', 1.0);
-    const link = document.createElement('a');
-    link.href = posterUrl;
-    link.download = `timeto-poster-A5-print-${slug}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+  const posterUrl = canvas.toDataURL('image/png', 1.0);
+  const link = document.createElement('a');
+  link.href = posterUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
 
-  /** ۱. رسم پس‌زمینه سرمه‌ای عمیق و موج‌های نوری بالا-چپ و پایین-راست دقیقاً مطابق پوستر اصلی */
-  const drawPosterBackgroundAndWaves = (ctx: CanvasRenderingContext2D) => {
+/** ۱. رسم پس‌زمینه سرمه‌ای عمیق و موج‌های نوری بالا-چپ و پایین-راست دقیقاً مطابق پوستر اصلی */
+const drawPosterBackgroundAndWaves = (ctx: CanvasRenderingContext2D) => {
     ctx.save();
     const baseGrad = ctx.createLinearGradient(0, 0, 0, BASE_HEIGHT);
     baseGrad.addColorStop(0, '#021038');
@@ -526,289 +549,376 @@ export const BusinessQrCodeCard: React.FC<BusinessQrCodeCardProps> = ({
     ctx.restore();
   };
 
-  /**
-   * ترسیم ۱۰۰٪ وکتور کل پوستر در رزولوشن 4K (2559×3840 پیکسل) با تایپوگرافی اختصاصی Estedad
-   */
-  const renderFullVectorPoster4K = (
-    ctx: CanvasRenderingContext2D,
-    qrImg: HTMLImageElement,
-    logoImg?: HTMLImageElement | null
-  ) => {
-    const fontStack = '"Estedad", -apple-system, BlinkMacSystemFont, sans-serif';
+/**
+ * ترسیم ۱۰۰٪ وکتور کل پوستر در رزولوشن 4K (2559×3840 پیکسل) متناسب با نوع کسب‌وکار یا متخصص زیبایی
+ */
+const renderFullVectorPoster4K = (
+  ctx: CanvasRenderingContext2D,
+  qrImg: HTMLImageElement,
+  copy: PosterTailoredCopy,
+  displayShortUrl: string,
+  logoImg?: HTMLImageElement | null
+) => {
+  const fontStack = '"Estedad", -apple-system, BlinkMacSystemFont, sans-serif';
 
-    // ۱. پس‌زمینه سرمه‌ای و موج‌های نوری گوشه‌ها
-    drawPosterBackgroundAndWaves(ctx);
+  // ۱. پس‌زمینه سرمه‌ای و موج‌های نوری گوشه‌ها
+  drawPosterBackgroundAndWaves(ctx);
 
-    // ۲. تیتر اصلی بالای پوستر
-    drawHeadlineSection(ctx, fontStack);
+  // ۲. تیتر اصلی بالای پوستر
+  drawHeadlineSection(ctx, fontStack);
 
-    // ۳. سه سطر راهنما + دایره‌های تیک آبی (بدون هیچ کادر مستطیلی اضافه در پس‌زمینه)
-    const bullets = [
-      {
-        text: 'دوربین گوشی یا بارکدخوان رو باز کن',
-        yText: 274,
-        yCircle: 266,
-      },
-      {
-        text: `بارکد زیر رو اسکن کن و وارد پروفایل «${cleanBizName.slice(0, 26)}» شو`,
-        yText: 320,
-        yCircle: 312,
-      },
-      {
-        text: 'خدمت و ساعت دلخواهت رو انتخاب کن و آنلاین نوبت بگیر',
-        yText: 366,
-        yCircle: 358,
-      },
-    ];
+  // ۳. سه سطر راهنما + دایره‌های تیک آبی متناسب با نوع کسب‌وکار/متخصص
+  const bullets = [
+    {
+      text: 'دوربین گوشی یا بارکدخوان رو باز کن',
+      yText: 274,
+      yCircle: 266,
+    },
+    {
+      text: copy.scanBullet,
+      yText: 320,
+      yCircle: 312,
+    },
+    {
+      text: copy.selectBullet,
+      yText: 366,
+      yCircle: 358,
+    },
+  ];
 
-    for (const item of bullets) {
-      drawCheckmarkCircle(ctx, 768, item.yCircle, 15.5);
-      ctx.fillStyle = '#F8FAFC';
-      ctx.textAlign = 'right';
-      ctx.direction = 'rtl';
-      ctx.font = `700 22.5px ${fontStack}`;
-      ctx.fillText(item.text, 738, item.yText);
-    }
-
-    // ۴. کارت سفید سمت چپ (بارکد وکتور 1920px + نوشته اسکن کن و وارد شوید)
-    ctx.save();
-    ctx.shadowColor = 'rgba(41, 182, 246, 0.28)';
-    ctx.shadowBlur = 22;
-    const leftCardOuterGrad = ctx.createLinearGradient(56, 421, 461, 844);
-    leftCardOuterGrad.addColorStop(0, '#38BDF8');
-    leftCardOuterGrad.addColorStop(1, '#1D4ED8');
-    ctx.fillStyle = leftCardOuterGrad;
-    ctx.beginPath();
-    ctx.roundRect(56, 421, 405, 423, 38);
-    ctx.fill();
-    ctx.restore();
-
-    ctx.save();
-    ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath();
-    ctx.roundRect(61, 426, 395, 413, 34);
-    ctx.fill();
-
-    // رسم بارکد با غیرفعال کردن smoothing برای تیزی ۱۰۰٪ لبه‌ها در چاپ کاغذی A5
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(qrImg, 94, 446, 328, 328);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-
-    ctx.fillStyle = '#061A48';
-    ctx.textAlign = 'center';
+  for (const item of bullets) {
+    drawCheckmarkCircle(ctx, 768, item.yCircle, 15.5);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'right';
     ctx.direction = 'rtl';
-    ctx.font = `800 25px ${fontStack}`;
-    ctx.fillText('اسکن کن و وارد شوید', 282, 814);
-    drawLocationPinIcon(ctx, 140, 804);
-    ctx.restore();
+    ctx.font = `700 22px ${fontStack}`;
+    ctx.fillText(item.text, 738, item.yText, 670);
+  }
 
-    // ۵. کارت سرمه‌ای سمت راست (پروفایل رسمی سالن + نام + محله + لینک بدون تداخل + تایید فوری)
-    ctx.save();
-    const rightCardBg = ctx.createLinearGradient(482, 421, 482, 844);
-    rightCardBg.addColorStop(0, '#072266');
-    rightCardBg.addColorStop(0.6, '#051A52');
-    rightCardBg.addColorStop(1, '#03123A');
-    ctx.fillStyle = rightCardBg;
-    ctx.strokeStyle = '#1E40AF';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(482, 421, 326, 423, 38);
-    ctx.fill();
-    ctx.stroke();
+  // ۴. کارت سفید سمت چپ (بارکد وکتور 1920px + نوشته اسکن کن و وارد شوید)
+  ctx.save();
+  ctx.shadowColor = 'rgba(41, 182, 246, 0.28)';
+  ctx.shadowBlur = 22;
+  const leftCardOuterGrad = ctx.createLinearGradient(56, 421, 461, 844);
+  leftCardOuterGrad.addColorStop(0, '#38BDF8');
+  leftCardOuterGrad.addColorStop(1, '#1D4ED8');
+  ctx.fillStyle = leftCardOuterGrad;
+  ctx.beginPath();
+  ctx.roundRect(56, 421, 405, 423, 38);
+  ctx.fill();
+  ctx.restore();
 
-    // کپسول فیروزه‌ای بالای کارت سمت راست: «پروفایل رسمی سالن»
-    const topBadgeGrad = ctx.createLinearGradient(523, 452, 767, 504);
-    topBadgeGrad.addColorStop(0, '#18A4E0');
-    topBadgeGrad.addColorStop(1, '#29B6F6');
-    ctx.fillStyle = topBadgeGrad;
-    ctx.beginPath();
-    ctx.roundRect(523, 452, 244, 52, 26);
-    ctx.fill();
+  ctx.save();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.roundRect(61, 426, 395, 413, 34);
+  ctx.fill();
 
-    ctx.fillStyle = '#03123A';
-    ctx.textAlign = 'center';
-    ctx.direction = 'rtl';
-    ctx.font = `800 21.5px ${fontStack}`;
-    ctx.fillText('پروفایل رسمی سالن', 645, 485);
+  // رسم بارکد با غیرفعال کردن smoothing برای تیزی ۱۰۰٪ لبه‌ها در چاپ کاغذی A5
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(qrImg, 94, 446, 328, 328);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
-    // نام سالن / کسب‌وکار
-    ctx.fillStyle = '#FFFFFF';
-    ctx.textAlign = 'center';
-    ctx.direction = 'rtl';
-    const nameLen = cleanBizName.length;
-    const nameFontSize = nameLen > 24 ? 22 : nameLen > 18 ? 26 : 30;
-    ctx.font = `900 ${nameFontSize}px ${fontStack}`;
-    ctx.fillText(cleanBizName.slice(0, 28), 645, 580, 296);
+  ctx.fillStyle = '#061A48';
+  ctx.textAlign = 'center';
+  ctx.direction = 'rtl';
+  ctx.font = `800 25px ${fontStack}`;
+  ctx.fillText('اسکن کن و وارد شوید', 282, 814);
+  drawLocationPinIcon(ctx, 140, 804);
+  ctx.restore();
 
-    // شهر و محله کسب‌وکار
-    ctx.fillStyle = '#DBEAFE';
-    ctx.font = `700 20.5px ${fontStack}`;
-    ctx.fillText(cleanLocation.slice(0, 30), 645, 630, 296);
+  // ۵. کارت سرمه‌ای سمت راست (پروفایل رسمی متناسب با نوع کسب‌وکار یا متخصص)
+  ctx.save();
+  const rightCardBg = ctx.createLinearGradient(482, 421, 482, 844);
+  rightCardBg.addColorStop(0, '#072266');
+  rightCardBg.addColorStop(0.6, '#051A52');
+  rightCardBg.addColorStop(1, '#03123A');
+  ctx.fillStyle = rightCardBg;
+  ctx.strokeStyle = '#1E40AF';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(482, 421, 326, 423, 38);
+  ctx.fill();
+  ctx.stroke();
 
-    // خط جداکننده ظریف وسط کارت
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(502, 656);
-    ctx.lineTo(788, 656);
-    ctx.stroke();
+  // کپسول فیروزه‌ای بالای کارت سمت راست متناسب با سالن/کلینیک/پیرایش/متخصص
+  const topBadgeGrad = ctx.createLinearGradient(515, 452, 775, 504);
+  topBadgeGrad.addColorStop(0, '#18A4E0');
+  topBadgeGrad.addColorStop(1, '#29B6F6');
+  ctx.fillStyle = topBadgeGrad;
+  ctx.beginPath();
+  ctx.roundRect(515, 452, 260, 52, 26);
+  ctx.fill();
 
-    // کپسول لینک کوتاه اختصاصی سالن (Timeto.ir/slug)
-    ctx.fillStyle = '#03133D';
-    ctx.strokeStyle = '#1D4ED8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(498, 680, 294, 62, 31);
-    ctx.fill();
-    ctx.stroke();
+  ctx.fillStyle = '#03123A';
+  ctx.textAlign = 'center';
+  ctx.direction = 'rtl';
+  const badgeFontSize = copy.badgeText.length > 22 ? 19 : 21;
+  ctx.font = `800 ${badgeFontSize}px ${fontStack}`;
+  ctx.fillText(copy.badgeText, 645, 485, 236);
 
-    // آیکون مربع و فلش لینک خارجی در سمت چپ کپسول
-    ctx.strokeStyle = '#38BDF8';
-    ctx.lineWidth = 2.4;
-    const lx = 514;
-    const ly = 699;
-    ctx.beginPath();
-    ctx.roundRect(lx, ly + 4, 20, 20, 5);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(lx + 10, ly + 14);
-    ctx.lineTo(lx + 22, ly + 2);
-    ctx.moveTo(lx + 14, ly + 2);
-    ctx.lineTo(lx + 22, ly + 2);
-    ctx.lineTo(lx + 22, ly + 10);
-    ctx.stroke();
+  // نام سالن / کلینیک / متخصص
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.direction = 'rtl';
+  const nameLen = copy.cleanBizName.length;
+  const nameFontSize = nameLen > 24 ? 22 : nameLen > 18 ? 26 : 30;
+  ctx.font = `900 ${nameFontSize}px ${fontStack}`;
+  ctx.fillText(copy.cleanBizName.slice(0, 28), 645, 580, 296);
 
-    // متن لینک کوتاه اختصاصی بدون تداخل با آیکون سمت چپ (محدوده x: 544 تا 778)
-    ctx.fillStyle = '#FFFFFF';
-    ctx.direction = 'ltr';
-    ctx.textAlign = 'center';
-    const shortUrlText = shortLink.displayShortUrl;
-    const urlFontSize =
-      shortUrlText.length > 25
-        ? 15
-        : shortUrlText.length > 21
-        ? 17
-        : 19;
-    ctx.font = `800 ${urlFontSize}px "Estedad", "Plus Jakarta Sans", monospace`;
-    ctx.fillText(shortUrlText.slice(0, 30), 662, 717, 226);
+  // شهر و محله کسب‌وکار
+  ctx.fillStyle = '#DBEAFE';
+  ctx.font = `700 20.5px ${fontStack}`;
+  ctx.fillText(copy.cleanLocation.slice(0, 30), 645, 630, 296);
 
-    // ردیف پایین کارت راست: «تایید فوری نوبت در تایم‌تو» + آیکون صاعقه
-    drawLightningIcon(ctx, 758, 792);
-    ctx.fillStyle = '#E2E8F0';
-    ctx.direction = 'rtl';
-    ctx.textAlign = 'center';
-    ctx.font = `700 18.5px ${fontStack}`;
-    ctx.fillText('تایید فوری نوبت در تایم‌تو', 634, 799);
-    ctx.restore();
+  // خط جداکننده ظریف وسط کارت
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(502, 656);
+  ctx.lineTo(788, 656);
+  ctx.stroke();
 
-    // ۶. کپسول سرتاسری پایین («می‌تونی بدون تماس تلفنی، ۲۴ ساعته از ما نوبت بگیری»)
-    ctx.save();
-    const bottomPillBg = ctx.createLinearGradient(55, 876, 808, 950);
-    bottomPillBg.addColorStop(0, '#021036');
-    bottomPillBg.addColorStop(0.5, '#041648');
-    bottomPillBg.addColorStop(1, '#021036');
-    ctx.fillStyle = bottomPillBg;
-    ctx.strokeStyle = '#1E40AF';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.roundRect(55, 876, 753, 74, 37);
-    ctx.fill();
-    ctx.stroke();
+  // کپسول لینک کوتاه اختصاصی پروفایل (Timeto.ir/slug)
+  ctx.fillStyle = '#03133D';
+  ctx.strokeStyle = '#1D4ED8';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(498, 680, 294, 62, 31);
+  ctx.fill();
+  ctx.stroke();
 
-    drawCalendarIcon(ctx, 92, 894, 36);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.direction = 'rtl';
-    ctx.textAlign = 'center';
-    ctx.font = `800 23.5px ${fontStack}`;
-    ctx.fillText(
-      'می‌تونی بدون تماس تلفنی، ۲۴ ساعته از ما نوبت بگیری',
-      456,
-      921
-    );
-    ctx.restore();
+  // آیکون مربع و فلش لینک خارجی در سمت چپ کپسول
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 2.4;
+  const lx = 514;
+  const ly = 699;
+  ctx.beginPath();
+  ctx.roundRect(lx, ly + 4, 20, 20, 5);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(lx + 10, ly + 14);
+  ctx.lineTo(lx + 22, ly + 2);
+  ctx.moveTo(lx + 14, ly + 2);
+  ctx.lineTo(lx + 22, ly + 2);
+  ctx.lineTo(lx + 22, ly + 10);
+  ctx.stroke();
 
-    // ۷. لوگوی رسمی Timeto و آدرس timeto24.ir در پایین پوستر
-    drawBottomBrandAndWebsite(ctx, logoImg);
-  };
+  // متن لینک کوتاه اختصاصی بدون تداخل با آیکون سمت چپ (محدوده x: 544 تا 778)
+  ctx.fillStyle = '#FFFFFF';
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'center';
+  const urlFontSize =
+    displayShortUrl.length > 25
+      ? 15
+      : displayShortUrl.length > 21
+      ? 17
+      : 19;
+  ctx.font = `800 ${urlFontSize}px "Estedad", "Plus Jakarta Sans", monospace`;
+  ctx.fillText(displayShortUrl.slice(0, 30), 662, 717, 226);
 
-  const ensurePosterFontsLoaded = async () => {
-    if (typeof document === 'undefined' || !document.fonts) return;
-    try {
-      if (typeof FontFace !== 'undefined') {
-        const extraBoldFace = new FontFace(
-          'Estedad',
-          'url(/fonts/Estedad-ExtraBold.woff2) format("woff2")',
-          { weight: '800 900', style: 'normal' }
-        );
-        const boldFace = new FontFace(
-          'Estedad',
-          'url(/fonts/Estedad-Bold.woff2) format("woff2")',
-          { weight: '700', style: 'normal' }
-        );
-        const loadedFaces = await Promise.allSettled([
-          extraBoldFace.load(),
-          boldFace.load(),
-        ]);
-        for (const res of loadedFaces) {
-          if (res.status === 'fulfilled') {
-            document.fonts.add(res.value);
-          }
+  // ردیف پایین کارت راست متناسب با نوع کسب‌وکار/متخصص + آیکون صاعقه
+  drawLightningIcon(ctx, 758, 792);
+  ctx.fillStyle = '#E2E8F0';
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'center';
+  ctx.font = `700 18px ${fontStack}`;
+  ctx.fillText(copy.instantLine, 626, 799, 224);
+  ctx.restore();
+
+  // ۶. کپسول سرتاسری پایین متناسب با کسب‌وکار یا متخصص
+  ctx.save();
+  const bottomPillBg = ctx.createLinearGradient(55, 876, 808, 950);
+  bottomPillBg.addColorStop(0, '#021036');
+  bottomPillBg.addColorStop(0.5, '#041648');
+  bottomPillBg.addColorStop(1, '#021036');
+  ctx.fillStyle = bottomPillBg;
+  ctx.strokeStyle = '#1E40AF';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(55, 876, 753, 74, 37);
+  ctx.fill();
+  ctx.stroke();
+
+  drawCalendarIcon(ctx, 92, 894, 36);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'center';
+  ctx.font = `800 22px ${fontStack}`;
+  ctx.fillText(copy.bottomCta, 464, 921, 610);
+  ctx.restore();
+
+  // ۷. لوگوی رسمی Timeto و آدرس timeto24.ir در پایین پوستر
+  drawBottomBrandAndWebsite(ctx, logoImg);
+};
+
+const ensurePosterFontsLoaded = async () => {
+  if (typeof document === 'undefined' || !document.fonts) return;
+  try {
+    if (typeof FontFace !== 'undefined') {
+      const extraBoldFace = new FontFace(
+        'Estedad',
+        'url(/fonts/Estedad-ExtraBold.woff2) format("woff2")',
+        { weight: '800 900', style: 'normal' }
+      );
+      const boldFace = new FontFace(
+        'Estedad',
+        'url(/fonts/Estedad-Bold.woff2) format("woff2")',
+        { weight: '700', style: 'normal' }
+      );
+      const loadedFaces = await Promise.allSettled([
+        extraBoldFace.load(),
+        boldFace.load(),
+      ]);
+      for (const res of loadedFaces) {
+        if (res.status === 'fulfilled') {
+          document.fonts.add(res.value);
         }
       }
-      await Promise.allSettled([
-        document.fonts.load('900 54px "Estedad"'),
-        document.fonts.load('800 30px "Estedad"'),
-        document.fonts.load('700 24px "Estedad"'),
-      ]);
-      await document.fonts.ready;
+    }
+    await Promise.allSettled([
+      document.fonts.load('900 54px "Estedad"'),
+      document.fonts.load('800 30px "Estedad"'),
+      document.fonts.load('700 24px "Estedad"'),
+    ]);
+    await document.fonts.ready;
+  } catch {
+    // ignore font loading fallback
+  }
+};
+
+export async function generateAndDownloadPrintablePoster4K(
+  params: PrintablePosterParams
+): Promise<boolean> {
+  if (typeof document === 'undefined') return false;
+
+  const shortLink = buildBusinessShortLink(params.slug, params.businessName);
+  const copy = resolvePosterTailoredCopy(params);
+
+  const [qrUrl] = await Promise.all([
+    QRCode.toDataURL(shortLink.actualUrl, {
+      width: 1920,
+      margin: 0,
+      color: {
+        dark: '#041238',
+        light: '#FFFFFF',
+      },
+      errorCorrectionLevel: 'M',
+    }).catch(() => ''),
+    ensurePosterFontsLoaded(),
+  ]);
+
+  if (!qrUrl) return false;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = BASE_WIDTH * PRINT_SCALE; // 2559px
+  canvas.height = BASE_HEIGHT * PRINT_SCALE; // 3840px (4K Print Resolution — 440 DPI on A5)
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+
+  const loadImg = (src: string): Promise<HTMLImageElement | null> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+
+  const [qrImg, logoImg] = await Promise.all([
+    loadImg(qrUrl),
+    loadImg(TIMETO_LOGO_IMAGE_PATH),
+  ]);
+
+  if (!qrImg) return false;
+
+  ctx.save();
+  ctx.scale(PRINT_SCALE, PRINT_SCALE);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  renderFullVectorPoster4K(
+    ctx,
+    qrImg,
+    copy,
+    shortLink.displayShortUrl,
+    logoImg
+  );
+  ctx.restore();
+  triggerCanvasDownload(canvas, copy.fileName);
+  return true;
+}
+
+export const BusinessQrCodeCard: React.FC<BusinessQrCodeCardProps> = ({
+  businessName,
+  slug,
+  city = 'اصفهان',
+  neighborhood,
+  businessType,
+  typeLabel,
+  compact = false,
+  showPosterDownload = true,
+}) => {
+  const [copied, setCopied] = useState<boolean>(false);
+  const [isDownloading, setIsDownloading] = useState<boolean>(false);
+
+  const shortLink = buildBusinessShortLink(slug, businessName);
+  const profileUrl = shortLink.actualUrl;
+  const cleanBizName = (
+    businessName ||
+    (businessType === BusinessType.IndependentSpecialist
+      ? 'متخصص زیبایی'
+      : 'سالن زیبایی')
+  ).trim();
+
+  const handleCopyLink = async () => {
+    try {
+      if (
+        typeof ClipboardItem !== 'undefined' &&
+        navigator.clipboard?.write
+      ) {
+        const htmlBlob = new Blob(
+          [`<a href="${profileUrl}">${shortLink.brandedTitle}</a>`],
+          { type: 'text/html' }
+        );
+        const textBlob = new Blob([profileUrl], { type: 'text/plain' });
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': htmlBlob,
+            'text/plain': textBlob,
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(profileUrl);
+      }
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2200);
     } catch {
-      // ignore font loading fallback
+      try {
+        await navigator.clipboard.writeText(profileUrl);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2200);
+      } catch {
+        // ignore
+      }
     }
   };
 
   const handleDownloadPrintableStand = async () => {
-    if (!qrDataUrl || isDownloading) return;
+    if (isDownloading) return;
     setIsDownloading(true);
-
-    await ensurePosterFontsLoaded();
-
-    const canvas = document.createElement('canvas');
-    canvas.width = BASE_WIDTH * PRINT_SCALE; // 2559px
-    canvas.height = BASE_HEIGHT * PRINT_SCALE; // 3840px (4K Print Resolution — 440 DPI on A5)
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      setIsDownloading(false);
-      return;
-    }
-
-    const loadImg = (src: string): Promise<HTMLImageElement | null> =>
-      new Promise((resolve) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = src;
+    try {
+      await generateAndDownloadPrintablePoster4K({
+        businessName,
+        slug,
+        city,
+        neighborhood,
+        businessType,
+        typeLabel,
       });
-
-    const [qrImg, logoImg] = await Promise.all([
-      loadImg(qrDataUrl),
-      loadImg(TIMETO_LOGO_IMAGE_PATH),
-    ]);
-
-    if (!qrImg) {
+    } finally {
       setIsDownloading(false);
-      return;
     }
-
-    ctx.save();
-    ctx.scale(PRINT_SCALE, PRINT_SCALE);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    renderFullVectorPoster4K(ctx, qrImg, logoImg);
-    ctx.restore();
-    triggerCanvasDownload(canvas);
-    setIsDownloading(false);
   };
 
   return (
@@ -882,7 +992,7 @@ export const BusinessQrCodeCard: React.FC<BusinessQrCodeCardProps> = ({
             variant="primary"
             size="sm"
             fullWidth
-            disabled={!qrDataUrl || isDownloading}
+            disabled={isDownloading}
             onClick={() => void handleDownloadPrintableStand()}
           >
             <Download className="w-4 h-4 shrink-0" />

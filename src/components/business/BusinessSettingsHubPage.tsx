@@ -9,6 +9,7 @@ import {
   CreditCard,
   Crown,
   ExternalLink,
+  GraduationCap,
   HelpCircle,
   Image as ImageIcon,
   LogOut,
@@ -21,6 +22,7 @@ import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEng
 import { computeBusinessProfileCompletion } from './BusinessProfileCompletionWidget';
 import { ThemeToggleIconButton } from '../ui/ThemeToggleIconButton';
 import { PWAProfileInstallRow } from '../ui/PWAInstallPrompt';
+import { isWorkshopsAddonActive } from '../../utils/workshopLogic';
 
 interface HubMenuRow {
   id: string;
@@ -49,6 +51,7 @@ export const BusinessSettingsHubPage: React.FC = () => {
     gallery,
     plans,
     appointments,
+    workshops,
     activePlanId,
     logoutUser,
     showToast,
@@ -93,12 +96,17 @@ export const BusinessSettingsHubPage: React.FC = () => {
     const incompleteStepIds = new Set(
       completionSummary.steps.filter((s) => !s.completed).map((s) => s.id)
     );
+    const bizWorkshops = bizId
+      ? workshops.filter((w) => w.businessId === bizId)
+      : [];
 
     return {
       galleryCount: bizGallery.length,
+      workshopsCount: bizWorkshops.length,
+      workshopsUnlocked: isWorkshopsAddonActive(biz),
       incompleteStepIds,
     };
-  }, [biz, gallery, completionSummary.steps]);
+  }, [biz, gallery, workshops, completionSummary.steps]);
 
   const handleCopyBookingLink = async () => {
     if (!businessSlug || typeof window === 'undefined') return;
@@ -175,8 +183,20 @@ export const BusinessSettingsHubPage: React.FC = () => {
     },
     {
       id: 'growth-support',
-      title: 'رشد و پشتیبانی',
+      title: 'آموزش، رشد و پشتیبانی',
       rows: [
+        {
+          id: 'workshops',
+          to: '/app/workshops',
+          label: 'دوره‌ها و ورکشاپ‌های آموزشی',
+          icon: <GraduationCap className="w-[18px] h-[18px] text-[#0057FF]" />,
+          metric:
+            metrics.workshopsCount > 0
+              ? `${toPersianDigits(metrics.workshopsCount)} دوره`
+              : metrics.workshopsUnlocked
+                ? 'فعال'
+                : 'آماده راه‌اندازی',
+        },
         {
           id: 'sponsored',
           to: '/app/sponsored',

@@ -30,6 +30,7 @@ import {
   BusinessWorkshopItem,
   WorkshopCurriculumLesson,
   WorkshopInstallmentItem,
+  WorkshopLessonQuestion,
   WorkshopRegistrationItem,
 } from '../../types';
 import {
@@ -104,6 +105,7 @@ interface WorkshopClassroomModalProps {
   businessName?: string;
   businessSlug?: string;
   dataMode: 'mock' | 'real';
+  isPreviewMode?: boolean;
   onVerifyAccess: (
     registrationId: string,
     deviceToken: string,
@@ -125,6 +127,14 @@ interface WorkshopClassroomModalProps {
       imageUrl?: string;
     }
   ) => Promise<WorkshopRegistrationItem | null>;
+  onAskQuestion?: (
+    registrationId: string,
+    input: {
+      lessonId: string;
+      lessonTitle?: string;
+      questionText: string;
+    }
+  ) => Promise<BusinessWorkshopItem | null>;
   onPayInstallmentMock: (
     registrationId: string,
     installmentNumber?: number,
@@ -140,10 +150,12 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
   registration: propRegistration,
   businessName,
   dataMode,
+  isPreviewMode = false,
   onVerifyAccess,
   onToggleLessonDone,
   onToggleToolChecked,
   onSubmitHomework,
+  onAskQuestion,
   onPayInstallmentMock,
   onNotify,
 }) => {
@@ -155,6 +167,13 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
   const [verifiedRegistration, setVerifiedRegistration] =
     useState<WorkshopRegistrationItem | null>(null);
   const [selectedLessonId, setSelectedLessonId] = useState<string>('');
+
+  // فرم پرسش و پاسخ هر جلسه
+  const [questionDraft, setQuestionDraft] = useState('');
+  const [isSubmittingQuestion, setIsSubmittingQuestion] = useState(false);
+  const [previewQuestions, setPreviewQuestions] = useState<
+    WorkshopLessonQuestion[]
+  >([]);
 
   // فرم ارسال تمرین
   const [hwLessonId, setHwLessonId] = useState<string>('');
@@ -174,16 +193,32 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
   } | null>(null);
 
   const liveWorkshop = useMemo(() => {
+    if (isPreviewMode) return propWorkshop;
     if (
       verifiedWorkshop &&
       propWorkshop &&
       verifiedWorkshop.id === propWorkshop.id
     ) {
-      // اگر نسخه سرور کامل‌تر (دارای لینک‌های غیرسانسور) است ترجیح بده
+      const propQs = propWorkshop.academyConfig?.lessonQuestions;
+      const verQs = verifiedWorkshop.academyConfig?.lessonQuestions;
+      if (
+        Array.isArray(propQs) &&
+        (!Array.isArray(verQs) || propQs.length >= verQs.length)
+      ) {
+        return {
+          ...verifiedWorkshop,
+          academyConfig: verifiedWorkshop.academyConfig
+            ? {
+                ...verifiedWorkshop.academyConfig,
+                lessonQuestions: propQs,
+              }
+            : propWorkshop.academyConfig,
+        };
+      }
       return verifiedWorkshop;
     }
     return verifiedWorkshop || propWorkshop;
-  }, [verifiedWorkshop, propWorkshop]);
+  }, [isPreviewMode, verifiedWorkshop, propWorkshop]);
 
   const liveRegistration = useMemo(() => {
     if (propRegistration && verifiedRegistration) {
@@ -200,6 +235,16 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
       setVerifiedRegistration(null);
       setDeviceLockedOut(false);
       setInstallmentZibalCard(null);
+      setPreviewQuestions([]);
+      setQuestionDraft('');
+      return;
+    }
+    if (isPreviewMode) {
+      setIsVerifying(false);
+      setVerifiedWorkshop(propWorkshop);
+      setVerifiedRegistration(propRegistration);
+      setDeviceLockedOut(false);
+      setActiveTab('CURRICULUM');
       return;
     }
     let alive = true;
@@ -225,7 +270,7 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
     return () => {
       alive = false;
     };
-  }, [isOpen, propRegistration?.id]);
+  }, [isOpen, propRegistration?.id, isPreviewMode]);
 
   const modules = liveWorkshop?.academyConfig?.modules || [];
   const allLessons = useMemo(
@@ -338,6 +383,50 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
       }
     } finally {
       setIsSubmittingHw(false);
+    }
+  };
+
+  const handleAskLessonQuestion = async (
+    e: React.FormEvent,
+    lesson: WorkshopCurriculumLesson
+  ) => {
+    e.preventDefault();
+    const cleanText = questionDraft.trim();
+    if (cleanText.length < 3) {
+      onNotify('لطفاً سوال خود را با جزئیات بیشتری بنویسید.', 'warning');
+      return;
+    }
+    if (isPreviewMode || !onAskQuestion) {
+      setPreviewQuestions((prev) => [
+        {
+          id: `preview-q-${Date.now()}`,
+          lessonId: lesson.id,
+          lessonTitle: lesson.title,
+          registrationId: liveRegistration.id,
+          studentName: liveRegistration.attendeeName || 'هنرجوی پیش‌نمایش',
+          questionText: cleanText,
+          createdAtJalali: 'هم‌اکنون',
+          createdAtMs: Date.now(),
+        },
+        ...prev,
+      ]);
+      setQuestionDraft('');
+      onNotify('سوال آزمایشی زیر این جلسه اضافه شد ✓', 'success');
+      return;
+    }
+    setIsSubmittingQuestion(true);
+    try {
+      const updatedWs = await onAskQuestion(liveRegistration.id, {
+        lessonId: lesson.id,
+        lessonTitle: lesson.title,
+        questionText: cleanText,
+      });
+      if (updatedWs) {
+        setVerifiedWorkshop(updatedWs);
+        setQuestionDraft('');
+      }
+    } finally {
+      setIsSubmittingQuestion(false);
     }
   };
 
@@ -662,6 +751,102 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
             <span>دریافت فایل ضمیمه یا جزوه این جلسه</span>
           </a>
         ) : null}
+
+        {/* بخش پرسش و پاسخ اختصاصی این جلسه */}
+        {(() => {
+          const combinedQuestions = [
+            ...previewQuestions,
+            ...(liveWorkshop.academyConfig?.lessonQuestions || []),
+          ].filter((q) => q.lessonId === lesson.id);
+
+          return (
+            <div
+              data-testid={`classroom-lesson-qa-${lesson.id}`}
+              className="pt-4 border-t border-[#E8EEF6] dark:border-slate-800 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-black text-[#061138] dark:text-white flex items-center gap-1.5">
+                  <MessageSquare className="w-4 h-4 text-[#0057FF]" />
+                  <span>پرسش و پاسخ این جلسه</span>
+                </h4>
+                <span className="text-[11px] font-bold text-[#64748B] dark:text-slate-400 tabular-nums">
+                  {toPersianDigits(combinedQuestions.length)} سوال ثبت‌شده
+                </span>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleAskLessonQuestion(e, lesson)}
+                className="flex flex-col sm:flex-row gap-2"
+              >
+                <input
+                  type="text"
+                  value={questionDraft}
+                  onChange={(e) => setQuestionDraft(e.target.value)}
+                  placeholder="سوالی درباره این جلسه دارید؟ همینجا از مدرس بپرسید..."
+                  data-testid="classroom-lesson-question-input"
+                  className="flex-1 h-10 px-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-xs font-medium text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isSubmittingQuestion}
+                  data-testid="classroom-lesson-question-submit"
+                  className="h-10 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isSubmittingQuestion ? 'در حال ثبت...' : 'ثبت سوال'}</span>
+                </button>
+              </form>
+
+              {combinedQuestions.length === 0 ? (
+                <p className="text-[11px] text-[#64748B] dark:text-slate-400 bg-[#F8FAFC] dark:bg-slate-800/40 rounded-xl p-3">
+                  هنوز سوالی برای این جلسه ثبت نشده است. اولین سوال را بپرسید تا پاسخ مدرس زیر همین جلسه نمایش داده شود.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {combinedQuestions.map((q) => (
+                    <div
+                      key={q.id}
+                      className="rounded-xl border border-[#E8EEF6] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/50 p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-black text-[#061138] dark:text-white">
+                          {q.studentName}
+                        </span>
+                        <span className="text-[#64748B] dark:text-slate-400 tabular-nums">
+                          {q.createdAtJalali}
+                        </span>
+                      </div>
+                      <p className="text-[#334155] dark:text-slate-200 leading-6">
+                        {q.questionText}
+                      </p>
+                      {q.answerText ? (
+                        <div className="rounded-lg bg-white dark:bg-slate-900 border border-[#DBEAFE] dark:border-blue-900/50 p-2.5 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                            <span className="font-black text-[#0057FF] dark:text-[#38BDF8]">
+                              پاسخ {q.answeredByName || liveWorkshop.instructorName}
+                            </span>
+                            {q.answeredAtJalali ? (
+                              <span className="text-[#64748B] tabular-nums">
+                                {q.answeredAtJalali}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="text-[#061138] dark:text-slate-200 leading-6">
+                            {q.answerText}
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="text-[10.5px] font-bold text-amber-600 dark:text-amber-400">
+                          در انتظار پاسخ مدرس...
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -678,6 +863,18 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-4xl h-[92vh] sm:h-auto sm:max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 rounded-t-[28px] sm:rounded-[28px] border border-[#E8EEF6] dark:border-slate-800 shadow-2xl overflow-hidden"
       >
+        {/* نوار پیش‌نمایش نمای هنرجو برای مدرس */}
+        {isPreviewMode ? (
+          <div
+            data-testid="classroom-student-preview-banner"
+            className="px-4 sm:px-6 py-2 bg-[#EFF6FF] dark:bg-blue-950/50 border-b border-[#BFDBFE] dark:border-blue-900 flex items-center justify-between gap-2 text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] shrink-0"
+          >
+            <span>
+              حالت پیش‌نمایش نمای هنرجو — تمام ویدیوها، پرسش و پاسخ و مراحل یادگیری دقیقاً با دید هنرجو نمایش داده می‌شوند
+            </span>
+          </div>
+        ) : null}
+
         {/* هدر کلاس درس */}
         <div className="px-4 sm:px-6 py-4 border-b border-[#E8EEF6] dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0 space-y-1 text-right">
@@ -1383,6 +1580,40 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
                 <div className="rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900/50 p-3 flex items-center gap-2 text-[11px] font-bold text-sky-800 dark:text-sky-300">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>دسترسی این کلاس توسط مدرس دوره به صورت ویژه باز نگه داشته شده است.</span>
+                </div>
+              ) : null}
+
+              {/* کارت گواهینامه پایان دوره در صورت صدور */}
+              {liveRegistration.certificateIssued ? (
+                <div
+                  data-testid="classroom-issued-certificate-card"
+                  className="rounded-2xl border border-emerald-200 dark:border-emerald-900/50 bg-[#ECFDF5] dark:bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 font-black text-emerald-800 dark:text-emerald-300">
+                      <GraduationCap className="w-4 h-4" />
+                      <span>گواهینامه پایان دوره شما صادر شد</span>
+                    </div>
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      به نام: {liveRegistration.attendeeName} · کد استعلام:{' '}
+                      <strong dir="ltr" className="font-mono">
+                        {liveRegistration.certificateCode || 'VERIFIED'}
+                      </strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(
+                        liveRegistration.certificateCode || 'VERIFIED',
+                        'کد گواهینامه'
+                      )
+                    }
+                    className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>کپی کد گواهی</span>
+                  </button>
                 </div>
               ) : null}
             </div>

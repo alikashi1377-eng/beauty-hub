@@ -106,6 +106,7 @@ import {
   WorkingHourItem,
   WorkshopAcademyConfig,
   WorkshopHomeworkSubmission,
+  WorkshopLessonQuestion,
   WorkshopRegistrationItem,
 } from '../types';
 import {
@@ -578,6 +579,19 @@ interface PrototypeDataContextValue {
     homeworkId: string,
     input: { status: 'APPROVED' | 'NEEDS_REVISION'; feedback?: string }
   ) => Promise<void>;
+  askWorkshopLessonQuestion: (
+    registrationId: string,
+    input: {
+      lessonId: string;
+      lessonTitle?: string;
+      questionText: string;
+    }
+  ) => Promise<BusinessWorkshopItem | null>;
+  answerWorkshopLessonQuestion: (
+    workshopId: string,
+    questionId: string,
+    answerText: string
+  ) => Promise<BusinessWorkshopItem | null>;
   payWorkshopInstallment: (
     registrationId: string,
     installmentNumber?: number,
@@ -4615,7 +4629,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           shortDescription: '',
           aboutText: '',
           verifiedBadge: false,
-          approvalStatus: 'PENDING_REVIEW',
+          approvalStatus: 'APPROVED',
           subscriptionPlan: 'شروع رایگان (پایه)',
           subscriptionStatus: SubscriptionStatus.Trial,
           trialDaysRemaining: FREE_TRIAL_DAYS_QUOTA,
@@ -4674,7 +4688,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           id: `notif-${Date.now()}`,
           type: 'NEW_BUSINESS',
           title: `ثبت‌نام ${getBusinessTypeDisplayLabel(salonType)} جدید: ${newBiz.name}`,
-          message: `${payload.fullName} (${payload.phone}) «${newBiz.name}» را ثبت کرد و منتظر تایید شماست.`,
+          message: `${payload.fullName} (${payload.phone}) کسب‌وکار «${newBiz.name}» را ثبت کرد.`,
           businessId: newBiz.id,
           businessName: newBiz.name,
           ownerName: payload.fullName,
@@ -4825,33 +4839,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       // ignore
     }
 
-    if (payload.role === 'CUSTOMER') {
-      const customerNotif: AdminNotificationItem = {
-        id: `notif-usr-${Date.now()}`,
-        type: 'NEW_BUSINESS',
-        title: `ثبت‌نام کاربر جدید (مشتری): ${payload.fullName}`,
-        message: `کاربر عادی «${payload.fullName}» با شماره همراه ${payload.phone} در سامانه ثبت‌نام کرد.`,
-        ownerName: payload.fullName,
-        ownerPhone: payload.phone,
-        city: payload.salonInfo?.city || 'اصفهان',
-        createdAtJalali:
-          getUpcomingJalaliDays(1)[0]?.dateJalali ||
-          formatMsToJalaliPersian(Date.now()),
-        isRead: false,
-      };
-      setAdminNotifications((prev) => {
-        const next = [customerNotif, ...prev];
-        try {
-          window.localStorage.setItem(
-            'timeto_admin_notifications_v1',
-            JSON.stringify(next)
-          );
-        } catch {
-          // ignore
-        }
-        return next;
-      });
-    }
+    // اعلان‌های مدیریت صرفاً شامل ثبت کسب‌وکارهای جدید و رزروهای انجام‌شده است (ثبت‌نام مشتری عادی اعلان نمی‌شود)
 
     const resolvedCategorySlug =
       payload.salonInfo?.categorySlug ||
@@ -9190,6 +9178,164 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     );
   };
 
+  const askWorkshopLessonQuestion = async (
+    registrationId: string,
+    input: {
+      lessonId: string;
+      lessonTitle?: string;
+      questionText: string;
+    }
+  ): Promise<BusinessWorkshopItem | null> => {
+    const cleanText = input.questionText.trim();
+    if (cleanText.length < 3) {
+      showToast('لطفاً سوال خود را کامل بنویسید.', 'warning');
+      return null;
+    }
+    const targetReg = workshopRegistrations.find((r) => r.id === registrationId);
+    if (!targetReg) return null;
+
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.askWorkshopLessonQuestion(
+          registrationId,
+          {
+            lessonId: input.lessonId,
+            lessonTitle: input.lessonTitle,
+            questionText: cleanText,
+          }
+        );
+        if (res?.workshop) {
+          setWorkshops((prev) => {
+            const next = prev.map((w) =>
+              w.id === res.workshop.id ? res.workshop : w
+            );
+            persistWorkshopsLocal(next);
+            return next;
+          });
+          showToast('سوال شما در بخش پرسش و پاسخ این جلسه ثبت شد ✓');
+          return res.workshop;
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'خطا در ثبت سوال جلسه',
+          'warning'
+        );
+        return null;
+      }
+    }
+
+    const cleanPhone = String(targetReg.attendeePhone || '');
+    const maskedPhone =
+      cleanPhone.length >= 8
+        ? `${cleanPhone.slice(0, 4)}***${cleanPhone.slice(-4)}`
+        : undefined;
+    const newQ: WorkshopLessonQuestion = {
+      id: makeUniqueId('lq'),
+      lessonId: input.lessonId,
+      lessonTitle: input.lessonTitle,
+      registrationId,
+      studentName: targetReg.attendeeName || authUser?.fullName || 'هنرجو',
+      studentPhoneMasked: maskedPhone,
+      questionText: cleanText,
+      createdAtJalali: getTodayJalaliString(),
+      createdAtMs: Date.now(),
+    };
+    let updatedWs: BusinessWorkshopItem | null = null;
+    setWorkshops((prev) => {
+      const next = prev.map((w) => {
+        if (w.id !== targetReg.workshopId) return w;
+        const baseCfg: WorkshopAcademyConfig = w.academyConfig || {
+          modules: [],
+          announcements: [],
+        };
+        updatedWs = {
+          ...w,
+          academyConfig: {
+            ...baseCfg,
+            lessonQuestions: [newQ, ...(baseCfg.lessonQuestions || [])],
+          },
+        };
+        return updatedWs;
+      });
+      persistWorkshopsLocal(next);
+      return next;
+    });
+    showToast('سوال شما در بخش پرسش و پاسخ این جلسه ثبت شد ✓');
+    return updatedWs;
+  };
+
+  const answerWorkshopLessonQuestion = async (
+    workshopId: string,
+    questionId: string,
+    answerText: string
+  ): Promise<BusinessWorkshopItem | null> => {
+    const cleanAnswer = answerText.trim();
+    if (cleanAnswer.length < 2) {
+      showToast('پاسخ مدرس نمی‌تواند خالی باشد.', 'warning');
+      return null;
+    }
+
+    if (dataMode === 'real') {
+      try {
+        const res = await realApiClient.answerWorkshopLessonQuestion(
+          workshopId,
+          questionId,
+          { answerText: cleanAnswer }
+        );
+        if (res?.workshop) {
+          setWorkshops((prev) => {
+            const next = prev.map((w) =>
+              w.id === res.workshop.id ? res.workshop : w
+            );
+            persistWorkshopsLocal(next);
+            return next;
+          });
+          showToast('پاسخ شما برای هنرجو ثبت شد ✓');
+          return res.workshop;
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'خطا در ثبت پاسخ سوال',
+          'warning'
+        );
+        return null;
+      }
+    }
+
+    let updatedWs: BusinessWorkshopItem | null = null;
+    setWorkshops((prev) => {
+      const next = prev.map((w) => {
+        if (w.id !== workshopId) return w;
+        const baseCfg: WorkshopAcademyConfig = w.academyConfig || {
+          modules: [],
+          announcements: [],
+        };
+        updatedWs = {
+          ...w,
+          academyConfig: {
+            ...baseCfg,
+            lessonQuestions: (baseCfg.lessonQuestions || []).map((q) =>
+              q.id === questionId
+                ? {
+                    ...q,
+                    answerText: cleanAnswer,
+                    answeredAtJalali: getTodayJalaliString(),
+                    answeredAtMs: Date.now(),
+                    answeredByName: w.instructorName || authUser?.fullName || 'مدرس دوره',
+                  }
+                : q
+            ),
+          },
+        };
+        return updatedWs;
+      });
+      persistWorkshopsLocal(next);
+      return next;
+    });
+    showToast('پاسخ شما برای هنرجو ثبت شد ✓');
+    return updatedWs;
+  };
+
   const payWorkshopInstallment = async (
     registrationId: string,
     installmentNumber?: number,
@@ -12203,10 +12349,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         'پذیرش منظم آنلاین با کادر مجرب و رعایت کامل استانداردهای بهداشتی.',
       verifiedBadge: targetExistingBiz?.verifiedBadge ?? false,
       approvalStatus:
-        targetExistingBiz?.approvalStatus &&
-        String(targetExistingBiz.approvalStatus) !== 'PENDING_INCOMPLETE'
-          ? targetExistingBiz.approvalStatus
-          : 'PENDING_REVIEW',
+        targetExistingBiz?.approvalStatus === 'REJECTED'
+          ? 'REJECTED'
+          : 'APPROVED',
       subscriptionPlan: chosenPlan?.name ?? 'شروع رایگان (پایه)',
       subscriptionStatus: isFreePlan
         ? SubscriptionStatus.Trial
@@ -12439,7 +12584,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         id: `notif-${Date.now()}`,
         type: 'NEW_BUSINESS',
         title: `ثبت‌نام کسب‌وکار جدید: ${newBiz.name}`,
-        message: `${newBiz.ownerName} (${newBiz.ownerPhone}) سالن «${newBiz.name}» را در ${newBiz.city} ثبت کرد و منتظر تایید شماست.`,
+        message: `${newBiz.ownerName} (${newBiz.ownerPhone}) کسب‌وکار «${newBiz.name}» را در ${newBiz.city} ثبت کرد.`,
         businessId: newBiz.id,
         businessName: newBiz.name,
         ownerName: newBiz.ownerName,
@@ -12957,6 +13102,40 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       undefined;
 
     const triggerBookingNotification = (resolvedRefCode?: string) => {
+      const bookingCode = resolvedRefCode || refCode;
+      const custDisplayName =
+        effectiveDraft.customerName || authUser?.fullName || 'کاربر تایم‌تو';
+      const custDisplayPhone =
+        effectiveDraft.customerPhone || authUser?.phone || '';
+      const srvDisplayTitle = summary.combinedTitle || 'خدمات زیبایی';
+      const adminBookingNotif: AdminNotificationItem = {
+        id: `notif-book-${bookingCode}`,
+        type: 'NEW_BOOKING',
+        title: `رزرو جدید برای «${finalAppointmentBizName}»`,
+        message: `${custDisplayName}${custDisplayPhone ? ` (${custDisplayPhone})` : ''} نوبت «${srvDisplayTitle}» را برای ${effectiveDraft.dateJalali} ساعت ${effectiveDraft.timeSlot} در «${finalAppointmentBizName}» ثبت کرد.`,
+        businessId: finalAppointmentBizId,
+        businessName: finalAppointmentBizName,
+        ownerName: custDisplayName,
+        ownerPhone: custDisplayPhone || undefined,
+        city: effectiveOwnerBiz?.city || biz?.city,
+        amountToman: resolvedTotalServicePrice,
+        createdAtJalali: `${effectiveDraft.dateJalali} · ${effectiveDraft.timeSlot}`,
+        isRead: false,
+      };
+      setAdminNotifications((prev) => {
+        if (prev.some((n) => n.id === adminBookingNotif.id)) return prev;
+        const next = [adminBookingNotif, ...prev].slice(0, 200);
+        try {
+          window.localStorage.setItem(
+            'timeto_admin_notifications_v1',
+            JSON.stringify(next)
+          );
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+
       dispatchBusinessPushNotification({
         businessId: finalAppointmentBizId,
         event: 'NEW_BOOKING',
@@ -14958,6 +15137,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           toggleWorkshopStudentToolChecked,
           submitWorkshopHomework,
           reviewWorkshopHomework,
+          askWorkshopLessonQuestion,
+          answerWorkshopLessonQuestion,
           payWorkshopInstallment,
           updateWorkshopRegistrationAdmin,
           sendWorkshopInstallmentReminderSms,

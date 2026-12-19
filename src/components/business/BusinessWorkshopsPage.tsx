@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   Award,
   BookOpen,
   Calendar,
@@ -17,11 +18,15 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FlaskConical,
   GraduationCap,
+  HelpCircle,
   Link2,
+  Loader2,
   Lock,
   MapPin,
   Plus,
+  ShieldCheck,
   Trash2,
   UserCheck,
   Users,
@@ -31,31 +36,41 @@ import { Link } from 'react-router-dom';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import {
   BusinessWorkshopItem,
+  WorkshopAcademyConfig,
   WorkshopDeliveryMode,
   WorkshopLevel,
   WorkshopPricingType,
+  WorkshopRegistrationItem,
 } from '../../types';
 import {
   WORKSHOPS_ADDON_DURATION_DAYS,
   WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN,
   buildWorkshopDirectSharePath,
+  buildWorkshopInstallmentSchedule,
   computeWorkshopCapacityStats,
   formatRemainingSeatsPersian,
+  getTodayJalaliString,
   getWorkshopModeLabel,
   getWorkshopPricingSummary,
   getWorkshopsAccessSource,
 } from '../../utils/workshopLogic';
 import {
+  formatCompactPriceToman,
+  formatNumericInputWithCommas,
   formatPriceToman,
+  getUpcomingJalaliDays,
+  parseNumericInput,
   toEnglishDigitsClient,
   toPersianDigits,
 } from '../../utils/formatters';
-import { Modal } from '../ui/Modal';
-import {
-  CheckoutItemPayload,
-  EasyCheckoutModal,
-} from '../ui/EasyCheckoutModal';
 import { WorkshopAcademyManagerModal } from './WorkshopAcademyManagerModal';
+import {
+  WorkshopInstructorGuideHub,
+  createDemoWorkshopScenario,
+} from './WorkshopInstructorGuideSection';
+import { WorkshopClassroomModal } from '../customer/WorkshopClassroomModal';
+import { JalaliDateCalendarPicker } from './JalaliDateCalendarPicker';
+import { WorkshopCourseContentBuilder } from './WorkshopCourseContentBuilder';
 
 function formatAddonExpiryJalali(ms: number): string {
   try {
@@ -69,14 +84,35 @@ function formatAddonExpiryJalali(ms: number): string {
   }
 }
 
+type CourseDurationUnit = 'ساعت' | 'روز' | 'دقیقه';
+
+function createDefaultAcademyConfig(): WorkshopAcademyConfig {
+  return {
+    spotPlayerEnabled: false,
+    singleDeviceLockEnabled: true,
+    maxAllowedDevices: 1,
+    autoLockOnOverdue: true,
+    installmentGraceDays: 3,
+    autoWelcomeSmsEnabled: true,
+    modules: [],
+    requiredTools: [],
+    announcements: [],
+    lessonQuestions: [],
+  };
+}
+
 interface WorkshopFormState {
   title: string;
   category: string;
   level: WorkshopLevel;
   instructorName: string;
   dateJalali: string;
-  timeLabel: string;
-  durationLabel: string;
+  isRecordedVideo: boolean;
+  startTime: string;
+  endTime: string;
+  durationValue: string;
+  durationUnit: CourseDurationUnit;
+  sessionCount: string;
   mode: WorkshopDeliveryMode;
   locationText: string;
   capacity: string;
@@ -89,6 +125,7 @@ interface WorkshopFormState {
   syllabus: string;
   certificateIncluded: boolean;
   isPublished: boolean;
+  academyConfig: WorkshopAcademyConfig;
 }
 
 const DEFAULT_WORKSHOP_FORM: WorkshopFormState = {
@@ -96,22 +133,121 @@ const DEFAULT_WORKSHOP_FORM: WorkshopFormState = {
   category: 'میکاپ و گریم تخصصی',
   level: 'ALL',
   instructorName: '',
-  dateJalali: '۱۴۰۵/۰۹/۱۵',
-  timeLabel: '۱۰:۰۰ تا ۱۶:۰۰',
-  durationLabel: '۱ روزه (۶ ساعت)',
-  mode: 'IN_PERSON',
+  dateJalali: '',
+  isRecordedVideo: false,
+  startTime: '۱۰:۰۰',
+  endTime: '۱۶:۰۰',
+  durationValue: '6',
+  durationUnit: 'ساعت',
+  sessionCount: '',
+  mode: 'HYBRID',
   locationText: '',
-  capacity: '12',
+  capacity: '',
   pricingType: 'PAID_DEPOSIT',
-  priceToman: '3500000',
-  depositToman: '1000000',
-  installmentCount: 1,
+  priceToman: '3,500,000',
+  depositToman: '1,000,000',
+  installmentCount: 2,
   secondInstallmentDateJalali: '',
   thirdInstallmentDateJalali: '',
   syllabus: '',
   certificateIncluded: true,
   isPublished: true,
+  academyConfig: createDefaultAcademyConfig(),
 };
+
+const COURSE_TIME_HOURS: string[] = (() => {
+  const list: string[] = [];
+  for (let h = 7; h <= 23; h += 1) {
+    const hh = String(h).padStart(2, '0');
+    list.push(toPersianDigits(`${hh}:00`));
+    if (h < 23) {
+      list.push(toPersianDigits(`${hh}:30`));
+    }
+  }
+  return list;
+})();
+
+function parseClockMinutes(clock: string): number {
+  const en = toEnglishDigitsClient(clock).trim();
+  const m = en.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return -1;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function parseTimeLabelToFields(raw?: string): {
+  isRecordedVideo: boolean;
+  startTime: string;
+  endTime: string;
+} {
+  const text = (raw || '').trim();
+  if (
+    text.includes('ضبط') ||
+    text.includes('همیشه باز') ||
+    text.includes('آفلاین')
+  ) {
+    return { isRecordedVideo: true, startTime: '۱۰:۰۰', endTime: '۱۶:۰۰' };
+  }
+  const en = toEnglishDigitsClient(text);
+  const matches = en.match(/\d{1,2}:\d{2}/g);
+  if (matches && matches.length >= 2) {
+    const [s, e] = matches;
+    const pad = (v: string) => {
+      const [h, m] = v.split(':');
+      return toPersianDigits(`${h.padStart(2, '0')}:${m}`);
+    };
+    return { isRecordedVideo: false, startTime: pad(s), endTime: pad(e) };
+  }
+  if (matches && matches.length === 1) {
+    const [h, m] = matches[0].split(':');
+    const startP = toPersianDigits(`${h.padStart(2, '0')}:${m}`);
+    return { isRecordedVideo: false, startTime: startP, endTime: '۱۶:۰۰' };
+  }
+  return { isRecordedVideo: false, startTime: '۱۰:۰۰', endTime: '۱۶:۰۰' };
+}
+
+function parseDurationLabelToFields(raw?: string): {
+  durationValue: string;
+  durationUnit: CourseDurationUnit;
+  sessionCount: string;
+} {
+  const en = toEnglishDigitsClient(raw || '').trim();
+  const sessMatch = en.match(/(\d+)\s*جلسه/);
+  const hourMatch = en.match(/(\d+)\s*ساعت/);
+  const dayMatch = en.match(/(\d+)\s*روز/);
+  const minMatch = en.match(/(\d+)\s*دقیقه/);
+
+  let durationValue = '';
+  let durationUnit: CourseDurationUnit = 'ساعت';
+  if (hourMatch) {
+    durationValue = hourMatch[1];
+    durationUnit = 'ساعت';
+  } else if (minMatch) {
+    durationValue = minMatch[1];
+    durationUnit = 'دقیقه';
+  } else if (dayMatch) {
+    durationValue = dayMatch[1];
+    durationUnit = 'روز';
+  }
+
+  return {
+    durationValue,
+    durationUnit,
+    sessionCount: sessMatch ? sessMatch[1] : '',
+  };
+}
+
+function composeDurationLabel(
+  durationValue: string,
+  durationUnit: CourseDurationUnit,
+  sessionCount: string
+): string {
+  const durNum = parseNumericInput(durationValue);
+  const sessNum = parseNumericInput(sessionCount);
+  const parts: string[] = [];
+  if (sessNum > 0) parts.push(`${toPersianDigits(sessNum)} جلسه`);
+  if (durNum > 0) parts.push(`${toPersianDigits(durNum)} ${durationUnit}`);
+  return parts.join(' · ');
+}
 
 const WORKSHOP_LEVEL_LABEL: Record<WorkshopLevel, string> = {
   ALL: 'همه سطوح',
@@ -141,22 +277,24 @@ const ADDON_COMPACT_FEATURES = [
   {
     icon: <CreditCard className="w-4 h-4 text-[#059669]" />,
     title: 'دریافت آنلاین شهریه کامل، بیعانه یا اقساطی',
-    desc: 'پشتیبانی از پیش‌پرداخت رزرو صندلی، پرداخت کامل یا رایگان با کارمزد ۰٪.',
+    desc: 'پشتیبانی از پیش‌پرداخت، اقساط ۲ یا ۳ مرحله‌ای و قفل خودکار سررسید با کارمزد ۰٪.',
   },
   {
     icon: <Users className="w-4 h-4 text-[#7C3AED]" />,
-    title: 'مدیریت ظرفیت صندلی و حضور و غیاب',
-    desc: 'بستن خودکار ثبت‌نام پس از تکمیل ظرفیت و ثبت حضور روز برگزاری.',
+    title: 'کلاس درس اختصاصی و پرسش و پاسخ هر جلسه',
+    desc: 'ویدیوی ابری (آپارات/آروان)، جزوه PDF، تمرین، و پاسخ مدرس زیر هر جلسه.',
   },
   {
     icon: <Award className="w-4 h-4 text-[#D97706]" />,
     title: 'نمایش در ویترین سالن و صدور گواهینامه',
-    desc: 'انتشار در پروفایل عمومی تایم‌تو و صدور گواهی با کد تایید.',
+    desc: 'انتشار در پروفایل عمومی تایم‌تو و صدور گواهی دیجیتال با کد تایید.',
   },
 ];
 
 export const BusinessWorkshopsPage: React.FC = () => {
   const {
+    dataMode,
+    authUser,
     currentBusiness,
     workshops,
     workshopRegistrations,
@@ -168,29 +306,47 @@ export const BusinessWorkshopsPage: React.FC = () => {
     issueWorkshopCertificate,
     updateWorkshopAcademyConfig,
     reviewWorkshopHomework,
+    answerWorkshopLessonQuestion,
     updateWorkshopRegistrationAdmin,
     sendWorkshopInstallmentReminderSms,
     refreshBusinessWorkshopsFromServer,
     showToast,
   } = usePrototypeData();
 
-  const [activeTab, setActiveTab] = useState<'courses' | 'attendees'>('courses');
-  const [checkoutItem, setCheckoutItem] = useState<CheckoutItemPayload | null>(
-    null
+  const [activeTab, setActiveTab] = useState<'courses' | 'attendees' | 'guide'>(
+    'courses'
   );
   const [showLockedFeatures, setShowLockedFeatures] = useState(false);
+  const [showLockedGuide, setShowLockedGuide] = useState(false);
   const [expandedCourseIds, setExpandedCourseIds] = useState<
     Record<string, boolean>
   >({});
 
+  // پرداخت مستقیم زیبال برای فعال‌سازی افزونه
+  const [isConnectingZibal, setIsConnectingZibal] = useState(false);
+  const [zibalError, setZibalError] = useState<string | null>(null);
+  const [zibalPaymentUrl, setZibalPaymentUrl] = useState<string | null>(null);
+
+  // حالت تست مدرس (ایزوله بدون تغییر دیتابیس واقعی)
+  const [isTestMode, setIsTestMode] = useState(false);
+  const [testWorkshops, setTestWorkshops] = useState<BusinessWorkshopItem[]>([]);
+  const [testRegistrations, setTestRegistrations] = useState<
+    WorkshopRegistrationItem[]
+  >([]);
+
+  // ویزارد ۴ مرحله‌ای ساخت / ویرایش دوره
   const [editorOpen, setEditorOpen] = useState(false);
-  const [showAdvancedModalFields, setShowAdvancedModalFields] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [activeTimePicker, setActiveTimePicker] = useState<
+    'start' | 'end' | null
+  >(null);
   const [editingWorkshopId, setEditingWorkshopId] = useState<string | null>(
     null
   );
   const [formState, setFormState] = useState<WorkshopFormState>(
     DEFAULT_WORKSHOP_FORM
   );
+
   const [selectedWorkshopFilterId, setSelectedWorkshopFilterId] =
     useState<string>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -198,12 +354,37 @@ export const BusinessWorkshopsPage: React.FC = () => {
     string | null
   >(null);
 
+  // پیش‌نمایش کلاس درس با نمای هنرجو
+  const [studentPreviewWorkshop, setStudentPreviewWorkshop] =
+    useState<BusinessWorkshopItem | null>(null);
+  const [previewDoneLessonIds, setPreviewDoneLessonIds] = useState<string[]>(
+    []
+  );
+  const [previewCheckedToolIds, setPreviewCheckedToolIds] = useState<string[]>(
+    []
+  );
+
   const biz = currentBusiness;
+  const upcomingDays = useMemo(() => getUpcomingJalaliDays(65), []);
+
+  const installmentDateShortcuts = useMemo(() => {
+    return [
+      { label: '۱۵ روز دیگر', day: upcomingDays[15] },
+      { label: '۳۰ روز دیگر', day: upcomingDays[30] },
+      { label: '۴۵ روز دیگر', day: upcomingDays[45] },
+      { label: '۶۰ روز دیگر', day: upcomingDays[60] },
+    ].filter(
+      (x): x is { label: string; day: NonNullable<(typeof upcomingDays)[number]> } =>
+        Boolean(x.day)
+    );
+  }, [upcomingDays]);
+
   useEffect(() => {
     if (biz?.id) {
       void refreshBusinessWorkshopsFromServer(biz.id);
     }
   }, [biz?.id]);
+
   const accessSource = useMemo(() => getWorkshopsAccessSource(biz), [biz]);
   const addonUnlocked = accessSource !== 'LOCKED';
 
@@ -227,40 +408,64 @@ export const BusinessWorkshopsPage: React.FC = () => {
     [bizWorkshopOrders, pendingWorkshopsOrder]
   );
 
-  const bizWorkshops = useMemo(() => {
+  const liveBizWorkshops = useMemo(() => {
     if (!biz) return [];
     return workshops
       .filter((w) => w.businessId === biz.id)
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
   }, [workshops, biz]);
 
-  const bizRegistrations = useMemo(() => {
+  const liveBizRegistrations = useMemo(() => {
     if (!biz) return [];
     return workshopRegistrations
       .filter((r) => r.businessId === biz.id)
       .sort((a, b) => b.registeredAtMs - a.registeredAtMs);
   }, [workshopRegistrations, biz]);
 
+  const effectiveWorkshops = isTestMode ? testWorkshops : liveBizWorkshops;
+  const effectiveRegistrations = isTestMode
+    ? testRegistrations
+    : liveBizRegistrations;
+
   const filteredRegistrations = useMemo(() => {
-    if (selectedWorkshopFilterId === 'ALL') return bizRegistrations;
-    return bizRegistrations.filter(
+    if (selectedWorkshopFilterId === 'ALL') return effectiveRegistrations;
+    return effectiveRegistrations.filter(
       (r) => r.workshopId === selectedWorkshopFilterId
     );
-  }, [bizRegistrations, selectedWorkshopFilterId]);
+  }, [effectiveRegistrations, selectedWorkshopFilterId]);
 
   const totalRevenueToman = useMemo(
     () =>
-      bizRegistrations.reduce(
+      effectiveRegistrations.reduce(
         (sum, r) => sum + Math.max(0, Number(r.amountPaidToman) || 0),
         0
       ),
-    [bizRegistrations]
+    [effectiveRegistrations]
   );
 
   const publishedCount = useMemo(
-    () => bizWorkshops.filter((w) => w.isPublished).length,
-    [bizWorkshops]
+    () => effectiveWorkshops.filter((w) => w.isPublished).length,
+    [effectiveWorkshops]
   );
+
+  const enableTestMode = () => {
+    if (!biz) return;
+    const scenario = createDemoWorkshopScenario(biz);
+    setTestWorkshops([scenario.workshop]);
+    setTestRegistrations(scenario.registrations);
+    setIsTestMode(true);
+    setActiveTab('courses');
+    showToast(
+      'حالت تست مدرس فعال شد؛ می‌توانید همه مراحل دوره و نمای هنرجو را امتحان کنید ✓'
+    );
+  };
+
+  const exitTestMode = () => {
+    setIsTestMode(false);
+    setAcademyManagerWorkshopId(null);
+    setStudentPreviewWorkshop(null);
+    setEditorOpen(false);
+  };
 
   const toggleCourseExpanded = (courseId: string) => {
     setExpandedCourseIds((prev) => ({
@@ -271,99 +476,166 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
   const openCreateModal = () => {
     setEditingWorkshopId(null);
-    setShowAdvancedModalFields(false);
+    setWizardStep(1);
+    setActiveTimePicker(null);
     setFormState({
       ...DEFAULT_WORKSHOP_FORM,
+      dateJalali: upcomingDays[7]?.dateJalali || getTodayJalaliString(),
+      secondInstallmentDateJalali: upcomingDays[30]?.dateJalali || '',
+      thirdInstallmentDateJalali: upcomingDays[60]?.dateJalali || '',
       instructorName: biz?.ownerName || biz?.name || '',
       locationText: biz
         ? `${biz.city}، ${biz.neighborhood || biz.address}`
         : '',
+      academyConfig: createDefaultAcademyConfig(),
     });
     setEditorOpen(true);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const openEditModal = (workshop: BusinessWorkshopItem) => {
     setEditingWorkshopId(workshop.id);
-    setShowAdvancedModalFields(
-      Boolean(
-        workshop.syllabus?.trim() ||
-          (workshop.installmentCount && workshop.installmentCount > 1)
-      )
-    );
+    setWizardStep(1);
+    setActiveTimePicker(null);
+    const parsedTime = parseTimeLabelToFields(workshop.timeLabel);
+    const parsedDur = parseDurationLabelToFields(workshop.durationLabel);
+    const normalizedInstallmentCount: 1 | 2 | 3 =
+      workshop.pricingType === 'PAID_DEPOSIT'
+        ? workshop.installmentCount === 3
+          ? 3
+          : 2
+        : workshop.installmentCount || 1;
+    const baseCfg = workshop.academyConfig || createDefaultAcademyConfig();
+
     setFormState({
       title: workshop.title,
       category: workshop.categoryLabel,
       level: workshop.level || 'ALL',
       instructorName: workshop.instructorName,
       dateJalali: workshop.dateJalali,
-      timeLabel: workshop.timeLabel,
-      durationLabel: workshop.durationLabel,
+      isRecordedVideo: parsedTime.isRecordedVideo,
+      startTime: parsedTime.startTime,
+      endTime: parsedTime.endTime,
+      durationValue: parsedDur.durationValue,
+      durationUnit: parsedDur.durationUnit,
+      sessionCount: parsedDur.sessionCount,
       mode: workshop.mode,
       locationText: workshop.locationText,
       capacity: String(workshop.capacity),
       pricingType: workshop.pricingType,
-      priceToman: String(workshop.priceToman || 0),
-      depositToman: String(workshop.depositToman || 0),
-      installmentCount: workshop.installmentCount || 1,
+      priceToman: workshop.priceToman
+        ? formatNumericInputWithCommas(workshop.priceToman)
+        : '',
+      depositToman: workshop.depositToman
+        ? formatNumericInputWithCommas(workshop.depositToman)
+        : '',
+      installmentCount: normalizedInstallmentCount,
       secondInstallmentDateJalali: workshop.secondInstallmentDateJalali || '',
       thirdInstallmentDateJalali: workshop.thirdInstallmentDateJalali || '',
       syllabus: workshop.syllabus,
       certificateIncluded: workshop.certificateIncluded,
       isPublished: workshop.isPublished,
+      academyConfig: {
+        ...createDefaultAcademyConfig(),
+        ...baseCfg,
+        modules: baseCfg.modules || [],
+        requiredTools: baseCfg.requiredTools || [],
+        announcements: baseCfg.announcements || [],
+        lessonQuestions: baseCfg.lessonQuestions || [],
+      },
     });
     setEditorOpen(true);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
-  const handleSaveWorkshop = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!biz) return;
-    const cleanTitle = formState.title.trim();
-    if (cleanTitle.length < 3) {
-      showToast('عنوان دوره یا ورکشاپ را کامل وارد کنید.', 'warning');
+  const handleWizardNext = () => {
+    if (wizardStep === 1) {
+      if (formState.title.trim().length < 3) {
+        showToast('لطفاً ابتدا عنوان دوره یا ورکشاپ را وارد کنید.', 'warning');
+        return;
+      }
+      setWizardStep(2);
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
       return;
     }
+    if (wizardStep === 2) {
+      if (formState.pricingType !== 'FREE') {
+        const priceNum = parseNumericInput(formState.priceToman);
+        if (priceNum < 10000) {
+          showToast(
+            'برای دوره‌های غیررایگان حداقل شهریه ۱۰,۰۰۰ تومان وارد کنید.',
+            'warning'
+          );
+          return;
+        }
+      }
+      setWizardStep(3);
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return;
+    }
+    if (wizardStep === 3) {
+      setWizardStep(4);
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  };
+
+  const buildWorkshopPayloadFromForm = (publishOverride?: boolean) => {
+    if (!biz) return null;
+    const cleanTitle = formState.title.trim();
     const capacityNum = Math.max(
       1,
-      Math.min(
-        500,
-        Number(toEnglishDigitsClient(formState.capacity).replace(/\D/g, '')) ||
-          10
-      )
+      Math.min(500, parseNumericInput(formState.capacity) || 10)
     );
     const priceNum =
       formState.pricingType === 'FREE'
         ? 0
-        : Math.max(
-            0,
-            Number(
-              toEnglishDigitsClient(formState.priceToman).replace(/\D/g, '')
-            ) || 0
-          );
+        : Math.max(0, parseNumericInput(formState.priceToman));
     const depositNum =
       formState.pricingType === 'PAID_DEPOSIT'
         ? Math.max(
             0,
             Math.min(
               priceNum,
-              Number(
-                toEnglishDigitsClient(formState.depositToman).replace(/\D/g, '')
-              ) || Math.round(priceNum * 0.3)
+              parseNumericInput(formState.depositToman) ||
+                Math.round(priceNum * 0.3)
             )
           )
         : formState.pricingType === 'PAID_FULL'
           ? priceNum
           : 0;
 
-    const payload = {
+    const composedTimeLabel = formState.isRecordedVideo
+      ? 'ویدیو ضبط‌شده (همیشه باز)'
+      : `${formState.startTime} تا ${formState.endTime}`;
+    const composedDurationLabel =
+      composeDurationLabel(
+        formState.durationValue,
+        formState.durationUnit,
+        formState.sessionCount
+      ) || 'منعطف';
+
+    return {
       businessId: biz.id,
-      title: cleanTitle,
+      businessSlug: biz.slug,
+      businessName: biz.name,
+      title: cleanTitle || 'پیش‌نمایش دوره آموزشی',
       categoryLabel: formState.category.trim() || 'دوره تخصصی زیبایی',
       level: formState.level,
       instructorName:
         formState.instructorName.trim() || biz.ownerName || biz.name,
       dateJalali: formState.dateJalali.trim() || 'به‌زودی',
-      timeLabel: formState.timeLabel.trim() || '۱۰:۰۰ تا ۱۶:۰۰',
-      durationLabel: formState.durationLabel.trim() || '۱ روزه',
+      timeLabel: composedTimeLabel,
+      durationLabel: composedDurationLabel,
       mode: formState.mode,
       locationText:
         formState.locationText.trim() ||
@@ -376,11 +648,12 @@ export const BusinessWorkshopsPage: React.FC = () => {
       depositToman: depositNum,
       installmentCount:
         formState.pricingType === 'PAID_DEPOSIT'
-          ? formState.installmentCount
+          ? formState.installmentCount === 3
+            ? (3 as const)
+            : (2 as const)
           : (1 as const),
       secondInstallmentDateJalali:
-        formState.pricingType === 'PAID_DEPOSIT' &&
-        formState.installmentCount >= 2
+        formState.pricingType === 'PAID_DEPOSIT'
           ? formState.secondInstallmentDateJalali.trim() || undefined
           : undefined,
       thirdInstallmentDateJalali:
@@ -390,16 +663,66 @@ export const BusinessWorkshopsPage: React.FC = () => {
           : undefined,
       syllabus: formState.syllabus.trim(),
       certificateIncluded: formState.certificateIncluded,
-      isPublished: formState.isPublished,
+      isPublished:
+        publishOverride !== undefined ? publishOverride : formState.isPublished,
+      academyConfig: formState.academyConfig,
     };
+  };
+
+  const commitSaveWorkshop = (publishOverride?: boolean) => {
+    if (!biz) return;
+    if (formState.title.trim().length < 3) {
+      setWizardStep(1);
+      showToast('عنوان دوره یا ورکشاپ را کامل وارد کنید.', 'warning');
+      return;
+    }
+    const payload = buildWorkshopPayloadFromForm(publishOverride);
+    if (!payload) return;
+
+    if (isTestMode) {
+      if (editingWorkshopId) {
+        setTestWorkshops((prev) =>
+          prev.map((w) =>
+            w.id === editingWorkshopId ? { ...w, ...payload } : w
+          )
+        );
+        showToast('تغییرات دوره در حالت تست ذخیره شد ✓');
+      } else {
+        const createdDemo: BusinessWorkshopItem = {
+          ...payload,
+          id: `demo-ws-${Date.now()}`,
+          createdAtJalali: getTodayJalaliString(),
+          createdAtMs: Date.now(),
+        };
+        setTestWorkshops((prev) => [createdDemo, ...prev]);
+        showToast(
+          payload.isPublished
+            ? 'دوره آزمایشی منتشر شد ✓'
+            : 'پیش‌نویس دوره آزمایشی ذخیره شد ✓'
+        );
+      }
+      setEditorOpen(false);
+      setEditingWorkshopId(null);
+      return;
+    }
 
     if (editingWorkshopId) {
       updateBusinessWorkshop(editingWorkshopId, payload);
+      showToast(
+        payload.isPublished
+          ? 'تغییرات دوره ذخیره و منتشر شد ✓'
+          : 'دوره به‌عنوان پیش‌نویس ذخیره شد ✓'
+      );
     } else {
       addBusinessWorkshop(payload);
     }
     setEditorOpen(false);
     setEditingWorkshopId(null);
+  };
+
+  const handleSaveWorkshop = (e: React.FormEvent) => {
+    e.preventDefault();
+    commitSaveWorkshop(true);
   };
 
   const handleCopyShareLink = async (workshop: BusinessWorkshopItem) => {
@@ -426,48 +749,357 @@ export const BusinessWorkshopsPage: React.FC = () => {
     window.setTimeout(() => setCopiedId(null), 2200);
   };
 
-  const handleOpenUnlockCheckout = () => {
-    if (!biz) return;
-    setCheckoutItem({
+  /** اتصال مستقیم و آنی به درگاه پرداخت زیبال بدون مودال میانی */
+  const handleDirectZibalPurchase = async () => {
+    if (!biz || isConnectingZibal) return;
+    setIsConnectingZibal(true);
+    setZibalError(null);
+    setZibalPaymentUrl(null);
+
+    const orderId = `ZBL-WSADDON-${Date.now()}`;
+    const orderPayload = {
       itemType: 'WORKSHOPS_ADDON',
       itemId: 'workshops-addon-monthly',
-      itemTitle: 'افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی (ماهانه)',
-      baseAmountToman: WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN,
-      defaultDurationDays: WORKSHOPS_ADDON_DURATION_DAYS,
-    });
+      packageTitle: 'افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی (ماهانه)',
+      durationDays: WORKSHOPS_ADDON_DURATION_DAYS,
+    };
+
+    try {
+      const callbackUrlObj = new URL(window.location.href);
+      callbackUrlObj.searchParams.set('zibal_order', orderId);
+      const callbackUrl = callbackUrlObj.toString();
+
+      const res = await fetch('/api/v1/payments/zibal/request', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          purpose: 'workshops_addon',
+          businessId: biz.id,
+          businessSlug: biz.slug || '',
+          businessName: biz.name,
+          mobile: biz.ownerPhone || authUser?.phone || undefined,
+          amountToman: WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN,
+          description: `فعال‌سازی افزونه دوره‌ها و ورکشاپ‌ها — ${biz.name}`,
+          orderId,
+          callbackUrl,
+          orderPayload,
+        }),
+      });
+
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        trackId?: string | null;
+        paymentUrl?: string | null;
+        message?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok || !data?.paymentUrl) {
+        const errMsg =
+          data?.message ||
+          'اتصال مستقیم به درگاه پرداخت زیبال برقرار نشد. می‌توانید از «حالت تست مدرس» برای بررسی پنل استفاده کنید.';
+        setZibalError(errMsg);
+        showToast(errMsg, 'warning');
+        return;
+      }
+
+      const trackId = String(data.trackId || orderId);
+      try {
+        window.localStorage.setItem(
+          'timeto_pending_business_zibal_order_v1',
+          JSON.stringify({
+            orderId,
+            trackId,
+            businessId: biz.id,
+            businessName: biz.name,
+            amountToman: WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN,
+            purpose: 'workshops_addon',
+            orderPayload,
+            createdAt: new Date().toISOString(),
+          })
+        );
+      } catch {
+        // ignore storage error
+      }
+
+      const isEmbedded = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      if (isEmbedded) {
+        setZibalPaymentUrl(data.paymentUrl);
+      } else {
+        window.location.href = data.paymentUrl;
+      }
+    } catch {
+      const msg =
+        'خطا در ارتباط با سرور برای اتصال به درگاه زیبال. لطفاً دوباره تلاش کنید.';
+      setZibalError(msg);
+      showToast(msg, 'warning');
+    } finally {
+      setIsConnectingZibal(false);
+    }
   };
+
+  // توابع منطبق بر حالت تست یا حالت واقعی
+  const handleSaveAcademyConfigEffective = async (
+    workshopId: string,
+    nextConfig: WorkshopAcademyConfig
+  ): Promise<boolean> => {
+    if (isTestMode) {
+      setTestWorkshops((prev) =>
+        prev.map((w) =>
+          w.id === workshopId ? { ...w, academyConfig: nextConfig } : w
+        )
+      );
+      showToast('تنظیمات و محتوای دوره آزمایشی ذخیره شد ✓');
+      return true;
+    }
+    return updateWorkshopAcademyConfig(workshopId, nextConfig);
+  };
+
+  const handleReviewHomeworkEffective = async (
+    registrationId: string,
+    homeworkId: string,
+    input: { status: 'APPROVED' | 'NEEDS_REVISION'; feedback?: string }
+  ) => {
+    if (isTestMode) {
+      setTestRegistrations((prev) =>
+        prev.map((r) =>
+          r.id !== registrationId
+            ? r
+            : {
+                ...r,
+                homeworkSubmissions: (r.homeworkSubmissions || []).map((hw) =>
+                  hw.id === homeworkId
+                    ? {
+                        ...hw,
+                        status: input.status,
+                        instructorFeedback: input.feedback?.trim() || undefined,
+                        reviewedAtMs: Date.now(),
+                      }
+                    : hw
+                ),
+              }
+        )
+      );
+      showToast('نتیجه بررسی تمرین در حالت تست ثبت شد ✓');
+      return;
+    }
+    await reviewWorkshopHomework(registrationId, homeworkId, input);
+  };
+
+  const handleAnswerLessonQuestionEffective = async (
+    workshopId: string,
+    questionId: string,
+    answerText: string
+  ): Promise<BusinessWorkshopItem | null> => {
+    if (isTestMode) {
+      let updated: BusinessWorkshopItem | null = null;
+      setTestWorkshops((prev) =>
+        prev.map((w) => {
+          if (w.id !== workshopId) return w;
+          const baseCfg = w.academyConfig || { modules: [], announcements: [] };
+          updated = {
+            ...w,
+            academyConfig: {
+              ...baseCfg,
+              lessonQuestions: (baseCfg.lessonQuestions || []).map((q) =>
+                q.id === questionId
+                  ? {
+                      ...q,
+                      answerText: answerText.trim(),
+                      answeredAtJalali: getTodayJalaliString(),
+                      answeredAtMs: Date.now(),
+                      answeredByName: w.instructorName,
+                    }
+                  : q
+              ),
+            },
+          };
+          return updated;
+        })
+      );
+      showToast('پاسخ مدرس زیر جلسه ثبت شد ✓');
+      return updated;
+    }
+    return answerWorkshopLessonQuestion(workshopId, questionId, answerText);
+  };
+
+  const handleUpdateRegAdminEffective = async (
+    registrationId: string,
+    patch: {
+      manualAccessOverride?: boolean;
+      resetDeviceLock?: boolean;
+      spotPlayerLicenseKey?: string;
+      attended?: boolean;
+      markInstallmentPaidNumber?: number;
+    }
+  ): Promise<WorkshopRegistrationItem | null> => {
+    if (isTestMode) {
+      let updated: WorkshopRegistrationItem | null = null;
+      setTestRegistrations((prev) =>
+        prev.map((r) => {
+          if (r.id !== registrationId) return r;
+          let nextInst = r.installments;
+          if (typeof patch.markInstallmentPaidNumber === 'number' && nextInst) {
+            nextInst = nextInst.map((i) =>
+              i.installmentNumber === patch.markInstallmentPaidNumber
+                ? {
+                    ...i,
+                    status: 'PAID' as const,
+                    paidAtMs: Date.now(),
+                    trackingCode: 'DEMO-MANUAL',
+                  }
+                : i
+            );
+          }
+          updated = {
+            ...r,
+            manualAccessOverride:
+              typeof patch.manualAccessOverride === 'boolean'
+                ? patch.manualAccessOverride
+                : r.manualAccessOverride,
+            spotPlayerLicenseKey:
+              typeof patch.spotPlayerLicenseKey === 'string'
+                ? patch.spotPlayerLicenseKey
+                : r.spotPlayerLicenseKey,
+            attended:
+              typeof patch.attended === 'boolean' ? patch.attended : r.attended,
+            installments: nextInst,
+          };
+          return updated;
+        })
+      );
+      showToast('تغییرات هنرجو در حالت تست اعمال شد ✓');
+      return updated;
+    }
+    return updateWorkshopRegistrationAdmin(registrationId, patch);
+  };
+
+  const handleRemindInstallmentEffective = async (
+    registrationId: string
+  ): Promise<{ sent: boolean; message?: string }> => {
+    if (isTestMode) {
+      showToast('در حالت واقعی، پیامک یادآور سررسید قسط برای هنرجو ارسال می‌شود ✓');
+      return { sent: true };
+    }
+    return sendWorkshopInstallmentReminderSms(registrationId);
+  };
+
+  const openStudentPreviewForWorkshop = (w: BusinessWorkshopItem) => {
+    setPreviewDoneLessonIds(
+      w.academyConfig?.modules?.[0]?.lessons?.[0]?.id
+        ? [w.academyConfig.modules[0].lessons[0].id]
+        : []
+    );
+    setPreviewCheckedToolIds([]);
+    setStudentPreviewWorkshop(w);
+  };
+
+  // ساخت آبجکت ثبت‌نام مجازی برای پیش‌نمایش دقیق کلاس هنرجو
+  const studentPreviewRegistration =
+    useMemo<WorkshopRegistrationItem | null>(() => {
+      if (!studentPreviewWorkshop || !biz) return null;
+      const pricing = getWorkshopPricingSummary(studentPreviewWorkshop);
+      const today = getTodayJalaliString();
+      return {
+        id: `preview-reg-${studentPreviewWorkshop.id}`,
+        workshopId: studentPreviewWorkshop.id,
+        businessId: biz.id,
+        attendeeName: 'هنرجوی نمونه (پیش‌نمایش شما)',
+        attendeePhone: '۰۹۱۲۰۰۰۰۰۰۰',
+        paymentStatus: pricing.paymentStatusOnSuccess,
+        amountPaidToman: pricing.payableNowToman,
+        trackingCode: 'PREVIEW-MODE',
+        attended: true,
+        registeredAtJalali: today,
+        registeredAtMs: Date.now(),
+        certificateIssued: studentPreviewWorkshop.certificateIncluded,
+        certificateCode: studentPreviewWorkshop.certificateIncluded
+          ? 'TM-PREVIEW-904'
+          : undefined,
+        completedLessonIds: previewDoneLessonIds,
+        checkedToolIds: previewCheckedToolIds,
+        installments: buildWorkshopInstallmentSchedule({
+          workshop: studentPreviewWorkshop,
+          initialPaymentStatus: pricing.paymentStatusOnSuccess,
+          amountPaidToman: pricing.payableNowToman,
+          registeredAtJalali: today,
+          trackingCode: 'PREVIEW-MODE',
+        }),
+        homeworkSubmissions: [],
+      };
+    }, [
+      studentPreviewWorkshop,
+      biz,
+      previewDoneLessonIds,
+      previewCheckedToolIds,
+    ]);
+
+  // پیش‌نمایش مبلغ اقساط در مرحله ۲ ویزارد
+  const wizardInstallmentPreview = useMemo(() => {
+    if (formState.pricingType === 'FREE') return null;
+    const price = parseNumericInput(formState.priceToman);
+    const deposit =
+      formState.pricingType === 'PAID_DEPOSIT'
+        ? parseNumericInput(formState.depositToman) || Math.round(price * 0.3)
+        : price;
+    const remaining = Math.max(0, price - deposit);
+    if (formState.pricingType === 'PAID_FULL') {
+      return { price, deposit: price, remaining: 0, perRemaining: 0 };
+    }
+    const remainingParts = Math.max(1, formState.installmentCount - 1);
+    return {
+      price,
+      deposit,
+      remaining,
+      perRemaining: Math.round(remaining / remainingParts),
+    };
+  }, [
+    formState.pricingType,
+    formState.priceToman,
+    formState.depositToman,
+    formState.installmentCount,
+  ]);
 
   if (!biz) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-xs text-slate-500">
         ابتدا وارد پنل کسب‌وکار شوید.
       </div>
     );
   }
 
-  // حالت قفل‌شده: صفحه خرید فشرده، تک‌کارت و مینیمال با پرداخت آنی زیبال
-  if (!addonUnlocked) {
+  // حالت قفل‌شده (و غیرتست): صفحه خرید مستقیم زیبال + لینک مستقیم پلن VIP + حالت تست مدرس + راهنمای مدرس
+  if (!addonUnlocked && !isTestMode) {
     return (
       <div
         data-testid="workshops-locked-paywall"
         className="space-y-4 max-w-3xl mx-auto"
       >
         {/* سربرگ فشرده صفحه */}
-        <div className="rounded-2xl border border-slate-200 bg-white px-4 py-4 sm:px-5 flex items-center justify-between gap-3">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-4 sm:px-5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-xl bg-slate-100 text-[#061138] flex items-center justify-center shrink-0">
+            <span className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#061138] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
               <GraduationCap className="w-5 h-5" />
             </span>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-black text-[#061138] truncate">
+              <h1 className="text-sm sm:text-base font-black text-[#061138] dark:text-white truncate">
                 دوره‌ها و ورکشاپ‌های آموزشی
               </h1>
-              <p className="text-xs text-slate-500 truncate mt-0.5">
-                فروش آنلاین دوره، لینک ثبت‌نام مستقل و مدیریت هنرجویان با کارمزد ۰٪
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                برگزاری دوره، فروش قسطی، کلاس درس ویدیویی و گواهینامه با کارمزد ۰٪
               </p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold shrink-0">
+          <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 text-[11px] font-bold shrink-0">
             <Lock className="w-3.5 h-3.5" />
             <span>غیرفعال</span>
           </span>
@@ -477,9 +1109,9 @@ export const BusinessWorkshopsPage: React.FC = () => {
         {pendingWorkshopsOrder ? (
           <section
             data-testid="workshops-pending-approval-banner"
-            className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 flex items-center justify-between gap-3"
+            className="rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/30 p-4 flex items-center justify-between gap-3"
           >
-            <div className="flex items-center gap-2.5 min-w-0 text-xs text-amber-950">
+            <div className="flex items-center gap-2.5 min-w-0 text-xs text-amber-950 dark:text-amber-200">
               <Clock className="w-4 h-4 text-amber-600 shrink-0" />
               <p className="truncate">
                 سفارش قبلی شما با کد رهگیری{' '}
@@ -491,7 +1123,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
             </div>
           </section>
         ) : latestRejectedOrder ? (
-          <section className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 flex items-center gap-2.5 text-xs text-rose-900">
+          <section className="rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 flex items-center gap-2.5 text-xs text-rose-900 dark:text-rose-200">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>
               تراکنش قبلی (کد{' '}
@@ -503,54 +1135,61 @@ export const BusinessWorkshopsPage: React.FC = () => {
           </section>
         ) : null}
 
-        {/* کارت اصلی و تک‌ستونی خرید افزونه */}
-        <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+        {/* کارت اصلی و تک‌ستونی خرید مستقیم زیبال + تست رایگان */}
+        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           <div className="p-5 sm:p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
               <div className="space-y-1">
-                <span className="text-[11px] font-bold text-[#0057FF]">
+                <span className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
                   افزونه تخصصی آکادمی و آموزش
                 </span>
-                <h2 className="text-base sm:text-lg font-black text-[#061138]">
+                <h2 className="text-base sm:text-lg font-black text-[#061138] dark:text-white">
                   فعال‌سازی ماهانه بخش دوره‌ها و ورکشاپ‌ها
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   بدون نیاز به تغییر پلن فعلی · تسویه ۱۰۰٪ مستقیم بدون کارمزد
                 </p>
               </div>
               <div className="sm:text-left shrink-0">
                 <div className="flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-2xl font-black text-[#061138]">
+                  <span className="text-2xl font-black text-[#061138] dark:text-white">
                     {toPersianDigits(
                       WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN.toLocaleString('en-US')
                     )}
                   </span>
-                  <span className="text-xs font-bold text-slate-500">
+                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
                     تومان / ۳۰ روز
                   </span>
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <button
                 type="button"
                 data-testid="unlock-workshops-addon-btn"
-                disabled={Boolean(pendingWorkshopsOrder)}
-                onClick={handleOpenUnlockCheckout}
+                disabled={Boolean(pendingWorkshopsOrder) || isConnectingZibal}
+                onClick={() => void handleDirectZibalPurchase()}
                 className="sm:flex-1 h-11 px-5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] disabled:bg-amber-500 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
               >
-                <CreditCard className="w-4 h-4 shrink-0" />
+                {isConnectingZibal ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <CreditCard className="w-4 h-4 shrink-0" />
+                )}
                 <span>
                   {pendingWorkshopsOrder
                     ? 'در انتظار بررسی سفارش قبلی...'
-                    : 'خرید و فعال‌سازی آنی با درگاه زیبال'}
+                    : isConnectingZibal
+                      ? 'در حال اتصال مستقیم به درگاه زیبال...'
+                      : 'خرید و فعال‌سازی آنی با درگاه زیبال'}
                 </span>
               </button>
 
               <Link
-                to="/app/subscription"
-                className="h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#061138] text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                to="/app/subscription?tab=plans"
+                data-testid="workshops-vip-plan-link"
+                className="h-11 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#061138] dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
               >
                 <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 <span>در پلن VIP رایگان است</span>
@@ -558,22 +1197,76 @@ export const BusinessWorkshopsPage: React.FC = () => {
               </Link>
             </div>
 
-            <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-              <span>
-                بلافاصله پس از تایید پرداخت در درگاه زیبال، قفل بخش باز شده و گزارش خرید به مدیر کل ارسال می‌شود.
-              </span>
-            </p>
+            {/* لینک مستقیم درگاه زیبال در صورت باز شدن درون آیفریم پیش‌نمایش */}
+            {zibalPaymentUrl ? (
+              <div
+                data-testid="workshops-zibal-direct-link-box"
+                className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <p className="font-bold text-[#061138] dark:text-white">
+                  تراکنش درگاه زیبال آماده شد؛ برای پرداخت مستقیم کلیک کنید:
+                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={zibalPaymentUrl}
+                    target="_top"
+                    rel="noopener noreferrer"
+                    className="h-9 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>ورود به صفحه پرداخت زیبال</span>
+                  </a>
+                </div>
+              </div>
+            ) : null}
+
+            {zibalError ? (
+              <div className="rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs font-bold text-rose-700 dark:text-rose-300">
+                {zibalError}
+              </div>
+            ) : null}
+
+            {/* نوار حالت تست مدرس + راهنمای مدرس قبل از خرید */}
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                <span>
+                  بلافاصله پس از تایید پرداخت زیبال قفل باز می‌شود؛ همچنین می‌توانید قبل از خرید پنل را آزمایش کنید.
+                </span>
+              </p>
+
+              <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
+                <button
+                  type="button"
+                  data-testid="enter-workshop-test-mode-btn"
+                  onClick={enableTestMode}
+                  className="h-9 px-3 rounded-xl border border-[#BFDBFE] dark:border-blue-800 bg-[#EFF6FF] dark:bg-blue-950/40 hover:bg-[#DBEAFE] dark:hover:bg-blue-950/70 text-[#0057FF] dark:text-[#38BDF8] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                  <span>حالت تست مدرس</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowLockedGuide((p) => !p)}
+                  className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>راهنمای مدرسان</span>
+                </button>
+              </div>
+            </div>
           </div>
 
-          {/* بخش کشویی امکانات (بسته به‌صورت پیش‌فرض) */}
-          <div className="border-t border-slate-100 bg-slate-50/50">
+          {/* بخش کشویی امکانات */}
+          <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
             <button
               type="button"
               onClick={() => setShowLockedFeatures((prev) => !prev)}
-              className="w-full px-5 py-3 flex items-center justify-between text-xs font-bold text-slate-600 hover:text-[#061138] cursor-pointer transition-colors"
+              className="w-full px-5 py-3 flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-[#061138] dark:hover:text-white cursor-pointer transition-colors"
             >
-              <span>مشاهده امکانات افزونه ({toPersianDigits(ADDON_COMPACT_FEATURES.length)} مورد)</span>
+              <span>
+                مشاهده امکانات افزونه ({toPersianDigits(ADDON_COMPACT_FEATURES.length)} مورد)
+              </span>
               {showLockedFeatures ? (
                 <ChevronUp className="w-4 h-4 text-slate-400" />
               ) : (
@@ -582,20 +1275,20 @@ export const BusinessWorkshopsPage: React.FC = () => {
             </button>
 
             {showLockedFeatures ? (
-              <div className="px-5 pb-5 grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-100 pt-4">
+              <div className="px-5 pb-5 grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-100 dark:border-slate-800 pt-4">
                 {ADDON_COMPACT_FEATURES.map((feat) => (
                   <div
                     key={feat.title}
-                    className="rounded-xl border border-slate-200/80 bg-white p-3 flex items-start gap-2.5"
+                    className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex items-start gap-2.5"
                   >
-                    <div className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-center shrink-0">
+                    <div className="w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 flex items-center justify-center shrink-0">
                       {feat.icon}
                     </div>
                     <div className="space-y-0.5 min-w-0">
-                      <h3 className="text-xs font-extrabold text-[#061138]">
+                      <h3 className="text-xs font-extrabold text-[#061138] dark:text-white">
                         {feat.title}
                       </h3>
-                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                         {feat.desc}
                       </p>
                     </div>
@@ -606,119 +1299,1292 @@ export const BusinessWorkshopsPage: React.FC = () => {
           </div>
         </section>
 
-        <EasyCheckoutModal
-          isOpen={Boolean(checkoutItem)}
-          onClose={() => setCheckoutItem(null)}
-          item={checkoutItem}
-          businessId={biz.id}
+        {showLockedGuide ? (
+          <WorkshopInstructorGuideHub
+            onEnableTestMode={enableTestMode}
+            isTestMode={isTestMode}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
+  // حالت صفحه اختصاصی ساخت / ویرایش دوره (بدون پاپ‌آپ) با نوار پیشرفت مینیمال ۴ مرحله‌ای
+  if (editorOpen) {
+    const progressWidth = `${wizardStep * 25}%`;
+    const wizardStepsMeta = [
+      { step: 1 as const, label: 'اطلاعات پایه', Icon: BookOpen },
+      { step: 2 as const, label: 'شهریه', Icon: CreditCard },
+      { step: 3 as const, label: 'محتوای دوره', Icon: Video },
+      { step: 4 as const, label: 'انتشار نهایی', Icon: CheckCircle2 },
+    ];
+    const parsedPriceNum = parseNumericInput(formState.priceToman);
+    const parsedDepositNum = parseNumericInput(formState.depositToman);
+    const totalContentModulesCount = formState.academyConfig.modules.length;
+    const totalContentLessonsCount = formState.academyConfig.modules.reduce(
+      (sum, m) => sum + (m.lessons?.length || 0),
+      0
+    );
+
+    const openDraftStudentPreview = () => {
+      const snap = buildWorkshopPayloadFromForm();
+      if (!snap) return;
+      openStudentPreviewForWorkshop({
+        ...snap,
+        id: editingWorkshopId || 'draft-preview-ws',
+        createdAtJalali: getTodayJalaliString(),
+        createdAtMs: Date.now(),
+      });
+    };
+
+    return (
+      <div
+        data-testid="workshop-editor-page"
+        className="max-w-3xl mx-auto space-y-4 sm:space-y-5"
+      >
+        {/* سربرگ مینیمال صفحه ساخت/ویرایش دوره + نوار پیشرفت باریک در بالا */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+          <div className="h-1 w-full bg-slate-100 dark:bg-slate-800">
+            <div
+              className="h-full bg-[#0057FF] transition-all duration-300"
+              style={{ width: progressWidth }}
+            />
+          </div>
+
+          <div className="px-4 py-3.5 sm:px-5 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                data-testid="workshop-editor-back-btn"
+                onClick={() => setEditorOpen(false)}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-[#0057FF] dark:hover:text-[#38BDF8] cursor-pointer transition-colors"
+              >
+                <ArrowRight className="w-4 h-4" />
+                <span>بازگشت به دوره‌ها</span>
+              </button>
+
+              <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 tabular-nums">
+                گام {toPersianDigits(wizardStep)} از {toPersianDigits(4)}
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              <h1 className="text-sm sm:text-base font-black text-[#061138] dark:text-white">
+                {editingWorkshopId
+                  ? 'ویرایش دوره آموزشی'
+                  : 'ساخت دوره یا ورکشاپ جدید'}
+              </h1>
+
+              {/* آیکون‌های مینیمال مراحل ۴گانه با خط پیشرفت افقی متصل */}
+              <div className="relative grid grid-cols-4 gap-1.5 sm:gap-3 pt-1">
+                {/* خط پس‌زمینه و خط پیشرفت بین آیکون‌های مراحل */}
+                <div
+                  aria-hidden="true"
+                  className="absolute top-[15px] right-[12.5%] left-[12.5%] h-[2px] bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden pointer-events-none"
+                >
+                  <div
+                    className="absolute inset-y-0 right-0 bg-[#0057FF] transition-all duration-300"
+                    style={{
+                      width: `${((wizardStep - 1) / 3) * 100}%`,
+                    }}
+                  />
+                </div>
+
+                {wizardStepsMeta.map(({ step, label, Icon }) => {
+                  const isCurrent = wizardStep === step;
+                  const isPassed = wizardStep > step;
+                  const canJump = step < wizardStep || Boolean(editingWorkshopId);
+                  return (
+                    <button
+                      key={step}
+                      type="button"
+                      data-testid={`wizard-step-${step}`}
+                      onClick={() => {
+                        if (canJump) setWizardStep(step);
+                      }}
+                      className={`relative z-10 flex flex-col items-center justify-center gap-1.5 text-[10px] sm:text-xs font-bold transition-colors min-w-0 ${
+                        isCurrent
+                          ? 'text-[#0057FF] dark:text-[#38BDF8]'
+                          : isPassed
+                            ? 'text-[#059669] dark:text-emerald-400 cursor-pointer'
+                            : canJump
+                              ? 'text-slate-500 hover:text-[#061138] cursor-pointer'
+                              : 'text-slate-400 dark:text-slate-500 cursor-default'
+                      }`}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ring-2 ring-white dark:ring-slate-900 transition-colors ${
+                          isCurrent
+                            ? 'bg-[#0057FF] text-white'
+                            : isPassed
+                              ? 'bg-[#059669] text-white'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {isPassed ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Icon className="w-3.5 h-3.5" />
+                        )}
+                      </span>
+                      <span className="truncate max-w-full text-center">
+                        {label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* بدنه فرم مرحله‌ای داخل صفحه اختصاصی */}
+        <form
+          onSubmit={handleSaveWorkshop}
+          data-testid="workshop-editor-form"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-5"
+        >
+          {/* گام ۱: اطلاعات پایه، تاریخ، ساعت از/تا و مدت زمان/جلسات مجزا */}
+          {wizardStep === 1 ? (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  عنوان دوره یا ورکشاپ *
+                </label>
+                <input
+                  type="text"
+                  value={formState.title}
+                  onChange={(e) =>
+                    setFormState((p) => ({ ...p, title: e.target.value }))
+                  }
+                  placeholder="مثلاً ورکشاپ تخصصی بالیاژ و آمبره"
+                  data-testid="workshop-title-input"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-xs sm:text-sm font-bold text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#0057FF] focus:bg-white dark:focus:bg-slate-900 focus:outline-none"
+                  required
+                />
+              </div>
+
+              {/* دسته‌بندی و شیوه برگزاری — دوتا در یک ردیف */}
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5">
+                <div className="space-y-1.5 min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
+                    دسته‌بندی
+                  </label>
+                  <select
+                    value={formState.category}
+                    onChange={(e) =>
+                      setFormState((p) => ({ ...p, category: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 sm:px-3 py-2.5 text-[10px] sm:text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none truncate"
+                  >
+                    {WORKSHOP_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5 min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
+                    شیوه برگزاری
+                  </label>
+                  <select
+                    value={formState.mode}
+                    onChange={(e) =>
+                      setFormState((p) => ({
+                        ...p,
+                        mode: e.target.value as WorkshopDeliveryMode,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 sm:px-3 py-2.5 text-[10px] sm:text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none truncate"
+                  >
+                    <option value="HYBRID">حضوری + کلاس آنلاین</option>
+                    <option value="ONLINE">آنلاین (ویدیو / وبینار)</option>
+                    <option value="IN_PERSON">فقط حضوری</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* انتخاب تاریخ شروع با تقویم تعاملی شمسی (کلیک و انتخاب روی تقویم) */}
+              <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-[#0057FF]" />
+                  <span>تاریخ شروع / برگزاری</span>
+                </label>
+
+                <JalaliDateCalendarPicker
+                  value={formState.dateJalali}
+                  onChange={(nextDate) =>
+                    setFormState((p) => ({ ...p, dateJalali: nextDate }))
+                  }
+                  placeholder="انتخاب تاریخ شروع از تقویم"
+                  dataTestId="workshop-start-date-picker"
+                />
+              </div>
+
+              {/* ساعت برگزاری: انتخابگر بازه «از ساعت ... تا ساعت ...» + فقط گزینه «ویدیو ضبط‌شده (همیشه باز)» */}
+              <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#0057FF]" />
+                    <span>ساعت برگزاری</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    data-testid="toggle-recorded-video-btn"
+                    onClick={() => {
+                      setActiveTimePicker(null);
+                      setFormState((p) => ({
+                        ...p,
+                        isRecordedVideo: !p.isRecordedVideo,
+                      }));
+                    }}
+                    className={`h-8 px-3 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      formState.isRecordedVideo
+                        ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8]'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#0057FF]'
+                    }`}
+                  >
+                    <Video className="w-3.5 h-3.5" />
+                    <span>ویدیو ضبط‌شده (همیشه باز)</span>
+                  </button>
+                </div>
+
+                {formState.isRecordedVideo ? (
+                  <div className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs">
+                    <span className="font-bold text-[#061138] dark:text-white">
+                      کلاس ضبط‌شده است و هنرجو در هر ساعتی می‌تواند ویدیوها را ببیند.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormState((p) => ({ ...p, isRecordedVideo: false }))
+                      }
+                      className="text-[#0057FF] dark:text-[#38BDF8] font-extrabold whitespace-nowrap cursor-pointer hover:underline"
+                    >
+                      تعیین ساعت
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        data-testid="workshop-start-time-btn"
+                        onClick={() =>
+                          setActiveTimePicker((prev) =>
+                            prev === 'start' ? null : 'start'
+                          )
+                        }
+                        className={`h-11 px-3 rounded-xl border flex items-center justify-between gap-2 text-right cursor-pointer transition-colors ${
+                          activeTimePicker === 'start'
+                            ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/50'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#0057FF]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <span className="block text-[10px] font-bold text-slate-400">
+                            از ساعت
+                          </span>
+                          <span className="block text-xs sm:text-sm font-black text-[#061138] dark:text-white tabular-nums">
+                            {formState.startTime}
+                          </span>
+                        </div>
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                            activeTimePicker === 'start'
+                              ? 'rotate-180 text-[#0057FF]'
+                              : ''
+                          }`}
+                        />
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="workshop-end-time-btn"
+                        onClick={() =>
+                          setActiveTimePicker((prev) =>
+                            prev === 'end' ? null : 'end'
+                          )
+                        }
+                        className={`h-11 px-3 rounded-xl border flex items-center justify-between gap-2 text-right cursor-pointer transition-colors ${
+                          activeTimePicker === 'end'
+                            ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/50'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#0057FF]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <span className="block text-[10px] font-bold text-slate-400">
+                            تا ساعت
+                          </span>
+                          <span className="block text-xs sm:text-sm font-black text-[#061138] dark:text-white tabular-nums">
+                            {formState.endTime}
+                          </span>
+                        </div>
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                            activeTimePicker === 'end'
+                              ? 'rotate-180 text-[#0057FF]'
+                              : ''
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {activeTimePicker ? (
+                      <div
+                        data-testid="workshop-time-picker-panel"
+                        className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                          <span>
+                            {activeTimePicker === 'start'
+                              ? 'ساعت شروع را انتخاب کنید:'
+                              : `ساعت پایان را انتخاب کنید (پس از ${formState.startTime}):`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTimePicker(null)}
+                            className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                          >
+                            بستن
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-44 overflow-y-auto">
+                          {COURSE_TIME_HOURS.map((hourLabel) => {
+                            const hMin = parseClockMinutes(hourLabel);
+                            const startMin = parseClockMinutes(
+                              formState.startTime
+                            );
+                            const isInvalidEnd =
+                              activeTimePicker === 'end' && hMin <= startMin;
+                            const isSelected =
+                              activeTimePicker === 'start'
+                                ? formState.startTime === hourLabel
+                                : formState.endTime === hourLabel;
+                            return (
+                              <button
+                                key={`${activeTimePicker}-${hourLabel}`}
+                                type="button"
+                                disabled={isInvalidEnd}
+                                onClick={() => {
+                                  if (activeTimePicker === 'start') {
+                                    const currentEndMin = parseClockMinutes(
+                                      formState.endTime
+                                    );
+                                    let nextEnd = formState.endTime;
+                                    if (currentEndMin <= hMin) {
+                                      const fallbackHour =
+                                        COURSE_TIME_HOURS.find(
+                                          (candidate) =>
+                                            parseClockMinutes(candidate) >=
+                                            hMin + 120
+                                        ) ||
+                                        COURSE_TIME_HOURS.find(
+                                          (candidate) =>
+                                            parseClockMinutes(candidate) > hMin
+                                        ) ||
+                                        '۲۳:۰۰';
+                                      nextEnd = fallbackHour;
+                                    }
+                                    setFormState((p) => ({
+                                      ...p,
+                                      startTime: hourLabel,
+                                      endTime: nextEnd,
+                                    }));
+                                    setActiveTimePicker('end');
+                                  } else {
+                                    setFormState((p) => ({
+                                      ...p,
+                                      endTime: hourLabel,
+                                    }));
+                                    setActiveTimePicker(null);
+                                  }
+                                }}
+                                className={`h-8 rounded-lg border text-[11px] font-bold tabular-nums transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#0057FF] border-[#0057FF] text-white cursor-pointer'
+                                    : isInvalidEnd
+                                      ? 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-[#061138] dark:text-white hover:border-[#0057FF] cursor-pointer'
+                                }`}
+                              >
+                                {hourLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              {/* مدت زمان و تعداد جلسات — کاملاً مجزا و هر دو اختیاری */}
+              <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5">
+                  <div className="space-y-1.5 min-w-0">
+                    <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
+                      مدت زمان <span className="font-normal text-slate-400">(اختیاری)</span>
+                    </label>
+                    <div className="flex items-stretch rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 overflow-hidden focus-within:border-[#0057FF]">
+                      <input
+                        type="text"
+                        dir="ltr"
+                        inputMode="numeric"
+                        data-testid="workshop-duration-value-input"
+                        value={formState.durationValue}
+                        onChange={(e) =>
+                          setFormState((p) => ({
+                            ...p,
+                            durationValue: toEnglishDigitsClient(
+                              e.target.value
+                            ).replace(/\D/g, ''),
+                          }))
+                        }
+                        placeholder="مثلاً ۶"
+                        className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-xs sm:text-sm font-bold text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 focus:outline-none tabular-nums text-center"
+                      />
+                      <select
+                        value={formState.durationUnit}
+                        onChange={(e) =>
+                          setFormState((p) => ({
+                            ...p,
+                            durationUnit: e.target.value as CourseDurationUnit,
+                          }))
+                        }
+                        className="bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 px-2 text-[11px] font-bold text-[#061138] dark:text-white focus:outline-none shrink-0"
+                      >
+                        <option value="ساعت">ساعت</option>
+                        <option value="روز">روز</option>
+                        <option value="دقیقه">دقیقه</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 min-w-0">
+                    <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
+                      تعداد جلسات <span className="font-normal text-slate-400">(اختیاری)</span>
+                    </label>
+                    <div className="flex items-stretch rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 overflow-hidden focus-within:border-[#0057FF]">
+                      <input
+                        type="text"
+                        dir="ltr"
+                        inputMode="numeric"
+                        data-testid="workshop-sessions-count-input"
+                        value={formState.sessionCount}
+                        onChange={(e) =>
+                          setFormState((p) => ({
+                            ...p,
+                            sessionCount: toEnglishDigitsClient(
+                              e.target.value
+                            ).replace(/\D/g, ''),
+                          }))
+                        }
+                        placeholder="مثلاً ۸"
+                        className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-xs sm:text-sm font-bold text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 focus:outline-none tabular-nums text-center"
+                      />
+                      <span className="px-2.5 flex items-center bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                        جلسه
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {composeDurationLabel(
+                    formState.durationValue,
+                    formState.durationUnit,
+                    formState.sessionCount
+                  )
+                    ? `نمایش به هنرجو: ${composeDurationLabel(
+                        formState.durationValue,
+                        formState.durationUnit,
+                        formState.sessionCount
+                      )}`
+                    : 'می‌توانید فقط تعداد جلسات، فقط مدت زمان، یا هر دو را وارد کنید.'}
+                </p>
+              </div>
+
+              {/* سطح دوره و ظرفیت کل — دوتا در یک ردیف */}
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="space-y-1.5 min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
+                    سطح دوره
+                  </label>
+                  <select
+                    value={formState.level}
+                    onChange={(e) =>
+                      setFormState((p) => ({
+                        ...p,
+                        level: e.target.value as WorkshopLevel,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 sm:px-3 py-2.5 text-[10px] sm:text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
+                  >
+                    <option value="ALL">همه سطوح</option>
+                    <option value="BEGINNER">مقدماتی</option>
+                    <option value="INTERMEDIATE">متوسط</option>
+                    <option value="ADVANCED">پیشرفته</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5 min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
+                    ظرفیت کل (نفر)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={formState.capacity}
+                    onChange={(e) =>
+                      setFormState((p) => ({ ...p, capacity: e.target.value }))
+                    }
+                    placeholder="مثلاً ۱۵ نفر"
+                    data-testid="workshop-capacity-input"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-xs sm:text-sm font-bold text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 tabular-nums focus:border-[#0057FF] focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* گام ۲: مدل قیمت‌گذاری با جداکننده سه‌رقمی و پیشنهاد تاریخ سررسید اقساط */}
+          {wizardStep === 2 ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-4">
+                <label className="block text-xs font-extrabold text-[#061138] dark:text-white">
+                  شیوه دریافت شهریه از هنرجو
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'PAID_DEPOSIT', label: 'پیش‌پرداخت / قسطی' },
+                      { id: 'PAID_FULL', label: 'پرداخت یکجا' },
+                      { id: 'FREE', label: 'رایگان' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setFormState((p) => ({ ...p, pricingType: opt.id }))
+                      }
+                      className={`px-2 py-2.5 rounded-xl border text-[11px] sm:text-xs font-bold cursor-pointer transition-colors ${
+                        formState.pricingType === opt.id
+                          ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8]'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {formState.pricingType !== 'FREE' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        شهریه کل دوره (تومان)
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        inputMode="numeric"
+                        data-testid="workshop-price-input"
+                        value={formState.priceToman}
+                        onChange={(e) =>
+                          setFormState((p) => ({
+                            ...p,
+                            priceToman: formatNumericInputWithCommas(
+                              e.target.value
+                            ),
+                          }))
+                        }
+                        placeholder="3,500,000"
+                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs sm:text-sm font-black text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 tabular-nums focus:border-[#0057FF] focus:outline-none"
+                      />
+                      {parsedPriceNum > 0 ? (
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                          معادل {formatCompactPriceToman(parsedPriceNum)}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    {formState.pricingType === 'PAID_DEPOSIT' ? (
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          مبلغ پیش‌پرداخت آنلاین ثبت‌نام (تومان)
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          inputMode="numeric"
+                          data-testid="workshop-deposit-input"
+                          value={formState.depositToman}
+                          onChange={(e) =>
+                            setFormState((p) => ({
+                              ...p,
+                              depositToman: formatNumericInputWithCommas(
+                                e.target.value
+                              ),
+                            }))
+                          }
+                          placeholder="1,000,000"
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs sm:text-sm font-black text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 tabular-nums focus:border-[#0057FF] focus:outline-none"
+                        />
+                        {parsedDepositNum > 0 ? (
+                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                            معادل {formatCompactPriceToman(parsedDepositNum)}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#059669] dark:text-emerald-400 font-bold pt-1">
+                    هنرجویان بدون پرداخت وجه مستقیماً با شماره موبایل در این دوره ثبت‌نام و وارد کلاس درس می‌شوند.
+                  </p>
+                )}
+
+                {formState.pricingType === 'PAID_DEPOSIT' ? (
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-700 space-y-3.5">
+                    <div className="space-y-2">
+                      <span className="block text-[11px] sm:text-xs font-extrabold text-[#061138] dark:text-white">
+                        نحوه تسویه مابقی شهریه
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          data-testid="installment-plan-2-btn"
+                          onClick={() =>
+                            setFormState((p) => ({ ...p, installmentCount: 2 }))
+                          }
+                          className={`p-2.5 sm:p-3 rounded-xl border text-right cursor-pointer transition-colors ${
+                            formState.installmentCount !== 3
+                              ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0057FF]'
+                          }`}
+                        >
+                          <span
+                            className={`block text-[11px] sm:text-xs font-black ${
+                              formState.installmentCount !== 3
+                                ? 'text-[#0057FF] dark:text-[#38BDF8]'
+                                : 'text-[#061138] dark:text-white'
+                            }`}
+                          >
+                            پیش‌پرداخت + ۱ قسط
+                          </span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            مابقی شهریه یک‌جا در تاریخ سررسید پرداخت می‌شود
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="installment-plan-3-btn"
+                          onClick={() =>
+                            setFormState((p) => ({ ...p, installmentCount: 3 }))
+                          }
+                          className={`p-2.5 sm:p-3 rounded-xl border text-right cursor-pointer transition-colors ${
+                            formState.installmentCount === 3
+                              ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0057FF]'
+                          }`}
+                        >
+                          <span
+                            className={`block text-[11px] sm:text-xs font-black ${
+                              formState.installmentCount === 3
+                                ? 'text-[#0057FF] dark:text-[#38BDF8]'
+                                : 'text-[#061138] dark:text-white'
+                            }`}
+                          >
+                            پیش‌پرداخت + ۲ قسط
+                          </span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            مابقی شهریه به ۲ قسط مساوی تقسیم می‌شود
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                          {formState.installmentCount === 3
+                            ? 'تاریخ سررسید قسط اول (پس از پیش‌پرداخت)'
+                            : 'تاریخ سررسید تسویه مابقی'}
+                        </label>
+                        <JalaliDateCalendarPicker
+                          value={formState.secondInstallmentDateJalali}
+                          onChange={(nextDate) =>
+                            setFormState((p) => ({
+                              ...p,
+                              secondInstallmentDateJalali: nextDate,
+                            }))
+                          }
+                          placeholder="انتخاب تاریخ از تقویم"
+                          compact={true}
+                          shortcuts={installmentDateShortcuts
+                            .slice(0, 2)
+                            .map((sc) => ({
+                              label: sc.label,
+                              dateJalali: sc.day.dateJalali,
+                            }))}
+                          dataTestId="second-installment-date-picker"
+                        />
+                      </div>
+
+                      {formState.installmentCount === 3 ? (
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                            تاریخ سررسید قسط دوم (تسویه نهایی)
+                          </label>
+                          <JalaliDateCalendarPicker
+                            value={formState.thirdInstallmentDateJalali}
+                            onChange={(nextDate) =>
+                              setFormState((p) => ({
+                                ...p,
+                                thirdInstallmentDateJalali: nextDate,
+                              }))
+                            }
+                            placeholder="انتخاب تاریخ از تقویم"
+                            compact={true}
+                            shortcuts={installmentDateShortcuts
+                              .slice(1, 3)
+                              .map((sc) => ({
+                                label: sc.label,
+                                dateJalali: sc.day.dateJalali,
+                              }))}
+                            dataTestId="third-installment-date-picker"
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {wizardInstallmentPreview ? (
+                <div className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 p-3.5 text-xs space-y-2 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-[#061138] dark:text-white">
+                      برنامه پرداخت هنرجو:
+                    </span>
+                    <span className="font-black text-[#0057FF] dark:text-[#38BDF8]">
+                      جمع کل {formatPriceToman(wizardInstallmentPreview.price)}
+                    </span>
+                  </div>
+                  {wizardInstallmentPreview.remaining > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1 text-[11px]">
+                      <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-blue-100 dark:border-blue-900/50">
+                        <span className="block text-[10px] text-slate-500">
+                          ۱. هنگام ثبت‌نام (پیش‌پرداخت)
+                        </span>
+                        <span className="font-black text-[#061138] dark:text-white">
+                          {formatPriceToman(wizardInstallmentPreview.deposit)}
+                        </span>
+                      </div>
+                      {formState.installmentCount === 3 ? (
+                        <>
+                          <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-blue-100 dark:border-blue-900/50">
+                            <span className="block text-[10px] text-slate-500">
+                              ۲. قسط بعدی{' '}
+                              {formState.secondInstallmentDateJalali
+                                ? `(${formState.secondInstallmentDateJalali})`
+                                : ''}
+                            </span>
+                            <span className="font-black text-[#061138] dark:text-white">
+                              {formatPriceToman(
+                                Math.round(
+                                  wizardInstallmentPreview.remaining / 2
+                                )
+                              )}
+                            </span>
+                          </div>
+                          <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-blue-100 dark:border-blue-900/50">
+                            <span className="block text-[10px] text-slate-500">
+                              ۳. قسط نهایی{' '}
+                              {formState.thirdInstallmentDateJalali
+                                ? `(${formState.thirdInstallmentDateJalali})`
+                                : ''}
+                            </span>
+                            <span className="font-black text-[#061138] dark:text-white">
+                              {formatPriceToman(
+                                Math.max(
+                                  0,
+                                  wizardInstallmentPreview.remaining -
+                                    Math.round(
+                                      wizardInstallmentPreview.remaining / 2
+                                    )
+                                )
+                              )}
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="sm:col-span-2 rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-blue-100 dark:border-blue-900/50">
+                          <span className="block text-[10px] text-slate-500">
+                            ۲. تسویه مابقی در ۱ قسط{' '}
+                            {formState.secondInstallmentDateJalali
+                              ? `(سررسید ${formState.secondInstallmentDateJalali})`
+                              : ''}
+                          </span>
+                          <span className="font-black text-[#061138] dark:text-white">
+                            {formatPriceToman(wizardInstallmentPreview.remaining)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* گام ۳: محتوای دوره (سرفصل‌ها، ویدیوها، جزوه‌ها و وسایل مورد نیاز — بهینه برای موبایل) */}
+          {wizardStep === 3 ? (
+            <WorkshopCourseContentBuilder
+              config={formState.academyConfig}
+              onChange={(nextCfg) =>
+                setFormState((p) => ({ ...p, academyConfig: nextCfg }))
+              }
+              onPreviewStudentView={openDraftStudentPreview}
+            />
+          ) : null}
+
+          {/* گام ۴: تنظیمات تکمیلی، خلاصه دوره و انتشار نهایی */}
+          {wizardStep === 4 ? (
+            <div data-testid="wizard-publish-step" className="space-y-4">
+              {/* کارت خلاصه دوره قبل از انتشار */}
+              <div className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                      خلاصه دوره آماده ثبت
+                    </span>
+                    <h3 className="text-xs sm:text-sm font-black text-[#061138] dark:text-white truncate">
+                      {formState.title.trim() || 'بدون عنوان'}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openDraftStudentPreview}
+                    className="h-8 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>پیش‌نمایش هنرجو</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums">
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2.5 py-1.5">
+                    <span className="block text-[10px] text-slate-400">تاریخ شروع</span>
+                    <span className="font-bold text-[#061138] dark:text-white">
+                      {formState.dateJalali || 'به‌زودی'}
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2.5 py-1.5">
+                    <span className="block text-[10px] text-slate-400">ساعت</span>
+                    <span className="font-bold text-[#061138] dark:text-white truncate block">
+                      {formState.isRecordedVideo
+                        ? 'ضبط‌شده'
+                        : `${formState.startTime} تا ${formState.endTime}`}
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2.5 py-1.5">
+                    <span className="block text-[10px] text-slate-400">شهریه</span>
+                    <span className="font-bold text-[#061138] dark:text-white truncate block">
+                      {formState.pricingType === 'FREE'
+                        ? 'رایگان'
+                        : formatCompactPriceToman(parsedPriceNum)}
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2.5 py-1.5">
+                    <span className="block text-[10px] text-slate-400">محتوای دوره</span>
+                    <span className="font-bold text-[#061138] dark:text-white">
+                      {totalContentLessonsCount === 0
+                        ? 'بدون جلسه (تکمیل بعدی)'
+                        : `${toPersianDigits(totalContentModulesCount)} فصل · ${toPersianDigits(totalContentLessonsCount)} جلسه`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    نام مدرس دوره
+                  </label>
+                  <input
+                    type="text"
+                    value={formState.instructorName}
+                    onChange={(e) =>
+                      setFormState((p) => ({
+                        ...p,
+                        instructorName: e.target.value,
+                      }))
+                    }
+                    placeholder="نام مدرس دوره"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-xs sm:text-sm font-bold text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 focus:border-[#0057FF] focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    نشانی سالن یا بستر برگزاری
+                  </label>
+                  <input
+                    type="text"
+                    value={formState.locationText}
+                    onChange={(e) =>
+                      setFormState((p) => ({
+                        ...p,
+                        locationText: e.target.value,
+                      }))
+                    }
+                    placeholder="نشانی سالن یا توضیحات کلاس آنلاین"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-xs sm:text-sm font-bold text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 focus:border-[#0057FF] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  معرفی کوتاه دوره (برای صفحه ثبت‌نام هنرجو)
+                </label>
+                <textarea
+                  rows={2}
+                  value={formState.syllabus}
+                  onChange={(e) =>
+                    setFormState((p) => ({ ...p, syllabus: e.target.value }))
+                  }
+                  placeholder="توضیح مختصر درباره مزایای دوره و خروجی هنرجو..."
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-xs sm:text-sm font-medium text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:text-slate-400 focus:border-[#0057FF] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formState.certificateIncluded}
+                    onChange={(e) =>
+                      setFormState((p) => ({
+                        ...p,
+                        certificateIncluded: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 rounded border-slate-300 text-[#0057FF]"
+                  />
+                  <div>
+                    <span className="block text-xs font-bold text-[#061138] dark:text-white">
+                      ارائه گواهینامه پایان دوره
+                    </span>
+                    <span className="block text-[10px] text-slate-500 mt-0.5">
+                      گواهی دیجیتال معتبر با کد پیگیری اختصاصی
+                    </span>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={
+                      formState.academyConfig.singleDeviceLockEnabled !== false
+                    }
+                    onChange={(e) =>
+                      setFormState((p) => ({
+                        ...p,
+                        academyConfig: {
+                          ...p.academyConfig,
+                          singleDeviceLockEnabled: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="mt-0.5 rounded border-slate-300 text-[#0057FF]"
+                  />
+                  <div>
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-[#061138] dark:text-white">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#0057FF]" />
+                      <span>قفل تک‌کاربره و واترمارک</span>
+                    </span>
+                    <span className="block text-[10px] text-slate-500 mt-0.5">
+                      جلوگیری از اشتراک‌گذاری اکانت بین چند نفر
+                    </span>
+                  </div>
+                </label>
+              </div>
+            </div>
+          ) : null}
+
+          {/* دکمه‌های ناوبری پایین صفحه اختصاصی — دوتا در یک ردیف */}
+          {wizardStep < 4 ? (
+            <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2.5 pt-4 border-t border-slate-100 dark:border-slate-800">
+              {wizardStep > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWizardStep((prev) =>
+                      prev === 3 ? 2 : prev === 2 ? 1 : 1
+                    );
+                    if (typeof window !== 'undefined') {
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }
+                  }}
+                  className="h-11 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-slate-50"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" />
+                  <span>مرحله قبل</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditorOpen(false)}
+                  className="h-11 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold inline-flex items-center justify-center cursor-pointer hover:bg-slate-50"
+                >
+                  انصراف
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="wizard-next-step-btn"
+                onClick={handleWizardNext}
+                className="h-11 px-5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <span>
+                  {wizardStep === 3 ? 'تایید محتوا و ادامه' : 'مرحله بعد'}
+                </span>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2.5 pt-4 border-t border-slate-100 dark:border-slate-800">
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  data-testid="workshop-save-draft-btn"
+                  onClick={() => commitSaveWorkshop(false)}
+                  className="h-11 px-3 sm:px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#061138] dark:text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <EyeOff className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>ذخیره پیش‌نویس</span>
+                </button>
+
+                <button
+                  type="submit"
+                  data-testid="workshop-save-submit-btn"
+                  className="h-11 px-3 sm:px-5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    {editingWorkshopId ? 'ذخیره و انتشار' : 'ثبت و انتشار نهایی'}
+                  </span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setWizardStep(3);
+                  if (typeof window !== 'undefined') {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }}
+                className="w-full h-9 rounded-xl text-[11px] font-bold text-slate-500 hover:text-[#0057FF] inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+                <span>بازگشت به ویرایش محتوای دوره</span>
+              </button>
+            </div>
+          )}
+        </form>
+
+        {/* پیش‌نمایش نمای هنرجو هنگام ساخت یا ویرایش دوره */}
+        <WorkshopClassroomModal
+          isOpen={Boolean(studentPreviewWorkshop && studentPreviewRegistration)}
+          onClose={() => setStudentPreviewWorkshop(null)}
+          workshop={studentPreviewWorkshop}
+          registration={studentPreviewRegistration}
           businessName={biz.name}
-          onPaymentSuccess={() => {
-            setCheckoutItem(null);
+          businessSlug={biz.slug}
+          dataMode="mock"
+          isPreviewMode={true}
+          onVerifyAccess={async () => null}
+          onToggleLessonDone={async (_regId, lessonId) => {
+            setPreviewDoneLessonIds((prev) =>
+              prev.includes(lessonId)
+                ? prev.filter((id) => id !== lessonId)
+                : [...prev, lessonId]
+            );
           }}
+          onToggleToolChecked={async (_regId, toolId) => {
+            setPreviewCheckedToolIds((prev) =>
+              prev.includes(toolId)
+                ? prev.filter((id) => id !== toolId)
+                : [...prev, toolId]
+            );
+          }}
+          onSubmitHomework={async () => {
+            showToast('در نمای واقعی هنرجو، تمرین برای مدرس ارسال می‌شود ✓');
+            return studentPreviewRegistration;
+          }}
+          onPayInstallmentMock={async () => {
+            showToast('در نمای واقعی هنرجو، به درگاه پرداخت زیبال هدایت می‌شود ✓');
+            return studentPreviewRegistration;
+          }}
+          onNotify={showToast}
         />
       </div>
     );
   }
 
-  // حالت فعال: ظاهر ساده، خلوت و کاربردی با تب‌های خطی و کارت‌های جمع‌شونده
+  // حالت فعال (یا حالت تست مدرس): فضای کار مرحله‌ای با تب‌های خطی
   return (
     <div
       data-testid="workshops-unlocked-workspace"
       className="space-y-4 max-w-5xl mx-auto"
     >
+      {/* نوار هشدار حالت تست مدرس */}
+      {isTestMode ? (
+        <div
+          data-testid="workshops-test-mode-banner"
+          className="rounded-2xl border border-[#BFDBFE] dark:border-blue-900 bg-[#EFF6FF] dark:bg-blue-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-center gap-2 text-[#061138] dark:text-white">
+            <FlaskConical className="w-4 h-4 text-[#0057FF] shrink-0" />
+            <span className="font-bold">
+              حالت تست مدرس فعال است — داده‌های این بخش آزمایشی بوده و روی حساب واقعی ذخیره نمی‌شوند.
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="exit-workshop-test-mode-btn"
+            onClick={exitTestMode}
+            className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#061138] dark:text-white text-[11px] font-extrabold cursor-pointer hover:bg-slate-50"
+          >
+            خروج از حالت تست
+          </button>
+        </div>
+      ) : null}
+
       {/* سربرگ فشرده + نوار آمار یک‌خطی */}
-      <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="px-4 py-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-xl bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center shrink-0">
+            <span className="w-10 h-10 rounded-xl bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
               <GraduationCap className="w-5 h-5" />
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-base font-black text-[#061138]">
+                <h1 className="text-base font-black text-[#061138] dark:text-white">
                   دوره‌ها و ورکشاپ‌های آموزشی
                 </h1>
-                {accessSource === 'VIP_PLAN' ? (
-                  <span className="text-[11px] font-bold text-[#6D28D9] inline-flex items-center gap-1">
+                {isTestMode ? (
+                  <span className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                    · محیط آزمایشی مدرس
+                  </span>
+                ) : accessSource === 'VIP_PLAN' ? (
+                  <span className="text-[11px] font-bold text-[#6D28D9] dark:text-violet-400 inline-flex items-center gap-1">
                     <Crown className="w-3.5 h-3.5 text-amber-500" />
                     <span>فعال روی پلن VIP</span>
                   </span>
                 ) : accessSource === 'FREE_TRIAL' ? (
-                  <span className="text-[11px] font-bold text-[#0057FF] inline-flex items-center gap-1">
-                    <span>باز در دوره هدیه ۷ روزه · در پلن VIP رایگان</span>
+                  <span className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                    · باز در دوره هدیه ۷ روزه
                   </span>
                 ) : (
-                  <span className="text-[11px] font-bold text-[#059669] tabular-nums">
-                    افزونه فعال
+                  <span className="text-[11px] font-bold text-[#059669] dark:text-emerald-400 tabular-nums">
+                    · افزونه فعال
                     {biz.workshopsAddonExpiresAtMs
-                      ? ` · تا ${formatAddonExpiryJalali(biz.workshopsAddonExpiresAtMs)}`
+                      ? ` تا ${formatAddonExpiryJalali(biz.workshopsAddonExpiresAtMs)}`
                       : ''}
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">
-                ساخت دوره، اشتراک‌گذاری لینک ثبت‌نام در استوری و مدیریت هنرجویان
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                ساخت مرحله‌ای دوره، آپلود ویدیو و جزوه، مدیریت پرسش‌وپاسخ و گواهینامه
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            data-testid="create-workshop-btn"
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>دوره جدید</span>
-          </button>
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0 w-full sm:w-auto">
+            {!isTestMode ? (
+              <button
+                type="button"
+                data-testid="enter-workshop-test-mode-btn"
+                onClick={enableTestMode}
+                className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#061138] dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <FlaskConical className="w-3.5 h-3.5 text-[#0057FF]" />
+                <span>حالت تست</span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              data-testid="create-workshop-btn"
+              onClick={openCreateModal}
+              className={`inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isTestMode ? 'col-span-2 sm:col-span-1' : ''
+              }`}
+            >
+              <Plus className="w-4 h-4" />
+              <span>دوره جدید</span>
+            </button>
+          </div>
         </div>
 
         {/* نوار آمار فشرده */}
-        <div className="grid grid-cols-3 divide-x divide-x-reverse divide-slate-100 border-t border-slate-100 bg-slate-50/50">
+        <div className="grid grid-cols-3 divide-x divide-x-reverse divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40">
           <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-500">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               دوره منتشرشده
             </span>
-            <span className="text-sm font-black text-[#061138] tabular-nums">
+            <span className="text-sm font-black text-[#061138] dark:text-white tabular-nums">
               {toPersianDigits(publishedCount)}
               <span className="text-[11px] font-normal text-slate-400 mr-1">
-                / {toPersianDigits(bizWorkshops.length)}
+                / {toPersianDigits(effectiveWorkshops.length)}
               </span>
             </span>
           </div>
           <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-500">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               ثبت‌نام هنرجو
             </span>
-            <span className="text-sm font-black text-[#0057FF] tabular-nums">
-              {toPersianDigits(bizRegistrations.length)} نفر
+            <span className="text-sm font-black text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
+              {toPersianDigits(effectiveRegistrations.length)} نفر
             </span>
           </div>
           <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-500">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               درآمد ثبت‌شده
             </span>
-            <span className="text-xs sm:text-sm font-black text-[#059669] tabular-nums truncate">
+            <span className="text-xs sm:text-sm font-black text-[#059669] dark:text-emerald-400 tabular-nums truncate">
               {formatPriceToman(totalRevenueToman)}
             </span>
           </div>
         </div>
       </div>
 
-      {/* نوار تب‌های خطی ساده */}
-      <div className="flex items-center gap-1 border-b border-slate-200">
+      {/* نوار تب‌های خطی ساده: دوره‌ها / هنرجویان / آموزش و راهنمای مدرسان */}
+      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800 overflow-x-auto">
         <button
           type="button"
           data-testid="workshops-tab-courses"
           onClick={() => setActiveTab('courses')}
-          className={`relative px-4 py-2.5 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+          className={`relative px-4 py-2.5 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
             activeTab === 'courses'
-              ? 'text-[#0057FF]'
-              : 'text-slate-500 hover:text-[#061138]'
+              ? 'text-[#0057FF] dark:text-[#38BDF8]'
+              : 'text-slate-500 dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
           }`}
         >
           <GraduationCap className="w-4 h-4" />
-          <span>دوره‌های من ({toPersianDigits(bizWorkshops.length)})</span>
+          <span>دوره‌های من ({toPersianDigits(effectiveWorkshops.length)})</span>
           {activeTab === 'courses' ? (
             <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[#0057FF] rounded-t-full" />
           ) : null}
@@ -728,47 +2594,87 @@ export const BusinessWorkshopsPage: React.FC = () => {
           type="button"
           data-testid="workshops-tab-attendees"
           onClick={() => setActiveTab('attendees')}
-          className={`relative px-4 py-2.5 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+          className={`relative px-4 py-2.5 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
             activeTab === 'attendees'
-              ? 'text-[#0057FF]'
-              : 'text-slate-500 hover:text-[#061138]'
+              ? 'text-[#0057FF] dark:text-[#38BDF8]'
+              : 'text-slate-500 dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
           }`}
         >
           <Users className="w-4 h-4" />
           <span>
-            هنرجویان ({toPersianDigits(bizRegistrations.length)})
+            هنرجویان ({toPersianDigits(effectiveRegistrations.length)})
           </span>
           {activeTab === 'attendees' ? (
             <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[#0057FF] rounded-t-full" />
           ) : null}
         </button>
+
+        <button
+          type="button"
+          data-testid="workshops-tab-guide"
+          onClick={() => setActiveTab('guide')}
+          className={`relative px-4 py-2.5 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+            activeTab === 'guide'
+              ? 'text-[#0057FF] dark:text-[#38BDF8]'
+              : 'text-slate-500 dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
+          }`}
+        >
+          <HelpCircle className="w-4 h-4" />
+          <span>آموزش و راهنمای مدرسان</span>
+          {activeTab === 'guide' ? (
+            <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[#0057FF] rounded-t-full" />
+          ) : null}
+        </button>
       </div>
 
+      {/* تب ۳: آموزش و سوالات متداول مدرسان */}
+      {activeTab === 'guide' ? (
+        <WorkshopInstructorGuideHub
+          onStartCreateCourse={openCreateModal}
+          onEnableTestMode={enableTestMode}
+          isTestMode={isTestMode}
+        />
+      ) : null}
+
+      {/* تب ۱: لیست دوره‌ها */}
       {activeTab === 'courses' ? (
-        bizWorkshops.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#EFF6FF] text-[#0057FF] mx-auto flex items-center justify-center">
+        effectiveWorkshops.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-10 text-center space-y-3">
+            <div className="w-11 h-11 rounded-2xl bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] mx-auto flex items-center justify-center">
               <GraduationCap className="w-5 h-5" />
             </div>
-            <h2 className="text-sm font-black text-[#061138]">
+            <h2 className="text-sm font-black text-[#061138] dark:text-white">
               هنوز دوره‌ای تعریف نکرده‌اید
             </h2>
-            <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-              اولین دوره یا ورکشاپ را ثبت کنید تا لینک ثبت‌نام آن ساخته شود.
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
+              اولین دوره یا ورکشاپ را با ویزارد ۳ مرحله‌ای بسازید تا لینک ثبت‌نام و کلاس درس آن آماده شود.
             </p>
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold cursor-pointer transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              <span>ساخت اولین دوره</span>
-            </button>
+            <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-center gap-2 pt-1 max-w-md mx-auto">
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center justify-center gap-1.5 h-10 px-3 sm:px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>ساخت اولین دوره</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('guide')}
+                className="inline-flex items-center justify-center gap-1.5 h-10 px-3 sm:px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <HelpCircle className="w-4 h-4 text-[#0057FF] shrink-0" />
+                <span>راهنمای مدرسان</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-3">
-            {bizWorkshops.map((w) => {
-              const stats = computeWorkshopCapacityStats(w, bizRegistrations);
+            {effectiveWorkshops.map((w) => {
+              const stats = computeWorkshopCapacityStats(
+                w,
+                effectiveRegistrations
+              );
               const pricing = getWorkshopPricingSummary(w);
               const directPath = buildWorkshopDirectSharePath({
                 businessSlug: biz.slug,
@@ -776,21 +2682,26 @@ export const BusinessWorkshopsPage: React.FC = () => {
                 workshopId: w.id,
               });
               const isExpanded = Boolean(expandedCourseIds[w.id]);
+              const pendingQsCount = (
+                w.academyConfig?.lessonQuestions || []
+              ).filter((q) => !q.answerText?.trim()).length;
 
               return (
                 <article
                   key={w.id}
                   data-testid={`workshop-card-${w.id}`}
-                  className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
                 >
                   <div className="p-4 sm:p-5 space-y-3">
-                    {/* ردیف اصلی اطلاعات دوره */}
+                    {/* ردیف اصلی اطلاعات دوره (Zero-Pill) */}
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                       <div className="space-y-1.5 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap text-[11px]">
                           <span
-                            className={`inline-flex items-center gap-1.5 text-[11px] font-bold ${
-                              w.isPublished ? 'text-[#059669]' : 'text-slate-500'
+                            className={`inline-flex items-center gap-1.5 font-bold ${
+                              w.isPublished
+                                ? 'text-[#059669] dark:text-emerald-400'
+                                : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
                             <span
@@ -802,17 +2713,25 @@ export const BusinessWorkshopsPage: React.FC = () => {
                               {w.isPublished ? 'منتشرشده در ویترین' : 'پیش‌نویس'}
                             </span>
                           </span>
-                          <span className="text-slate-300">·</span>
-                          <span className="text-[11px] font-semibold text-slate-500">
+                          <span className="text-slate-300 dark:text-slate-600">·</span>
+                          <span className="font-semibold text-slate-500 dark:text-slate-400">
                             {w.categoryLabel}
                           </span>
+                          {pendingQsCount > 0 ? (
+                            <>
+                              <span className="text-slate-300 dark:text-slate-600">·</span>
+                              <span className="font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
+                                {toPersianDigits(pendingQsCount)} سوال بی‌پاسخ
+                              </span>
+                            </>
+                          ) : null}
                         </div>
 
-                        <h3 className="text-sm sm:text-base font-black text-[#061138] leading-snug">
+                        <h3 className="text-sm sm:text-base font-black text-[#061138] dark:text-white leading-snug">
                           {w.title}
                         </h3>
 
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                           <span className="inline-flex items-center gap-1">
                             <Calendar className="w-3.5 h-3.5 text-[#0057FF]" />
                             <span>
@@ -821,7 +2740,9 @@ export const BusinessWorkshopsPage: React.FC = () => {
                           </span>
                           <span
                             className={`font-bold ${
-                              stats.isFull ? 'text-rose-600' : 'text-slate-600'
+                              stats.isFull
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-600 dark:text-slate-300'
                             }`}
                           >
                             ظرفیت: {toPersianDigits(stats.registeredCount)} از{' '}
@@ -836,74 +2757,74 @@ export const BusinessWorkshopsPage: React.FC = () => {
                       </div>
 
                       <div className="sm:text-left shrink-0 space-y-0.5">
-                        <p className="text-sm font-black text-[#061138] tabular-nums">
+                        <p className="text-sm font-black text-[#061138] dark:text-white tabular-nums">
                           {pricing.primaryLabel}
                         </p>
                         {pricing.subLabel ? (
-                          <p className="text-[11px] font-bold text-[#0057FF] tabular-nums">
+                          <p className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
                             {pricing.subLabel}
                           </p>
                         ) : null}
                       </div>
                     </div>
 
-                    {/* ردیف اکشن‌های اصلی + دکمه کشویی جزئیات */}
-                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
+                    {/* ردیف اکشن‌های اصلی + پیش‌نمایش نمای هنرجو — دوتا در یک ردیف در موبایل */}
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setAcademyManagerWorkshopId(w.id)}
+                          data-testid={`manage-academy-btn-${w.id}`}
+                          className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                        >
+                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">محتوای دوره</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid={`preview-student-classroom-btn-${w.id}`}
+                          onClick={() => openStudentPreviewForWorkshop(w)}
+                          className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[#061138] dark:text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                          <span>نمای هنرجو</span>
+                        </button>
+
                         <button
                           type="button"
                           data-testid={`copy-workshop-link-${w.id}`}
                           onClick={() => void handleCopyShareLink(w)}
-                          className="h-8 px-3 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0057FF] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-[#EFF6FF] dark:bg-blue-950/50 hover:bg-[#DBEAFE] dark:hover:bg-blue-950/80 text-[#0057FF] dark:text-[#38BDF8] text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                         >
                           {copiedId === w.id ? (
-                            <Check className="w-3.5 h-3.5 text-[#059669]" />
+                            <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
                           ) : (
-                            <Copy className="w-3.5 h-3.5" />
+                            <Copy className="w-3.5 h-3.5 shrink-0" />
                           )}
                           <span>
-                            {copiedId === w.id ? 'کپی شد' : 'کپی لینک ثبت‌نام'}
+                            {copiedId === w.id ? 'کپی شد' : 'کپی لینک'}
                           </span>
                         </button>
 
                         <button
                           type="button"
-                          onClick={() => setAcademyManagerWorkshopId(w.id)}
-                          data-testid={`manage-academy-btn-${w.id}`}
-                          className="h-8 px-3 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          <BookOpen className="w-3.5 h-3.5" />
-                          <span>محتوای دوره و کلاس</span>
-                        </button>
-
-                        <button
-                          type="button"
                           onClick={() => openEditModal(w)}
-                          className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#061138] text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#061138] dark:text-white text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
                         >
-                          <Edit3 className="w-3.5 h-3.5 text-slate-500" />
+                          <Edit3 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                           <span>ویرایش</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedWorkshopFilterId(w.id);
-                            setActiveTab('attendees');
-                          }}
-                          className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors tabular-nums"
-                        >
-                          <Users className="w-3.5 h-3.5 text-slate-400" />
-                          <span>هنرجویان ({toPersianDigits(stats.registeredCount)})</span>
                         </button>
                       </div>
 
                       <button
                         type="button"
                         onClick={() => toggleCourseExpanded(w.id)}
-                        className="h-8 px-2.5 rounded-lg text-xs font-bold text-slate-500 hover:text-[#061138] hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                        className="h-8 px-2.5 rounded-lg text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-[#061138] dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer transition-colors"
                       >
-                        <span>{isExpanded ? 'بستن جزئیات' : 'جزئیات و تنظیمات'}</span>
+                        <span>
+                          {isExpanded ? 'بستن جزئیات' : 'جزئیات و تنظیمات'}
+                        </span>
                         {isExpanded ? (
                           <ChevronUp className="w-3.5 h-3.5" />
                         ) : (
@@ -913,10 +2834,10 @@ export const BusinessWorkshopsPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* بخش کشویی جزئیات تکمیلی و عملیات فرعی */}
+                  {/* بخش کشویی جزئیات تکمیلی */}
                   {isExpanded ? (
-                    <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3.5 sm:px-5 space-y-3 text-xs">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-slate-600">
+                    <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 px-4 py-3.5 sm:px-5 space-y-3 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-slate-600 dark:text-slate-300">
                         <div className="flex items-center gap-1.5">
                           <UserCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                           <span>مدرس: {w.instructorName}</span>
@@ -937,7 +2858,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
                       </div>
 
                       {w.installmentCount && w.installmentCount > 1 ? (
-                        <p className="text-[11px] text-slate-600">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
                           پرداخت اقساطی در {toPersianDigits(w.installmentCount)} مرحله
                           {w.secondInstallmentDateJalali
                             ? ` (قسط دوم: ${w.secondInstallmentDateJalali})`
@@ -949,29 +2870,55 @@ export const BusinessWorkshopsPage: React.FC = () => {
                       ) : null}
 
                       {w.syllabus ? (
-                        <p className="text-[11px] text-slate-600 leading-relaxed bg-white rounded-xl border border-slate-200/80 p-3">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 p-3">
                           {w.syllabus}
                         </p>
                       ) : null}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <Link
-                            to={directPath}
-                            className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#061138] text-[11px] font-bold inline-flex items-center gap-1"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>صفحه ثبت‌نام</span>
-                          </Link>
+                          {!isTestMode ? (
+                            <Link
+                              to={directPath}
+                              className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#061138] dark:text-white text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>صفحه ثبت‌نام</span>
+                            </Link>
+                          ) : null}
 
                           <button
                             type="button"
-                            onClick={() =>
-                              updateBusinessWorkshop(w.id, {
-                                isPublished: !w.isPublished,
-                              })
-                            }
-                            className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            onClick={() => {
+                              setSelectedWorkshopFilterId(w.id);
+                              setActiveTab('attendees');
+                            }}
+                            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tabular-nums"
+                          >
+                            <Users className="w-3.5 h-3.5 text-slate-400" />
+                            <span>
+                              هنرجویان ({toPersianDigits(stats.registeredCount)})
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isTestMode) {
+                                setTestWorkshops((prev) =>
+                                  prev.map((item) =>
+                                    item.id === w.id
+                                      ? { ...item, isPublished: !w.isPublished }
+                                      : item
+                                  )
+                                );
+                              } else {
+                                updateBusinessWorkshop(w.id, {
+                                  isPublished: !w.isPublished,
+                                });
+                              }
+                            }}
+                            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             {w.isPublished ? (
                               <>
@@ -989,8 +2936,16 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
                         <button
                           type="button"
-                          onClick={() => deleteBusinessWorkshop(w.id)}
-                          className="h-8 px-3 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          onClick={() => {
+                            if (isTestMode) {
+                              setTestWorkshops((prev) =>
+                                prev.filter((item) => item.id !== w.id)
+                              );
+                            } else {
+                              deleteBusinessWorkshop(w.id);
+                            }
+                          }}
+                          className="h-8 px-3 rounded-lg border border-rose-200 dark:border-rose-900/50 bg-white dark:bg-slate-900 hover:bg-rose-50 text-rose-600 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>حذف دوره</span>
@@ -1003,19 +2958,22 @@ export const BusinessWorkshopsPage: React.FC = () => {
             })}
           </div>
         )
-      ) : (
-        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-          <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <h2 className="text-xs sm:text-sm font-black text-[#061138]">
+      ) : null}
+
+      {/* تب ۲: هنرجویان */}
+      {activeTab === 'attendees' ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h2 className="text-xs sm:text-sm font-black text-[#061138] dark:text-white">
               ثبت‌نام‌ها و حضور هنرجویان ({toPersianDigits(filteredRegistrations.length)})
             </h2>
             <select
               value={selectedWorkshopFilterId}
               onChange={(e) => setSelectedWorkshopFilterId(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:outline-none"
+              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none"
             >
               <option value="ALL">همه دوره‌ها</option>
-              {bizWorkshops.map((w) => (
+              {effectiveWorkshops.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.title}
                 </option>
@@ -1024,13 +2982,13 @@ export const BusinessWorkshopsPage: React.FC = () => {
           </div>
 
           {filteredRegistrations.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
               هنوز هنرجویی ثبت‌نام نکرده است. لینک ثبت‌نام دوره را کپی و منتشر کنید.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredRegistrations.map((reg) => {
-                const workshop = bizWorkshops.find(
+                const workshop = effectiveWorkshops.find(
                   (w) => w.id === reg.workshopId
                 );
                 return (
@@ -1041,23 +2999,23 @@ export const BusinessWorkshopsPage: React.FC = () => {
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs sm:text-sm font-black text-[#061138]">
+                        <span className="text-xs sm:text-sm font-black text-[#061138] dark:text-white">
                           {reg.attendeeName}
                         </span>
                         <span
                           dir="ltr"
-                          className="text-xs font-semibold text-slate-500 tabular-nums"
+                          className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums"
                         >
                           {toPersianDigits(reg.attendeePhone)}
                         </span>
-                        <span className="text-slate-300">·</span>
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
                         <span
                           className={`text-[11px] font-bold tabular-nums ${
                             reg.paymentStatus === 'PAID'
-                              ? 'text-[#059669]'
+                              ? 'text-[#059669] dark:text-emerald-400'
                               : reg.paymentStatus === 'DEPOSIT_PAID'
-                                ? 'text-[#0057FF]'
-                                : 'text-slate-500'
+                                ? 'text-[#0057FF] dark:text-[#38BDF8]'
+                                : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
                           {reg.paymentStatus === 'PAID'
@@ -1067,12 +3025,12 @@ export const BusinessWorkshopsPage: React.FC = () => {
                               : 'ثبت‌نام رایگان'}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-500 truncate">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {workshop?.title || 'دوره'} · {reg.registeredAtJalali}
                         {reg.trackingCode ? ` · کد پیگیری: ${reg.trackingCode}` : ''}
                       </p>
                       {reg.notes ? (
-                        <p className="text-[11px] text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1 inline-block">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 rounded-lg px-2.5 py-1 inline-block">
                           {reg.notes}
                         </p>
                       ) : null}
@@ -1081,11 +3039,23 @@ export const BusinessWorkshopsPage: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => toggleWorkshopRegistrationAttended(reg.id)}
+                        onClick={() => {
+                          if (isTestMode) {
+                            setTestRegistrations((prev) =>
+                              prev.map((r) =>
+                                r.id === reg.id
+                                  ? { ...r, attended: !r.attended }
+                                  : r
+                              )
+                            );
+                          } else {
+                            toggleWorkshopRegistrationAttended(reg.id);
+                          }
+                        }}
                         className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                           reg.attended
                             ? 'bg-[#059669] text-white hover:bg-[#047857]'
-                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1095,11 +3065,30 @@ export const BusinessWorkshopsPage: React.FC = () => {
                       <button
                         type="button"
                         data-testid={`issue-certificate-btn-${reg.id}`}
-                        onClick={() => issueWorkshopCertificate(reg.id)}
+                        onClick={() => {
+                          if (isTestMode) {
+                            setTestRegistrations((prev) =>
+                              prev.map((r) =>
+                                r.id === reg.id
+                                  ? {
+                                      ...r,
+                                      certificateIssued: !r.certificateIssued,
+                                      certificateCode: r.certificateIssued
+                                        ? undefined
+                                        : 'TM-DEMO-2026',
+                                    }
+                                  : r
+                              )
+                            );
+                            showToast('وضعیت گواهینامه در حالت تست به‌روزرسانی شد ✓');
+                          } else {
+                            issueWorkshopCertificate(reg.id);
+                          }
+                        }}
                         className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                           reg.certificateIssued
                             ? 'bg-amber-500 text-white hover:bg-amber-600'
-                            : 'border border-slate-200 bg-white text-[#061138] hover:bg-slate-50'
+                            : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#061138] dark:text-white hover:bg-slate-50'
                         }`}
                       >
                         <Award className="w-3.5 h-3.5" />
@@ -1116,425 +3105,61 @@ export const BusinessWorkshopsPage: React.FC = () => {
             </div>
           )}
         </div>
-      )}
+      ) : null}
 
-      {/* مودال دو سطحی ساخت و ویرایش دوره */}
-      <Modal
-        isOpen={editorOpen}
-        onClose={() => setEditorOpen(false)}
-        title={editingWorkshopId ? 'ویرایش دوره آموزشی' : 'تعریف دوره یا ورکشاپ جدید'}
-        size="lg"
-      >
-        <form
-          onSubmit={handleSaveWorkshop}
-          data-testid="workshop-editor-form"
-          className="space-y-4"
-        >
-          {/* سطح ۱: فیلدهای ضروری */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1 sm:col-span-2">
-              <label className="block text-xs font-bold text-slate-700">
-                عنوان دوره یا ورکشاپ *
-              </label>
-              <input
-                type="text"
-                value={formState.title}
-                onChange={(e) =>
-                  setFormState((p) => ({ ...p, title: e.target.value }))
-                }
-                placeholder="مثلاً ورکشاپ تخصصی بالیاژ و آمبره"
-                data-testid="workshop-title-input"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-                required
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-700">
-                دسته‌بندی
-              </label>
-              <select
-                value={formState.category}
-                onChange={(e) =>
-                  setFormState((p) => ({ ...p, category: e.target.value }))
-                }
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-              >
-                {WORKSHOP_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-700">
-                شیوه برگزاری
-              </label>
-              <select
-                value={formState.mode}
-                onChange={(e) =>
-                  setFormState((p) => ({
-                    ...p,
-                    mode: e.target.value as WorkshopDeliveryMode,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-              >
-                <option value="IN_PERSON">حضوری</option>
-                <option value="ONLINE">آنلاین</option>
-                <option value="HYBRID">حضوری + آنلاین</option>
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-700">
-                تاریخ برگزاری
-              </label>
-              <input
-                type="text"
-                value={formState.dateJalali}
-                onChange={(e) =>
-                  setFormState((p) => ({ ...p, dateJalali: e.target.value }))
-                }
-                placeholder="۱۴۰۵/۰۹/۱۵"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-700">
-                ساعت برگزاری
-              </label>
-              <input
-                type="text"
-                value={formState.timeLabel}
-                onChange={(e) =>
-                  setFormState((p) => ({ ...p, timeLabel: e.target.value }))
-                }
-                placeholder="۱۰:۰۰ تا ۱۶:۰۰"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-1 sm:col-span-2">
-              <label className="block text-xs font-bold text-slate-700">
-                ظرفیت کل (نفر)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={500}
-                value={formState.capacity}
-                onChange={(e) =>
-                  setFormState((p) => ({ ...p, capacity: e.target.value }))
-                }
-                data-testid="workshop-capacity-input"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-[#061138] tabular-nums focus:border-[#0057FF] focus:bg-white focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* نوع و مبلغ شهریه */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
-            <label className="block text-xs font-extrabold text-[#061138]">
-              شیوه دریافت شهریه
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'PAID_DEPOSIT', label: 'پیش‌پرداخت' },
-                  { id: 'PAID_FULL', label: 'پرداخت کامل' },
-                  { id: 'FREE', label: 'رایگان' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() =>
-                    setFormState((p) => ({ ...p, pricingType: opt.id }))
-                  }
-                  className={`px-2.5 py-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
-                    formState.pricingType === opt.id
-                      ? 'border-[#0057FF] bg-[#EFF6FF] text-[#0057FF]'
-                      : 'border-slate-200 bg-white text-slate-600'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {formState.pricingType !== 'FREE' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-bold text-slate-700">
-                    شهریه کل دوره (تومان)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50000}
-                    value={formState.priceToman}
-                    onChange={(e) =>
-                      setFormState((p) => ({ ...p, priceToman: e.target.value }))
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-[#061138] tabular-nums focus:border-[#0057FF] focus:outline-none"
-                  />
-                </div>
-                {formState.pricingType === 'PAID_DEPOSIT' ? (
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      مبلغ پیش‌پرداخت آنلاین (تومان)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={50000}
-                      value={formState.depositToman}
-                      onChange={(e) =>
-                        setFormState((p) => ({
-                          ...p,
-                          depositToman: e.target.value,
-                        }))
-                      }
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-[#061138] tabular-nums focus:border-[#0057FF] focus:outline-none"
-                    />
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={formState.isPublished}
-              onChange={(e) =>
-                setFormState((p) => ({ ...p, isPublished: e.target.checked }))
-              }
-              className="rounded border-slate-300 text-[#0057FF]"
-            />
-            <span>انتشار در ویترین عمومی پروفایل</span>
-          </label>
-
-          {/* سطح ۲: بخش کشویی تنظیمات تکمیلی */}
-          <div className="rounded-xl border border-slate-200 overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowAdvancedModalFields((prev) => !prev)}
-              className="w-full px-3.5 py-2.5 bg-slate-50/70 flex items-center justify-between text-xs font-bold text-slate-700 hover:text-[#061138] cursor-pointer"
-            >
-              <span>تنظیمات تکمیلی (مدرس، اقساط، محل برگزاری، سرفصل و گواهی)</span>
-              {showAdvancedModalFields ? (
-                <ChevronUp className="w-4 h-4 text-slate-400" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-400" />
-              )}
-            </button>
-
-            {showAdvancedModalFields ? (
-              <div className="p-3.5 space-y-3 border-t border-slate-200 bg-white">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      نام مدرس
-                    </label>
-                    <input
-                      type="text"
-                      value={formState.instructorName}
-                      onChange={(e) =>
-                        setFormState((p) => ({
-                          ...p,
-                          instructorName: e.target.value,
-                        }))
-                      }
-                      placeholder="نام مدرس دوره"
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      مدت زمان
-                    </label>
-                    <input
-                      type="text"
-                      value={formState.durationLabel}
-                      onChange={(e) =>
-                        setFormState((p) => ({
-                          ...p,
-                          durationLabel: e.target.value,
-                        }))
-                      }
-                      placeholder="۱ روزه (۶ ساعت)"
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      سطح دوره
-                    </label>
-                    <select
-                      value={formState.level}
-                      onChange={(e) =>
-                        setFormState((p) => ({
-                          ...p,
-                          level: e.target.value as WorkshopLevel,
-                        }))
-                      }
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-                    >
-                      <option value="ALL">همه سطوح</option>
-                      <option value="BEGINNER">مقدماتی</option>
-                      <option value="INTERMEDIATE">متوسط</option>
-                      <option value="ADVANCED">پیشرفته</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      نشانی یا بستر آنلاین
-                    </label>
-                    <input
-                      type="text"
-                      value={formState.locationText}
-                      onChange={(e) =>
-                        setFormState((p) => ({
-                          ...p,
-                          locationText: e.target.value,
-                        }))
-                      }
-                      placeholder="نشانی سالن یا لینک کلاس"
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                {formState.pricingType === 'PAID_DEPOSIT' ? (
-                  <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-[#061138]">
-                        تقسیط مابقی شهریه
-                      </span>
-                      <div className="inline-flex items-center gap-1 bg-slate-50 p-0.5 rounded-lg border border-slate-200">
-                        {([1, 2, 3] as const).map((cnt) => (
-                          <button
-                            key={cnt}
-                            type="button"
-                            onClick={() =>
-                              setFormState((p) => ({
-                                ...p,
-                                installmentCount: cnt,
-                              }))
-                            }
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
-                              formState.installmentCount === cnt
-                                ? 'bg-[#0057FF] text-white'
-                                : 'text-slate-600 hover:text-[#061138]'
-                            }`}
-                          >
-                            {cnt === 1 ? 'یکجا' : `${toPersianDigits(cnt)} مرحله`}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {formState.installmentCount >= 2 ? (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <input
-                          type="text"
-                          value={formState.secondInstallmentDateJalali}
-                          onChange={(e) =>
-                            setFormState((p) => ({
-                              ...p,
-                              secondInstallmentDateJalali: e.target.value,
-                            }))
-                          }
-                          placeholder="سررسید قسط دوم (مثلاً ۱۴۰۵/۱۰/۰۱)"
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-                        />
-                        {formState.installmentCount === 3 ? (
-                          <input
-                            type="text"
-                            value={formState.thirdInstallmentDateJalali}
-                            onChange={(e) =>
-                              setFormState((p) => ({
-                                ...p,
-                                thirdInstallmentDateJalali: e.target.value,
-                              }))
-                            }
-                            placeholder="سررسید قسط سوم (مثلاً ۱۴۰۵/۱۰/۲۰)"
-                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-                          />
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-bold text-slate-700">
-                    سرفصل‌ها و توضیحات دوره
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={formState.syllabus}
-                    onChange={(e) =>
-                      setFormState((p) => ({ ...p, syllabus: e.target.value }))
-                    }
-                    placeholder="سرفصل‌های آموزشی، پیش‌نیازها و ابزار مورد نیاز..."
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-[#061138] focus:border-[#0057FF] focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={formState.certificateIncluded}
-                    onChange={(e) =>
-                      setFormState((p) => ({
-                        ...p,
-                        certificateIncluded: e.target.checked,
-                      }))
-                    }
-                    className="rounded border-slate-300 text-[#0057FF]"
-                  />
-                  <span>ارائه گواهی‌نامه پایان دوره</span>
-                </label>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() => setEditorOpen(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-600 text-xs font-bold cursor-pointer hover:bg-slate-50"
-            >
-              انصراف
-            </button>
-            <button
-              type="submit"
-              data-testid="workshop-save-submit-btn"
-              className="px-5 py-2.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold cursor-pointer transition-colors"
-            >
-              {editingWorkshopId ? 'ذخیره تغییرات' : 'ثبت دوره'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-
+      {/* پنجره مدیریت محتوا، ویدیوها، پرسش و پاسخ، تمرین‌ها و اقساط */}
       <WorkshopAcademyManagerModal
         isOpen={Boolean(academyManagerWorkshopId)}
         onClose={() => setAcademyManagerWorkshopId(null)}
         workshop={
-          bizWorkshops.find((w) => w.id === academyManagerWorkshopId) || null
+          effectiveWorkshops.find((w) => w.id === academyManagerWorkshopId) ||
+          null
         }
-        registrations={bizRegistrations}
-        onSaveAcademyConfig={updateWorkshopAcademyConfig}
-        onReviewHomework={reviewWorkshopHomework}
-        onUpdateRegistrationAdmin={updateWorkshopRegistrationAdmin}
-        onSendInstallmentReminderSms={sendWorkshopInstallmentReminderSms}
+        registrations={effectiveRegistrations}
+        onSaveAcademyConfig={handleSaveAcademyConfigEffective}
+        onReviewHomework={handleReviewHomeworkEffective}
+        onAnswerLessonQuestion={handleAnswerLessonQuestionEffective}
+        onPreviewStudentView={(previewWs) => {
+          openStudentPreviewForWorkshop(previewWs);
+        }}
+        onUpdateRegistrationAdmin={handleUpdateRegAdminEffective}
+        onSendInstallmentReminderSms={handleRemindInstallmentEffective}
+      />
+
+      {/* پنجره پیش‌نمایش دقیق کلاس درس از نگاه هنرجو */}
+      <WorkshopClassroomModal
+        isOpen={Boolean(studentPreviewWorkshop && studentPreviewRegistration)}
+        onClose={() => setStudentPreviewWorkshop(null)}
+        workshop={studentPreviewWorkshop}
+        registration={studentPreviewRegistration}
+        businessName={biz.name}
+        businessSlug={biz.slug}
+        dataMode="mock"
+        isPreviewMode={true}
+        onVerifyAccess={async () => null}
+        onToggleLessonDone={async (_regId, lessonId) => {
+          setPreviewDoneLessonIds((prev) =>
+            prev.includes(lessonId)
+              ? prev.filter((id) => id !== lessonId)
+              : [...prev, lessonId]
+          );
+        }}
+        onToggleToolChecked={async (_regId, toolId) => {
+          setPreviewCheckedToolIds((prev) =>
+            prev.includes(toolId)
+              ? prev.filter((id) => id !== toolId)
+              : [...prev, toolId]
+          );
+        }}
+        onSubmitHomework={async () => {
+          showToast('در نمای واقعی هنرجو، تمرین برای مدرس ارسال می‌شود ✓');
+          return studentPreviewRegistration;
+        }}
+        onPayInstallmentMock={async () => {
+          showToast('در نمای واقعی هنرجو، به درگاه پرداخت زیبال هدایت می‌شود ✓');
+          return studentPreviewRegistration;
+        }}
+        onNotify={showToast}
       />
     </div>
   );
