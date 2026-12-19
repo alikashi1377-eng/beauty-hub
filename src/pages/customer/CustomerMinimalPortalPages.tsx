@@ -12,12 +12,16 @@ import {
   CreditCard,
   GraduationCap,
   Heart,
+  LocateFixed,
   Lock,
   MapPin,
   PlayCircle,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Star,
+  Store,
+  X,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoIconMark, TimetoLogo } from '../../components/ui/TimetoLogo';
@@ -73,6 +77,21 @@ import { formatPriceToman, toPersianDigits } from '../../utils/formatters';
 import { AppointmentStatus } from '../../types';
 import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import { isAutoPreviewDemoUser } from '../../utils/landingRedirectLogic';
+import { useUserLocation } from '../../hooks/useUserLocation';
+import {
+  CityPickerModal,
+  CitySelectorPill,
+} from '../../components/common/CityPickerModal';
+import {
+  extractActiveCitiesWithCounts,
+  formatDistancePersian,
+  isBusinessOpenToday,
+  isWorkshopVisibleForCity,
+  matchesSelectedCity,
+  resolveBusinessDistanceKm,
+  sortBusinessesByDistance,
+  WorkshopDeliveryFilter,
+} from '../../utils/locationGeoLogic';
 import { useCustomerTheme } from '../../utils/customerTheme';
 import { getSavedSessionToken } from '../../services/apiClient';
 
@@ -162,6 +181,93 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
   useEffect(() => {
     setCategorySearch(rawQueryParam);
   }, [rawQueryParam]);
+
+  const {
+    selectedCity,
+    hasExplicitChoice,
+    gpsPromptDismissed,
+    userCoords,
+    gpsStatus,
+    selectCity,
+    dismissGpsPrompt,
+    requestGpsLocation,
+  } = useUserLocation();
+  const [cityPickerOpen, setCityPickerOpen] = useState(false);
+  const [sortByNearest, setSortByNearest] = useState(false);
+  const [sortByTopRated, setSortByTopRated] = useState(false);
+  const [openTodayOnly, setOpenTodayOnly] = useState(false);
+  const [hasDiscountOnly, setHasDiscountOnly] = useState(false);
+  const [categoryFiltersOpen, setCategoryFiltersOpen] = useState(false);
+  const [workshopDeliveryFilter, setWorkshopDeliveryFilter] =
+    useState<WorkshopDeliveryFilter>('ALL');
+
+  const activeCategoryFiltersCount = useMemo(() => {
+    let count = 0;
+    if (selectedCity && selectedCity !== 'ALL') count += 1;
+    if (sortByTopRated) count += 1;
+    if (activeCategoryMeta?.id === 'workshops') {
+      if (workshopDeliveryFilter !== 'ALL') count += 1;
+    } else {
+      if (sortByNearest) count += 1;
+      if (openTodayOnly) count += 1;
+      if (hasDiscountOnly) count += 1;
+    }
+    return count;
+  }, [
+    selectedCity,
+    sortByTopRated,
+    activeCategoryMeta?.id,
+    workshopDeliveryFilter,
+    sortByNearest,
+    openTodayOnly,
+    hasDiscountOnly,
+  ]);
+
+  const activeCitiesList = useMemo(
+    () => extractActiveCitiesWithCounts(businesses),
+    [businesses]
+  );
+
+  const selectedCityBusinessCount = useMemo(() => {
+    if (!selectedCity || selectedCity === 'ALL') return businesses.length;
+    return businesses.filter((b) => matchesSelectedCity(b.city, selectedCity))
+      .length;
+  }, [businesses, selectedCity]);
+
+  const handleRequestNearestSort = async () => {
+    if (sortByNearest) {
+      setSortByNearest(false);
+      return;
+    }
+    if (userCoords) {
+      setSortByTopRated(false);
+      setSortByNearest(true);
+      return;
+    }
+    const res = await requestGpsLocation({ autoSelectCity: !hasExplicitChoice });
+    if (res.status === 'granted') {
+      setSortByTopRated(false);
+      setSortByNearest(true);
+      showToast(
+        res.city
+          ? `موقعیت شما تشخیص داده شد (${res.city})؛ لیست بر اساس نزدیکی مرتب شد.`
+          : 'مراکز بر اساس نزدیکی به شما مرتب شدند.',
+        'success'
+      );
+    } else if (res.message) {
+      showToast(res.message, 'warning');
+    }
+  };
+
+  const handleInitialGpsDetect = async () => {
+    const res = await requestGpsLocation({ autoSelectCity: true });
+    if (res.status === 'granted' && res.city) {
+      showToast(`شهر شما به‌صورت خودکار روی «${res.city}» تنظیم شد.`, 'success');
+    } else if (res.message) {
+      showToast(res.message, 'warning');
+    }
+  };
+
   const [tourOpen, setTourOpen] = useState(false);
   const [tourIndex, setTourIndex] = useState(0);
   const [notifCardHidden, setNotifCardHidden] = useState(() => {
@@ -296,23 +402,75 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
 
   const matchedBusinesses = useMemo(() => {
     if (!activeCategoryMeta) return [];
-    return filterBusinessesByCustomerCategory(
+    const base = filterBusinessesByCustomerCategory(
       businesses,
       services,
       activeCategoryMeta.id,
       categorySearch,
-      workshops
+      workshops,
+      {
+        selectedCity,
+        workshopDeliveryFilter,
+      }
     );
-  }, [activeCategoryMeta, businesses, services, categorySearch, workshops]);
 
-  const groupedStories = useMemo(
-    () =>
-      groupActiveBusinessStories({
-        stories: businessStories || [],
-        businesses,
-      }),
-    [businessStories, businesses]
-  );
+    const refined = base.filter((biz) => {
+      if (activeCategoryMeta.id !== 'workshops') {
+        if (openTodayOnly && !isBusinessOpenToday(biz)) return false;
+        if (hasDiscountOnly) {
+          const hasPromo = services.some(
+            (s) =>
+              s.businessId === biz.id &&
+              s.isActive !== false &&
+              ((s.packageIncludes?.length ?? 0) > 0 ||
+                s.title.includes('پکیج') ||
+                s.title.includes('تخفیف') ||
+                s.title.includes('جشنواره') ||
+                (s.description || '').includes('تخفیف'))
+          );
+          if (!hasPromo) return false;
+        }
+      }
+      return true;
+    });
+
+    if (sortByNearest && userCoords) {
+      return sortBusinessesByDistance(refined, userCoords);
+    }
+    if (sortByTopRated) {
+      return [...refined].sort((a, b) => {
+        const ra = (a.reviewCount || 0) > 0 ? Number(a.rating || 0) : -1;
+        const rb = (b.reviewCount || 0) > 0 ? Number(b.rating || 0) : -1;
+        if (rb !== ra) return rb - ra;
+        return (b.reviewCount || 0) - (a.reviewCount || 0);
+      });
+    }
+    return refined;
+  }, [
+    activeCategoryMeta,
+    businesses,
+    services,
+    categorySearch,
+    workshops,
+    selectedCity,
+    workshopDeliveryFilter,
+    openTodayOnly,
+    hasDiscountOnly,
+    sortByNearest,
+    sortByTopRated,
+    userCoords,
+  ]);
+
+  const groupedStories = useMemo(() => {
+    const cityBusinesses =
+      !selectedCity || selectedCity === 'ALL'
+        ? businesses
+        : businesses.filter((b) => matchesSelectedCity(b.city, selectedCity));
+    return groupActiveBusinessStories({
+      stories: businessStories || [],
+      businesses: cityBusinesses,
+    });
+  }, [businessStories, businesses, selectedCity]);
 
   const selectedStoryGroup = useMemo(
     () =>
@@ -357,7 +515,73 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
 
         {!activeCategoryMeta ? (
           /* نمای اصلی داشبورد مشتری */
-          <div className="space-y-6">
+          <div className="space-y-5">
+            {/* نوار انتخاب سریع شهر در بالای داشبورد */}
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <CitySelectorPill
+                selectedCity={selectedCity}
+                hasCoords={Boolean(userCoords)}
+                onClick={() => setCityPickerOpen(true)}
+                testId="customer-dashboard-city-pill"
+              />
+              <button
+                type="button"
+                onClick={() => void handleInitialGpsDetect()}
+                disabled={gpsStatus === 'loading'}
+                className="h-9 px-3 rounded-full bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 hover:border-[#0057FF]/45 text-[11px] font-bold text-[#475569] dark:text-slate-300 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+              >
+                <LocateFixed
+                  className={`w-3.5 h-3.5 ${
+                    userCoords
+                      ? 'text-emerald-500'
+                      : 'text-[#0057FF] dark:text-[#38BDF8]'
+                  }`}
+                />
+                <span>
+                  {gpsStatus === 'loading'
+                    ? 'در حال تشخیص...'
+                    : userCoords
+                      ? 'موقعیت فعال'
+                      : 'تشخیص موقعیت'}
+                </span>
+              </button>
+            </div>
+
+            {/* پیشنهاد غیرمزاحم تشخیص شهر در اولین ورود */}
+            {!hasExplicitChoice && !gpsPromptDismissed ? (
+              <div
+                data-testid="customer-gps-onboarding-prompt"
+                className="bg-white dark:bg-slate-900 rounded-[18px] border border-[#DBEAFE] dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-[0_6px_18px_-14px_rgba(0,87,255,0.18)]"
+              >
+                <div className="min-w-0 text-right">
+                  <p className="text-[11.5px] font-black text-[#061138] dark:text-white truncate">
+                    سالن‌های نزدیک خودت رو ببین
+                  </p>
+                  <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 truncate">
+                    با اجازه موقعیت مکانی، فقط مراکز شهر خودت نمایش داده می‌شوند
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={gpsStatus === 'loading'}
+                    onClick={() => void handleInitialGpsDetect()}
+                    className="px-3 py-1.5 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] font-extrabold cursor-pointer transition-colors disabled:opacity-60"
+                  >
+                    تشخیص
+                  </button>
+                  <button
+                    type="button"
+                    onClick={dismissGpsPrompt}
+                    aria-label="بستن پیشنهاد موقعیت"
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-[#94A3B8] hover:bg-[#F1F5F9] dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {/* اسلایدر ۳ مرحله‌ای بنر برند تایم تو با لوگو و نام برند در بالا سمت چپ */}
             <CustomerHeroSlider
               onSelectWorkshops={() => handleSelectCategory('workshops')}
@@ -424,7 +648,7 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                   data-testid={`customer-cat-tile-${category.id}`}
                   className="group flex flex-col items-center gap-2 text-center cursor-pointer focus:outline-none"
                 >
-                  <div className="w-[78px] h-[78px] sm:w-[84px] sm:h-[84px] rounded-[22px] bg-white border border-[#E2E8F0] dark:border-slate-700 group-hover:border-[#0057FF]/45 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_24px_-10px_rgba(0,87,255,0.2)] p-2 transition-all overflow-hidden flex items-center justify-center">
+                  <div className="w-[78px] h-[78px] sm:w-[84px] sm:h-[84px] rounded-[22px] bg-white border border-[#E6EEF8] dark:border-slate-700 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] group-hover:border-[#0057FF]/45 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.22),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] p-2 transition-all overflow-hidden flex items-center justify-center">
                     <CustomerCategory3DIcon
                       categoryId={category.id}
                       alt={category.title}
@@ -547,35 +771,164 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <div
-                aria-label="تایم تو"
-                className="relative w-9 h-9 shrink-0 flex items-center justify-center"
-              >
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-0 rounded-xl bg-[#00D4FF]/25 blur-[6px] animate-timeto-aura-breathe pointer-events-none"
-                />
-                <div className="relative w-9 h-9 rounded-xl overflow-hidden animate-timeto-core-breathe">
-                  <TimetoIconMark size="sm" />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-timeto-core-shimmer"
-                  />
+              <div className="flex items-center gap-2 shrink-0">
+                <div
+                  aria-label="تایم تو"
+                  className="relative w-8 h-8 shrink-0 flex items-center justify-center"
+                >
+                  <div className="relative w-8 h-8 rounded-xl overflow-hidden">
+                    <TimetoIconMark size="sm" />
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* جستجوی سریع در همین دسته‌بندی */}
-            <div className="relative">
-              <Search className="w-4 h-4 text-[#94A3B8] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={categorySearch}
-                onChange={(e) => setCategorySearch(e.target.value)}
-                placeholder={`جستجو در ${activeCategoryMeta.title} (نام سالن، محله یا خدمت)...`}
-                data-testid="customer-cat-search-input"
-                className="timeto-compact-search-input w-full h-11 pr-9 pl-3 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5ECF6] dark:border-slate-800 focus:border-[#0057FF] text-[11.5px] placeholder:text-[11px] font-medium text-[#061138] dark:text-white placeholder:text-[#94A3B8] focus:outline-none transition-colors"
-              />
+            {/* جستجوی سریع همراه با آیکون فیلتر منیمال و پنل بازشونده */}
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#94A3B8] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={categorySearch}
+                  onChange={(e) => setCategorySearch(e.target.value)}
+                  placeholder={`جستجو در ${activeCategoryMeta.title} (نام سالن، محله یا خدمت)...`}
+                  data-testid="customer-cat-search-input"
+                  className="timeto-compact-search-input w-full h-11 pr-9 pl-12 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5ECF6] dark:border-slate-800 focus:border-[#0057FF] text-[11.5px] placeholder:text-[11px] font-medium text-[#061138] dark:text-white placeholder:text-[#94A3B8] focus:outline-none transition-colors"
+                />
+                <button
+                  type="button"
+                  aria-label="نمایش فیلترها"
+                  aria-expanded={categoryFiltersOpen}
+                  onClick={() => setCategoryFiltersOpen((v) => !v)}
+                  data-testid="customer-cat-filter-toggle-btn"
+                  className={`absolute left-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-xl inline-flex items-center justify-center transition-colors cursor-pointer ${
+                    categoryFiltersOpen || activeCategoryFiltersCount > 0
+                      ? 'bg-[#0057FF] text-white'
+                      : 'bg-[#F1F5F9] dark:bg-slate-800 text-[#475569] dark:text-slate-300 hover:bg-[#E2E8F0] dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-4 h-4" />
+                  {activeCategoryFiltersCount > 0 && !categoryFiltersOpen ? (
+                    <span className="absolute -top-1 -left-1 min-w-[16px] h-4 px-1 rounded-full bg-[#061138] dark:bg-white text-white dark:text-[#061138] text-[9.5px] font-black flex items-center justify-center tabular-nums">
+                      {toPersianDigits(activeCategoryFiltersCount)}
+                    </span>
+                  ) : null}
+                </button>
+              </div>
+
+              {categoryFiltersOpen ? (
+                <div
+                  data-testid="customer-cat-filters-panel"
+                  className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5ECF6] dark:border-slate-800 p-2.5 shadow-[0_6px_16px_-10px_rgba(6,17,56,0.10)] flex flex-wrap items-center gap-2"
+                >
+                  <CitySelectorPill
+                    selectedCity={selectedCity}
+                    hasCoords={Boolean(userCoords)}
+                    compact
+                    onClick={() => setCityPickerOpen(true)}
+                    testId="customer-cat-city-pill"
+                  />
+
+                  {activeCategoryMeta.id === 'workshops' ? (
+                    (
+                      [
+                        { id: 'ALL', label: 'همه دوره‌ها' },
+                        { id: 'ONLINE', label: 'آنلاین (سراسری)' },
+                        {
+                          id: 'IN_PERSON',
+                          label:
+                            selectedCity && selectedCity !== 'ALL'
+                              ? `حضوری (${selectedCity})`
+                              : 'حضوری',
+                        },
+                        { id: 'HYBRID', label: 'ترکیبی' },
+                      ] as const
+                    ).map((modeOpt) => {
+                      const active = workshopDeliveryFilter === modeOpt.id;
+                      return (
+                        <button
+                          key={modeOpt.id}
+                          type="button"
+                          onClick={() => setWorkshopDeliveryFilter(modeOpt.id)}
+                          data-testid={`customer-workshop-mode-filter-${modeOpt.id}`}
+                          className={`h-8 px-3 rounded-full text-[11px] font-extrabold whitespace-nowrap transition-colors cursor-pointer shrink-0 border ${
+                            active
+                              ? 'bg-[#0057FF] border-[#0057FF] text-white'
+                              : 'bg-white dark:bg-slate-900 border-[#E2E8F0] dark:border-slate-700 text-[#475569] dark:text-slate-300'
+                          }`}
+                        >
+                          {modeOpt.label}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={gpsStatus === 'loading'}
+                        onClick={() => void handleRequestNearestSort()}
+                        data-testid="customer-filter-nearest-btn"
+                        className={`h-8 px-3 rounded-full text-[11px] font-extrabold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 border ${
+                          sortByNearest
+                            ? 'bg-[#0057FF] border-[#0057FF] text-white'
+                            : 'bg-white dark:bg-slate-900 border-[#E2E8F0] dark:border-slate-700 text-[#475569] dark:text-slate-300'
+                        }`}
+                      >
+                        <LocateFixed className="w-3.5 h-3.5" />
+                        <span>
+                          {gpsStatus === 'loading'
+                            ? 'در حال یافتن...'
+                            : 'نزدیک‌ترین'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOpenTodayOnly((v) => !v)}
+                        data-testid="customer-filter-open-today-btn"
+                        className={`h-8 px-3 rounded-full text-[11px] font-extrabold whitespace-nowrap transition-colors cursor-pointer shrink-0 border ${
+                          openTodayOnly
+                            ? 'bg-[#061138] dark:bg-[#0057FF] border-[#061138] dark:border-[#0057FF] text-white'
+                            : 'bg-white dark:bg-slate-900 border-[#E2E8F0] dark:border-slate-700 text-[#475569] dark:text-slate-300'
+                        }`}
+                      >
+                        امروز باز
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHasDiscountOnly((v) => !v)}
+                        data-testid="customer-filter-discount-btn"
+                        className={`h-8 px-3 rounded-full text-[11px] font-extrabold whitespace-nowrap transition-colors cursor-pointer shrink-0 border ${
+                          hasDiscountOnly
+                            ? 'bg-[#061138] dark:bg-[#0057FF] border-[#061138] dark:border-[#0057FF] text-white'
+                            : 'bg-white dark:bg-slate-900 border-[#E2E8F0] dark:border-slate-700 text-[#475569] dark:text-slate-300'
+                        }`}
+                      >
+                        دارای تخفیف و پکیج
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSortByTopRated((v) => {
+                        const next = !v;
+                        if (next) setSortByNearest(false);
+                        return next;
+                      });
+                    }}
+                    data-testid="customer-filter-top-rated-btn"
+                    className={`h-8 px-3 rounded-full text-[11px] font-extrabold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 border ${
+                      sortByTopRated
+                        ? 'bg-[#061138] dark:bg-[#0057FF] border-[#061138] dark:border-[#0057FF] text-white'
+                        : 'bg-white dark:bg-slate-900 border-[#E2E8F0] dark:border-slate-700 text-[#475569] dark:text-slate-300'
+                    }`}
+                  >
+                    <Star className="w-3.5 h-3.5" />
+                    <span>بیشترین امتیاز</span>
+                  </button>
+                </div>
+              ) : null}
             </div>
 
             {/* سوییچر سریع بین دسته‌بندی‌ها */}
@@ -613,13 +966,24 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                     biz.slug,
                     services
                   );
-                  const bizPublicWorkshops = getPublicVisibleWorkshopsForBusiness({
+                  const rawBizPublicWorkshops = getPublicVisibleWorkshopsForBusiness({
                     business: biz,
                     workshops,
                   });
-                  const primaryWorkshop = bizPublicWorkshops[0] || null;
                   const isWorkshopsCategory =
                     activeCategoryMeta.id === 'workshops';
+                  const bizPublicWorkshops = isWorkshopsCategory
+                    ? rawBizPublicWorkshops.filter((ws) =>
+                        isWorkshopVisibleForCity(
+                          ws,
+                          biz.city,
+                          selectedCity,
+                          workshopDeliveryFilter
+                        )
+                      )
+                    : rawBizPublicWorkshops;
+                  const primaryWorkshop = bizPublicWorkshops[0] || null;
+                  const bizDistanceKm = resolveBusinessDistanceKm(biz, userCoords);
                   const isFav = favoriteBusinessIds.includes(biz.id);
                   const minimalBookingHref = `/me/book/${biz.slug}`;
                   const minimalWorkshopsHubHref = `/me/book/${biz.slug}?tab=workshops`;
@@ -699,6 +1063,14 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                               {biz.city}
                               {biz.neighborhood ? ` · ${biz.neighborhood}` : ''}
                             </span>
+                            {bizDistanceKm !== null ? (
+                              <span
+                                data-testid={`customer-biz-distance-${biz.slug}`}
+                                className="inline-flex items-center gap-0.5 font-extrabold text-[#0057FF] dark:text-[#38BDF8] tabular-nums"
+                              >
+                                {formatDistancePersian(bizDistanceKm)}
+                              </span>
+                            ) : null}
                             {(() => {
                               const bizReviewCount = reviews.filter(
                                 (r) =>
@@ -876,31 +1248,95 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
                 })}
               </div>
             ) : (
-              <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 px-6 py-10 text-center space-y-3">
+              <div
+                data-testid="customer-empty-city-state"
+                className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 px-6 py-9 text-center space-y-3.5"
+              >
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-[#EEF3FA] dark:bg-slate-800 text-[#0057FF] flex items-center justify-center">
                   <Sparkles className="w-5 h-5" />
                 </div>
                 <p className="text-sm font-black text-[#061138] dark:text-white">
-                  هنوز کسب‌وکاری در این دسته پیدا نشد
+                  {selectedCity &&
+                  selectedCity !== 'ALL' &&
+                  selectedCityBusinessCount === 0 &&
+                  activeCategoryMeta.id !== 'workshops'
+                    ? `هنوز در شهر ${selectedCity} مرکز فعالی ثبت نشده است`
+                    : 'نتیجه‌ای با این فیلترها پیدا نشد'}
                 </p>
                 <p className="text-xs text-[#64748B] dark:text-slate-400 leading-6">
-                  {categorySearch.trim()
-                    ? 'عبارت جستجو را تغییر دهید یا فیلتر را پاک کنید.'
-                    : 'می‌توانید سایر دسته‌بندی‌های خدمات را در داشبورد بررسی کنید.'}
+                  {selectedCity &&
+                  selectedCity !== 'ALL' &&
+                  selectedCityBusinessCount === 0 &&
+                  activeCategoryMeta.id !== 'workshops'
+                    ? 'می‌توانید دوره‌های آنلاین کل کشور را ببینید یا به یکی از شهرهای فعال بروید.'
+                    : 'عبارت جستجو را تغییر دهید یا فیلترهای فعال را پاک کنید.'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() =>
-                    categorySearch.trim()
-                      ? setCategorySearch('')
-                      : handleBackToDashboard()
-                  }
-                  className="px-5 py-2.5 rounded-[10px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0057FF] text-white text-xs font-extrabold transition-colors cursor-pointer"
-                >
-                  {categorySearch.trim()
-                    ? 'پاک کردن جستجو'
-                    : 'بازگشت به دسته‌بندی‌ها'}
-                </button>
+
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {openTodayOnly ||
+                  hasDiscountOnly ||
+                  sortByTopRated ||
+                  sortByNearest ||
+                  categorySearch.trim() ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenTodayOnly(false);
+                        setHasDiscountOnly(false);
+                        setSortByTopRated(false);
+                        setSortByNearest(false);
+                        setCategorySearch('');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#EEF3FA] dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      پاک کردن فیلترها
+                    </button>
+                  ) : null}
+                  {activeCategoryMeta.id !== 'workshops' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWorkshopDeliveryFilter('ONLINE');
+                        handleSelectCategory('workshops');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      دوره‌های آنلاین کل کشور
+                    </button>
+                  ) : null}
+                  {selectedCity && selectedCity !== 'ALL' && selectedCityBusinessCount === 0 ? (
+                    <Link
+                      to="/business/register"
+                      className="px-4 py-2 rounded-xl bg-[#061138] dark:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                    >
+                      <Store className="w-3.5 h-3.5" />
+                      <span>سالن‌دار این شهر هستید؟ ثبت رایگان</span>
+                    </Link>
+                  ) : null}
+                </div>
+
+                {activeCitiesList.length > 0 &&
+                selectedCity &&
+                selectedCity !== 'ALL' &&
+                selectedCityBusinessCount === 0 ? (
+                  <div className="pt-2 border-t border-[#F1F5F9] dark:border-slate-800 space-y-2">
+                    <p className="text-[11px] font-bold text-[#64748B] dark:text-slate-400">
+                      شهرهای دارای مرکز فعال:
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      {activeCitiesList.slice(0, 5).map((c) => (
+                        <button
+                          key={c.name}
+                          type="button"
+                          onClick={() => selectCity(c.name)}
+                          className="px-3 py-1.5 rounded-full bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 text-[11px] font-bold text-[#061138] dark:text-slate-200 hover:border-[#0057FF] cursor-pointer"
+                        >
+                          {c.name} ({toPersianDigits(c.count)})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -993,6 +1429,29 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
           setGuestGateAction(null);
           navigate(href);
         }}
+      />
+
+      <CityPickerModal
+        isOpen={cityPickerOpen}
+        onClose={() => setCityPickerOpen(false)}
+        selectedCity={selectedCity}
+        businesses={businesses}
+        onSelectCity={(city) => {
+          selectCity(city);
+          if (city && city !== 'ALL') {
+            showToast(`شهر فعال روی «${city}» تنظیم شد.`, 'info');
+          } else {
+            showToast('مراکز همه شهرهای فعال نمایش داده می‌شوند.', 'info');
+          }
+        }}
+        onRequestGps={async () => {
+          const res = await requestGpsLocation({ autoSelectCity: true });
+          if (res.status === 'granted' && res.city) {
+            showToast(`شهر شما به‌صورت خودکار روی «${res.city}» تنظیم شد.`, 'success');
+          }
+          return res;
+        }}
+        gpsLoading={gpsStatus === 'loading'}
       />
 
       <CustomerMinimalBottomNav />

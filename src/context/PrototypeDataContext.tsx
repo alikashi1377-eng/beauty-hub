@@ -13619,6 +13619,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         discountCodeId: undefined,
         discountAmountToman: undefined,
         flashOfferToken: undefined,
+        holdToken: undefined,
+        holdExpiresAtMs: undefined,
       }));
       showToast(toastText);
       return finalizedItem;
@@ -13671,6 +13673,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           paymentMethod: paymentMeta?.paymentMethod,
           paymentTrackingCode: paymentMeta?.paymentTrackingCode,
           flashOfferToken: effectiveDraft.flashOfferToken,
+          holdToken: effectiveDraft.holdToken,
         });
         return finalizePersistedAppointmentLocally(
           res.item,

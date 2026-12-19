@@ -108,6 +108,14 @@ import {
   sanitizeCourseMediaUrl,
 } from '../../src/utils/workshopLogic';
 import type { BlockedTimeSlotItem } from '../../src/types';
+import {
+  createSlotConflictError,
+  findSlotWindowConflict,
+  generateSlotHoldToken,
+  SLOT_HOLD_TTL_MINUTES,
+  SLOT_HOLD_TTL_MS,
+  type ActiveSlotWindow,
+} from '../services/slotHoldLogic';
 
 export type VisualTheme = 'rose' | 'slate' | 'emerald' | 'violet';
 
@@ -420,8 +428,7 @@ export async function buildMergedRegisteredUsersList(
     await client.query(`
       UPDATE users
       SET default_city = 'اصفهان'
-      WHERE default_city = 'تهران'
-         OR default_city IS NULL
+      WHERE default_city IS NULL
          OR TRIM(default_city) = ''
     `);
   } catch {
@@ -534,9 +541,8 @@ export async function buildMergedRegisteredUsersList(
         (bizTitle ? `مدیریت ${bizTitle}` : undefined) ||
         'کاربر تایم تو';
 
-      const rawCity = String(ov?.city || reg?.city || r.city || 'اصفهان').trim();
-      const resolvedCity =
-        !rawCity || rawCity === 'تهران' ? (ov?.city === 'تهران' ? 'تهران' : 'اصفهان') : rawCity;
+      const rawCity = String(ov?.city || reg?.city || r.city || '').trim();
+      const resolvedCity = rawCity || 'اصفهان';
 
       byPhone.set(cleanPhone, {
         id: String(r.id),
@@ -676,12 +682,9 @@ export async function buildMergedRegisteredUsersList(
       customerNameByPhone.get(cleanPhone) ||
       'کاربر تایم تو';
     const rawCityCandidate = String(
-      ov?.city || acc?.city || existing?.city || 'اصفهان'
+      ov?.city || acc?.city || existing?.city || ''
     ).trim();
-    const safeCityCandidate =
-      !rawCityCandidate || (rawCityCandidate === 'تهران' && ov?.city !== 'تهران')
-        ? 'اصفهان'
-        : rawCityCandidate;
+    const safeCityCandidate = rawCityCandidate || 'اصفهان';
 
     byPhone.set(cleanPhone, {
       id: existing?.id || `usr-reg-${cleanPhone}`,
@@ -7838,6 +7841,7 @@ export async function createAppointmentInDb(
     selectedServiceIds?: string[];
     flashOfferToken?: string;
     clientRequestId?: string;
+    holdToken?: string;
   }
 ): Promise<AppointmentItem> {
   const serviceIdRaw = (input.serviceId ?? '').trim();
@@ -8925,11 +8929,53 @@ export async function createAppointmentInDb(
       return slotStartMs < existEndMs && slotOccupiedEndMs > existStartMs;
     });
     if (hasActiveOverlap) {
-      const conflictErr = new Error(
-        'APPOINTMENT_OVERLAP_CONFLICT'
-      ) as Error & { code?: string };
-      conflictErr.code = '23P01';
-      throw conflictErr;
+      throw createSlotConflictError({
+        errorCode: 'APPOINTMENT_OVERLAP_CONFLICT',
+      });
+    }
+
+    const cleanCallerHoldToken = String(input.holdToken || '').trim();
+    // بررسی تداخل با قفل‌های موقت ۵ دقیقه‌ای کاربران دیگر درون همان تراکنش
+    let activeHoldRows: Array<Record<string, unknown>> = [];
+    try {
+      await ensureAppointmentSlotHoldsTable(client);
+      await client.query(
+        `DELETE FROM appointment_slot_holds WHERE expires_at <= NOW()`
+      );
+      const holdCheckRes = await client.query(
+        `
+        SELECT hold_token, service_starts_at, occupied_until_at, expires_at
+        FROM appointment_slot_holds
+        WHERE business_id = $1
+          AND specialist_id = $2
+          AND expires_at > NOW()
+        `,
+        [biz.id, spc.id]
+      );
+      activeHoldRows = (holdCheckRes.rows ?? []) as Array<Record<string, unknown>>;
+    } catch {
+      // ignore on mock test pools without slot_holds table
+    }
+    if (activeHoldRows.length > 0) {
+      const holdWindows: ActiveSlotWindow[] = activeHoldRows.map((r) => ({
+        source: 'HOLD',
+        holdToken: String(r.hold_token || ''),
+        startMs: new Date(String(r.service_starts_at)).getTime(),
+        endMs: new Date(String(r.occupied_until_at)).getTime(),
+        expiresAtMs: new Date(String(r.expires_at)).getTime(),
+      }));
+      const holdConflict = findSlotWindowConflict({
+        slotStartMs,
+        slotOccupiedEndMs,
+        activeWindows: holdWindows,
+        excludeHoldToken: cleanCallerHoldToken || null,
+      });
+      if (holdConflict) {
+        throw createSlotConflictError({
+          errorCode: 'SLOT_TEMPORARILY_HELD',
+          holdExpiresAtMs: holdConflict.expiresAtMs,
+        });
+      }
     }
 
     const maskedPhone = hasRealIranMobile
@@ -9129,6 +9175,17 @@ export async function createAppointmentInDb(
         `,
         [verifiedDiscountCodeId]
       );
+    }
+
+    if (cleanCallerHoldToken) {
+      try {
+        await client.query(
+          `DELETE FROM appointment_slot_holds WHERE hold_token = $1`,
+          [cleanCallerHoldToken]
+        );
+      } catch {
+        // ignore on mock test pools
+      }
     }
 
     await client.query('COMMIT');
@@ -11197,8 +11254,8 @@ export async function getAdminOverviewPayloadInDb(
         rawName.includes('بیوتی')
           ? 'کاربر تایم تو'
           : rawName;
-      const rawCity = String(r.city || 'اصفهان').trim();
-      const safeCity = !rawCity || rawCity === 'تهران' ? 'اصفهان' : rawCity;
+      const rawCity = String(r.city || '').trim();
+      const safeCity = rawCity || 'اصفهان';
       return {
         id: String(r.id),
         fullName: safeName,
@@ -11366,7 +11423,8 @@ export async function getBusinessAvailabilityInDb(
   dateJalaliRaw: string,
   serviceIdRaw?: string,
   specialistIdRaw?: string,
-  serviceIdsRaw?: string[]
+  serviceIdsRaw?: string[],
+  excludeHoldTokenRaw?: string
 ): Promise<BusinessAvailabilityPayload> {
   const trimmedDate = (dateJalaliRaw ?? '').trim();
   if (!trimmedDate) {
@@ -11698,6 +11756,49 @@ export async function getBusinessAvailabilityInDb(
       endMs: new Date(String(r.occupied_until_at)).getTime(),
     }));
 
+    // خواندن قفل‌های موقت فعال (به‌جز توکن خود کاربر جاری)
+    const excludeHoldToken = (excludeHoldTokenRaw || '').trim();
+    const activeHoldWindows: Array<{
+      startMs: number;
+      endMs: number;
+      expiresAtMs: number;
+      holdToken: string;
+    }> = [];
+    try {
+      await ensureAppointmentSlotHoldsTable(client);
+      await client.query(
+        `DELETE FROM appointment_slot_holds WHERE expires_at <= NOW()`
+      );
+      const holdParams: unknown[] = [biz.id];
+      let holdSpcSql = '';
+      if (targetSpecialistUuid) {
+        holdParams.push(targetSpecialistUuid);
+        holdSpcSql = `AND specialist_id = $2`;
+      }
+      const holdsRes = await client.query(
+        `
+        SELECT hold_token, service_starts_at, occupied_until_at, expires_at
+        FROM appointment_slot_holds
+        WHERE business_id = $1
+          AND expires_at > NOW()
+          ${holdSpcSql}
+        `,
+        holdParams
+      );
+      for (const hr of holdsRes.rows ?? []) {
+        const token = String(hr.hold_token || '');
+        if (excludeHoldToken && token === excludeHoldToken) continue;
+        activeHoldWindows.push({
+          holdToken: token,
+          startMs: new Date(String(hr.service_starts_at)).getTime(),
+          endMs: new Date(String(hr.occupied_until_at)).getTime(),
+          expiresAtMs: new Date(String(hr.expires_at)).getTime(),
+        });
+      }
+    } catch {
+      // ignore on mock test pools without slot_holds table
+    }
+
     const baseGridStep =
       durationMinutes > 0 && durationMinutes < 30
         ? Math.max(15, durationMinutes)
@@ -11887,6 +11988,19 @@ export async function getBusinessAvailabilityInDb(
             time: label,
             available: false,
             reason: 'رزروشده',
+          };
+        }
+
+        const matchedHold = activeHoldWindows.find(
+          (w) => slotStartMs < w.endMs && slotOccupiedEndMs > w.startMs
+        );
+        if (matchedHold) {
+          return {
+            time: label,
+            available: false,
+            reason: 'در حال رزرو',
+            isHeld: true,
+            holdExpiresAtMs: matchedHold.expiresAtMs,
           };
         }
 
@@ -12581,7 +12695,7 @@ export async function verifyOtpInDb(
           ELSE users.full_name
         END,
         default_city = CASE
-          WHEN users.default_city = 'تهران' OR users.default_city IS NULL THEN 'اصفهان'
+          WHEN users.default_city IS NULL OR TRIM(users.default_city) = '' THEN 'اصفهان'
           ELSE users.default_city
         END,
         updated_at = NOW()
@@ -12946,8 +13060,8 @@ export async function syncRegisteredAccountsInDb(
         rawAccName.includes('بیوتی')
           ? 'کاربر تایم تو'
           : rawAccName;
-      const rawAccCity = (acc.city || 'اصفهان').trim();
-      const city = !rawAccCity || rawAccCity === 'تهران' ? 'اصفهان' : rawAccCity;
+      const rawAccCity = (acc.city || '').trim();
+      const city = rawAccCity || 'اصفهان';
       const roleStr = String(acc.role || '').trim();
       const roleLower = roleStr.toLowerCase();
       const isSuperAdminAccount =
@@ -12984,9 +13098,11 @@ export async function syncRegisteredAccountsInDb(
             ELSE COALESCE(NULLIF(users.full_name, ''), EXCLUDED.full_name)
           END,
           default_city = CASE
-            WHEN users.default_city = 'تهران' OR users.default_city IS NULL
+            WHEN EXCLUDED.default_city IS NOT NULL AND TRIM(EXCLUDED.default_city) <> ''
+              THEN EXCLUDED.default_city
+            WHEN users.default_city IS NULL OR TRIM(users.default_city) = ''
               THEN 'اصفهان'
-            ELSE COALESCE(NULLIF(EXCLUDED.default_city, ''), users.default_city)
+            ELSE users.default_city
           END,
           updated_at = NOW()
         RETURNING id, is_active, created_at
@@ -15184,7 +15300,7 @@ export async function validateDiscountCodeInDb(
   }
 }
 
-const MAX_COURSE_MEDIA_DATAURL_LEN = 2_400_000;
+const MAX_COURSE_MEDIA_DATAURL_LEN = 14_500_000;
 
 function sanitizeBoundedCourseMediaUrl(raw?: string | null): string {
   const safe = sanitizeCourseMediaUrl(raw);
@@ -15237,6 +15353,59 @@ export function sanitizeAcademyConfigServer(
                   sanitizeBoundedCourseMediaUrl(les?.mediaUrl) || undefined;
                 const downloadUrl =
                   sanitizeBoundedCourseMediaUrl(les?.downloadUrl) || undefined;
+                const attachments = Array.isArray(les?.attachments)
+                  ? les.attachments.slice(0, 12).map((att, aIdx) => {
+                      const kind: 'VIDEO' | 'PDF' | 'IMAGE' | 'NOTE' =
+                        att?.kind === 'PDF' ||
+                        att?.kind === 'IMAGE' ||
+                        att?.kind === 'NOTE'
+                          ? att.kind
+                          : 'VIDEO';
+                      const provider:
+                        | 'ARVAN'
+                        | 'APARAT'
+                        | 'SPOTPLAYER'
+                        | 'DIRECT_HLS_MP4'
+                        | 'OTHER'
+                        | 'NONE'
+                        | undefined =
+                        att?.provider === 'ARVAN' ||
+                        att?.provider === 'APARAT' ||
+                        att?.provider === 'SPOTPLAYER' ||
+                        att?.provider === 'DIRECT_HLS_MP4' ||
+                        att?.provider === 'NONE'
+                          ? att.provider
+                          : kind === 'VIDEO'
+                            ? 'OTHER'
+                            : undefined;
+                      const url =
+                        kind === 'NOTE'
+                          ? undefined
+                          : sanitizeBoundedCourseMediaUrl(att?.url) || undefined;
+                      return {
+                        id: String(
+                          att?.id || `att-${Date.now()}-${mIdx}-${lIdx}-${aIdx}`
+                        )
+                          .trim()
+                          .slice(0, 80),
+                        kind,
+                        title:
+                          typeof att?.title === 'string'
+                            ? att.title.trim().slice(0, 140) || undefined
+                            : undefined,
+                        provider,
+                        url,
+                        fileName:
+                          typeof att?.fileName === 'string'
+                            ? att.fileName.trim().slice(0, 160) || undefined
+                            : undefined,
+                        noteText:
+                          typeof att?.noteText === 'string'
+                            ? att.noteText.trim().slice(0, 3000) || undefined
+                            : undefined,
+                      };
+                    })
+                  : undefined;
                 return {
                   id: String(les?.id || `les-${Date.now()}-${mIdx}-${lIdx}`).trim(),
                   title: String(les?.title || 'جلسه آموزشی').trim().slice(0, 180),
@@ -15256,6 +15425,8 @@ export function sanitizeAcademyConfigServer(
                       : 'OTHER',
                   mediaUrl,
                   downloadUrl,
+                  attachments:
+                    attachments && attachments.length > 0 ? attachments : undefined,
                   durationMinutes:
                     typeof les?.durationMinutes === 'number' &&
                     les.durationMinutes > 0
@@ -15518,11 +15689,34 @@ export async function upsertWorkshopInDb(
       depositToman,
       level: input.level || prev?.level || 'ALL',
       installmentCount:
-        input.installmentCount === 3
-          ? 3
-          : input.installmentCount === 2 || pricingType === 'PAID_DEPOSIT'
-            ? 2
-            : 1,
+        pricingType === 'PAID_DEPOSIT'
+          ? Math.max(
+              2,
+              Math.min(12, Math.round(Number(input.installmentCount) || 2))
+            )
+          : 1,
+      installmentIntervalDays:
+        pricingType === 'PAID_DEPOSIT'
+          ? Math.max(
+              7,
+              Math.min(
+                90,
+                Math.round(
+                  Number(
+                    input.installmentIntervalDays ??
+                      prev?.installmentIntervalDays ??
+                      30
+                  ) || 30
+                )
+              )
+            )
+          : undefined,
+      installmentDueDatesJalali: Array.isArray(input.installmentDueDatesJalali)
+        ? input.installmentDueDatesJalali
+            .map((d) => String(d || '').trim())
+            .filter(Boolean)
+            .slice(0, 12)
+        : prev?.installmentDueDatesJalali,
       secondInstallmentDateJalali:
         typeof input.secondInstallmentDateJalali === 'string'
           ? input.secondInstallmentDateJalali.trim()
@@ -16456,3 +16650,446 @@ export async function answerWorkshopLessonQuestionInDb(
     client.release();
   }
 }
+
+let slotHoldsSchemaReady = false;
+async function ensureAppointmentSlotHoldsTable(client: PoolClient): Promise<void> {
+  if (slotHoldsSchemaReady) return;
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS appointment_slot_holds (
+      id                 TEXT        PRIMARY KEY,
+      hold_token         TEXT        NOT NULL UNIQUE,
+      business_id        UUID        NOT NULL,
+      specialist_id      UUID        NOT NULL,
+      customer_user_id   UUID        NULL,
+      date_jalali        TEXT        NOT NULL,
+      time_slot_label    TEXT        NOT NULL,
+      duration_minutes   SMALLINT    NOT NULL,
+      buffer_minutes     SMALLINT    NOT NULL DEFAULT 0,
+      service_starts_at  TIMESTAMPTZ NOT NULL,
+      occupied_until_at  TIMESTAMPTZ NOT NULL,
+      expires_at         TIMESTAMPTZ NOT NULL,
+      created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await client.query(`
+    CREATE INDEX IF NOT EXISTS idx_slot_holds_biz_spc_exp
+    ON appointment_slot_holds (business_id, specialist_id, expires_at);
+  `);
+  slotHoldsSchemaReady = true;
+}
+
+export interface AcquiredSlotHoldPayload {
+  holdToken: string;
+  businessId: string;
+  businessSlug: string;
+  specialistId: string;
+  dateJalali: string;
+  timeSlot: string;
+  durationMinutes: number;
+  bufferMinutes: number;
+  expiresAtMs: number;
+  ttlSeconds: number;
+}
+
+/**
+ * ایجاد یا تمدید اتمی قفل موقت ۵ دقیقه‌ای روی بازه زمانی انتخاب‌شده یک متخصص
+ * با استفاده از pg_advisory_xact_lock برای جلوگیری قطعی از برخورد دو درخواست هم‌زمان.
+ */
+export async function acquireAppointmentSlotHoldInDb(
+  pool: Pool,
+  input: {
+    businessSlugOrId: string;
+    serviceId?: string;
+    serviceIds?: string[];
+    specialistId: string;
+    dateJalali: string;
+    timeSlot: string;
+    existingHoldToken?: string;
+    customerUserId?: string | null;
+    ttlMs?: number;
+  }
+): Promise<AcquiredSlotHoldPayload> {
+  const businessKey = (input.businessSlugOrId || '').trim();
+  const specialistIdRaw = (input.specialistId || '').trim();
+  const dateJalaliRaw = (input.dateJalali || '').trim();
+  const timeSlotRaw = (input.timeSlot || '').trim();
+
+  if (!businessKey || !specialistIdRaw || !dateJalaliRaw || !timeSlotRaw) {
+    throw new Error('INVALID_INPUT_PAYLOAD');
+  }
+
+  const parsedDate = parseAndValidateJalaliDate(dateJalaliRaw);
+  const slotStartMinutes = parseTimeLabelToMinutes(timeSlotRaw);
+  if (slotStartMinutes === null) {
+    throw new Error('INVALID_INPUT_PAYLOAD');
+  }
+  const startsAtDate = jalaliSlotToTimestamptz(dateJalaliRaw, timeSlotRaw);
+  const slotStartMs = startsAtDate.getTime();
+  const nowMs = Date.now();
+  if (slotStartMs <= nowMs) {
+    throw createSlotConflictError({
+      errorCode: 'APPOINTMENT_OVERLAP_CONFLICT',
+      message: 'این ساعت گذشته است. لطفاً زمان دیگری را انتخاب کنید.',
+    });
+  }
+
+  const ttlMs =
+    typeof input.ttlMs === 'number' && input.ttlMs >= 10_000 && input.ttlMs <= 15 * 60_000
+      ? Math.round(input.ttlMs)
+      : SLOT_HOLD_TTL_MS;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await ensureAppointmentSlotHoldsTable(client);
+
+    const biz = await resolveBusinessUuid(client, businessKey);
+    if (biz.approvalStatus !== 'APPROVED') {
+      throw new Error('BUSINESS_NOT_APPROVED');
+    }
+
+    const spcRes = await client.query(
+      `
+      SELECT id, COALESCE(legacy_demo_id, id::text) AS external_id
+      FROM specialists
+      WHERE business_id = $1
+        AND is_active = TRUE
+        AND (id::text = $2 OR legacy_demo_id = $2 OR slug = $2)
+      LIMIT 1
+      `,
+      [biz.id, specialistIdRaw]
+    );
+    if (!spcRes.rowCount || !spcRes.rows[0]) {
+      throw new Error('SPECIALIST_NOT_FOUND_FOR_BUSINESS');
+    }
+    const spcUuid = String(spcRes.rows[0].id);
+    const spcExternalId = String(spcRes.rows[0].external_id);
+
+    // قفل اتمی تراکنشی روی سطح متخصص برای سریال‌سازی قطعی درخواست‌های هم‌زمان
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+      `slot_lock:${biz.id}:${spcUuid}`,
+    ]);
+
+    // پاک‌سازی تنبل قفل‌های منقضی‌شده
+    await client.query(
+      `DELETE FROM appointment_slot_holds WHERE expires_at <= NOW()`
+    );
+
+    let durationMinutes = 60;
+    const cleanIds = Array.isArray(input.serviceIds)
+      ? Array.from(new Set(input.serviceIds.map((x) => String(x || '').trim()).filter(Boolean)))
+      : [];
+    if (cleanIds.length > 1) {
+      const multiSrvRes = await client.query(
+        `
+        SELECT duration_minutes
+        FROM services
+        WHERE business_id = $1 AND is_active = TRUE
+          AND (id::text = ANY($2::text[]) OR legacy_demo_id = ANY($2::text[]))
+        `,
+        [biz.id, cleanIds]
+      );
+      if (multiSrvRes.rowCount && multiSrvRes.rows.length > 0) {
+        const sum = multiSrvRes.rows.reduce(
+          (acc, r) => acc + Math.max(5, Number(r.duration_minutes) || 0),
+          0
+        );
+        if (sum > 0) durationMinutes = Math.min(600, sum);
+      }
+    } else if (input.serviceId?.trim()) {
+      const srvRes = await client.query(
+        `
+        SELECT duration_minutes
+        FROM services
+        WHERE business_id = $1 AND is_active = TRUE
+          AND (id::text = $2 OR legacy_demo_id = $2)
+        LIMIT 1
+        `,
+        [biz.id, input.serviceId.trim()]
+      );
+      if (srvRes.rowCount && srvRes.rows[0]) {
+        durationMinutes = Math.max(5, Number(srvRes.rows[0].duration_minutes) || 60);
+      }
+    }
+
+    let bufferMinutes = 0;
+    try {
+      const bSettingsRes = await client.query(
+        `SELECT buffer_minutes FROM business_settings WHERE business_id = $1 LIMIT 1`,
+        [biz.id]
+      );
+      if (bSettingsRes.rowCount && bSettingsRes.rows[0]?.buffer_minutes !== undefined) {
+        bufferMinutes = Math.max(0, Math.min(120, Number(bSettingsRes.rows[0].buffer_minutes) || 0));
+      }
+    } catch {
+      bufferMinutes = 0;
+    }
+
+    const slotOccupiedEndMs = slotStartMs + (durationMinutes + bufferMinutes) * 60_000;
+    const occupiedUntilIso = new Date(slotOccupiedEndMs).toISOString();
+    const existingToken = (input.existingHoldToken || '').trim();
+
+    const aptRes = await client.query(
+      `
+      SELECT service_starts_at, occupied_until_at
+      FROM appointments
+      WHERE business_id = $1
+        AND specialist_id = $2
+        AND status IN ('PENDING', 'CONFIRMED')
+      `,
+      [biz.id, spcUuid]
+    );
+    const holdRes = await client.query(
+      `
+      SELECT hold_token, service_starts_at, occupied_until_at, expires_at
+      FROM appointment_slot_holds
+      WHERE business_id = $1
+        AND specialist_id = $2
+        AND expires_at > NOW()
+      `,
+      [biz.id, spcUuid]
+    );
+
+    const activeWindows: ActiveSlotWindow[] = [
+      ...(aptRes.rows ?? []).map((r) => ({
+        source: 'APPOINTMENT' as const,
+        startMs: new Date(String(r.service_starts_at)).getTime(),
+        endMs: new Date(String(r.occupied_until_at)).getTime(),
+      })),
+      ...(holdRes.rows ?? []).map((r) => ({
+        source: 'HOLD' as const,
+        holdToken: String(r.hold_token || ''),
+        startMs: new Date(String(r.service_starts_at)).getTime(),
+        endMs: new Date(String(r.occupied_until_at)).getTime(),
+        expiresAtMs: new Date(String(r.expires_at)).getTime(),
+      })),
+    ];
+
+    const conflict = findSlotWindowConflict({
+      slotStartMs,
+      slotOccupiedEndMs,
+      activeWindows,
+      excludeHoldToken: existingToken || null,
+      nowMs,
+    });
+
+    if (conflict) {
+      await client.query('ROLLBACK');
+      throw createSlotConflictError({
+        errorCode:
+          conflict.source === 'HOLD'
+            ? 'SLOT_TEMPORARILY_HELD'
+            : 'APPOINTMENT_OVERLAP_CONFLICT',
+        holdExpiresAtMs: conflict.expiresAtMs,
+      });
+    }
+
+    // اگر همین کاربر قبلاً قفل فعالی داشت، آزادش می‌کنیم تا بیش از یک ساعت قفل نکند
+    if (existingToken) {
+      await client.query(
+        `DELETE FROM appointment_slot_holds WHERE hold_token = $1`,
+        [existingToken]
+      );
+    }
+
+    const nextHoldToken = generateSlotHoldToken();
+    const expiresAtMs = nowMs + ttlMs;
+    const expiresAtIso = new Date(expiresAtMs).toISOString();
+    const dateJalaliNormalized = toPersianDigitsServer(parsedDate.normalizedJalali);
+
+    await client.query(
+      `
+      INSERT INTO appointment_slot_holds (
+        id,
+        hold_token,
+        business_id,
+        specialist_id,
+        customer_user_id,
+        date_jalali,
+        time_slot_label,
+        duration_minutes,
+        buffer_minutes,
+        service_starts_at,
+        occupied_until_at,
+        expires_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11::timestamptz, $12::timestamptz)
+      `,
+      [
+        `sh-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+        nextHoldToken,
+        biz.id,
+        spcUuid,
+        input.customerUserId || null,
+        dateJalaliNormalized,
+        timeSlotRaw,
+        durationMinutes,
+        bufferMinutes,
+        startsAtDate.toISOString(),
+        occupiedUntilIso,
+        expiresAtIso,
+      ]
+    );
+
+    await client.query('COMMIT');
+    return {
+      holdToken: nextHoldToken,
+      businessId: biz.externalId,
+      businessSlug: biz.slug,
+      specialistId: spcExternalId,
+      dateJalali: dateJalaliNormalized,
+      timeSlot: timeSlotRaw,
+      durationMinutes,
+      bufferMinutes,
+      expiresAtMs,
+      ttlSeconds: Math.round(ttlMs / 1000),
+    };
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * آزادسازی فوری قفل موقت توسط مالک همان توکن (هنگام بازگشت، تغییر ساعت یا انصراف)
+ */
+export async function releaseAppointmentSlotHoldInDb(
+  pool: Pool,
+  holdTokenRaw: string
+): Promise<{ released: boolean }> {
+  const token = (holdTokenRaw || '').trim();
+  if (!token) return { released: false };
+  const client = await pool.connect();
+  try {
+    await ensureAppointmentSlotHoldsTable(client);
+    const res = await client.query(
+      `DELETE FROM appointment_slot_holds WHERE hold_token = $1`,
+      [token]
+    );
+    return { released: Boolean(res.rowCount && res.rowCount > 0) };
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * استرداد خودکار و اتمی بیعانه به کیف پول مشتری در سناریوی نادر تداخل پرداخت هم‌زمان
+ * کاملاً Idempotent بر اساس کد پیگیری بانکی تا هیچ‌گاه دوبار واریز نشود.
+ */
+export async function refundBookingConflictToWalletInDb(
+  pool: Pool,
+  input: {
+    customerPhone: string;
+    customerName?: string;
+    amountToman: number;
+    trackingCode: string;
+    businessName?: string;
+    dateJalali?: string;
+    timeSlot?: string;
+  }
+): Promise<{
+  refunded: boolean;
+  alreadyRecorded: boolean;
+  balanceToman?: number;
+}> {
+  const cleanPhone = normalizeWalletPhone(input.customerPhone);
+  const amount = Math.round(Number(input.amountToman) || 0);
+  if (!/^09\d{9}$/.test(cleanPhone) || amount <= 0) {
+    return { refunded: false, alreadyRecorded: false };
+  }
+  const trackingKey = `RF-RACE-${String(input.trackingCode || '').trim()}`;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await ensureCustomerWalletTable(client);
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext($1))`,
+      [`customer_wallet:${cleanPhone}`]
+    );
+
+    const dupRes = await client.query(
+      `
+      SELECT id FROM customer_wallet_transactions
+      WHERE customer_phone = $1 AND tracking_code = $2
+      LIMIT 1
+      `,
+      [cleanPhone, trackingKey]
+    );
+    if (dupRes.rowCount && dupRes.rowCount > 0) {
+      await client.query('COMMIT');
+      return { refunded: true, alreadyRecorded: true };
+    }
+
+    const txId = `cwtx-race-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const whenText = [input.dateJalali, input.timeSlot].filter(Boolean).join(' ساعت ');
+    await client.query(
+      `
+      INSERT INTO customer_wallet_transactions (
+        id,
+        customer_phone,
+        customer_name,
+        tx_type,
+        amount_toman,
+        title,
+        description,
+        tracking_code,
+        appointment_ref_code,
+        created_at_jalali,
+        created_at_ms
+      )
+      VALUES ($1, $2, $3, 'REFUND_CANCEL', $4, $5, $6, $7, NULL, $8, $9)
+      `,
+      [
+        txId,
+        cleanPhone,
+        input.customerName || 'کاربر تایم تو',
+        amount,
+        'بازگشت خودکار بیعانه (تکمیل ظرفیت هم‌زمان)',
+        `به دلیل رزرو هم‌زمان بازه ${whenText || 'انتخابی'} در ${input.businessName || 'سالن'}، مبلغ بیعانه بدون کسر کارمزد به کیف پول شما بازگردانده شد.`,
+        trackingKey,
+        getTodayJalaliString(),
+        Date.now(),
+      ]
+    );
+
+    const balRes = await client.query(
+      `
+      SELECT id, customer_phone, customer_name, tx_type, amount_toman, title,
+             description, tracking_code, appointment_ref_code, created_at_jalali, created_at_ms
+      FROM customer_wallet_transactions
+      WHERE customer_phone = $1
+      ORDER BY created_at_ms DESC, created_at DESC
+      LIMIT 200
+      `,
+      [cleanPhone]
+    );
+    const txs = (balRes.rows ?? []).map((r) =>
+      mapCustomerWalletRow(r as Record<string, unknown>)
+    );
+    await client.query('COMMIT');
+    return {
+      refunded: true,
+      alreadyRecorded: false,
+      balanceToman: computeWalletBalanceToman(txs),
+    };
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export { SLOT_HOLD_TTL_MINUTES, SLOT_HOLD_TTL_MS };
+

@@ -38,7 +38,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { IRAN_CITIES } from '../../mocks/sampleData';
+import { IRAN_PROVINCES_GROUPED } from '../../data/iranGeo';
 import { BusinessType, ServiceAddonItem, SubscriptionPlanItem } from '../../types';
 import {
   formatDurationMinutes,
@@ -4684,10 +4684,14 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                   }
                   className="w-full rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] px-4 py-3 text-sm font-extrabold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF]"
                 >
-                  {IRAN_CITIES.map((city) => (
-                    <option key={city} value={city}>
-                      {city}
-                    </option>
+                  {IRAN_PROVINCES_GROUPED.map((group) => (
+                    <optgroup key={group.province} label={group.province}>
+                      {group.cities.map((city) => (
+                        <option key={`${group.province}-${city}`} value={city}>
+                          {city}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>

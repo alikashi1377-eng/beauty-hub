@@ -713,6 +713,8 @@ export interface BookingDraft {
   discountCodeId?: string;
   discountAmountToman?: number;
   flashOfferToken?: string;
+  holdToken?: string;
+  holdExpiresAtMs?: number;
   lastReferenceCode?: string;
 }
 
@@ -720,6 +722,8 @@ export interface TimeSlotAvailabilityItem {
   time: string;
   available: boolean;
   reason?: string;
+  isHeld?: boolean;
+  holdExpiresAtMs?: number;
 }
 
 export interface AdminUserRecord {
@@ -775,6 +779,18 @@ export type WorkshopVideoProvider =
   | 'OTHER'
   | 'NONE';
 
+export type WorkshopLessonAttachmentKind = 'VIDEO' | 'PDF' | 'IMAGE' | 'NOTE';
+
+export interface WorkshopLessonAttachment {
+  id: string;
+  kind: WorkshopLessonAttachmentKind;
+  title?: string;
+  provider?: WorkshopVideoProvider;
+  url?: string;
+  fileName?: string;
+  noteText?: string;
+}
+
 export interface WorkshopCurriculumLesson {
   id: string;
   title: string;
@@ -785,6 +801,7 @@ export interface WorkshopCurriculumLesson {
   videoProvider?: WorkshopVideoProvider;
   mediaUrl?: string;
   downloadUrl?: string;
+  attachments?: WorkshopLessonAttachment[];
   durationMinutes?: number;
   durationLabel?: string;
   isFreePreview?: boolean;
@@ -856,7 +873,7 @@ export interface WorkshopAcademyConfig {
 }
 
 export interface WorkshopInstallmentItem {
-  installmentNumber: 1 | 2 | 3;
+  installmentNumber: number;
   title: string;
   amountToman: number;
   dueDateJalali: string;
@@ -903,8 +920,12 @@ export interface BusinessWorkshopItem {
   createdAtMs: number;
   /** سطح آموزشی دوره */
   level?: WorkshopLevel;
-  /** تعداد مراحل پرداخت (یکجا=۱، دو مرحله=۲، سه مرحله=۳) */
-  installmentCount?: 1 | 2 | 3;
+  /** تعداد اقساط (یکجا=۱، قسطی=۲ تا ۱۲ قسط) */
+  installmentCount?: number;
+  /** فاصله روزانه بین سررسید اقساط (پیش‌فرض ۳۰ روز) */
+  installmentIntervalDays?: number;
+  /** لیست تاریخ سررسید اقساط دوم به بعد */
+  installmentDueDatesJalali?: string[];
   secondInstallmentDateJalali?: string;
   thirdInstallmentDateJalali?: string;
   isCompleted?: boolean;

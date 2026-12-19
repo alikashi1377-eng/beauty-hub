@@ -25,6 +25,7 @@ import {
   Loader2,
   Lock,
   MapPin,
+  Minus,
   Plus,
   ShieldCheck,
   Trash2,
@@ -45,9 +46,11 @@ import {
 import {
   WORKSHOPS_ADDON_DURATION_DAYS,
   WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN,
+  addDaysToJalaliApprox,
   buildWorkshopDirectSharePath,
   buildWorkshopInstallmentSchedule,
   computeWorkshopCapacityStats,
+  computeWorkshopInstallmentPlanPreview,
   formatRemainingSeatsPersian,
   getTodayJalaliString,
   getWorkshopModeLabel,
@@ -58,7 +61,6 @@ import {
   formatCompactPriceToman,
   formatNumericInputWithCommas,
   formatPriceToman,
-  getUpcomingJalaliDays,
   parseNumericInput,
   toEnglishDigitsClient,
   toPersianDigits,
@@ -118,10 +120,9 @@ interface WorkshopFormState {
   capacity: string;
   pricingType: WorkshopPricingType;
   priceToman: string;
-  depositToman: string;
-  installmentCount: 1 | 2 | 3;
+  installmentCount: number;
+  installmentIntervalDays: number;
   secondInstallmentDateJalali: string;
-  thirdInstallmentDateJalali: string;
   syllabus: string;
   certificateIncluded: boolean;
   isPublished: boolean;
@@ -145,10 +146,9 @@ const DEFAULT_WORKSHOP_FORM: WorkshopFormState = {
   capacity: '',
   pricingType: 'PAID_DEPOSIT',
   priceToman: '3,500,000',
-  depositToman: '1,000,000',
-  installmentCount: 2,
+  installmentCount: 3,
+  installmentIntervalDays: 30,
   secondInstallmentDateJalali: '',
-  thirdInstallmentDateJalali: '',
   syllabus: '',
   certificateIncluded: true,
   isPublished: true,
@@ -365,19 +365,6 @@ export const BusinessWorkshopsPage: React.FC = () => {
   );
 
   const biz = currentBusiness;
-  const upcomingDays = useMemo(() => getUpcomingJalaliDays(65), []);
-
-  const installmentDateShortcuts = useMemo(() => {
-    return [
-      { label: '۱۵ روز دیگر', day: upcomingDays[15] },
-      { label: '۳۰ روز دیگر', day: upcomingDays[30] },
-      { label: '۴۵ روز دیگر', day: upcomingDays[45] },
-      { label: '۶۰ روز دیگر', day: upcomingDays[60] },
-    ].filter(
-      (x): x is { label: string; day: NonNullable<(typeof upcomingDays)[number]> } =>
-        Boolean(x.day)
-    );
-  }, [upcomingDays]);
 
   useEffect(() => {
     if (biz?.id) {
@@ -478,11 +465,15 @@ export const BusinessWorkshopsPage: React.FC = () => {
     setEditingWorkshopId(null);
     setWizardStep(1);
     setActiveTimePicker(null);
+    const todayJalali = getTodayJalaliString();
+    const defaultStartDate = addDaysToJalaliApprox(todayJalali, 7);
     setFormState({
       ...DEFAULT_WORKSHOP_FORM,
-      dateJalali: upcomingDays[7]?.dateJalali || getTodayJalaliString(),
-      secondInstallmentDateJalali: upcomingDays[30]?.dateJalali || '',
-      thirdInstallmentDateJalali: upcomingDays[60]?.dateJalali || '',
+      dateJalali: defaultStartDate,
+      secondInstallmentDateJalali: addDaysToJalaliApprox(
+        defaultStartDate,
+        DEFAULT_WORKSHOP_FORM.installmentIntervalDays
+      ),
       instructorName: biz?.ownerName || biz?.name || '',
       locationText: biz
         ? `${biz.city}، ${biz.neighborhood || biz.address}`
@@ -501,12 +492,14 @@ export const BusinessWorkshopsPage: React.FC = () => {
     setActiveTimePicker(null);
     const parsedTime = parseTimeLabelToFields(workshop.timeLabel);
     const parsedDur = parseDurationLabelToFields(workshop.durationLabel);
-    const normalizedInstallmentCount: 1 | 2 | 3 =
+    const normalizedInstallmentCount =
       workshop.pricingType === 'PAID_DEPOSIT'
-        ? workshop.installmentCount === 3
-          ? 3
-          : 2
-        : workshop.installmentCount || 1;
+        ? Math.max(2, Math.min(12, Math.round(Number(workshop.installmentCount) || 2)))
+        : Math.max(1, Math.min(12, Math.round(Number(workshop.installmentCount) || 1)));
+    const normalizedIntervalDays = Math.max(
+      7,
+      Math.min(90, Math.round(Number(workshop.installmentIntervalDays) || 30))
+    );
     const baseCfg = workshop.academyConfig || createDefaultAcademyConfig();
 
     setFormState({
@@ -528,12 +521,12 @@ export const BusinessWorkshopsPage: React.FC = () => {
       priceToman: workshop.priceToman
         ? formatNumericInputWithCommas(workshop.priceToman)
         : '',
-      depositToman: workshop.depositToman
-        ? formatNumericInputWithCommas(workshop.depositToman)
-        : '',
       installmentCount: normalizedInstallmentCount,
-      secondInstallmentDateJalali: workshop.secondInstallmentDateJalali || '',
-      thirdInstallmentDateJalali: workshop.thirdInstallmentDateJalali || '',
+      installmentIntervalDays: normalizedIntervalDays,
+      secondInstallmentDateJalali:
+        workshop.installmentDueDatesJalali?.[0] ||
+        workshop.secondInstallmentDateJalali ||
+        '',
       syllabus: workshop.syllabus,
       certificateIncluded: workshop.certificateIncluded,
       isPublished: workshop.isPublished,
@@ -600,16 +593,32 @@ export const BusinessWorkshopsPage: React.FC = () => {
       formState.pricingType === 'FREE'
         ? 0
         : Math.max(0, parseNumericInput(formState.priceToman));
+    const safeInstallmentCount =
+      formState.pricingType === 'PAID_DEPOSIT'
+        ? Math.max(2, Math.min(12, Math.round(formState.installmentCount || 2)))
+        : 1;
+    const safeIntervalDays = Math.max(
+      7,
+      Math.min(90, Math.round(formState.installmentIntervalDays || 30))
+    );
+    const installmentPlanRows =
+      formState.pricingType === 'PAID_DEPOSIT' && priceNum > 0
+        ? computeWorkshopInstallmentPlanPreview({
+            totalPriceToman: priceNum,
+            installmentCount: safeInstallmentCount,
+            firstDueDateJalali:
+              formState.secondInstallmentDateJalali.trim() || undefined,
+            anchorStartDateJalali: formState.dateJalali.trim() || undefined,
+            intervalDays: safeIntervalDays,
+          })
+        : [];
+    const upcomingDueDates = installmentPlanRows
+      .slice(1)
+      .map((row) => row.dueDateJalali);
     const depositNum =
       formState.pricingType === 'PAID_DEPOSIT'
-        ? Math.max(
-            0,
-            Math.min(
-              priceNum,
-              parseNumericInput(formState.depositToman) ||
-                Math.round(priceNum * 0.3)
-            )
-          )
+        ? installmentPlanRows[0]?.amountToman ||
+          Math.round(priceNum / Math.max(2, safeInstallmentCount))
         : formState.pricingType === 'PAID_FULL'
           ? priceNum
           : 0;
@@ -646,20 +655,18 @@ export const BusinessWorkshopsPage: React.FC = () => {
       pricingType: formState.pricingType,
       priceToman: priceNum,
       depositToman: depositNum,
-      installmentCount:
-        formState.pricingType === 'PAID_DEPOSIT'
-          ? formState.installmentCount === 3
-            ? (3 as const)
-            : (2 as const)
-          : (1 as const),
+      installmentCount: safeInstallmentCount,
+      installmentIntervalDays:
+        formState.pricingType === 'PAID_DEPOSIT' ? safeIntervalDays : undefined,
+      installmentDueDatesJalali:
+        formState.pricingType === 'PAID_DEPOSIT' ? upcomingDueDates : undefined,
       secondInstallmentDateJalali:
         formState.pricingType === 'PAID_DEPOSIT'
-          ? formState.secondInstallmentDateJalali.trim() || undefined
+          ? upcomingDueDates[0] || undefined
           : undefined,
       thirdInstallmentDateJalali:
-        formState.pricingType === 'PAID_DEPOSIT' &&
-        formState.installmentCount === 3
-          ? formState.thirdInstallmentDateJalali.trim() || undefined
+        formState.pricingType === 'PAID_DEPOSIT' && safeInstallmentCount >= 3
+          ? upcomingDueDates[1] || undefined
           : undefined,
       syllabus: formState.syllabus.trim(),
       certificateIncluded: formState.certificateIncluded,
@@ -1043,30 +1050,26 @@ export const BusinessWorkshopsPage: React.FC = () => {
       previewCheckedToolIds,
     ]);
 
-  // پیش‌نمایش مبلغ اقساط در مرحله ۲ ویزارد
-  const wizardInstallmentPreview = useMemo(() => {
-    if (formState.pricingType === 'FREE') return null;
+  // محاسبه خودکار برنامه کامل اقساط (مبلغ هر قسط و تاریخ سررسید) در مرحله ۲ ویزارد
+  const wizardInstallmentSchedule = useMemo(() => {
+    if (formState.pricingType !== 'PAID_DEPOSIT') return [];
     const price = parseNumericInput(formState.priceToman);
-    const deposit =
-      formState.pricingType === 'PAID_DEPOSIT'
-        ? parseNumericInput(formState.depositToman) || Math.round(price * 0.3)
-        : price;
-    const remaining = Math.max(0, price - deposit);
-    if (formState.pricingType === 'PAID_FULL') {
-      return { price, deposit: price, remaining: 0, perRemaining: 0 };
-    }
-    const remainingParts = Math.max(1, formState.installmentCount - 1);
-    return {
-      price,
-      deposit,
-      remaining,
-      perRemaining: Math.round(remaining / remainingParts),
-    };
+    if (price <= 0) return [];
+    return computeWorkshopInstallmentPlanPreview({
+      totalPriceToman: price,
+      installmentCount: formState.installmentCount,
+      firstDueDateJalali:
+        formState.secondInstallmentDateJalali.trim() || undefined,
+      anchorStartDateJalali: formState.dateJalali.trim() || undefined,
+      intervalDays: formState.installmentIntervalDays,
+    });
   }, [
     formState.pricingType,
     formState.priceToman,
-    formState.depositToman,
     formState.installmentCount,
+    formState.secondInstallmentDateJalali,
+    formState.dateJalali,
+    formState.installmentIntervalDays,
   ]);
 
   if (!biz) {
@@ -1319,7 +1322,6 @@ export const BusinessWorkshopsPage: React.FC = () => {
       { step: 4 as const, label: 'انتشار نهایی', Icon: CheckCircle2 },
     ];
     const parsedPriceNum = parseNumericInput(formState.priceToman);
-    const parsedDepositNum = parseNumericInput(formState.depositToman);
     const totalContentModulesCount = formState.academyConfig.modules.length;
     const totalContentLessonsCount = formState.academyConfig.modules.reduce(
       (sum, m) => sum + (m.lessons?.length || 0),
@@ -1853,7 +1855,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
             </div>
           ) : null}
 
-          {/* گام ۲: مدل قیمت‌گذاری با جداکننده سه‌رقمی و پیشنهاد تاریخ سررسید اقساط */}
+          {/* گام ۲: مدل قیمت‌گذاری و محاسبه خودکار اقساط و تاریخ سررسید */}
           {wizardStep === 2 ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-4">
@@ -1863,7 +1865,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
-                      { id: 'PAID_DEPOSIT', label: 'پیش‌پرداخت / قسطی' },
+                      { id: 'PAID_DEPOSIT', label: 'قسطی' },
                       { id: 'PAID_FULL', label: 'پرداخت یکجا' },
                       { id: 'FREE', label: 'رایگان' },
                     ] as const
@@ -1886,63 +1888,31 @@ export const BusinessWorkshopsPage: React.FC = () => {
                 </div>
 
                 {formState.pricingType !== 'FREE' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        شهریه کل دوره (تومان)
-                      </label>
-                      <input
-                        type="text"
-                        dir="ltr"
-                        inputMode="numeric"
-                        data-testid="workshop-price-input"
-                        value={formState.priceToman}
-                        onChange={(e) =>
-                          setFormState((p) => ({
-                            ...p,
-                            priceToman: formatNumericInputWithCommas(
-                              e.target.value
-                            ),
-                          }))
-                        }
-                        placeholder="3,500,000"
-                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs sm:text-sm font-black text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 tabular-nums focus:border-[#0057FF] focus:outline-none"
-                      />
-                      {parsedPriceNum > 0 ? (
-                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                          معادل {formatCompactPriceToman(parsedPriceNum)}
-                        </p>
-                      ) : null}
-                    </div>
-
-                    {formState.pricingType === 'PAID_DEPOSIT' ? (
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                          مبلغ پیش‌پرداخت آنلاین ثبت‌نام (تومان)
-                        </label>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          inputMode="numeric"
-                          data-testid="workshop-deposit-input"
-                          value={formState.depositToman}
-                          onChange={(e) =>
-                            setFormState((p) => ({
-                              ...p,
-                              depositToman: formatNumericInputWithCommas(
-                                e.target.value
-                              ),
-                            }))
-                          }
-                          placeholder="1,000,000"
-                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs sm:text-sm font-black text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 tabular-nums focus:border-[#0057FF] focus:outline-none"
-                        />
-                        {parsedDepositNum > 0 ? (
-                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                            معادل {formatCompactPriceToman(parsedDepositNum)}
-                          </p>
-                        ) : null}
-                      </div>
+                  <div className="space-y-1 pt-1">
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      شهریه کل دوره (تومان)
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      inputMode="numeric"
+                      data-testid="workshop-price-input"
+                      value={formState.priceToman}
+                      onChange={(e) =>
+                        setFormState((p) => ({
+                          ...p,
+                          priceToman: formatNumericInputWithCommas(
+                            e.target.value
+                          ),
+                        }))
+                      }
+                      placeholder="3,500,000"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs sm:text-sm font-black text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 tabular-nums focus:border-[#0057FF] focus:outline-none"
+                    />
+                    {parsedPriceNum > 0 ? (
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                        معادل {formatCompactPriceToman(parsedPriceNum)}
+                      </p>
                     ) : null}
                   </div>
                 ) : (
@@ -1952,195 +1922,207 @@ export const BusinessWorkshopsPage: React.FC = () => {
                 )}
 
                 {formState.pricingType === 'PAID_DEPOSIT' ? (
-                  <div className="pt-3 border-t border-slate-200 dark:border-slate-700 space-y-3.5">
-                    <div className="space-y-2">
-                      <span className="block text-[11px] sm:text-xs font-extrabold text-[#061138] dark:text-white">
-                        نحوه تسویه مابقی شهریه
-                      </span>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          data-testid="installment-plan-2-btn"
-                          onClick={() =>
-                            setFormState((p) => ({ ...p, installmentCount: 2 }))
-                          }
-                          className={`p-2.5 sm:p-3 rounded-xl border text-right cursor-pointer transition-colors ${
-                            formState.installmentCount !== 3
-                              ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60'
-                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0057FF]'
-                          }`}
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-700 space-y-4">
+                    {/* تعداد اقساط و فاصله بین سررسیدها (ورود مستقیم بدون پیشنهاد) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="workshop-installment-count-input"
+                          className="block text-[11px] sm:text-xs font-extrabold text-[#061138] dark:text-white"
                         >
-                          <span
-                            className={`block text-[11px] sm:text-xs font-black ${
-                              formState.installmentCount !== 3
-                                ? 'text-[#0057FF] dark:text-[#38BDF8]'
-                                : 'text-[#061138] dark:text-white'
-                            }`}
+                          تعداد اقساط (مساوی)
+                        </label>
+                        <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1">
+                          <button
+                            type="button"
+                            aria-label="کاهش تعداد اقساط"
+                            data-testid="installment-count-dec"
+                            disabled={formState.installmentCount <= 2}
+                            onClick={() =>
+                              setFormState((p) => ({
+                                ...p,
+                                installmentCount: Math.max(
+                                  2,
+                                  (p.installmentCount || 2) - 1
+                                ),
+                              }))
+                            }
+                            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#061138] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer shrink-0"
                           >
-                            پیش‌پرداخت + ۱ قسط
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            id="workshop-installment-count-input"
+                            type="text"
+                            dir="ltr"
+                            inputMode="numeric"
+                            data-testid="installment-count-input"
+                            value={
+                              formState.installmentCount > 0
+                                ? String(formState.installmentCount)
+                                : ''
+                            }
+                            onChange={(e) => {
+                              const digits = toEnglishDigitsClient(
+                                e.target.value
+                              ).replace(/\D/g, '');
+                              const num = digits ? Number(digits) : 0;
+                              setFormState((p) => ({
+                                ...p,
+                                installmentCount: num > 12 ? 12 : num,
+                              }));
+                            }}
+                            onBlur={() =>
+                              setFormState((p) => ({
+                                ...p,
+                                installmentCount: Math.max(
+                                  2,
+                                  Math.min(12, p.installmentCount || 2)
+                                ),
+                              }))
+                            }
+                            placeholder="۲ تا ۱۲"
+                            className="flex-1 min-w-0 h-8 bg-transparent text-center text-xs sm:text-sm font-black text-[#0057FF] dark:text-[#38BDF8] placeholder:text-[10.5px] placeholder:font-medium placeholder:text-slate-400 tabular-nums focus:outline-none"
+                          />
+                          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                            قسط
                           </span>
-                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                            مابقی شهریه یک‌جا در تاریخ سررسید پرداخت می‌شود
-                          </span>
-                        </button>
+                          <button
+                            type="button"
+                            aria-label="افزایش تعداد اقساط"
+                            data-testid="installment-count-inc"
+                            disabled={formState.installmentCount >= 12}
+                            onClick={() =>
+                              setFormState((p) => ({
+                                ...p,
+                                installmentCount: Math.min(
+                                  12,
+                                  (p.installmentCount || 2) + 1
+                                ),
+                              }))
+                            }
+                            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#061138] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
 
-                        <button
-                          type="button"
-                          data-testid="installment-plan-3-btn"
-                          onClick={() =>
-                            setFormState((p) => ({ ...p, installmentCount: 3 }))
-                          }
-                          className={`p-2.5 sm:p-3 rounded-xl border text-right cursor-pointer transition-colors ${
-                            formState.installmentCount === 3
-                              ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60'
-                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0057FF]'
-                          }`}
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="workshop-installment-interval-input"
+                          className="block text-[11px] sm:text-xs font-extrabold text-[#061138] dark:text-white"
                         >
-                          <span
-                            className={`block text-[11px] sm:text-xs font-black ${
-                              formState.installmentCount === 3
-                                ? 'text-[#0057FF] dark:text-[#38BDF8]'
-                                : 'text-[#061138] dark:text-white'
-                            }`}
-                          >
-                            پیش‌پرداخت + ۲ قسط
+                          فاصله بین سررسید اقساط (روز)
+                        </label>
+                        <div className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 h-[42px] focus-within:border-[#0057FF]">
+                          <input
+                            id="workshop-installment-interval-input"
+                            type="text"
+                            dir="ltr"
+                            inputMode="numeric"
+                            data-testid="installment-interval-input"
+                            value={
+                              formState.installmentIntervalDays > 0
+                                ? String(formState.installmentIntervalDays)
+                                : ''
+                            }
+                            onChange={(e) => {
+                              const digits = toEnglishDigitsClient(
+                                e.target.value
+                              ).replace(/\D/g, '');
+                              const num = digits ? Number(digits) : 0;
+                              setFormState((p) => ({
+                                ...p,
+                                installmentIntervalDays: num > 90 ? 90 : num,
+                              }));
+                            }}
+                            onBlur={() =>
+                              setFormState((p) => ({
+                                ...p,
+                                installmentIntervalDays: Math.max(
+                                  7,
+                                  Math.min(90, p.installmentIntervalDays || 30)
+                                ),
+                              }))
+                            }
+                            placeholder="مثلاً ۳۰"
+                            className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm font-black text-[#061138] dark:text-white placeholder:text-[10.5px] placeholder:font-medium placeholder:text-slate-400 tabular-nums focus:outline-none"
+                          />
+                          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                            روز
                           </span>
-                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                            مابقی شهریه به ۲ قسط مساوی تقسیم می‌شود
-                          </span>
-                        </button>
+                        </div>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1.5">
-                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                          {formState.installmentCount === 3
-                            ? 'تاریخ سررسید قسط اول (پس از پیش‌پرداخت)'
-                            : 'تاریخ سررسید تسویه مابقی'}
-                        </label>
-                        <JalaliDateCalendarPicker
-                          value={formState.secondInstallmentDateJalali}
-                          onChange={(nextDate) =>
-                            setFormState((p) => ({
-                              ...p,
-                              secondInstallmentDateJalali: nextDate,
-                            }))
-                          }
-                          placeholder="انتخاب تاریخ از تقویم"
-                          compact={true}
-                          shortcuts={installmentDateShortcuts
-                            .slice(0, 2)
-                            .map((sc) => ({
-                              label: sc.label,
-                              dateJalali: sc.day.dateJalali,
-                            }))}
-                          dataTestId="second-installment-date-picker"
-                        />
-                      </div>
-
-                      {formState.installmentCount === 3 ? (
-                        <div className="space-y-1.5">
-                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                            تاریخ سررسید قسط دوم (تسویه نهایی)
-                          </label>
-                          <JalaliDateCalendarPicker
-                            value={formState.thirdInstallmentDateJalali}
-                            onChange={(nextDate) =>
-                              setFormState((p) => ({
-                                ...p,
-                                thirdInstallmentDateJalali: nextDate,
-                              }))
-                            }
-                            placeholder="انتخاب تاریخ از تقویم"
-                            compact={true}
-                            shortcuts={installmentDateShortcuts
-                              .slice(1, 3)
-                              .map((sc) => ({
-                                label: sc.label,
-                                dateJalali: sc.day.dateJalali,
-                              }))}
-                            dataTestId="third-installment-date-picker"
-                          />
-                        </div>
-                      ) : null}
+                    {/* تاریخ سررسید قسط دوم (بدون دکمه‌های پیشنهادی) */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        تاریخ سررسید قسط دوم (بقیه اقساط خودکار محاسبه می‌شوند)
+                      </label>
+                      <JalaliDateCalendarPicker
+                        value={formState.secondInstallmentDateJalali}
+                        onChange={(nextDate) =>
+                          setFormState((p) => ({
+                            ...p,
+                            secondInstallmentDateJalali: nextDate,
+                          }))
+                        }
+                        placeholder="انتخاب تاریخ از تقویم"
+                        compact={true}
+                        dataTestId="second-installment-date-picker"
+                      />
                     </div>
                   </div>
                 ) : null}
               </div>
 
-              {wizardInstallmentPreview ? (
-                <div className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 p-3.5 text-xs space-y-2 tabular-nums">
+              {formState.pricingType === 'PAID_DEPOSIT' &&
+              wizardInstallmentSchedule.length > 0 ? (
+                <div
+                  data-testid="installment-schedule-preview"
+                  className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 p-3.5 text-xs space-y-2.5 tabular-nums"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-[#061138] dark:text-white">
-                      برنامه پرداخت هنرجو:
+                    <span className="font-extrabold text-[#061138] dark:text-white">
+                      محاسبه اقساط و تاریخ سررسید ({toPersianDigits(wizardInstallmentSchedule.length)} قسط)
                     </span>
                     <span className="font-black text-[#0057FF] dark:text-[#38BDF8]">
-                      جمع کل {formatPriceToman(wizardInstallmentPreview.price)}
+                      جمع کل {formatPriceToman(parsedPriceNum)}
                     </span>
                   </div>
-                  {wizardInstallmentPreview.remaining > 0 ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1 text-[11px]">
-                      <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-blue-100 dark:border-blue-900/50">
-                        <span className="block text-[10px] text-slate-500">
-                          ۱. هنگام ثبت‌نام (پیش‌پرداخت)
-                        </span>
-                        <span className="font-black text-[#061138] dark:text-white">
-                          {formatPriceToman(wizardInstallmentPreview.deposit)}
-                        </span>
-                      </div>
-                      {formState.installmentCount === 3 ? (
-                        <>
-                          <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-blue-100 dark:border-blue-900/50">
-                            <span className="block text-[10px] text-slate-500">
-                              ۲. قسط بعدی{' '}
-                              {formState.secondInstallmentDateJalali
-                                ? `(${formState.secondInstallmentDateJalali})`
-                                : ''}
-                            </span>
-                            <span className="font-black text-[#061138] dark:text-white">
-                              {formatPriceToman(
-                                Math.round(
-                                  wizardInstallmentPreview.remaining / 2
-                                )
-                              )}
-                            </span>
-                          </div>
-                          <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-blue-100 dark:border-blue-900/50">
-                            <span className="block text-[10px] text-slate-500">
-                              ۳. قسط نهایی{' '}
-                              {formState.thirdInstallmentDateJalali
-                                ? `(${formState.thirdInstallmentDateJalali})`
-                                : ''}
-                            </span>
-                            <span className="font-black text-[#061138] dark:text-white">
-                              {formatPriceToman(
-                                Math.max(
-                                  0,
-                                  wizardInstallmentPreview.remaining -
-                                    Math.round(
-                                      wizardInstallmentPreview.remaining / 2
-                                    )
-                                )
-                              )}
-                            </span>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="sm:col-span-2 rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-blue-100 dark:border-blue-900/50">
-                          <span className="block text-[10px] text-slate-500">
-                            ۲. تسویه مابقی در ۱ قسط{' '}
-                            {formState.secondInstallmentDateJalali
-                              ? `(سررسید ${formState.secondInstallmentDateJalali})`
-                              : ''}
+                  <div className="space-y-1.5">
+                    {wizardInstallmentSchedule.map((row) => (
+                      <div
+                        key={row.installmentNumber}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-white/85 dark:bg-slate-900/75 px-3 py-2 border border-blue-100 dark:border-blue-900/50"
+                      >
+                        <div className="min-w-0">
+                          <span className="block text-[11px] font-bold text-[#061138] dark:text-white truncate">
+                            {row.title}
                           </span>
-                          <span className="font-black text-[#061138] dark:text-white">
-                            {formatPriceToman(wizardInstallmentPreview.remaining)}
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                            {row.isPaidOnSignup
+                              ? 'سررسید: هنگام ثبت‌نام'
+                              : `سررسید: ${row.dueDateJalali}`}
                           </span>
                         </div>
-                      )}
-                    </div>
-                  ) : null}
+                        <span className="text-[11px] sm:text-xs font-black text-[#0057FF] dark:text-[#38BDF8] shrink-0 whitespace-nowrap">
+                          {formatPriceToman(row.amountToman)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : formState.pricingType === 'PAID_FULL' && parsedPriceNum > 0 ? (
+                <div className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 p-3.5 text-xs flex items-center justify-between gap-2 tabular-nums">
+                  <span className="font-bold text-[#061138] dark:text-white">
+                    پرداخت یکجا هنگام ثبت‌نام
+                  </span>
+                  <span className="font-black text-[#0057FF] dark:text-[#38BDF8]">
+                    {formatPriceToman(parsedPriceNum)}
+                  </span>
                 </div>
               ) : null}
             </div>
@@ -2693,80 +2675,155 @@ export const BusinessWorkshopsPage: React.FC = () => {
                   className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
                 >
                   <div className="p-4 sm:p-5 space-y-3">
-                    {/* ردیف اصلی اطلاعات دوره (Zero-Pill) */}
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap text-[11px]">
-                          <span
-                            className={`inline-flex items-center gap-1.5 font-bold ${
-                              w.isPublished
-                                ? 'text-[#059669] dark:text-emerald-400'
-                                : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                w.isPublished ? 'bg-[#059669]' : 'bg-slate-400'
-                              }`}
-                            />
-                            <span>
-                              {w.isPublished ? 'منتشرشده در ویترین' : 'پیش‌نویس'}
-                            </span>
-                          </span>
-                          <span className="text-slate-300 dark:text-slate-600">·</span>
-                          <span className="font-semibold text-slate-500 dark:text-slate-400">
-                            {w.categoryLabel}
-                          </span>
-                          {pendingQsCount > 0 ? (
-                            <>
-                              <span className="text-slate-300 dark:text-slate-600">·</span>
-                              <span className="font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
-                                {toPersianDigits(pendingQsCount)} سوال بی‌پاسخ
-                              </span>
-                            </>
-                          ) : null}
-                        </div>
-
-                        <h3 className="text-sm sm:text-base font-black text-[#061138] dark:text-white leading-snug">
-                          {w.title}
-                        </h3>
-
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                          <span className="inline-flex items-center gap-1">
-                            <Calendar className="w-3.5 h-3.5 text-[#0057FF]" />
-                            <span>
-                              {w.dateJalali} · {w.timeLabel}
-                            </span>
-                          </span>
-                          <span
-                            className={`font-bold ${
-                              stats.isFull
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            ظرفیت: {toPersianDigits(stats.registeredCount)} از{' '}
-                            {toPersianDigits(w.capacity)} نفر (
-                            {formatRemainingSeatsPersian(
-                              stats.remainingSeats,
-                              w.capacity
-                            )}
+                    {/* خلاصه خوانا و ساخت‌یافته دوره (Zero-Pill) */}
+                    {(() => {
+                      const modulesCount = w.academyConfig?.modules?.length || 0;
+                      const lessonsCount = (w.academyConfig?.modules || []).reduce(
+                        (sum, m) => sum + (m.lessons?.length || 0),
+                        0
+                      );
+                      const capacityPercent =
+                        w.capacity > 0
+                          ? Math.min(
+                              100,
+                              Math.round((stats.registeredCount / w.capacity) * 100)
                             )
-                          </span>
-                        </div>
-                      </div>
+                          : 0;
+                      const hasInstallments =
+                        w.pricingType === 'PAID_DEPOSIT' &&
+                        Boolean(w.installmentCount && w.installmentCount > 1);
 
-                      <div className="sm:text-left shrink-0 space-y-0.5">
-                        <p className="text-sm font-black text-[#061138] dark:text-white tabular-nums">
-                          {pricing.primaryLabel}
-                        </p>
-                        {pricing.subLabel ? (
-                          <p className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
-                            {pricing.subLabel}
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
+                      return (
+                        <div className="space-y-3.5">
+                          {/* ردیف عنوان + وضعیت + شهریه */}
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="space-y-1.5 min-w-0">
+                              <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap text-[11px]">
+                                <span
+                                  className={`font-extrabold ${
+                                    w.isPublished
+                                      ? 'text-[#059669] dark:text-emerald-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {w.isPublished ? 'منتشرشده در ویترین' : 'پیش‌نویس'}
+                                </span>
+                                <span className="text-slate-300 dark:text-slate-600">·</span>
+                                <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                  {w.categoryLabel}
+                                </span>
+                                {pendingQsCount > 0 ? (
+                                  <>
+                                    <span className="text-slate-300 dark:text-slate-600">·</span>
+                                    <span className="font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
+                                      {toPersianDigits(pendingQsCount)} سوال بی‌پاسخ
+                                    </span>
+                                  </>
+                                ) : null}
+                              </div>
+
+                              <h3 className="text-sm sm:text-base font-black text-[#061138] dark:text-white leading-snug">
+                                {w.title}
+                              </h3>
+                            </div>
+
+                            <div className="flex items-baseline justify-between gap-2 sm:flex-col sm:items-end sm:gap-0.5 pt-2.5 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800 shrink-0 tabular-nums">
+                              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 sm:hidden">
+                                شهریه کل
+                              </span>
+                              <div className="text-left space-y-0.5">
+                                <p className="text-sm sm:text-[15px] font-black text-[#061138] dark:text-white">
+                                  {pricing.primaryLabel}
+                                </p>
+                                {hasInstallments ? (
+                                  <p className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                                    {toPersianDigits(w.installmentCount || 0)} قسط · قسط اول:{' '}
+                                    {formatPriceToman(pricing.payableNowToman)}
+                                  </p>
+                                ) : pricing.subLabel ? (
+                                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                    {pricing.subLabel}
+                                  </p>
+                                ) : null}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* ردیف ۳ ستونه اطلاعات کلیدی برای اسکن سریع */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs tabular-nums">
+                            {/* زمان برگزاری */}
+                            <div className="flex items-start gap-2 min-w-0">
+                              <Calendar className="w-4 h-4 text-[#0057FF] shrink-0 mt-0.5" />
+                              <div className="min-w-0">
+                                <span className="block text-[10.5px] font-semibold text-slate-400 dark:text-slate-500">
+                                  زمان برگزاری
+                                </span>
+                                <span className="block font-bold text-[#061138] dark:text-white truncate">
+                                  {w.dateJalali}
+                                </span>
+                                <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {w.timeLabel}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* ساختار دوره */}
+                            <div className="flex items-start gap-2 min-w-0">
+                              <BookOpen className="w-4 h-4 text-[#0057FF] shrink-0 mt-0.5" />
+                              <div className="min-w-0">
+                                <span className="block text-[10.5px] font-semibold text-slate-400 dark:text-slate-500">
+                                  ساختار محتوا
+                                </span>
+                                <span className="block font-bold text-[#061138] dark:text-white truncate">
+                                  {modulesCount > 0 || lessonsCount > 0
+                                    ? `${toPersianDigits(modulesCount)} فصل · ${toPersianDigits(lessonsCount)} جلسه`
+                                    : 'هنوز جلسه‌ای ثبت نشده'}
+                                </span>
+                                <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {getWorkshopModeLabel(w.mode)}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* ظرفیت با نوار پیشرفت */}
+                            <div className="flex items-start gap-2 min-w-0">
+                              <Users className="w-4 h-4 text-[#0057FF] shrink-0 mt-0.5" />
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span className="text-[10.5px] font-semibold text-slate-400 dark:text-slate-500">
+                                    ظرفیت
+                                  </span>
+                                  <span
+                                    className={`text-[10.5px] font-bold ${
+                                      stats.isFull
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {formatRemainingSeatsPersian(
+                                      stats.remainingSeats,
+                                      w.capacity
+                                    )}
+                                  </span>
+                                </div>
+                                <p className="font-bold text-[#061138] dark:text-white leading-tight">
+                                  {toPersianDigits(stats.registeredCount)} از{' '}
+                                  {toPersianDigits(w.capacity)} نفر ثبت‌نام
+                                </p>
+                                <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-300 ${
+                                      stats.isFull ? 'bg-rose-500' : 'bg-[#0057FF]'
+                                    }`}
+                                    style={{ width: `${capacityPercent}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* ردیف اکشن‌های اصلی + پیش‌نمایش نمای هنرجو — دوتا در یک ردیف در موبایل */}
                     <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2858,13 +2915,14 @@ export const BusinessWorkshopsPage: React.FC = () => {
                       </div>
 
                       {w.installmentCount && w.installmentCount > 1 ? (
-                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                          پرداخت اقساطی در {toPersianDigits(w.installmentCount)} مرحله
-                          {w.secondInstallmentDateJalali
-                            ? ` (قسط دوم: ${w.secondInstallmentDateJalali})`
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                          پرداخت قسطی در {toPersianDigits(w.installmentCount)} قسط مساوی
+                          {w.installmentIntervalDays
+                            ? ` (هر ${toPersianDigits(w.installmentIntervalDays)} روز)`
                             : ''}
-                          {w.thirdInstallmentDateJalali
-                            ? ` · (قسط سوم: ${w.thirdInstallmentDateJalali})`
+                          {w.secondInstallmentDateJalali ||
+                          w.installmentDueDatesJalali?.[0]
+                            ? ` · سررسید قسط دوم: ${w.installmentDueDatesJalali?.[0] || w.secondInstallmentDateJalali}`
                             : ''}
                         </p>
                       ) : null}

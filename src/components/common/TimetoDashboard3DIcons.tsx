@@ -11,9 +11,9 @@ import imgCustomersSms from '../../assets/images/sample_customers_sms_1797365112
 import imgWorkingClock from '../../assets/images/timeto_working_clock_1797365772945.jpg';
 import imgStaffTeam from '../../assets/images/timeto_staff_team_1797365773407.jpg';
 import imgStoryStudio from '../../assets/images/timeto_story_studio_1797365778752.jpg';
-import imgWorkshopsCap from '../../assets/images/timeto_workshops_cap_1797365779413.jpg';
+import imgWorkshopsCap from '../../assets/images/workshops_cap_white_1797686385897.jpg';
 import imgFinanceWallet from '../../assets/images/timeto_finance_wallet_1797365777811.jpg';
-import imgMakeupDuo from '../../assets/images/timeto_makeup_duo_1797365780723.jpg';
+import imgMakeupDuo from '../../assets/images/makeup_duo_white_1797686383289.jpg';
 
 export type QuickTileVisualKey =
   | 'newBooking'

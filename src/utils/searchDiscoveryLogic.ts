@@ -13,6 +13,14 @@ import {
 } from './clinicAffiliationLogic';
 import { filterBusinesses, SortOption } from './formatters';
 import { containsPersianKeywordToken } from './customerPortalLogic';
+import {
+  businessRequiresNoDeposit,
+  isBusinessOpenToday,
+  matchesSelectedCity,
+  smartPersianTextMatches,
+  sortBusinessesByDistance,
+  UserCoords,
+} from './locationGeoLogic';
 
 export interface SmartSearchCategoryItem {
   slug: string;
@@ -39,12 +47,17 @@ export interface SearchQuickSuggestion {
 
 export interface SearchDiscoveryFilters {
   query: string;
+  city?: string | 'ALL';
   categorySlug: string | 'ALL';
   type: BusinessType | 'ALL';
   neighborhood: string | 'ALL';
   minServices: number;
   verifiedOnly: boolean;
   topRatedOnly: boolean;
+  openTodayOnly?: boolean;
+  hasDiscountOnly?: boolean;
+  noDepositOnly?: boolean;
+  userCoords?: UserCoords | null;
   sortBy: SortOption;
 }
 
@@ -363,30 +376,38 @@ export function filterAndSortSearchBusinesses(params: {
   filters: SearchDiscoveryFilters;
 }): BusinessItem[] {
   const { businesses, services, specialists, filters } = params;
-  const normalizedQ = filters.query.trim().toLowerCase();
+  const rawQ = filters.query.trim();
   const serviceCountMap = computeBusinessActiveServiceCountMap(
     businesses,
     services
   );
 
-  // مجموعه مراکز منطبق با عبارت جست‌وجو در خدمات یا متخصصان
+  // مجموعه مراکز منطبق با عبارت جست‌وجو در خدمات یا متخصصان (با نرمال‌سازی و مترادف‌ها)
   const idsMatchingServicesOrStaff = new Set<string>();
-  if (normalizedQ) {
-    services.forEach((s) => {
-      if (s.isActive === false) return;
-      if (
-        (s.title || '').toLowerCase().includes(normalizedQ) ||
-        (s.category || '').toLowerCase().includes(normalizedQ)
-      ) {
-        idsMatchingServicesOrStaff.add(s.businessId);
-      }
-    });
+  const businessIdsWithDiscount = new Set<string>();
+  services.forEach((s) => {
+    if (s.isActive === false) return;
+    if (
+      (s.packageIncludes?.length ?? 0) > 0 ||
+      (s.title || '').includes('پکیج') ||
+      (s.title || '').includes('تخفیف') ||
+      (s.title || '').includes('جشنواره') ||
+      (s.description || '').includes('تخفیف')
+    ) {
+      businessIdsWithDiscount.add(s.businessId);
+    }
+    if (rawQ && smartPersianTextMatches(`${s.title || ''} ${s.category || ''}`, rawQ)) {
+      idsMatchingServicesOrStaff.add(s.businessId);
+    }
+  });
+  if (rawQ) {
     specialists.forEach((sp) => {
       if (sp.isActive === false) return;
       if (
-        (sp.fullName || '').toLowerCase().includes(normalizedQ) ||
-        (sp.roleTitle || '').toLowerCase().includes(normalizedQ) ||
-        sp.specialties.some((item) => item.toLowerCase().includes(normalizedQ))
+        smartPersianTextMatches(
+          `${sp.fullName || ''} ${sp.roleTitle || ''} ${sp.specialties.join(' ')}`,
+          rawQ
+        )
       ) {
         idsMatchingServicesOrStaff.add(sp.businessId);
       }
@@ -402,11 +423,24 @@ export function filterAndSortSearchBusinesses(params: {
     categorySlug: 'ALL',
     maxPriceToman: Infinity,
     minRating: filters.topRatedOnly ? 4.8 : 0,
-    sortBy: filters.sortBy === 'recommended' ? 'recommended' : 'recommended',
+    sortBy: 'recommended',
   });
 
   const filtered = baseList.filter((biz) => {
+    if (filters.city && filters.city !== 'ALL') {
+      if (!matchesSelectedCity(biz.city, filters.city)) return false;
+    }
+
     if (filters.verifiedOnly && !biz.verifiedBadge) return false;
+    if (filters.openTodayOnly && !isBusinessOpenToday(biz)) return false;
+    if (filters.noDepositOnly && !businessRequiresNoDeposit(biz)) return false;
+    if (
+      filters.hasDiscountOnly &&
+      !businessIdsWithDiscount.has(biz.id) &&
+      !businessIdsWithDiscount.has(biz.slug)
+    ) {
+      return false;
+    }
 
     const activeServiceCount = serviceCountMap.get(biz.id) ?? 0;
     if (filters.minServices > 0 && activeServiceCount < filters.minServices) {
@@ -425,13 +459,16 @@ export function filterAndSortSearchBusinesses(params: {
       return false;
     }
 
-    if (normalizedQ) {
+    if (rawQ) {
+      const directHaystack = [
+        biz.name || '',
+        biz.neighborhood || '',
+        biz.city || '',
+        biz.shortDescription || '',
+        biz.typeLabel || '',
+      ].join(' ');
       const matchesDirect =
-        (biz.name || '').toLowerCase().includes(normalizedQ) ||
-        (biz.neighborhood || '').toLowerCase().includes(normalizedQ) ||
-        (biz.city || '').toLowerCase().includes(normalizedQ) ||
-        (biz.shortDescription || '').toLowerCase().includes(normalizedQ) ||
-        (biz.typeLabel || '').toLowerCase().includes(normalizedQ) ||
+        smartPersianTextMatches(directHaystack, rawQ) ||
         idsMatchingServicesOrStaff.has(biz.id) ||
         idsMatchingServicesOrStaff.has(biz.slug);
       if (!matchesDirect) return false;
@@ -439,6 +476,18 @@ export function filterAndSortSearchBusinesses(params: {
 
     return true;
   });
+
+  if (filters.sortBy === 'distance_asc' && filters.userCoords) {
+    return sortBusinessesByDistance(filtered, filters.userCoords);
+  }
+
+  if (filters.sortBy === 'price_asc') {
+    return [...filtered].sort(
+      (a, b) =>
+        (a.startingPriceToman || Number.MAX_SAFE_INTEGER) -
+        (b.startingPriceToman || Number.MAX_SAFE_INTEGER)
+    );
+  }
 
   if (filters.sortBy === 'services_desc') {
     return [...filtered].sort((a, b) => {

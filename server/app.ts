@@ -158,7 +158,7 @@ export function createApiApp(
     next();
   });
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   /** فایل استاندارد کشف منابع ایجنتیک (Agentic Resource Discovery — /.well-known/ard.json) */
   app.get('/.well-known/ard.json', (req: Request, res: Response) => {

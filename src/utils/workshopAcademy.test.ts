@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   buildWorkshopInstallmentSchedule,
   redactWorkshopCurriculumForPublic,
+  resolveLessonAttachments,
   resolveVideoEmbedInfo,
   resolveWorkshopClassroomAccess,
   sanitizeCourseMediaUrl,
+  summarizeLessonAttachmentKinds,
 } from './workshopLogic';
 import type { BusinessWorkshopItem, WorkshopRegistrationItem } from '../types';
 
@@ -233,4 +235,67 @@ test('redactWorkshopCurriculumForPublic hides private links, SpotPlayer code, an
   assert.equal(lessons[0].mediaUrl, 'https://www.aparat.com/v/abc1234');
   assert.equal(lessons[1].mediaUrl, undefined);
   assert.equal(lessons[1].downloadUrl, undefined);
+});
+
+test('composable lesson attachments resolve together, summarize cleanly, and redact private URLs/notes', () => {
+  const ws = makeSampleWorkshop({
+    academyConfig: {
+      ...makeSampleWorkshop().academyConfig!,
+      modules: [
+        {
+          id: 'm-combo',
+          title: 'فصل ترکیبی',
+          lessons: [
+            {
+              id: 'l-combo',
+              title: 'آموزش همراه با جزوه و تصویر',
+              isFreePreview: false,
+              attachments: [
+                {
+                  id: 'a-vid',
+                  kind: 'VIDEO',
+                  provider: 'APARAT',
+                  url: 'https://www.aparat.com/v/combo1',
+                },
+                {
+                  id: 'a-pdf',
+                  kind: 'PDF',
+                  title: 'جزوه فرمول‌ها',
+                  url: 'https://cdn.example.com/formula.pdf',
+                },
+                {
+                  id: 'a-img',
+                  kind: 'IMAGE',
+                  url: 'https://cdn.example.com/chart.png',
+                },
+                {
+                  id: 'a-note',
+                  kind: 'NOTE',
+                  noteText: 'تمرین عملی قبل از جلسه بعد',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  const comboLesson = ws.academyConfig!.modules[0].lessons[0];
+  assert.equal(resolveLessonAttachments(comboLesson).length, 4);
+  assert.deepEqual(summarizeLessonAttachmentKinds(comboLesson), [
+    'ویدیو',
+    'جزوه PDF',
+    'تصویر راهنما',
+    'متن و تمرین',
+  ]);
+
+  const redacted = redactWorkshopCurriculumForPublic(ws);
+  const redactedAttachments =
+    redacted.academyConfig!.modules[0].lessons[0].attachments || [];
+  assert.equal(redactedAttachments.length, 4);
+  assert.equal(redactedAttachments[0].url, undefined);
+  assert.equal(redactedAttachments[1].url, undefined);
+  assert.equal(redactedAttachments[2].url, undefined);
+  assert.equal(redactedAttachments[3].noteText, undefined);
 });

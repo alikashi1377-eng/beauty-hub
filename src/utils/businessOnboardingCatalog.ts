@@ -1,4 +1,5 @@
 import type { BusinessType, ServiceAddonItem } from '../types/index.ts';
+import { IRAN_CITY_NEIGHBORHOOD_MAP } from '../data/iranGeo';
 
 export interface OnboardingSubServiceTemplate {
   id: string;
@@ -1353,6 +1354,7 @@ export const ONBOARDING_AVATAR_PRESETS: Array<{
 ];
 
 export const IRAN_CITY_NEIGHBORHOODS: Record<string, string[]> = {
+  ...IRAN_CITY_NEIGHBORHOOD_MAP,
   اصفهان: [
     'چهارباغ بالا',
     'مرداویج',

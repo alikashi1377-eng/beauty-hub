@@ -1,7 +1,9 @@
 import {
   BusinessItem,
   BusinessWorkshopItem,
+  WorkshopCurriculumLesson,
   WorkshopDeliveryMode,
+  WorkshopLessonAttachment,
   WorkshopPricingType,
   WorkshopRegistrationItem,
 } from '../types';
@@ -225,7 +227,7 @@ export function getWorkshopPricingSummary(
       primaryLabel: formatPriceToman(workshop.priceToman),
       payableNowToman: safeDeposit,
       paymentStatusOnSuccess: 'DEPOSIT_PAID',
-      subLabel: `پیش‌پرداخت رزرو صندلی: ${formatPriceToman(safeDeposit)}`,
+      subLabel: `قسط اول (هنگام ثبت‌نام): ${formatPriceToman(safeDeposit)}`,
     };
   }
   return {
@@ -432,7 +434,7 @@ export function getTodayJalaliString(nowMs: number = Date.now()): string {
   }
 }
 
-function addDaysToJalaliApprox(rawDate: string, addDays: number): string {
+export function addDaysToJalaliApprox(rawDate: string, addDays: number): string {
   const comp = parseJalaliComparableInt(rawDate);
   if (!comp) return rawDate;
   let y = Math.floor(comp / 10000);
@@ -452,7 +454,90 @@ function addDaysToJalaliApprox(rawDate: string, addDays: number): string {
 }
 
 /**
- * ساخت خودکار جدول اقساط ۱، ۲ یا ۳ مرحله‌ای برای ثبت‌نام دوره
+ * محاسبه خودکار مبلغ و تاریخ سررسید تک‌تک اقساط (از قسط ۱ تا قسط N) بر اساس شهریه کل، تعداد اقساط و بازه زمانی
+ */
+export function computeWorkshopInstallmentPlanPreview(params: {
+  totalPriceToman: number;
+  installmentCount: number;
+  firstDueDateJalali?: string;
+  anchorStartDateJalali?: string;
+  intervalDays?: number;
+  registeredAtJalali?: string;
+  explicitFirstInstallmentAmountToman?: number;
+}): Array<{
+  installmentNumber: number;
+  title: string;
+  amountToman: number;
+  dueDateJalali: string;
+  isPaidOnSignup: boolean;
+}> {
+  const total = Math.max(0, Math.round(Number(params.totalPriceToman) || 0));
+  const count = Math.max(2, Math.min(12, Math.round(Number(params.installmentCount) || 2)));
+  const intervalDays = Math.max(7, Math.min(90, Math.round(Number(params.intervalDays) || 30)));
+  const signupDate = params.registeredAtJalali?.trim() || getTodayJalaliString();
+  const baseAnchor = params.anchorStartDateJalali?.trim() || signupDate;
+  const secondDue =
+    params.firstDueDateJalali?.trim() ||
+    addDaysToJalaliApprox(baseAnchor, intervalDays);
+
+  if (total <= 0) {
+    return [];
+  }
+
+  const firstAmt =
+    typeof params.explicitFirstInstallmentAmountToman === 'number' &&
+    params.explicitFirstInstallmentAmountToman > 0 &&
+    params.explicitFirstInstallmentAmountToman < total
+      ? Math.round(params.explicitFirstInstallmentAmountToman)
+      : Math.round(total / count);
+
+  const remaining = Math.max(0, total - firstAmt);
+  const remainingCount = count - 1;
+  const baseRemainingAmt = Math.round(remaining / remainingCount);
+
+  const rows: Array<{
+    installmentNumber: number;
+    title: string;
+    amountToman: number;
+    dueDateJalali: string;
+    isPaidOnSignup: boolean;
+  }> = [
+    {
+      installmentNumber: 1,
+      title: 'قسط اول (هنگام ثبت‌نام)',
+      amountToman: firstAmt,
+      dueDateJalali: signupDate,
+      isPaidOnSignup: true,
+    },
+  ];
+
+  let allocatedRemaining = 0;
+  for (let i = 2; i <= count; i += 1) {
+    const isLast = i === count;
+    const amt = isLast
+      ? Math.max(0, remaining - allocatedRemaining)
+      : baseRemainingAmt;
+    allocatedRemaining += amt;
+    const dueDate =
+      i === 2
+        ? secondDue
+        : addDaysToJalaliApprox(secondDue, (i - 2) * intervalDays);
+    rows.push({
+      installmentNumber: i,
+      title: isLast
+        ? `قسط ${toPersianDigits(i)} (تسویه نهایی)`
+        : `قسط ${toPersianDigits(i)}`,
+      amountToman: amt,
+      dueDateJalali: dueDate,
+      isPaidOnSignup: false,
+    });
+  }
+
+  return rows;
+}
+
+/**
+ * ساخت خودکار جدول اقساط ۱ تا ۱۲ مرحله‌ای برای ثبت‌نام دوره
  */
 export function buildWorkshopInstallmentSchedule(params: {
   workshop: Pick<
@@ -461,6 +546,8 @@ export function buildWorkshopInstallmentSchedule(params: {
     | 'priceToman'
     | 'depositToman'
     | 'installmentCount'
+    | 'installmentIntervalDays'
+    | 'installmentDueDatesJalali'
     | 'secondInstallmentDateJalali'
     | 'thirdInstallmentDateJalali'
     | 'dateJalali'
@@ -471,7 +558,7 @@ export function buildWorkshopInstallmentSchedule(params: {
   trackingCode?: string;
   nowMs?: number;
 }): Array<{
-  installmentNumber: 1 | 2 | 3;
+  installmentNumber: number;
   title: string;
   amountToman: number;
   dueDateJalali: string;
@@ -507,12 +594,10 @@ export function buildWorkshopInstallmentSchedule(params: {
     ];
   }
 
-  const count =
-    workshop.installmentCount === 3
-      ? 3
-      : workshop.installmentCount === 2 || initialPaymentStatus === 'DEPOSIT_PAID'
-        ? 2
-        : 2;
+  const count = Math.max(
+    2,
+    Math.min(12, Math.round(Number(workshop.installmentCount) || 2))
+  );
 
   const firstPaid = Math.min(total, Math.max(1000, paidNow));
   const remaining = Math.max(0, total - firstPaid);
@@ -530,16 +615,21 @@ export function buildWorkshopInstallmentSchedule(params: {
     ];
   }
 
+  const intervalDays = Math.max(
+    7,
+    Math.min(90, Math.round(Number(workshop.installmentIntervalDays) || 30))
+  );
   const baseAnchorDate = workshop.dateJalali || registeredAtJalali;
   const secondDue =
+    workshop.installmentDueDatesJalali?.[0]?.trim() ||
     workshop.secondInstallmentDateJalali?.trim() ||
-    addDaysToJalaliApprox(baseAnchorDate, 15);
+    addDaysToJalaliApprox(baseAnchorDate, count <= 3 && !workshop.installmentIntervalDays ? 15 : intervalDays);
 
   if (count === 2) {
     return [
       {
         installmentNumber: 1,
-        title: 'قسط اول (پیش‌پرداخت ثبت‌نام)',
+        title: 'قسط اول (هنگام ثبت‌نام)',
         amountToman: firstPaid,
         dueDateJalali: registeredAtJalali,
         status: 'PAID',
@@ -548,7 +638,7 @@ export function buildWorkshopInstallmentSchedule(params: {
       },
       {
         installmentNumber: 2,
-        title: 'قسط دوم (تسویه باقی‌مانده)',
+        title: 'قسط دوم (تسویه نهایی)',
         amountToman: remaining,
         dueDateJalali: secondDue,
         status: 'PENDING',
@@ -556,37 +646,58 @@ export function buildWorkshopInstallmentSchedule(params: {
     ];
   }
 
-  const secondAmt = Math.round(remaining / 2);
-  const thirdAmt = Math.max(0, remaining - secondAmt);
-  const thirdDue =
+  const remainingCount = count - 1;
+  const baseAmt = Math.round(remaining / remainingCount);
+  const thirdDueFallback =
     workshop.thirdInstallmentDateJalali?.trim() ||
-    addDaysToJalaliApprox(secondDue, 25);
+    addDaysToJalaliApprox(secondDue, count === 3 && !workshop.installmentIntervalDays ? 25 : intervalDays);
 
-  return [
+  const items: Array<{
+    installmentNumber: number;
+    title: string;
+    amountToman: number;
+    dueDateJalali: string;
+    status: 'PAID' | 'PENDING' | 'OVERDUE' | 'WAIVED';
+    paidAtMs?: number;
+    trackingCode?: string;
+  }> = [
     {
       installmentNumber: 1,
-      title: 'قسط اول (پیش‌پرداخت ثبت‌نام)',
+      title: 'قسط اول (هنگام ثبت‌نام)',
       amountToman: firstPaid,
       dueDateJalali: registeredAtJalali,
       status: 'PAID',
       paidAtMs: nowMs,
       trackingCode: params.trackingCode,
     },
-    {
-      installmentNumber: 2,
-      title: 'قسط دوم دوره',
-      amountToman: secondAmt,
-      dueDateJalali: secondDue,
-      status: 'PENDING',
-    },
-    {
-      installmentNumber: 3,
-      title: 'قسط سوم (تسویه نهایی)',
-      amountToman: thirdAmt,
-      dueDateJalali: thirdDue,
-      status: 'PENDING',
-    },
   ];
+
+  let allocated = 0;
+  for (let i = 2; i <= count; i += 1) {
+    const isLast = i === count;
+    const amt = isLast ? Math.max(0, remaining - allocated) : baseAmt;
+    allocated += amt;
+    const explicitFromList = workshop.installmentDueDatesJalali?.[i - 2]?.trim();
+    const dueDate =
+      explicitFromList ||
+      (i === 2
+        ? secondDue
+        : i === 3
+          ? thirdDueFallback
+          : addDaysToJalaliApprox(secondDue, (i - 2) * intervalDays));
+
+    items.push({
+      installmentNumber: i,
+      title: isLast
+        ? `قسط ${toPersianDigits(i)} (تسویه نهایی)`
+        : `قسط ${toPersianDigits(i)} دوره`,
+      amountToman: amt,
+      dueDateJalali: dueDate,
+      status: 'PENDING',
+    });
+  }
+
+  return items;
 }
 
 /**
@@ -712,6 +823,108 @@ export function resolveWorkshopClassroomAccess(params: {
 }
 
 /**
+ * استخراج یکپارچه تمام بخش‌های محتوایی یک جلسه (سازگار با جلسات ترکیبی جدید و جلسات تک‌رسانه‌ای قدیمی)
+ */
+export function resolveLessonAttachments(
+  lesson: WorkshopCurriculumLesson
+): WorkshopLessonAttachment[] {
+  if (Array.isArray(lesson.attachments) && lesson.attachments.length > 0) {
+    return lesson.attachments;
+  }
+
+  const out: WorkshopLessonAttachment[] = [];
+  const lessonKind = lesson.lessonType || lesson.type || 'CLOUD_VIDEO';
+  const safeMedia = sanitizeCourseMediaUrl(lesson.mediaUrl);
+  const safeDownload = sanitizeCourseMediaUrl(lesson.downloadUrl);
+  const bodyText = (lesson.description || lesson.noteText || '').trim();
+
+  if (lessonKind === 'CLOUD_VIDEO' && safeMedia) {
+    out.push({
+      id: `${lesson.id}-att-video`,
+      kind: 'VIDEO',
+      provider: lesson.videoProvider || 'APARAT',
+      url: safeMedia,
+    });
+  } else if (lessonKind === 'PDF_HANDOUT' && (safeDownload || safeMedia)) {
+    out.push({
+      id: `${lesson.id}-att-pdf`,
+      kind: 'PDF',
+      url: safeDownload || safeMedia,
+    });
+  } else if (lessonKind === 'IMAGE_GUIDE' && (safeDownload || safeMedia)) {
+    out.push({
+      id: `${lesson.id}-att-image`,
+      kind: 'IMAGE',
+      url: safeDownload || safeMedia,
+    });
+  }
+
+  if (lessonKind === 'CLOUD_VIDEO' && safeDownload && safeDownload !== safeMedia) {
+    const isImage =
+      /^data:image\//i.test(safeDownload) ||
+      /\.(png|jpe?g|webp|gif)(\?|$)/i.test(safeDownload);
+    out.push({
+      id: `${lesson.id}-att-extra`,
+      kind: isImage ? 'IMAGE' : 'PDF',
+      url: safeDownload,
+    });
+  }
+
+  if (bodyText) {
+    out.push({
+      id: `${lesson.id}-att-note`,
+      kind: 'NOTE',
+      noteText: bodyText,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * خلاصه متنی کوتاه از انواع محتوای موجود در یک جلسه برای نمایش تمیز بدون کپسول
+ */
+export function summarizeLessonAttachmentKinds(
+  lesson: WorkshopCurriculumLesson
+): string[] {
+  const lessonKind = lesson.lessonType || lesson.type || 'CLOUD_VIDEO';
+  if (lessonKind === 'SPOTPLAYER') {
+    const labels = ['اسپات‌پلیر'];
+    const extras = resolveLessonAttachments(lesson);
+    if (extras.some((a) => a.kind === 'PDF')) labels.push('جزوه PDF');
+    if (extras.some((a) => a.kind === 'IMAGE')) labels.push('تصویر راهنما');
+    if (extras.some((a) => a.kind === 'NOTE')) labels.push('متن و تمرین');
+    return labels;
+  }
+
+  const attachments = resolveLessonAttachments(lesson);
+  if (attachments.length === 0) {
+    if (lessonKind === 'PDF_HANDOUT') return ['جزوه PDF'];
+    if (lessonKind === 'IMAGE_GUIDE') return ['تصویر راهنما'];
+    if (lessonKind === 'TEXT_NOTE') return ['متن و تمرین'];
+    return ['ویدیو'];
+  }
+
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const att of attachments) {
+    const label =
+      att.kind === 'VIDEO'
+        ? 'ویدیو'
+        : att.kind === 'PDF'
+          ? 'جزوه PDF'
+          : att.kind === 'IMAGE'
+            ? 'تصویر راهنما'
+            : 'متن و تمرین';
+    if (!seen.has(label)) {
+      seen.add(label);
+      labels.push(label);
+    }
+  }
+  return labels;
+}
+
+/**
  * حذف لینک‌های خصوصی جلسات و کلید لایسنس برای نمای عمومی پیش از ثبت‌نام یا هنگام قفل بودن قسط
  */
 export function redactWorkshopCurriculumForPublic(
@@ -736,6 +949,15 @@ export function redactWorkshopCurriculumForPublic(
                 ...les,
                 mediaUrl: undefined,
                 downloadUrl: undefined,
+                noteText: undefined,
+                description: undefined,
+                attachments: Array.isArray(les.attachments)
+                  ? les.attachments.map((att) => ({
+                      ...att,
+                      url: undefined,
+                      noteText: undefined,
+                    }))
+                  : undefined,
               }
         ),
       })),

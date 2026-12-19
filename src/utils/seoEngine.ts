@@ -62,21 +62,21 @@ export const SEO_CITY_DIRECTORY: SeoCityConfig[] = [
     slug: 'tehran',
     nameFa: 'تهران',
     isPrimary: false,
-    active: false,
+    active: true,
     neighborhoods: ['سعادت‌آباد', 'نیاوران', 'زعفرانیه', 'ونک', 'پاسداران'],
   },
   {
     slug: 'shiraz',
     nameFa: 'شیراز',
     isPrimary: false,
-    active: false,
+    active: true,
     neighborhoods: ['معالی‌آباد', 'قدوسی', 'عفیف‌آباد', 'ستارخان'],
   },
   {
     slug: 'mashhad',
     nameFa: 'مشهد',
     isPrimary: false,
-    active: false,
+    active: true,
     neighborhoods: ['احمدآباد', 'سجاد', 'وکیل‌آباد', 'هاشمیه'],
   },
 ];
@@ -144,8 +144,8 @@ export const HOME_SEO_FAQS: SeoFaqEntry[] = [
     a: 'بله؛ تمامی سالن‌های زیبایی، مراکز لیزر و متخصصان مستقل در تایم تو (Timeto) قیمت پایه هر خدمت به تومان، مدت زمان انجام کار و درصد بیعانه را پیش از رزرو به‌صورت شفاف نمایش می‌دهند.',
   },
   {
-    q: 'رزرو آنلاین نوبت در سالن‌های اصفهان از طریق تایم تو چگونه انجام می‌شود؟',
-    a: 'کافی است خدمت یا محله دلخواه خود در اصفهان را جست‌وجو کنید، نظرات واقعی مراجعان و نمونه‌کارها را مقایسه نمایید و با انتخاب متخصص، روز و ساعت خالی، نوبت خود را در کمتر از یک دقیقه ثبت کنید.',
+    q: 'رزرو آنلاین نوبت در سالن‌های زیبایی از طریق تایم تو چگونه انجام می‌شود؟',
+    a: 'کافی است شهر، خدمت یا محله دلخواه خود را انتخاب و جست‌وجو کنید، نظرات واقعی مراجعان و نمونه‌کارها را مقایسه نمایید و با انتخاب متخصص، روز و ساعت خالی، نوبت خود را در کمتر از یک دقیقه ثبت کنید.',
   },
   {
     q: 'بیعانه آنلاین چقدر امن است و در صورت لغو نوبت چه اتفاقی می‌افتد؟',
@@ -542,9 +542,9 @@ export function buildPageSeoMetadata(input: ResolveSeoInput): PageSeoMetadata {
   // ۲. صفحه اصلی
   if (pathname === '/' || pathname === '/intro') {
     return {
-      title: 'تایم تو (Timeto) | رزرو آنلاین سالن زیبایی، لیزر و متخصصان اصفهان',
+      title: 'تایم تو (Timeto) | رزرو آنلاین سالن زیبایی، لیزر و متخصصان در ایران',
       description:
-        'مقایسه بهترین سالن‌های زیبایی، مراکز لیزر، آرایشگاه‌های مردانه و متخصصان مستقل اصفهان با تعرفه شفاف، نظرات واقعی مشتریان و رزرو آنلاین آنی در تایم تو.',
+        'مقایسه بهترین سالن‌های زیبایی، مراکز لیزر، آرایشگاه‌های مردانه و متخصصان مستقل در اصفهان، تهران، شیراز، مشهد و سراسر ایران با تعرفه شفاف، نظرات واقعی مشتریان و رزرو آنلاین آنی.',
       canonicalPath: '/',
       robots: 'index, follow',
       ogType: 'website',
@@ -576,23 +576,35 @@ export function buildPageSeoMetadata(input: ResolveSeoInput): PageSeoMetadata {
           ? matchedCat.shortLabel
           : '';
 
+    const cityParam = (searchParams.get('city') || '').trim();
+    const cityLabel = cityParam && cityParam !== 'ALL' ? cityParam : '';
     const areaLabel = neighborhood || q;
-    let title = 'جست‌وجوی سالن‌های زیبایی و متخصصان اصفهان | تایم تو';
-    let description =
-      'فهرست بهترین سالن‌های زیبایی، مراکز لیزر و متخصصان اصفهان با امکان فیلتر بر اساس محله، امتیاز کاربران، تعرفه خدمات و رزرو آنلاین نوبت.';
+    let title = cityLabel
+      ? `جست‌وجوی سالن‌های زیبایی و متخصصان ${cityLabel} | تایم تو`
+      : 'جست‌وجوی سالن‌های زیبایی و متخصصان در سراسر ایران | تایم تو';
+    let description = cityLabel
+      ? `فهرست بهترین سالن‌های زیبایی، مراکز لیزر و متخصصان ${cityLabel} با امکان فیلتر بر اساس محله، امتیاز کاربران، تعرفه خدمات و رزرو آنلاین نوبت.`
+      : 'فهرست بهترین سالن‌های زیبایی، مراکز لیزر و متخصصان در اصفهان، تهران، شیراز، مشهد و سراسر ایران با فیلتر شهر، محله، امتیاز و رزرو آنلاین نوبت.';
     let canonicalPath = '/search';
+    const canonicalParams = new URLSearchParams();
+    if (catSlug && catSlug !== 'ALL') canonicalParams.set('category', catSlug);
+    if (cityLabel) canonicalParams.set('city', cityLabel);
+    if (canonicalParams.toString()) {
+      canonicalPath = `/search?${canonicalParams.toString()}`;
+    }
 
+    const locationSuffix = cityLabel ? ` ${cityLabel}` : '';
     if (catTitle && areaLabel) {
-      title = `${catTitle} در ${areaLabel} اصفهان | رزرو آنلاین — تایم تو`;
-      description = `مشاهده و رزرو آنلاین بهترین مراکز ${catTitle} در محدوده ${areaLabel} اصفهان با مقایسه قیمت‌ها، نمونه‌کارها و نظرات واقعی مشتریان.`;
-      canonicalPath = `/search?category=${encodeURIComponent(catSlug)}`;
+      title = `${catTitle} در ${areaLabel}${locationSuffix} | رزرو آنلاین — تایم تو`;
+      description = `مشاهده و رزرو آنلاین بهترین مراکز ${catTitle} در محدوده ${areaLabel}${locationSuffix} با مقایسه قیمت‌ها، نمونه‌کارها و نظرات واقعی مشتریان.`;
     } else if (catTitle) {
-      title = `${catTitle} در اصفهان | مقایسه تعرفه و رزرو آنلاین — تایم تو`;
-      description = `بهترین سالن‌ها و متخصصان ${catTitle} در اصفهان را بر اساس امتیاز، محله و قیمت مقایسه کنید و نوبت آنلاین بگیرید.`;
-      canonicalPath = `/search?category=${encodeURIComponent(catSlug)}`;
+      title = cityLabel
+        ? `${catTitle} در ${cityLabel} | مقایسه تعرفه و رزرو آنلاین — تایم تو`
+        : `${catTitle} | مقایسه تعرفه و رزرو آنلاین — تایم تو`;
+      description = `بهترین سالن‌ها و متخصصان ${catTitle}${cityLabel ? ` در ${cityLabel}` : ' در سراسر ایران'} را بر اساس امتیاز، محله و قیمت مقایسه کنید و نوبت آنلاین بگیرید.`;
     } else if (areaLabel) {
-      title = `سالن‌های زیبایی و متخصصان ${areaLabel} اصفهان | تایم تو`;
-      description = `لیست برترین سالن‌های زیبایی، آرایشگاه‌ها و مراکز تخصصی در ${areaLabel} اصفهان با رزرو اینترنتی سریع و شفاف.`;
+      title = `سالن‌های زیبایی و متخصصان ${areaLabel}${locationSuffix} | تایم تو`;
+      description = `لیست برترین سالن‌های زیبایی، آرایشگاه‌ها و مراکز تخصصی در ${areaLabel}${locationSuffix} با رزرو اینترنتی سریع و شفاف.`;
     }
 
     return {
@@ -614,9 +626,9 @@ export function buildPageSeoMetadata(input: ResolveSeoInput): PageSeoMetadata {
   // ۴. صفحه دسته‌بندی خدمات
   if (pathname === '/categories') {
     return {
-      title: 'دسته‌بندی خدمات زیبایی و مراقبت فردی اصفهان | تایم تو',
+      title: 'دسته‌بندی خدمات زیبایی و مراقبت فردی | تایم تو',
       description:
-        'انتخاب از بین تمامی خدمات زیبایی در اصفهان: لیزر موهای زائد، مو و رنگ، کاشت ناخن، پوست و فیشیال، ابرو و مژه، میکاپ عروس و پیرایش مردانه با رزرو آنلاین.',
+        'انتخاب از بین تمامی خدمات زیبایی در سراسر ایران: لیزر موهای زائد، مو و رنگ، کاشت ناخن، پوست و فیشیال، ابرو و مژه، میکاپ عروس و پیرایش مردانه با رزرو آنلاین.',
       canonicalPath: '/categories',
       robots: 'index, follow',
       ogType: 'website',
@@ -960,7 +972,7 @@ export function buildPageSeoMetadata(input: ResolveSeoInput): PageSeoMetadata {
   return {
     title: 'صفحه مورد نظر یافت نشد | تایم تو (Timeto)',
     description:
-      'صفحه درخواستی در تایم تو پیدا نشد. می‌توانید سالن‌ها و متخصصان اصفهان را در بخش جست‌وجو مشاهده کنید.',
+      'صفحه درخواستی در تایم تو پیدا نشد. می‌توانید سالن‌ها و متخصصان را در بخش جست‌وجو مشاهده کنید.',
     canonicalPath: pathname,
     robots: 'noindex, nofollow',
     ogType: 'website',

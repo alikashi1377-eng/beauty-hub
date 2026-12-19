@@ -85,7 +85,7 @@ test('home page emits indexable metadata with Organization, WebSite SearchAction
   });
   assert.equal(meta.robots, 'index, follow');
   assert.equal(meta.canonicalPath, '/');
-  assert.ok(meta.title.includes('اصفهان'));
+  assert.ok(meta.title.includes('ایران'));
   assert.equal(meta.jsonLd.length, 4);
   const types = meta.jsonLd.map((n) => n['@type']);
   assert.deepEqual(types, ['Organization', 'WebSite', 'WebApplication', 'FAQPage']);

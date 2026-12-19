@@ -144,7 +144,7 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
   ];
 
   const activeTileClasses =
-    'relative group rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0057FF] hover:shadow-[0_12px_26px_-14px_rgba(0,87,255,0.35)] active:scale-[0.98] p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-2 min-h-[88px] sm:min-h-[96px] transition-all cursor-pointer select-none min-w-0';
+    'relative group rounded-2xl bg-white border border-[#E6EEF8] shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:border-[#0057FF]/45 hover:-translate-y-0.5 hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] active:scale-[0.98] p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-2 min-h-[88px] sm:min-h-[96px] transition-all cursor-pointer select-none min-w-0';
 
   const disabledTileClasses =
     'relative rounded-2xl bg-[#F1F5F9] border border-[#E2E8F0] p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-2 min-h-[88px] sm:min-h-[96px] cursor-not-allowed select-none min-w-0 opacity-80';

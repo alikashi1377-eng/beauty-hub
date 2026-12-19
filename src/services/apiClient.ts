@@ -558,6 +558,7 @@ export const realApiClient = {
       serviceId?: string;
       serviceIds?: string[];
       specialistId?: string;
+      excludeHoldToken?: string;
     }
   ): Promise<{
     mode: 'mock' | 'real';
@@ -582,7 +583,40 @@ export const realApiClient = {
       search.set('serviceIds', params.serviceIds.join(','));
     }
     if (params.specialistId) search.set('specialistId', params.specialistId);
+    if (params.excludeHoldToken) {
+      search.set('excludeHoldToken', params.excludeHoldToken);
+    }
     return requestJson(`/api/v1/businesses/${encodeURIComponent(slug)}/availability?${search.toString()}`);
+  },
+
+  async acquireSlotHold(payload: {
+    businessSlug?: string;
+    businessId?: string;
+    specialistId: string;
+    dateJalali: string;
+    timeSlot: string;
+    serviceId?: string;
+    serviceIds?: string[];
+    existingHoldToken?: string;
+  }): Promise<{
+    ok: boolean;
+    mode: 'mock' | 'real';
+    data: {
+      holdToken: string;
+      expiresAtMs: number;
+      ttlSeconds: number;
+    };
+  }> {
+    return requestJson('/api/v1/appointments/holds', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async releaseSlotHold(holdToken: string): Promise<{ ok: boolean; released?: boolean }> {
+    return requestJson(`/api/v1/appointments/holds/${encodeURIComponent(holdToken)}`, {
+      method: 'DELETE',
+    });
   },
 
   async fetchBusinessWorkspace(businessId?: string): Promise<{
@@ -769,6 +803,7 @@ export const realApiClient = {
     discountAmountToman?: number;
     selectedServiceIds?: string[];
     flashOfferToken?: string;
+    holdToken?: string;
     clientRequestId?: string;
   }): Promise<{ item: AppointmentItem }> {
     return requestJson<{ ok: boolean; item: AppointmentItem }>(

@@ -125,8 +125,8 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 }
 
 async function readPdfToDataUrl(file: File): Promise<string> {
-  if (file.size > 1.5 * 1024 * 1024) {
-    throw new Error('حجم فایل PDF نباید بیشتر از ۱.۵ مگابایت باشد؛ برای جزوه‌های حجیم از لینک ابری استفاده کنید.');
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('حجم فایل PDF نباید بیشتر از ۱۰ مگابایت باشد؛ برای جزوه‌های حجیم‌تر از لینک ابری استفاده کنید.');
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -695,7 +695,7 @@ export const WorkshopAcademyManagerModal: React.FC<WorkshopAcademyManagerModalPr
                                 <Upload className="w-3.5 h-3.5 text-[#0057FF]" />
                                 <span>
                                   {lessonType === 'PDF_HANDOUT'
-                                    ? 'انتخاب PDF (تا ۱.۵ مگابایت)'
+                                    ? 'انتخاب PDF (تا ۱۰ مگابایت)'
                                     : 'انتخاب تصویر'}
                                 </span>
                                 <input

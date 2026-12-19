@@ -758,6 +758,7 @@ export function getSubscriptionStatusMeta(status: SubscriptionStatus): {
 
 export type SortOption =
   | 'recommended'
+  | 'distance_asc'
   | 'services_desc'
   | 'rating_desc'
   | 'reviews_desc'
@@ -823,7 +824,9 @@ export function filterBusinesses(
     if (!item || item.approvalStatus === 'REJECTED') return false;
     const matchesType = selectedType === 'ALL' || item.type === selectedType;
     const matchesCity =
-      selectedCity === 'ALL' || (item.city || 'اصفهان') === selectedCity;
+      selectedCity === 'ALL' ||
+      (item.city || '').trim() === selectedCity.trim() ||
+      (!item.city && selectedCity.trim() === 'اصفهان');
     const matchesNeighborhood =
       selectedNeighborhood === 'ALL' ||
       (item.neighborhood || '').includes(selectedNeighborhood);

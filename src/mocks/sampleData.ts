@@ -20,7 +20,9 @@ import {
   SubscriptionStatus,
 } from '../types';
 
-export const IRAN_CITIES = ['اصفهان'];
+import { IRAN_ALL_CITY_NAMES } from '../data/iranGeo';
+
+export const IRAN_CITIES = IRAN_ALL_CITY_NAMES;
 
 export const ISFAHAN_NEIGHBORHOODS = [
   'چهارباغ بالا',

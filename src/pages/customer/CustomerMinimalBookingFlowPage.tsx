@@ -334,6 +334,9 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
 
     const direction: 'forward' | 'backward' =
       nextStep > step ? 'forward' : 'backward';
+    if (direction === 'backward' && step === 3 && slotHoldToken) {
+      releaseActiveSlotHold(slotHoldToken);
+    }
     setStepTransition(direction);
 
     if (direction === 'backward' && !options?.replaceHistory) {
@@ -415,6 +418,29 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     Record<string, TimeSlotAvailabilityItem[]>
   >({});
   const [isLoadingSlots, setIsLoadingSlots] = useState(false);
+  const [slotHoldToken, setSlotHoldToken] = useState<string>(
+    bookingDraft.holdToken || ''
+  );
+  const [slotHoldExpiresAtMs, setSlotHoldExpiresAtMs] = useState<number | null>(
+    bookingDraft.holdExpiresAtMs ?? null
+  );
+  const [slotHoldNowMs, setSlotHoldNowMs] = useState<number>(() => Date.now());
+  const [isAcquiringHold, setIsAcquiringHold] = useState(false);
+  const [slotConflictBanner, setSlotConflictBanner] = useState<{
+    message: string;
+    suggestedSlots: string[];
+  } | null>(null);
+  const [slotsRefreshTick, setSlotsRefreshTick] = useState(0);
+
+  const releaseActiveSlotHold = (tokenToRelease?: string) => {
+    const token = (tokenToRelease ?? slotHoldToken).trim();
+    if (token && dataMode === 'real') {
+      void realApiClient.releaseSlotHold(token).catch(() => undefined);
+    }
+    setSlotHoldToken('');
+    setSlotHoldExpiresAtMs(null);
+    updateBookingDraft({ holdToken: undefined, holdExpiresAtMs: undefined });
+  };
 
   const [discountInput, setDiscountInput] = useState(
     bookingDraft.discountCode || ''
@@ -1222,6 +1248,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         specialistId: activeLinkedSpecialistBusiness
           ? undefined
           : selectedSpecialist?.id,
+        excludeHoldToken: slotHoldToken || undefined,
       })
       .then((res) => {
         if (cancelled) return;
@@ -1259,7 +1286,182 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     primaryService?.id,
     selectedServiceIdsKey,
     selectedSpecialist?.id,
+    slotsRefreshTick,
   ]);
+
+  // تازه‌سازی خودکار و بی‌صدای زمان‌های آزاد هر ۱۵ ثانیه در مرحله ۲ برای بازتاب قفل‌ها و رزروهای هم‌زمان
+  useEffect(() => {
+    if (step !== 2 || dataMode !== 'real' || !activeScheduleBusiness) return;
+    const intervalId = window.setInterval(() => {
+      if (document.hidden) return;
+      const selectedCacheKey = `${activeScheduleBusiness.slug}|${normalizeJalaliDateKey(
+        bookingDraft.dateJalali
+      )}|${selectedServiceIdsKey}|${
+        activeLinkedSpecialistBusiness ? '' : selectedSpecialist?.id || ''
+      }`;
+      void realApiClient
+        .fetchBusinessAvailability(activeScheduleBusiness.slug, {
+          dateJalali: bookingDraft.dateJalali,
+          serviceId: primaryService?.id,
+          serviceIds:
+            selectedServiceIds.length > 0 ? selectedServiceIds : undefined,
+          specialistId: activeLinkedSpecialistBusiness
+            ? undefined
+            : selectedSpecialist?.id,
+          excludeHoldToken: slotHoldToken || undefined,
+        })
+        .then((res) => {
+          if (!res.data?.slots) return;
+          const nextSlots = res.data.slots;
+          setRealSlots(nextSlots);
+          setRealSlotsByDateKey((prev) => ({
+            ...prev,
+            [selectedCacheKey]: nextSlots,
+          }));
+          if (bookingDraft.timeSlot) {
+            const cur = nextSlots.find((s) => s.time === bookingDraft.timeSlot);
+            if (cur && !cur.available) {
+              const nearest = nextSlots
+                .filter((s) => s.available)
+                .slice(0, 3)
+                .map((s) => s.time);
+              setSlotConflictBanner({
+                message: cur.isHeld
+                  ? `ساعت ${toPersianDigits(cur.time)} همین الان توسط کاربر دیگری در حال رزرو است.`
+                  : `ساعت ${toPersianDigits(cur.time)} لحظه‌ای پیش پر شد.`,
+                suggestedSlots: nearest,
+              });
+              updateBookingDraft({ timeSlot: '' });
+            }
+          }
+        })
+        .catch(() => undefined);
+    }, 15_000);
+    return () => window.clearInterval(intervalId);
+  }, [
+    step,
+    dataMode,
+    activeScheduleBusiness?.slug,
+    activeLinkedSpecialistBusiness?.id,
+    bookingDraft.dateJalali,
+    bookingDraft.timeSlot,
+    primaryService?.id,
+    selectedServiceIdsKey,
+    selectedSpecialist?.id,
+    slotHoldToken,
+  ]);
+
+  // شمارشگر معکوس قفل موقت ۵ دقیقه‌ای در مرحله ۳ و بازگشت خودکار در صورت انقضا
+  useEffect(() => {
+    if (step !== 3 || !slotHoldExpiresAtMs) return;
+    setSlotHoldNowMs(Date.now());
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setSlotHoldNowMs(now);
+      if (now >= slotHoldExpiresAtMs) {
+        window.clearInterval(id);
+        releaseActiveSlotHold();
+        setSlotsRefreshTick((n) => n + 1);
+        setSlotConflictBanner({
+          message:
+            'مهلت نگه‌داشت موقت این ساعت به پایان رسید. لطفاً ساعت دلخواه را دوباره انتخاب کنید.',
+          suggestedSlots: [],
+        });
+        showToast(
+          'مهلت ۵ دقیقه‌ای نگه‌داشت ساعت تمام شد؛ لطفاً زمان را دوباره انتخاب کنید.',
+          'warning'
+        );
+        goToStep(2, { replaceHistory: true });
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [step, slotHoldExpiresAtMs]);
+
+  const slotHoldRemainingSec =
+    slotHoldExpiresAtMs && step === 3
+      ? Math.max(0, Math.ceil((slotHoldExpiresAtMs - slotHoldNowMs) / 1000))
+      : 0;
+
+  const formatCountdownPersian = (totalSec: number) => {
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return toPersianDigits(
+      `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    );
+  };
+
+  const handleProceedFromStep2 = async () => {
+    if (!canProceedToPayment || isAcquiringHold) return;
+    setSlotConflictBanner(null);
+
+    if (
+      dataMode === 'real' &&
+      activeScheduleBusiness &&
+      bookingDraft.timeSlot &&
+      !activeFlashOffer
+    ) {
+      const specialistIdForHold =
+        selectedSpecialist?.id ||
+        (activeLinkedSpecialistBusiness
+          ? `spec-ind-${activeLinkedSpecialistBusiness.id}`
+          : allHostSpecialists[0]?.id || '');
+      if (specialistIdForHold) {
+        setIsAcquiringHold(true);
+        try {
+          const holdRes = await realApiClient.acquireSlotHold({
+            businessSlug: activeScheduleBusiness.slug,
+            businessId: activeScheduleBusiness.id,
+            specialistId: specialistIdForHold,
+            dateJalali: bookingDraft.dateJalali,
+            timeSlot: bookingDraft.timeSlot,
+            serviceId: primaryService?.id,
+            serviceIds:
+              selectedServiceIds.length > 0 ? selectedServiceIds : undefined,
+            existingHoldToken: slotHoldToken || undefined,
+          });
+          if (holdRes.data?.holdToken) {
+            setSlotHoldToken(holdRes.data.holdToken);
+            setSlotHoldExpiresAtMs(holdRes.data.expiresAtMs);
+            setSlotHoldNowMs(Date.now());
+            updateBookingDraft({
+              holdToken: holdRes.data.holdToken,
+              holdExpiresAtMs: holdRes.data.expiresAtMs,
+            });
+          }
+          goToStep(3);
+          return;
+        } catch (err) {
+          const errObj = err as {
+            status?: number;
+            errorCode?: string;
+            message?: string;
+            suggestedSlots?: string[];
+          };
+          setSlotsRefreshTick((n) => n + 1);
+          const msg =
+            errObj?.message ||
+            'این ساعت لحظه‌ای پیش توسط کاربر دیگری انتخاب یا رزرو شد.';
+          const suggestions = Array.isArray(errObj?.suggestedSlots)
+            ? errObj.suggestedSlots
+            : timeSlotOptions
+                .filter((s) => s.available && s.time !== bookingDraft.timeSlot)
+                .slice(0, 3)
+                .map((s) => s.time);
+          setSlotConflictBanner({
+            message: msg,
+            suggestedSlots: suggestions,
+          });
+          updateBookingDraft({ timeSlot: '' });
+          showToast(msg, 'warning');
+          return;
+        } finally {
+          setIsAcquiringHold(false);
+        }
+      }
+    }
+
+    goToStep(3);
+  };
 
   // پیش‌بارگذاری ظرفیت واقعی روزهای پیش‌رو در مرحله ۲ تا عدد «X خالی» کارت هر روز با اسلات‌های واقعی یکسان باشد
   useEffect(() => {
@@ -2159,6 +2361,9 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     tracking: string
   ) => {
     const resolvedStatus = apt.status || AppointmentStatus.Pending;
+    setSlotHoldToken('');
+    setSlotHoldExpiresAtMs(null);
+    setSlotConflictBanner(null);
     setReceipt({
       appointmentId: apt.id,
       referenceCode: apt.referenceCode,
@@ -3844,12 +4049,44 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                         : 'ساعت قابل رزروی برای این روز باقی نمانده است؛ لطفاً روز دیگری را انتخاب کنید.'}
                     </div>
                   ) : null}
+                  {slotConflictBanner ? (
+                    <div
+                      data-testid="minimal-slot-conflict-banner"
+                      className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/35 border border-[#FCD34D] dark:border-amber-800/60 px-3 py-2.5 space-y-2"
+                    >
+                      <div className="flex items-start gap-2 text-[11px] font-bold text-[#92400E] dark:text-amber-300 leading-relaxed">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{slotConflictBanner.message}</span>
+                      </div>
+                      {slotConflictBanner.suggestedSlots.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-[#B45309] dark:text-amber-400">
+                            ساعت‌های خالی نزدیک:
+                          </span>
+                          {slotConflictBanner.suggestedSlots.map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              onClick={() => {
+                                updateBookingDraft({ timeSlot: sug });
+                                setSlotConflictBanner(null);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#F59E0B]/60 text-[#92400E] dark:text-amber-200 text-[10.5px] font-black tabular-nums cursor-pointer hover:bg-[#FEF3C7]"
+                            >
+                              {toPersianDigits(sug)}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <div
                     data-testid="minimal-time-slots-grid"
                     className="grid grid-cols-3 gap-2"
                   >
                     {timeSlotOptions.map((slot) => {
                       const isSelected = bookingDraft.timeSlot === slot.time;
+                      const isHeld = Boolean(slot.isHeld && !slot.available);
                       return (
                         <button
                           key={slot.time}
@@ -3865,17 +4102,27 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                               ? `ساعت ${toPersianDigits(slot.time)}`
                               : `ساعت ${toPersianDigits(slot.time)} غیرفعال: ${slot.reason || 'غیرقابل رزرو'}`
                           }
-                          onClick={() => updateBookingDraft({ timeSlot: slot.time })}
+                          onClick={() => {
+                            setSlotConflictBanner(null);
+                            updateBookingDraft({ timeSlot: slot.time });
+                          }}
                           data-testid={`minimal-slot-${slot.time}`}
-                          className={`h-11 rounded-xl text-xs font-extrabold tabular-nums transition-all ${
-                            !slot.available
-                              ? 'bg-[#F1F5F9] dark:bg-slate-800/50 text-[#94A3B8] line-through cursor-not-allowed opacity-70'
-                              : isSelected
-                                ? 'bg-[#0057FF] text-white shadow-[0_6px_14px_rgba(0,87,255,0.28)] cursor-pointer'
-                                : 'bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-100 hover:border hover:border-[#0057FF] cursor-pointer'
+                          className={`min-h-[44px] py-1 rounded-xl text-xs font-extrabold tabular-nums transition-all flex flex-col items-center justify-center leading-tight ${
+                            isHeld
+                              ? 'bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#FDE68A] dark:border-amber-800/50 text-[#B45309] dark:text-amber-300 cursor-not-allowed'
+                              : !slot.available
+                                ? 'bg-[#F1F5F9] dark:bg-slate-800/50 text-[#94A3B8] line-through cursor-not-allowed opacity-70'
+                                : isSelected
+                                  ? 'bg-[#0057FF] text-white shadow-[0_6px_14px_rgba(0,87,255,0.28)] cursor-pointer'
+                                  : 'bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-100 hover:border hover:border-[#0057FF] cursor-pointer'
                           }`}
                         >
-                          {toPersianDigits(slot.time)}
+                          <span>{toPersianDigits(slot.time)}</span>
+                          {isHeld ? (
+                            <span className="text-[9px] font-bold text-[#D97706] dark:text-amber-400 mt-0.5">
+                              در حال رزرو
+                            </span>
+                          ) : null}
                         </button>
                       );
                     })}
@@ -3892,6 +4139,26 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             data-testid="minimal-booking-step-3"
             className={`space-y-4 ${stepAnimClass}`}
           >
+            {slotHoldExpiresAtMs && slotHoldRemainingSec > 0 ? (
+              <div
+                data-testid="minimal-slot-hold-timer"
+                className={`rounded-2xl px-3.5 py-2.5 border flex items-center justify-between gap-2 text-xs ${
+                  slotHoldRemainingSec <= 60
+                    ? 'bg-[#FFFBEB] dark:bg-amber-950/35 border-[#FCD34D] dark:border-amber-800/60 text-[#92400E] dark:text-amber-200'
+                    : 'bg-[#EFF6FF] dark:bg-blue-950/30 border-[#BFDBFE] dark:border-blue-900/60 text-[#1E3A8A] dark:text-blue-200'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-bold min-w-0">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    این ساعت موقتاً برای شما نگه داشته شده است
+                  </span>
+                </div>
+                <span className="font-black tabular-nums text-sm shrink-0">
+                  {formatCountdownPersian(slotHoldRemainingSec)}
+                </span>
+              </div>
+            ) : null}
             {isFlashOfferUsable && activeFlashOffer ? (
               <div className="rounded-[20px] border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 flex items-center justify-between gap-3">
                 <div className="min-w-0 space-y-0.5">
@@ -4377,13 +4644,20 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
             ) : step === 2 ? (
               <button
                 type="button"
-                disabled={!canProceedToPayment}
-                onClick={() => goToStep(3)}
+                disabled={!canProceedToPayment || isAcquiringHold}
+                onClick={() => void handleProceedFromStep2()}
                 data-testid="minimal-booking-next-step2"
                 className="px-6 h-11 rounded-full bg-[#0057FF] hover:bg-[#0044CC] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
               >
-                <span>ادامه به تایید و پرداخت</span>
-                <ChevronLeft className="w-4 h-4" />
+                {isAcquiringHold ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : null}
+                <span>
+                  {isAcquiringHold
+                    ? 'در حال بررسی و رزرو موقت...'
+                    : 'ادامه به تایید و پرداخت'}
+                </span>
+                {!isAcquiringHold ? <ChevronLeft className="w-4 h-4" /> : null}
               </button>
             ) : (
               <button
@@ -5185,7 +5459,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                     </p>
                     {w.installmentCount && w.installmentCount > 1 && w.pricingType === 'PAID_DEPOSIT' ? (
                       <p className="text-[10.5px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
-                        امکان پرداخت باقیمانده شهریه در {toPersianDigits(w.installmentCount)} مرحله و دسترسی فوری پس از ثبت‌نام
+                        پرداخت قسطی در {toPersianDigits(w.installmentCount)} قسط · دسترسی فوری پس از پرداخت قسط اول
                       </p>
                     ) : null}
                   </div>

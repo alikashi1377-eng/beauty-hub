@@ -140,7 +140,7 @@ export const AdminUsersPage: React.FC = () => {
         : ('CUSTOMER' as const),
       isPlatformAdmin,
       phone: cleanPhone || u.phone || u.phoneMasked,
-      city: matchedBiz?.city || u.city || 'اصفهان',
+      city: matchedBiz?.city || u.city || 'تعیین‌نشده',
       neighborhood: matchedBiz?.neighborhood || '',
       joinedJalali: u.joinedJalali || 'ثبت‌شده',
       isActive: u.isActive,

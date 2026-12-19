@@ -256,10 +256,10 @@ export const BusinessDashboardOverview: React.FC<
         <Link
           to="/app/appointments"
           data-testid="kpi-pending-count"
-          className={`text-right rounded-2xl bg-white border p-3 sm:p-4 transition-colors flex flex-col justify-between gap-2 min-w-0 ${
+          className={`text-right rounded-2xl bg-white border p-3 sm:p-4 transition-all flex flex-col justify-between gap-2 min-w-0 hover:-translate-y-0.5 ${
             overview.pendingCount > 0
-              ? 'border-[#FCD34D] hover:border-[#D97706]'
-              : 'border-[#E2E8F0] hover:border-[#0057FF]'
+              ? 'border-[#FCD34D] hover:border-[#D97706] shadow-[0_6px_14px_-6px_rgba(217,119,6,0.18),0_2px_6px_-2px_rgba(180,83,9,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(217,119,6,0.08)] hover:shadow-[0_12px_22px_-8px_rgba(217,119,6,0.24),0_4px_10px_-3px_rgba(180,83,9,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(217,119,6,0.08)]'
+              : 'border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)]'
           }`}
         >
           <div className="flex items-center justify-between gap-1.5">
@@ -287,7 +287,7 @@ export const BusinessDashboardOverview: React.FC<
         <Link
           to="/app/appointments"
           data-testid="kpi-today-count"
-          className="text-right rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0057FF] p-3 sm:p-4 transition-colors flex flex-col justify-between gap-2 min-w-0"
+          className="text-right rounded-2xl bg-white border border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:-translate-y-0.5 p-3 sm:p-4 transition-all flex flex-col justify-between gap-2 min-w-0"
         >
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-tight whitespace-nowrap">
@@ -306,7 +306,7 @@ export const BusinessDashboardOverview: React.FC<
         <Link
           to="/app/customers"
           data-testid="kpi-customers-count"
-          className="text-right rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0057FF] p-3 sm:p-4 transition-colors flex flex-col justify-between gap-2 min-w-0"
+          className="text-right rounded-2xl bg-white border border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:-translate-y-0.5 p-3 sm:p-4 transition-all flex flex-col justify-between gap-2 min-w-0"
         >
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-tight whitespace-nowrap">

@@ -7,6 +7,7 @@ import {
   Navigation,
 } from 'lucide-react';
 import { toEnglishDigitsClient } from '../../utils/formatters';
+import { getCityCenterCoords } from '../../utils/locationGeoLogic';
 
 export interface LocationMapPickerProps {
   city: string;
@@ -106,19 +107,20 @@ export const LocationMapPicker: React.FC<LocationMapPickerProps> = ({
   city,
   neighborhood,
   address,
-  lat = 32.6288,
-  lng = 51.6621,
+  lat,
+  lng,
   readOnly = false,
   onSelectLocation,
 }) => {
+  const cityCenter = getCityCenterCoords(city);
   const validInitialLat =
-    typeof lat === 'number' && Number.isFinite(lat) && lat >= 24 && lat <= 40
+    typeof lat === 'number' && Number.isFinite(lat) && lat >= 24 && lat <= 40.5
       ? lat
-      : 32.6288;
+      : cityCenter.lat;
   const validInitialLng =
-    typeof lng === 'number' && Number.isFinite(lng) && lng >= 44 && lng <= 64
+    typeof lng === 'number' && Number.isFinite(lng) && lng >= 43.5 && lng <= 64
       ? lng
-      : 51.6621;
+      : cityCenter.lng;
 
   const [selectedLat, setSelectedLat] = useState<number>(validInitialLat);
   const [selectedLng, setSelectedLng] = useState<number>(validInitialLng);
@@ -126,31 +128,33 @@ export const LocationMapPicker: React.FC<LocationMapPickerProps> = ({
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
 
   useEffect(() => {
-    if (
-      typeof lat === 'number' &&
-      Number.isFinite(lat) &&
-      lat >= 24 &&
-      lat <= 40
-    ) {
-      setSelectedLat(lat);
+    const hasCustomLat =
+      typeof lat === 'number' && Number.isFinite(lat) && lat >= 24 && lat <= 40.5;
+    const hasCustomLng =
+      typeof lng === 'number' && Number.isFinite(lng) && lng >= 43.5 && lng <= 64;
+
+    if (hasCustomLat && hasCustomLng) {
+      setSelectedLat(lat as number);
+      setSelectedLng(lng as number);
+    } else {
+      const center = getCityCenterCoords(city);
+      setSelectedLat(center.lat);
+      setSelectedLng(center.lng);
     }
-    if (
-      typeof lng === 'number' &&
-      Number.isFinite(lng) &&
-      lng >= 44 &&
-      lng <= 64
-    ) {
-      setSelectedLng(lng);
-    }
-  }, [lat, lng]);
+  }, [lat, lng, city]);
+
+  const halfLngSpan = 0.095;
+  const halfLatSpan = 0.085;
+  const minLng = cityCenter.lng - halfLngSpan;
+  const maxLat = cityCenter.lat + halfLatSpan;
 
   const pinLeftPercent = Math.min(
     86,
-    Math.max(14, Math.round(((selectedLng - 51.53) / 0.19) * 100))
+    Math.max(14, Math.round(((selectedLng - minLng) / (halfLngSpan * 2)) * 100))
   );
   const pinTopPercent = Math.min(
     84,
-    Math.max(16, Math.round(((32.71 - selectedLat) / 0.17) * 100))
+    Math.max(16, Math.round(((maxLat - selectedLat) / (halfLatSpan * 2)) * 100))
   );
 
   const fullAddressQuery = [city || 'اصفهان', neighborhood, address]
@@ -158,10 +162,8 @@ export const LocationMapPicker: React.FC<LocationMapPickerProps> = ({
     .join('، ')
     .trim();
   const isDefaultCoords =
-    (Math.abs(selectedLat - 32.6288) < 0.001 &&
-      Math.abs(selectedLng - 51.6621) < 0.001) ||
-    (Math.abs(selectedLat - 32.6539) < 0.001 &&
-      Math.abs(selectedLng - 51.666) < 0.001);
+    Math.abs(selectedLat - cityCenter.lat) < 0.001 &&
+    Math.abs(selectedLng - cityCenter.lng) < 0.001;
   const googleMapsDirectionsUrl =
     address && address.trim().length >= 5 && isDefaultCoords
       ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(fullAddressQuery)}`
@@ -174,19 +176,24 @@ export const LocationMapPicker: React.FC<LocationMapPickerProps> = ({
     setSelectedLat(fixedLat);
     setSelectedLng(fixedLng);
 
-    const closest = resolveClosestArea(fixedLat, fixedLng);
-    const cleanArea = closest.name.split(' و ')[0];
+    const isIsfahan = !city || city.trim() === 'اصفهان';
+    const closest = isIsfahan ? resolveClosestArea(fixedLat, fixedLng) : null;
+    const cleanArea = closest
+      ? closest.name.split(' و ')[0]
+      : neighborhood || '';
     const autoGoogleUrl = `https://www.google.com/maps/search/?api=1&query=${fixedLat},${fixedLng}`;
     const suggestedAddress =
       address && address.trim().length > 5
         ? address.trim()
-        : `${city || 'اصفهان'}، ${closest.defaultStreet}`;
+        : closest
+          ? `${city || 'اصفهان'}، ${closest.defaultStreet}`
+          : [city, cleanArea].filter(Boolean).join('، ');
 
     setSavedNotice(true);
     onSelectLocation?.({
       lat: fixedLat,
       lng: fixedLng,
-      neighborhood: cleanArea,
+      neighborhood: cleanArea || undefined,
       suggestedAddress,
       googleMapsUrl: autoGoogleUrl,
     });
@@ -198,8 +205,8 @@ export const LocationMapPicker: React.FC<LocationMapPickerProps> = ({
     const clickX = (e.clientX - rect.left) / rect.width;
     const clickY = (e.clientY - rect.top) / rect.height;
 
-    const newLng = 51.53 + clickX * 0.19;
-    const newLat = 32.71 - clickY * 0.17;
+    const newLng = minLng + clickX * (halfLngSpan * 2);
+    const newLat = maxLat - clickY * (halfLatSpan * 2);
     applyCoordinates(newLat, newLng);
   };
 

@@ -441,6 +441,8 @@ export interface FilterableWorkshopLike {
   title: string;
   categoryLabel?: string;
   instructorName?: string;
+  mode?: 'IN_PERSON' | 'ONLINE' | 'HYBRID' | string;
+  deliveryMode?: 'IN_PERSON' | 'ONLINE' | 'HYBRID' | string;
   isPublished?: boolean;
 }
 
@@ -518,16 +520,44 @@ export function filterBusinessesByCustomerCategory<
   services: ReadonlyArray<FilterableServiceLike>,
   categoryId: CustomerDashboardCategoryId,
   searchQuery = '',
-  workshops: ReadonlyArray<FilterableWorkshopLike> = []
+  workshops: ReadonlyArray<FilterableWorkshopLike> = [],
+  options?: {
+    selectedCity?: string;
+    neighborhood?: string;
+    workshopDeliveryFilter?: 'ALL' | 'ONLINE' | 'IN_PERSON' | 'HYBRID';
+  }
 ): T[] {
-  const query = normalizePersianSearchText(searchQuery);
+  const rawQuery = String(searchQuery || '').trim();
+  const selectedCity = options?.selectedCity || 'ALL';
+  const normalizedSelectedCity = normalizePersianSearchText(selectedCity);
+  const filterByCity =
+    Boolean(normalizedSelectedCity) &&
+    normalizedSelectedCity !== 'all' &&
+    normalizedSelectedCity !== 'همه';
+  const neighborhoodFilter = normalizePersianSearchText(
+    options?.neighborhood && options.neighborhood !== 'ALL'
+      ? options.neighborhood
+      : ''
+  );
+  const deliveryFilter = options?.workshopDeliveryFilter || 'ALL';
+
   const categoryMeta = CUSTOMER_DASHBOARD_CATEGORIES.find(
     (c) => c.id === categoryId
   );
 
   const visibleBusinesses = businesses.filter((b) => {
     const statusUpper = String(b.status || 'PUBLISHED').toUpperCase();
-    return statusUpper !== 'SUSPENDED' && statusUpper !== 'REJECTED';
+    if (statusUpper === 'SUSPENDED' || statusUpper === 'REJECTED') return false;
+    // در بخش دوره‌ها و ورکشاپ‌ها جداسازی شهر روی نوع برگزاری (حضوری/آنلاین/ترکیبی) انجام می‌شود
+    if (categoryId !== 'workshops' && filterByCity) {
+      const bizCity = normalizePersianSearchText(b.city || 'اصفهان');
+      if (bizCity !== normalizedSelectedCity) return false;
+    }
+    if (categoryId !== 'workshops' && neighborhoodFilter) {
+      const bizHood = normalizePersianSearchText(b.neighborhood || '');
+      if (!bizHood.includes(neighborhoodFilter)) return false;
+    }
+    return true;
   });
 
   const nowMs = Date.now();
@@ -558,7 +588,17 @@ export function filterBusinessesByCustomerCategory<
           rawPlan.includes('سفیر')) &&
         String(biz.subscriptionStatus || '').toUpperCase() !== 'EXPIRED' &&
         (!biz.planExpiresAtMs || biz.planExpiresAtMs > nowMs);
-      return (paidAddonUnlocked || isVipPlan) && bizPublishedWorkshops.length > 0;
+      if (!paidAddonUnlocked && !isVipPlan) return false;
+
+      const eligibleWorkshops = bizPublishedWorkshops.filter((w) => {
+        const mode = String(w.mode || w.deliveryMode || 'IN_PERSON').toUpperCase();
+        if (deliveryFilter !== 'ALL' && mode !== deliveryFilter) return false;
+        if (mode === 'ONLINE' || mode === 'HYBRID') return true;
+        if (!filterByCity) return true;
+        const hostCity = normalizePersianSearchText(biz.city || 'اصفهان');
+        return hostCity === normalizedSelectedCity;
+      });
+      return eligibleWorkshops.length > 0;
     }
 
     if (categoryId === 'packages') {
@@ -630,6 +670,7 @@ export function filterBusinessesByCustomerCategory<
     );
   });
 
+  const query = normalizePersianSearchText(rawQuery);
   if (!query) {
     return byCategory;
   }
@@ -639,19 +680,21 @@ export function filterBusinessesByCustomerCategory<
     const bizWorkshops = workshops.filter(
       (w) => w.businessId === biz.id && w.isPublished !== false
     );
-    const haystack = [
-      biz.name,
-      biz.city || '',
-      biz.neighborhood || '',
-      biz.tagline || '',
-      ...bizServices.map((s) => s.title),
-      ...bizWorkshops.map(
-        (w) => `${w.title} ${w.categoryLabel || ''} ${w.instructorName || ''}`
-      ),
-    ]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(query);
+    const haystack = normalizePersianSearchText(
+      [
+        biz.name,
+        biz.city || '',
+        biz.neighborhood || '',
+        biz.tagline || '',
+        ...bizServices.map((s) => s.title),
+        ...bizWorkshops.map(
+          (w) => `${w.title} ${w.categoryLabel || ''} ${w.instructorName || ''}`
+        ),
+      ].join(' ')
+    );
+    if (haystack.includes(query)) return true;
+    const tokens = query.split(' ').filter((t) => t.length >= 2);
+    return tokens.length > 1 && tokens.every((t) => haystack.includes(t));
   });
 }
 

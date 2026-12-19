@@ -34,6 +34,7 @@ import {
   WorkshopRegistrationItem,
 } from '../../types';
 import {
+  resolveLessonAttachments,
   resolveVideoEmbedInfo,
   resolveWorkshopClassroomAccess,
   sanitizeCourseMediaUrl,
@@ -522,9 +523,18 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
   const renderLessonViewport = (lesson: WorkshopCurriculumLesson & { moduleTitle: string }) => {
     const isCompleted = completedLessonSet.has(lesson.id);
     const lessonKind = lesson.lessonType || lesson.type || 'CLOUD_VIDEO';
-    const lessonBody = lesson.description || lesson.noteText || '';
-    const embed = resolveVideoEmbedInfo(lesson.mediaUrl, lesson.videoProvider);
-    const safeDownload = sanitizeCourseMediaUrl(lesson.downloadUrl || lesson.mediaUrl);
+    const attachments = resolveLessonAttachments(lesson);
+    const videoAttachments = attachments.filter((a) => a.kind === 'VIDEO' && sanitizeCourseMediaUrl(a.url));
+    const pdfAttachments = attachments.filter((a) => a.kind === 'PDF' && sanitizeCourseMediaUrl(a.url));
+    const imageAttachments = attachments.filter((a) => a.kind === 'IMAGE' && sanitizeCourseMediaUrl(a.url));
+    const noteAttachments = attachments.filter((a) => a.kind === 'NOTE' && (a.noteText || '').trim());
+    const hasAnyRenderableMedia =
+      lessonKind === 'SPOTPLAYER' ||
+      videoAttachments.length > 0 ||
+      pdfAttachments.length > 0 ||
+      imageAttachments.length > 0 ||
+      noteAttachments.length > 0;
+    const spotEmbed = resolveVideoEmbedInfo(lesson.mediaUrl, lesson.videoProvider);
     const spotKey =
       liveRegistration.spotPlayerLicenseKey ||
       liveWorkshop.academyConfig?.spotPlayerCourseCode ||
@@ -556,60 +566,72 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
           </button>
         </div>
 
-        {/* پخش ویدیوی ابری (آپارات / آروان / استریم مستقیم) همراه با واترمارک پویا */}
-        {lessonKind === 'CLOUD_VIDEO' ? (
-          <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 aspect-video">
-            {embed.kind === 'IFRAME_EMBED' ? (
-              <iframe
-                src={embed.src}
-                title={lesson.title}
-                className="w-full h-full border-0"
-                allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-                allowFullScreen
-              />
-            ) : embed.kind === 'HTML5_VIDEO' ? (
-              <video
-                src={embed.src}
-                controls
-                controlsList="nodownload"
-                disablePictureInPicture
-                playsInline
-                className="w-full h-full object-contain bg-black"
-              />
-            ) : embed.kind === 'EXTERNAL_LINK' ? (
-              <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-3 text-white">
-                <Video className="w-9 h-9 text-[#38BDF8]" />
-                <p className="text-xs font-bold leading-relaxed max-w-xs">
-                  این جلسه روی سرویس ابری اختصاصی میزبانی می‌شود. برای تماشا روی دکمه زیر بزنید:
+        {/* پخش ویدیوهای ابری (آپارات / آروان / استریم مستقیم) همراه با واترمارک پویا */}
+        {videoAttachments.map((vid, vIdx) => {
+          const embed = resolveVideoEmbedInfo(vid.url, vid.provider);
+          return (
+            <div key={vid.id || `vid-${vIdx}`} className="space-y-1.5">
+              {vid.title ? (
+                <p className="text-xs font-bold text-[#061138] dark:text-white">
+                  {vid.title}
                 </p>
-                <a
-                  href={embed.src}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0057FF] text-white text-xs font-extrabold inline-flex items-center gap-2"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>پخش ویدیوی جلسه ({embed.providerLabel})</span>
-                </a>
-              </div>
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-slate-400 text-xs">
-                لینک پخش این جلسه هنوز توسط مدرس ثبت نشده است.
-              </div>
-            )}
+              ) : null}
+              <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 aspect-video">
+                {embed.kind === 'IFRAME_EMBED' ? (
+                  <iframe
+                    src={embed.src}
+                    title={vid.title || lesson.title}
+                    className="w-full h-full border-0"
+                    allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                    allowFullScreen
+                  />
+                ) : embed.kind === 'HTML5_VIDEO' ? (
+                  <video
+                    src={embed.src}
+                    controls
+                    controlsList="nodownload"
+                    disablePictureInPicture
+                    playsInline
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ) : embed.kind === 'EXTERNAL_LINK' ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-3 text-white">
+                    <Video className="w-9 h-9 text-[#38BDF8]" />
+                    <p className="text-xs font-bold leading-relaxed max-w-xs">
+                      این ویدیو روی سرویس ابری اختصاصی میزبانی می‌شود. برای تماشا روی دکمه زیر بزنید:
+                    </p>
+                    <a
+                      href={embed.src}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0057FF] text-white text-xs font-extrabold inline-flex items-center gap-2"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      <span>پخش ویدیوی جلسه ({embed.providerLabel})</span>
+                    </a>
+                  </div>
+                ) : null}
 
-            {/* واترمارک پویای ضد انتشار غیرمجاز روی مدیا */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none select-none absolute inset-0 flex items-end justify-between p-3"
-            >
-              <span className="px-2.5 py-1 rounded-lg bg-black/45 backdrop-blur-xs text-[10px] font-bold text-white/75 tabular-nums">
-                {watermarkText}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-black/35 text-[9.5px] font-semibold text-white/60">
-                {embed.providerLabel}
-              </span>
+                {/* واترمارک پویای ضد انتشار غیرمجاز روی مدیا */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute inset-0 flex items-end justify-between p-3"
+                >
+                  <span className="px-2.5 py-1 rounded-lg bg-black/45 backdrop-blur-xs text-[10px] font-bold text-white/75 tabular-nums">
+                    {watermarkText}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-black/35 text-[9.5px] font-semibold text-white/60">
+                    {embed.providerLabel}
+                  </span>
+                </div>
+              </div>
             </div>
+          );
+        })}
+
+        {!hasAnyRenderableMedia ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 p-8 text-center text-slate-500 dark:text-slate-400 text-xs">
+            محتوای این جلسه هنوز توسط مدرس ثبت نشده است.
           </div>
         ) : null}
 
@@ -661,9 +683,9 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
             )}
 
             <div className="flex flex-wrap items-center gap-2">
-              {embed.src ? (
+              {spotEmbed.src ? (
                 <a
-                  href={embed.src}
+                  href={spotEmbed.src}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0057FF] hover:bg-blue-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
@@ -685,72 +707,92 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
           </div>
         ) : null}
 
-        {/* راهنمای تصویری با واترمارک */}
-        {lessonKind === 'IMAGE_GUIDE' && safeDownload ? (
-          <div className="relative rounded-2xl overflow-hidden border border-[#E8EEF6] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800">
-            <img
-              src={safeDownload}
-              alt={lesson.title}
-              className="w-full max-h-[420px] object-contain mx-auto"
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none select-none absolute bottom-3 left-3 px-2.5 py-1 rounded-lg bg-black/50 text-[10px] font-bold text-white/80 tabular-nums"
+        {/* جزوه‌های PDF پیوست‌شده به جلسه (یک یا چند فایل) */}
+        {pdfAttachments.map((pdf, pIdx) => {
+          const safeUrl = sanitizeCourseMediaUrl(pdf.url);
+          if (!safeUrl) return null;
+          return (
+            <div
+              key={pdf.id || `pdf-${pIdx}`}
+              data-testid="classroom-pdf-attachment"
+              className="rounded-2xl border border-[#E8EEF6] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/80 p-4 flex flex-wrap items-center justify-between gap-3"
             >
-              {watermarkText}
-            </span>
-          </div>
-        ) : null}
-
-        {/* جزوه PDF */}
-        {lessonKind === 'PDF_HANDOUT' && safeDownload ? (
-          <div className="rounded-2xl border border-[#E8EEF6] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/80 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-[#E0ECFF] dark:bg-blue-950/70 text-[#0057FF] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
-                <FileText className="w-5 h-5" />
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-[#E0ECFF] dark:bg-blue-950/70 text-[#0057FF] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-black text-[#061138] dark:text-white truncate">
+                    {pdf.title || 'فایل جزوه و راهنمای PDF این جلسه'}
+                  </p>
+                  <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
+                    {pdf.fileName || 'آماده مشاهده و دریافت روی گوشی یا لپ‌تاپ'}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p className="text-xs font-black text-[#061138] dark:text-white">
-                  فایل جزوه و راهنمای PDF این جلسه
+              <a
+                href={safeUrl}
+                download={pdf.fileName || `timeto-handout-${lesson.id}-${pIdx + 1}.pdf`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0057FF] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                <span>دریافت جزوه PDF</span>
+              </a>
+            </div>
+          );
+        })}
+
+        {/* تصاویر راهنمای پیوست‌شده همراه با واترمارک */}
+        {imageAttachments.map((img, iIdx) => {
+          const safeUrl = sanitizeCourseMediaUrl(img.url);
+          if (!safeUrl) return null;
+          return (
+            <div key={img.id || `img-${iIdx}`} className="space-y-1.5">
+              {img.title ? (
+                <p className="text-xs font-bold text-[#061138] dark:text-white">
+                  {img.title}
                 </p>
-                <p className="text-[11px] text-[#64748B] dark:text-slate-400">
-                  آماده مشاهده و دریافت روی گوشی یا لپ‌تاپ
-                </p>
+              ) : null}
+              <div
+                data-testid="classroom-image-attachment"
+                className="relative rounded-2xl overflow-hidden border border-[#E8EEF6] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800"
+              >
+                <img
+                  src={safeUrl}
+                  alt={img.title || lesson.title}
+                  referrerPolicy="no-referrer"
+                  className="w-full max-h-[420px] object-contain mx-auto"
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute bottom-3 left-3 px-2.5 py-1 rounded-lg bg-black/50 text-[10px] font-bold text-white/80 tabular-nums"
+                >
+                  {watermarkText}
+                </span>
               </div>
             </div>
-            <a
-              href={safeDownload}
-              download={`timeto-handout-${lesson.id}.pdf`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0057FF] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
-            >
-              <Download className="w-4 h-4" />
-              <span>دریافت جزوه PDF</span>
-            </a>
-          </div>
-        ) : null}
+          );
+        })}
 
-        {/* توضیحات متنی جلسه */}
-        {lessonBody ? (
-          <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/60 border border-[#E8EEF6] dark:border-slate-800 p-4 text-xs text-[#334155] dark:text-slate-200 leading-7 whitespace-pre-line">
-            {lessonBody}
-          </div>
-        ) : null}
-
-        {/* فایل ضمیمه اضافی در کنار ویدیو */}
-        {lessonKind === 'CLOUD_VIDEO' && safeDownload && safeDownload !== lesson.mediaUrl ? (
-          <a
-            href={safeDownload}
-            target="_blank"
-            rel="noopener noreferrer"
-            download={`timeto-attachment-${lesson.id}`}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#EEF3FA] dark:bg-slate-800 text-[#061138] dark:text-white text-xs font-extrabold inline-flex items-center gap-2"
+        {/* توضیحات متنی و تمرین‌های جلسه */}
+        {noteAttachments.map((note, nIdx) => (
+          <div
+            key={note.id || `note-${nIdx}`}
+            data-testid="classroom-note-attachment"
+            className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/60 border border-[#E8EEF6] dark:border-slate-800 p-4 space-y-1.5"
           >
-            <Download className="w-4 h-4 text-[#0057FF]" />
-            <span>دریافت فایل ضمیمه یا جزوه این جلسه</span>
-          </a>
-        ) : null}
+            {note.title ? (
+              <p className="text-xs font-black text-[#061138] dark:text-white">
+                {note.title}
+              </p>
+            ) : null}
+            <p className="text-xs text-[#334155] dark:text-slate-200 leading-7 whitespace-pre-line">
+              {note.noteText}
+            </p>
+          </div>
+        ))}
 
         {/* بخش پرسش و پاسخ اختصاصی این جلسه */}
         {(() => {
@@ -1104,12 +1146,15 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
                                 >
                                   {isDone ? (
                                     <Check className="w-3 h-3" />
-                                  ) : (les.lessonType || les.type) === 'PDF_HANDOUT' ? (
-                                    <FileText className="w-3 h-3" />
-                                  ) : (les.lessonType || les.type) === 'IMAGE_GUIDE' ? (
-                                    <ImageIcon className="w-3 h-3" />
-                                  ) : (
+                                  ) : resolveLessonAttachments(les).some((a) => a.kind === 'VIDEO') ||
+                                    (les.lessonType || les.type) === 'SPOTPLAYER' ? (
                                     <PlayCircle className="w-3 h-3" />
+                                  ) : resolveLessonAttachments(les).some((a) => a.kind === 'IMAGE') ? (
+                                    <ImageIcon className="w-3 h-3" />
+                                  ) : resolveLessonAttachments(les).some((a) => a.kind === 'PDF') ? (
+                                    <FileText className="w-3 h-3" />
+                                  ) : (
+                                    <FileText className="w-3 h-3" />
                                   )}
                                 </span>
                                 <span className="text-xs font-bold truncate">

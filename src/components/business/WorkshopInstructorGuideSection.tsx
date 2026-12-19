@@ -12,6 +12,7 @@ import {
   KeyRound,
   Link2,
   MessageCircle,
+  PhoneCall,
   PlayCircle,
   ShieldCheck,
   Sparkles,
@@ -34,6 +35,8 @@ interface VideoGuideProviderSpec {
   title: string;
   subtitle: string;
   recommended?: boolean;
+  signupUrl: string;
+  signupLabel: string;
   steps: string[];
   exampleUrl: string;
 }
@@ -44,6 +47,8 @@ const VIDEO_UPLOAD_PROVIDERS: VideoGuideProviderSpec[] = [
     title: 'آپارات (رایگان و آسان)',
     subtitle: 'بهترین گزینه برای شروع بدون هزینه سرور',
     recommended: true,
+    signupUrl: 'https://www.aparat.com/login',
+    signupLabel: 'ورود / ثبت‌نام در آپارات',
     steps: [
       'وارد سایت aparat.com شوید و ویدیوی آموزشی را بارگذاری کنید.',
       'در تنظیمات ویدیو، گزینه «عدم نمایش در لیست» (Unlisted) را بزنید تا فقط هنرجویان دوره آن را ببینند.',
@@ -55,6 +60,8 @@ const VIDEO_UPLOAD_PROVIDERS: VideoGuideProviderSpec[] = [
     id: 'ARVAN',
     title: 'ابرآروان (پخش حرفه‌ای)',
     subtitle: 'سرعت بالا و پخش اختصاصی بدون تبلیغ',
+    signupUrl: 'https://panel.arvancloud.ir/',
+    signupLabel: 'ورود / ثبت‌نام در ابرآروان',
     steps: [
       'در پنل ویدیوی ابرآروان (ArvanCloud VOD)، فایل دوره را آپلود کنید.',
       'از بخش «لینک پخش»، آدرس Embed یا لینک مستقیم HLS (.m3u8) را کپی کنید.',
@@ -66,6 +73,8 @@ const VIDEO_UPLOAD_PROVIDERS: VideoGuideProviderSpec[] = [
     id: 'SPOTPLAYER',
     title: 'اسپات‌پلیر (ضد ضبط)',
     subtitle: 'حفاظت سخت‌افزاری برای دوره‌های جامع و گران‌قیمت',
+    signupUrl: 'https://app.spotplayer.ir/',
+    signupLabel: 'ورود / ثبت‌نام در اسپات‌پلیر',
     steps: [
       'دوره خود را در پنل spotplayer.ir تعریف کنید و کد دوره را بردارید.',
       'در بخش «تنظیمات و امنیت» همین پنجره، گزینه اسپات‌پلیر را فعال کنید.',
@@ -77,6 +86,8 @@ const VIDEO_UPLOAD_PROVIDERS: VideoGuideProviderSpec[] = [
     id: 'DIRECT_HLS_MP4',
     title: 'لینک مستقیم / گوگل‌درایو',
     subtitle: 'پخش فایل MP4 یا لینک دانلود مستقیم',
+    signupUrl: 'https://drive.google.com/',
+    signupLabel: 'ورود به گوگل‌درایو',
     steps: [
       'فایل ویدیو را روی هاست دانلود خود یا فضای ابری (با دسترسی عمومی لینک) قرار دهید.',
       'در گوگل‌درایو، روی فایل راست‌کلیک کرده و Share ← Anyone with the link را انتخاب کنید.',
@@ -90,12 +101,13 @@ interface WorkshopVideoUploadAssistantProps {
   selectedProvider: WorkshopVideoProvider;
   mediaUrl: string;
   onSelectProvider?: (provider: WorkshopVideoProvider) => void;
+  defaultGuideOpen?: boolean;
 }
 
 export const WorkshopVideoUploadAssistant: React.FC<
   WorkshopVideoUploadAssistantProps
-> = ({ selectedProvider, mediaUrl, onSelectProvider }) => {
-  const [guideOpen, setGuideOpen] = useState(false);
+> = ({ selectedProvider, mediaUrl, onSelectProvider, defaultGuideOpen = false }) => {
+  const [guideOpen, setGuideOpen] = useState(defaultGuideOpen);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [activeGuideTab, setActiveGuideTab] = useState<
     WorkshopVideoProvider | 'DRIVE'
@@ -109,38 +121,46 @@ export const WorkshopVideoUploadAssistant: React.FC<
   return (
     <div className="space-y-2.5">
       {/* نوار ابزار راهنمای سریع و تست پخش */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setGuideOpen((prev) => !prev)}
-          data-testid="toggle-video-upload-guide-btn"
-          className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] hover:underline cursor-pointer"
-        >
-          <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            {guideOpen
-              ? 'بستن راهنمای آپلود ویدیو'
-              : 'بلد نیستید ویدیو را کجا بگذارید؟ راهنمای قدم‌به‌قدم'}
-          </span>
-        </button>
-
-        {mediaUrl.trim() ? (
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold text-[#059669] dark:text-emerald-400">
-              تشخیص خودکار: {embedInfo.providerLabel}
-            </span>
+      {!defaultGuideOpen || mediaUrl.trim() ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {!defaultGuideOpen ? (
             <button
               type="button"
-              onClick={() => setPreviewOpen((prev) => !prev)}
-              data-testid="test-lesson-video-preview-btn"
-              className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#061138] dark:text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
+              onClick={() => setGuideOpen((prev) => !prev)}
+              data-testid="toggle-video-upload-guide-btn"
+              className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#0057FF] dark:text-[#38BDF8] hover:underline cursor-pointer"
             >
-              <PlayCircle className="w-3.5 h-3.5 text-[#0057FF]" />
-              <span>{previewOpen ? 'بستن تست پخش' : 'تست پخش زنده'}</span>
+              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {guideOpen
+                  ? 'بستن راهنمای آپلود ویدیو'
+                  : 'راهنمای قدم‌به‌قدم آپلود ویدیو'}
+              </span>
             </button>
-          </div>
-        ) : null}
-      </div>
+          ) : (
+            <span className="text-[11px] font-extrabold text-[#061138] dark:text-white">
+              راهنمای سریع قرار دادن ویدیو
+            </span>
+          )}
+
+          {mediaUrl.trim() ? (
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-bold text-[#059669] dark:text-emerald-400">
+                تشخیص خودکار: {embedInfo.providerLabel}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewOpen((prev) => !prev)}
+                data-testid="test-lesson-video-preview-btn"
+                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#061138] dark:text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
+              >
+                <PlayCircle className="w-3.5 h-3.5 text-[#0057FF]" />
+                <span>{previewOpen ? 'بستن تست پخش' : 'تست پخش زنده'}</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* راهنمای قدم‌به‌قدم بازشونده داخل فرم */}
       {guideOpen ? (
@@ -148,10 +168,6 @@ export const WorkshopVideoUploadAssistant: React.FC<
           data-testid="inline-video-upload-guide"
           className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 space-y-3 text-xs"
         >
-          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-            برای اینکه سرعت سایت و موبایل هنرجویان همیشه بالا بماند و سرور سنگین نشود، ویدیوها روی سرویس‌های پخش ابری قرار می‌گیرند و لینک آن را اینجا می‌گذارید:
-          </p>
-
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
             {VIDEO_UPLOAD_PROVIDERS.map((prov) => (
               <button
@@ -174,14 +190,26 @@ export const WorkshopVideoUploadAssistant: React.FC<
             ))}
           </div>
 
-          <div className="rounded-lg bg-slate-50 dark:bg-slate-800/70 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-black text-[#061138] dark:text-white text-[11.5px]">
-                {activeGuide.title}
-              </span>
-              <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                {activeGuide.subtitle}
-              </span>
+          <div className="rounded-lg bg-slate-50 dark:bg-slate-800/70 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="block font-black text-[#061138] dark:text-white text-[11.5px]">
+                  {activeGuide.title}
+                </span>
+                <span className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                  {activeGuide.subtitle}
+                </span>
+              </div>
+              <a
+                href={activeGuide.signupUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid={`provider-signup-link-${activeGuide.id}`}
+                className="h-9 px-3 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span>{activeGuide.signupLabel}</span>
+              </a>
             </div>
             <ol className="space-y-1.5 text-[11px] text-slate-700 dark:text-slate-200 list-decimal list-inside">
               {activeGuide.steps.map((st, idx) => (
@@ -190,12 +218,26 @@ export const WorkshopVideoUploadAssistant: React.FC<
                 </li>
               ))}
             </ol>
-            <p className="text-[10.5px] text-slate-500 dark:text-slate-400 pt-1">
+            <p className="text-[10.5px] text-slate-500 dark:text-slate-400 pt-0.5">
               نمونه لینک صحیح:{' '}
               <code dir="ltr" className="font-mono text-[#0057FF] dark:text-[#38BDF8]">
                 {activeGuide.exampleUrl}
               </code>
             </p>
+          </div>
+
+          <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/35 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-bold text-[#061138] dark:text-white">
+              اگر برای بارگذاری ویدیو یا جزوه مشکلی داشتید تماس بگیرید:
+            </p>
+            <a
+              href="tel:09138201042"
+              data-testid="upload-support-call-link"
+              className="h-9 px-3 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums"
+            >
+              <PhoneCall className="w-3.5 h-3.5 shrink-0" />
+              <span>تماس با پشتیبانی · ۰۹۱۳۸۲۰۱۰۴۲</span>
+            </a>
           </div>
         </div>
       ) : null}
@@ -275,7 +317,7 @@ const INSTRUCTOR_FAQS: InstructorFaqItem[] = [
     category: 'UPLOAD',
     question: 'جزوه PDF و عکس مراحل کار را چطور آپلود کنم؟',
     answer:
-      'در پنجره «محتوای دوره و کلاس ← سرفصل‌ها و ویدیوها»، هنگام ساخت جلسه جدید نوع جلسه را روی «جزوه PDF» یا «عکس راهنمای مراحل» بگذارید. دکمه انتخاب فایل ظاهر می‌شود و فایل‌های سبک (PDF تا ۱.۵ مگابایت و تصاویر) مستقیم با فشرده‌سازی خودکار روی کلاس قرار می‌گیرند.',
+      'در بخش «محتوای دوره»، هنگام افزودن یا ویرایش جلسه می‌توانید همزمان ویدیو، جزوه PDF، تصویر راهنما و متن تمرین اضافه کنید. فایل‌های PDF تا ۱۰ مگابایت و تصاویر با فشرده‌سازی خودکار مستقیم روی کلاس قرار می‌گیرند.',
   },
   {
     id: 'faq-installments',
@@ -379,26 +421,26 @@ export const WorkshopInstructorGuideHub: React.FC<
             {
               step: '۱',
               icon: <GraduationCap className="w-4 h-4 text-[#0057FF]" />,
-              title: 'تعریف دوره (ویزارد ۳ مرحله‌ای)',
-              desc: 'عنوان، ظرفیت و مدل پرداخت (رایگان، نقدی یا بیعانه و اقساط) را مشخص کنید.',
+              title: 'اطلاعات پایه و شهریه (ویزارد ۴ مرحله‌ای)',
+              desc: 'تاریخ تقویمی، ساعت یا ویدیو ضبط‌شده، ظرفیت و مدل پرداخت (رایگان، یکجا یا قسطی ۲ تا ۱۲ قسط با محاسبه خودکار سررسید) را تنظیم کنید.',
             },
             {
               step: '۲',
               icon: <Film className="w-4 h-4 text-[#0057FF]" />,
-              title: 'افزودن ویدیو و جزوه',
-              desc: 'ویدیو را در آپارات/آروان بگذارید و لینک آن را با تست پخش زنده در جلسه ثبت کنید.',
+              title: 'محتوای ترکیبی در هر جلسه',
+              desc: 'در صفحه اختصاصی هر جلسه می‌توانید همزمان ویدیو (آپارات/آروان)، جزوه PDF تا ۱۰ مگابایت، تصویر راهنما و متن تمرین بگذارید.',
             },
             {
               step: '۳',
               icon: <Link2 className="w-4 h-4 text-[#0057FF]" />,
-              title: 'انتشار لینک در اینستاگرام',
-              desc: 'لینک اختصاصی دوره را کپی کرده و در استوری یا بیو برای ثبت‌نام آنلاین بگذارید.',
+              title: 'پیش‌نمایش هنرجو و انتشار لینک',
+              desc: 'قبل از انتشار نهایی، کل کلاس را از دید هنرجو ببینید و سپس لینک ثبت‌نام را در استوری یا بیو اینستاگرام قرار دهید.',
             },
             {
               step: '۴',
               icon: <MessageCircle className="w-4 h-4 text-[#0057FF]" />,
-              title: 'پاسخ‌گویی، تمرین و گواهی',
-              desc: 'سوالات هر جلسه را جواب دهید، تمرین‌ها را تایید کنید و گواهی دیجیتال صادر کنید.',
+              title: 'پاسخ‌گویی، تمرین و پشتیبانی',
+              desc: 'سوالات هر جلسه را جواب دهید، تمرین‌ها را تأیید کنید و گواهی صادر کنید. راهنمایی بارگذاری: ۰۹۱۳۸۲۰۱۰۴۲',
             },
           ].map((item) => (
             <div
@@ -416,7 +458,7 @@ export const WorkshopInstructorGuideHub: React.FC<
               <h3 className="text-xs font-black text-[#061138] dark:text-white">
                 {item.title}
               </h3>
-              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed tabular-nums">
                 {item.desc}
               </p>
             </div>

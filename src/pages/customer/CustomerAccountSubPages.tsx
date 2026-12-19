@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Award,
   Bell,
+  BellOff,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -13,7 +14,6 @@ import {
   CreditCard,
   Edit3,
   Gift,
-  GraduationCap,
   Heart,
   HelpCircle,
   Home,
@@ -50,7 +50,6 @@ import {
 import {
   CustomerGenderChoice,
   filterCustomerRewardsDiscountCodes,
-  filterCustomerWorkshopRegistrations,
   JALALI_MONTH_NAMES,
   generateCustomerReferralCode,
   resolveBusinessRatingDisplay,
@@ -151,7 +150,16 @@ export const CustomerMinimalSubHeader: React.FC<{
   backTo?: string;
   onBack?: () => void;
   showThemeToggle?: boolean;
-}> = ({ title, backTo = '/me', onBack, showThemeToggle = false }) => {
+  showHomeLink?: boolean;
+  headerActions?: React.ReactNode;
+}> = ({
+  title,
+  backTo = '/me',
+  onBack,
+  showThemeToggle = false,
+  showHomeLink = true,
+  headerActions,
+}) => {
   const navigate = useNavigate();
 
   const handleBack = () => {
@@ -180,16 +188,19 @@ export const CustomerMinimalSubHeader: React.FC<{
       </h1>
 
       <div className="justify-self-end flex items-center gap-1.5">
+        {headerActions}
         {showThemeToggle ? (
           <ThemeToggleIconButton testId="customer-account-theme-toggle" />
         ) : null}
-        <Link
-          to="/intro"
-          aria-label="صفحه معرفی تایم تو"
-          className="w-9 h-9 rounded-full flex items-center justify-center text-[#94A3B8] dark:text-slate-400 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 hover:text-[#061138] dark:hover:text-white transition-colors shrink-0"
-        >
-          <Home className="w-4 h-4" />
-        </Link>
+        {showHomeLink ? (
+          <Link
+            to="/intro"
+            aria-label="صفحه معرفی تایم تو"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[#94A3B8] dark:text-slate-400 hover:bg-[#F3F6FC] dark:hover:bg-slate-800 hover:text-[#061138] dark:hover:text-white transition-colors shrink-0"
+          >
+            <Home className="w-4 h-4" />
+          </Link>
+        ) : null}
       </div>
     </header>
   );
@@ -207,7 +218,6 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
     ownedBusinessId,
     businesses,
     appointments,
-    workshopRegistrations,
     bookingDraft,
     favoriteBusinessIds,
     favoriteSpecialistIds,
@@ -309,15 +319,6 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
   const myAppointments = appointments.filter((a) =>
     matchAppointmentOwnedByCustomer(a, authUser, bookingDraft)
   );
-  const myWorkshopsCount = useMemo(
-    () =>
-      filterCustomerWorkshopRegistrations(
-        workshopRegistrations,
-        authUser?.phone,
-        isAutoPreviewDemoUser(authUser)
-      ).length,
-    [workshopRegistrations, authUser]
-  );
   const loyaltyPoints = myAppointments.length * 150;
 
   const handleOpenUpgradeModal = (providerSubType: 'SALON' | 'SPECIALIST') => {
@@ -344,6 +345,45 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
           title="حساب کاربری"
           backTo="/me"
           showThemeToggle
+          showHomeLink={false}
+          headerActions={
+            <button
+              type="button"
+              onClick={handleToggleCustomerNotifications}
+              disabled={notifBusy}
+              data-testid="hub-btn-customer-notifications"
+              aria-label={
+                notifStatus.enabled
+                  ? 'غیرفعال کردن اعلان‌های گوشی'
+                  : notifStatus.permission === 'denied'
+                    ? 'اعلان‌ها در مرورگر مسدود است'
+                    : 'فعال کردن اعلان‌های گوشی'
+              }
+              title={
+                notifStatus.enabled
+                  ? 'اعلان‌ها فعال است (برای خاموش کردن بزنید)'
+                  : notifStatus.permission === 'denied'
+                    ? 'اعلان در مرورگر مسدود است'
+                    : notifStatus.permission === 'unsupported'
+                      ? 'این مرورگر از اعلان پشتیبانی نمی‌کند'
+                      : 'فعال‌سازی اعلان‌های گوشی'
+              }
+              className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
+                notifStatus.enabled
+                  ? 'bg-[#EFF6FF] dark:bg-[#0057FF]/20 text-[#0057FF] dark:text-[#38BDF8]'
+                  : 'text-[#64748B] dark:text-slate-400 hover:bg-[#F3F6FC] dark:hover:bg-slate-800'
+              }`}
+            >
+              {notifStatus.enabled ? (
+                <Bell className="w-4 h-4" />
+              ) : (
+                <BellOff className="w-4 h-4" />
+              )}
+              {notifStatus.enabled ? (
+                <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
+              ) : null}
+            </button>
+          }
         />
 
         {/* کارت هویت کاربر بالای لیست */}
@@ -387,132 +427,15 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
           <ChevronLeft className="w-4 h-4 text-[#94A3B8] shrink-0" />
         </Link>
 
-        {/* کارت نصب وب‌اپلیکیشن روی گوشی */}
-        <PWAProfileInstallRow variant="card" />
+        {/* کارت نصب وب‌اپلیکیشن روی گوشی (با دکمه بستن) */}
+        <PWAProfileInstallRow variant="card" dismissible />
 
-        {/* بخش ۱: عمومی */}
+        {/* بخش ۱: امکانات من */}
         <section className="space-y-2">
           <h2 className="px-2 text-xs font-bold text-[#64748B] dark:text-slate-400">
-            عمومی
+            امکانات من
           </h2>
           <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 divide-y divide-[#F1F5F9] dark:divide-slate-800 overflow-hidden shadow-[0_6px_20px_-14px_rgba(6,17,56,0.05)]">
-            <Link
-              to="/me/profile/edit"
-              data-testid="hub-link-profile-edit"
-              className="px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
-            >
-              <span className="inline-flex items-center gap-3">
-                <User className="w-4 h-4 text-[#475569] dark:text-slate-400" />
-                <span>اطلاعات کاربری</span>
-              </span>
-              <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
-            </Link>
-
-            <button
-              type="button"
-              onClick={handleToggleCustomerNotifications}
-              disabled={notifBusy}
-              data-testid="hub-btn-customer-notifications"
-              className="w-full px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <span className="inline-flex items-center gap-3">
-                <Bell
-                  className={`w-4 h-4 ${
-                    notifStatus.enabled
-                      ? 'text-[#0057FF] dark:text-[#38BDF8]'
-                      : 'text-[#475569] dark:text-slate-400'
-                  }`}
-                />
-                <span>اعلان‌های گوشی و مرورگر</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold">
-                <span
-                  className={
-                    notifStatus.enabled
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : notifStatus.permission === 'denied'
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-[#94A3B8]'
-                  }
-                >
-                  {notifStatus.enabled
-                    ? 'فعال'
-                    : notifStatus.permission === 'denied'
-                      ? 'مسدود در مرورگر'
-                      : notifStatus.permission === 'unsupported'
-                        ? 'پشتیبانی نمی‌شود'
-                        : 'غیرفعال'}
-                </span>
-                <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
-              </span>
-            </button>
-
-            <Link
-              to="/me/referral"
-              data-testid="hub-link-referral"
-              className="px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
-            >
-              <span className="inline-flex items-center gap-3">
-                <Gift className="w-4 h-4 text-[#475569] dark:text-slate-400" />
-                <span>کد معرف من</span>
-              </span>
-              <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
-            </Link>
-
-            <Link
-              to="/me/rewards"
-              data-testid="hub-link-rewards"
-              className="px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
-            >
-              <span className="inline-flex items-center gap-3">
-                <Award className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
-                <span>امتیازات و باشگاه مشتریان</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
-                <span>{toPersianDigits(loyaltyPoints)} امتیاز</span>
-                <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
-              </span>
-            </Link>
-          </div>
-        </section>
-
-        {/* بخش ۲: رزرو */}
-        <section className="space-y-2">
-          <h2 className="px-2 text-xs font-bold text-[#64748B] dark:text-slate-400">
-            رزرو
-          </h2>
-          <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 divide-y divide-[#F1F5F9] dark:divide-slate-800 overflow-hidden shadow-[0_6px_20px_-14px_rgba(6,17,56,0.05)]">
-            <Link
-              to="/me/appointments"
-              data-testid="hub-link-appointments"
-              className="px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
-            >
-              <span className="inline-flex items-center gap-3">
-                <Clock className="w-4 h-4 text-[#475569] dark:text-slate-400" />
-                <span>رزروهای قبلی</span>
-              </span>
-              <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
-            </Link>
-
-            <Link
-              to="/me/appointments?tab=workshops"
-              data-testid="hub-link-my-workshops"
-              className="px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
-            >
-              <span className="inline-flex items-center gap-3">
-                <GraduationCap className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
-                <span>دوره‌ها و ورکشاپ‌های من</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#94A3B8] tabular-nums">
-                {myWorkshopsCount > 0 ? (
-                  <span className="font-bold text-[#0057FF] dark:text-[#38BDF8]">
-                    {toPersianDigits(myWorkshopsCount)} دوره
-                  </span>
-                ) : null}
-                <ChevronLeft className="w-4 h-4" />
-              </span>
-            </Link>
-
             <Link
               to="/me/favorites"
               data-testid="hub-link-favorites"
@@ -529,13 +452,40 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
                 <ChevronLeft className="w-4 h-4" />
               </span>
             </Link>
+
+            <Link
+              to="/me/rewards"
+              data-testid="hub-link-rewards"
+              className="px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
+            >
+              <span className="inline-flex items-center gap-3">
+                <Award className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
+                <span>امتیازات و باشگاه مشتریان</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8] tabular-nums">
+                <span>{toPersianDigits(loyaltyPoints)} امتیاز</span>
+                <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
+              </span>
+            </Link>
+
+            <Link
+              to="/me/referral"
+              data-testid="hub-link-referral"
+              className="px-4 py-3.5 min-h-[52px] flex items-center justify-between text-xs sm:text-[13px] font-bold text-[#061138] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 transition-colors"
+            >
+              <span className="inline-flex items-center gap-3">
+                <Gift className="w-4 h-4 text-[#475569] dark:text-slate-400" />
+                <span>کد معرف من</span>
+              </span>
+              <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
+            </Link>
           </div>
         </section>
 
-        {/* بخش ۳: بانک و مالی */}
+        {/* بخش ۲: کیف پول و مالی */}
         <section className="space-y-2">
           <h2 className="px-2 text-xs font-bold text-[#64748B] dark:text-slate-400">
-            بانک و مالی
+            کیف پول و مالی
           </h2>
           <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-[#E8EEF6] dark:border-slate-800 divide-y divide-[#F1F5F9] dark:divide-slate-800 overflow-hidden shadow-[0_6px_20px_-14px_rgba(6,17,56,0.05)]">
             <Link
@@ -560,14 +510,14 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
             >
               <span className="inline-flex items-center gap-3">
                 <ReceiptText className="w-4 h-4 text-[#475569] dark:text-slate-400" />
-                <span>سابقه تراکنشات</span>
+                <span>سابقه تراکنش‌ها</span>
               </span>
               <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
             </Link>
           </div>
         </section>
 
-        {/* بخش ۴: پشتیبانی و ارتقا به خدمت‌دهنده */}
+        {/* بخش ۳: پشتیبانی */}
         <section className="space-y-2">
           <h2 className="px-2 text-xs font-bold text-[#64748B] dark:text-slate-400">
             پشتیبانی
@@ -599,56 +549,57 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
                 <ChevronLeft className="w-4 h-4" />
               </span>
             </a>
-
-            {profileBusinessAction === 'ENTER_PANEL' ? (
-              <Link
-                to="/app"
-                className="w-full px-4 py-3.5 min-h-[54px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black transition-colors"
-              >
-                <span className="inline-flex items-center gap-3">
-                  <Store className="w-4 h-4 text-white" />
-                  <span>ورود به پیشخوان کسب‌وکار من</span>
-                </span>
-                <ChevronLeft className="w-4 h-4 text-white/80" />
-              </Link>
-            ) : profileBusinessAction === 'RESUME_ONBOARDING' ? (
-              <Link
-                to="/business/onboarding"
-                className="w-full px-4 py-3.5 min-h-[54px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black transition-colors"
-              >
-                <span className="inline-flex items-center gap-3">
-                  <Store className="w-4 h-4 text-white" />
-                  <span>ادامه تکمیل ثبت‌نام کسب‌وکار من</span>
-                </span>
-                <ChevronLeft className="w-4 h-4 text-white/80" />
-              </Link>
-            ) : profileBusinessAction === 'ENTER_ADMIN' ? (
-              <Link
-                to="/admin"
-                className="w-full px-4 py-3.5 min-h-[54px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black transition-colors"
-              >
-                <span className="inline-flex items-center gap-3">
-                  <Store className="w-4 h-4 text-white" />
-                  <span>ورود به پنل مدیریت کل سامانه</span>
-                </span>
-                <ChevronLeft className="w-4 h-4 text-white/80" />
-              </Link>
-            ) : canUpgrade ? (
-              <button
-                type="button"
-                onClick={() => setProviderSheetOpen(true)}
-                data-testid="hub-become-provider-btn"
-                className="w-full px-4 py-3.5 min-h-[54px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black transition-colors cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-3">
-                  <Store className="w-4 h-4 text-white" />
-                  <span>خدمت‌دهنده شوید!</span>
-                </span>
-                <ChevronLeft className="w-4 h-4 text-white/80" />
-              </button>
-            ) : null}
           </div>
         </section>
+
+        {/* اکشن مستقل خدمت‌دهنده / ورود به پیشخوان */}
+        {profileBusinessAction === 'ENTER_PANEL' ? (
+          <Link
+            to="/app"
+            className="w-full px-4 py-3.5 min-h-[54px] rounded-[20px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black shadow-[0_10px_24px_-12px_rgba(6,17,56,0.35)] transition-colors"
+          >
+            <span className="inline-flex items-center gap-3">
+              <Store className="w-4 h-4 text-white" />
+              <span>ورود به پیشخوان کسب‌وکار من</span>
+            </span>
+            <ChevronLeft className="w-4 h-4 text-white/80" />
+          </Link>
+        ) : profileBusinessAction === 'RESUME_ONBOARDING' ? (
+          <Link
+            to="/business/onboarding"
+            className="w-full px-4 py-3.5 min-h-[54px] rounded-[20px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black shadow-[0_10px_24px_-12px_rgba(6,17,56,0.35)] transition-colors"
+          >
+            <span className="inline-flex items-center gap-3">
+              <Store className="w-4 h-4 text-white" />
+              <span>ادامه تکمیل ثبت‌نام کسب‌وکار من</span>
+            </span>
+            <ChevronLeft className="w-4 h-4 text-white/80" />
+          </Link>
+        ) : profileBusinessAction === 'ENTER_ADMIN' ? (
+          <Link
+            to="/admin"
+            className="w-full px-4 py-3.5 min-h-[54px] rounded-[20px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black shadow-[0_10px_24px_-12px_rgba(6,17,56,0.35)] transition-colors"
+          >
+            <span className="inline-flex items-center gap-3">
+              <Store className="w-4 h-4 text-white" />
+              <span>ورود به پنل مدیریت کل سامانه</span>
+            </span>
+            <ChevronLeft className="w-4 h-4 text-white/80" />
+          </Link>
+        ) : canUpgrade ? (
+          <button
+            type="button"
+            onClick={() => setProviderSheetOpen(true)}
+            data-testid="hub-become-provider-btn"
+            className="w-full px-4 py-3.5 min-h-[54px] rounded-[20px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black shadow-[0_10px_24px_-12px_rgba(6,17,56,0.35)] transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-3">
+              <Store className="w-4 h-4 text-white" />
+              <span>خدمت‌دهنده شوید!</span>
+            </span>
+            <ChevronLeft className="w-4 h-4 text-white/80" />
+          </button>
+        ) : null}
 
         {/* دکمه خروج یا ورود برای کاربر مهمان */}
         <div className="bg-white dark:bg-slate-900 rounded-[20px] border border-[#E8EEF6] dark:border-slate-800 overflow-hidden shadow-[0_6px_20px_-14px_rgba(6,17,56,0.05)]">

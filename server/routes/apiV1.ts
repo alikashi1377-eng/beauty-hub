@@ -37,6 +37,7 @@ import {
 } from '../../src/utils/serviceIntegrity';
 import {
   answerWorkshopLessonQuestionInDb,
+  acquireAppointmentSlotHoldInDb,
   askWorkshopLessonQuestionInDb,
   assertSlotNotBlockedByTimeBlockerInDb,
   assertUserHasBusinessAccess,
@@ -83,6 +84,8 @@ import {
   listUserManagedBusinessExternalIds,
   lookupRegisteredSpecialistsInDb,
   markBusinessNoticeReadInDb,
+  refundBookingConflictToWalletInDb,
+  releaseAppointmentSlotHoldInDb,
   onboardBusinessInDb,
   recordCustomerWalletTransactionInDb,
   recordFlashSlotOfferSmsDeliveryInDb,
@@ -174,12 +177,37 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
   const errMsg = err instanceof Error ? err.message : String(err);
 
   if (pgCode === '23P01') {
+    const customCode =
+      err && typeof err === 'object' && 'errorCode' in err
+        ? String((err as { errorCode?: unknown }).errorCode || '')
+        : '';
+    const errorCode =
+      customCode === 'SLOT_TEMPORARILY_HELD' ||
+      customCode === 'HOLD_EXPIRED_OR_NOT_FOUND'
+        ? customCode
+        : 'APPOINTMENT_OVERLAP_CONFLICT';
+    const holdExpiresAtMs =
+      err && typeof err === 'object' && 'holdExpiresAtMs' in err
+        ? Number((err as { holdExpiresAtMs?: unknown }).holdExpiresAtMs)
+        : undefined;
+    const suggestedSlots =
+      err &&
+      typeof err === 'object' &&
+      'suggestedSlots' in err &&
+      Array.isArray((err as { suggestedSlots?: unknown }).suggestedSlots)
+        ? ((err as { suggestedSlots?: unknown[] }).suggestedSlots ?? []).map(String)
+        : undefined;
+    const fallbackMessage =
+      errorCode === 'SLOT_TEMPORARILY_HELD'
+        ? 'این ساعت در حال حاضر توسط کاربر دیگری در حال تکمیل و پرداخت است. لطفاً ساعت دیگری را انتخاب کنید.'
+        : 'این بازه زمانی (با احتساب فاصله استراحت بین دو نوبت) برای این متخصص قبلاً رزرو شده است. لطفاً ساعت یا متخصص دیگری را انتخاب کنید.';
     res.status(409).json({
       ok: false,
       mode: 'real',
-      errorCode: 'APPOINTMENT_OVERLAP_CONFLICT',
-      message:
-        'این بازه زمانی (با احتساب فاصله استراحت بین دو نوبت) برای این متخصص قبلاً رزرو شده است. لطفاً ساعت یا متخصص دیگری را انتخاب کنید.',
+      errorCode,
+      message: err instanceof Error && err.message && err.message !== errorCode ? err.message : fallbackMessage,
+      ...(Number.isFinite(holdExpiresAtMs) ? { holdExpiresAtMs } : {}),
+      ...(suggestedSlots && suggestedSlots.length > 0 ? { suggestedSlots } : {}),
     });
     return;
   }
@@ -1068,19 +1096,150 @@ export function createApiV1Router(
                 .filter(Boolean)
             : undefined;
 
+        const excludeHoldToken =
+          typeof req.query.excludeHoldToken === 'string' &&
+          req.query.excludeHoldToken.trim()
+            ? req.query.excludeHoldToken.trim()
+            : undefined;
+
         const data = await getBusinessAvailabilityInDb(
           pool,
           req.params.slug,
           dateJalali,
           serviceId,
           specialistId,
-          serviceIdsRaw
+          serviceIdsRaw,
+          excludeHoldToken
         );
         res.status(200).json({
           ok: true,
           mode: 'real',
           data,
         });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  /**
+   * ۳-ب. ایجاد/تمدید اتمی قفل موقت ۵ دقیقه‌ای روی بازه زمانی یک متخصص
+   * POST /api/v1/appointments/holds
+   */
+  router.post('/appointments/holds', async (req: Request, res: Response) => {
+    const { mode, pool } = await resolvePoolOrFail(res);
+    if (mode === 'mock') {
+      res.status(200).json({
+        ok: true,
+        mode: 'mock',
+        data: {
+          holdToken: `mock_${Date.now()}`,
+          expiresAtMs: Date.now() + 5 * 60_000,
+          ttlSeconds: 300,
+        },
+      });
+      return;
+    }
+    if (!pool) return;
+
+    const businessSlugOrId = String(
+      req.body?.businessSlug || req.body?.businessId || ''
+    ).trim();
+    const specialistId = String(req.body?.specialistId || '').trim();
+    const dateJalali = String(req.body?.dateJalali || '').trim();
+    const timeSlot = String(req.body?.timeSlot || '').trim();
+    const serviceId =
+      typeof req.body?.serviceId === 'string' && req.body.serviceId.trim()
+        ? req.body.serviceId.trim()
+        : undefined;
+    const serviceIds = Array.isArray(req.body?.serviceIds)
+      ? req.body.serviceIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : undefined;
+    const existingHoldToken =
+      typeof req.body?.existingHoldToken === 'string' &&
+      req.body.existingHoldToken.trim()
+        ? req.body.existingHoldToken.trim()
+        : undefined;
+
+    try {
+      const hold = await acquireAppointmentSlotHoldInDb(pool, {
+        businessSlugOrId,
+        specialistId,
+        dateJalali,
+        timeSlot,
+        serviceId,
+        serviceIds,
+        existingHoldToken,
+        customerUserId: req.authUser?.userId || null,
+      });
+      res.status(201).json({
+        ok: true,
+        mode: 'real',
+        data: hold,
+      });
+    } catch (err) {
+      const pgCode =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (pgCode === '23P01' && businessSlugOrId && dateJalali) {
+        try {
+          const avail = await getBusinessAvailabilityInDb(
+            pool,
+            businessSlugOrId,
+            dateJalali,
+            serviceId,
+            specialistId,
+            serviceIds,
+            existingHoldToken
+          );
+          const freeSlots = avail.slots
+            .filter((s) => s.available)
+            .map((s) => s.time);
+          const reqIdx = avail.slots.findIndex((s) => s.time === timeSlot);
+          const suggested =
+            reqIdx >= 0
+              ? avail.slots
+                  .filter((s) => s.available)
+                  .map((s) => ({
+                    time: s.time,
+                    dist: Math.abs(
+                      avail.slots.findIndex((x) => x.time === s.time) - reqIdx
+                    ),
+                  }))
+                  .sort((a, b) => a.dist - b.dist)
+                  .slice(0, 3)
+                  .map((x) => x.time)
+              : freeSlots.slice(0, 3);
+          if (err && typeof err === 'object') {
+            (err as { suggestedSlots?: string[] }).suggestedSlots = suggested;
+          }
+        } catch {
+          // ignore suggestion fetch failure
+        }
+      }
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  /**
+   * ۳-ج. آزادسازی فوری قفل موقت توسط مالک همان توکن
+   * DELETE /api/v1/appointments/holds/:holdToken
+   */
+  router.delete(
+    '/appointments/holds/:holdToken',
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock' || !pool) {
+        res.status(200).json({ ok: true, released: true });
+        return;
+      }
+      try {
+        const result = await releaseAppointmentSlotHoldInDb(
+          pool,
+          req.params.holdToken
+        );
+        res.status(200).json({ ok: true, ...result });
       } catch (err) {
         handleRealModeRouteError(res, err);
       }
@@ -5077,6 +5236,60 @@ export function createApiV1Router(
           : 'ثبت نوبت در پایگاه داده تکمیل نشد (ممکن است اطلاعات کسب‌وکار یا زمان ناقص باشد).',
       };
     } catch (err) {
+      const pgCode =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      const rawMsg = err instanceof Error ? err.message : '';
+      const isSlotConflict =
+        pgCode === '23P01' ||
+        rawMsg.includes('APPOINTMENT_OVERLAP_CONFLICT') ||
+        rawMsg.includes('SLOT_TEMPORARILY_HELD');
+      if (isSlotConflict) {
+        const refundPool = resolveActivePoolForZibal();
+        const refundPhone =
+          storedOrder.customerPhone ||
+          (typeof draftObj.customerPhone === 'string'
+            ? draftObj.customerPhone
+            : '');
+        const refundAmount = draftDeposit ?? storedOrder.amountToman ?? 0;
+        if (refundPool && refundPhone && refundAmount > 0) {
+          try {
+            await refundBookingConflictToWalletInDb(refundPool, {
+              customerPhone: refundPhone,
+              customerName:
+                storedOrder.customerName ||
+                (typeof draftObj.customerName === 'string'
+                  ? draftObj.customerName
+                  : undefined),
+              amountToman: refundAmount,
+              trackingCode: trackId || refNumStr,
+              businessName:
+                storedOrder.businessName ||
+                (typeof draftObj.businessName === 'string'
+                  ? draftObj.businessName
+                  : undefined),
+              dateJalali:
+                typeof draftObj.dateJalali === 'string'
+                  ? draftObj.dateJalali
+                  : undefined,
+              timeSlot:
+                typeof draftObj.timeSlot === 'string'
+                  ? draftObj.timeSlot
+                  : undefined,
+            });
+            return {
+              persisted: false,
+              ownerSmsSent: false,
+              customerSmsSent: false,
+              errorMessage:
+                'متأسفانه این ساعت لحظه‌ای پیش پر شد؛ مبلغ بیعانه بدون کسر کارمزد به کیف پول شما واریز شد تا ساعت دیگری را انتخاب کنید.',
+            };
+          } catch {
+            // fall through to generic error message
+          }
+        }
+      }
       return {
         persisted: false,
         ownerSmsSent: false,

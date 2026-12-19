@@ -30,6 +30,7 @@ import {
   Gift,
   BookOpen,
   Building2,
+  LocateFixed,
   Users,
 } from 'lucide-react';
 const TIMETO_HERO_SPA_WEBP_URL = '/assets/beauty/timeto-hero-spa.webp';
@@ -43,6 +44,16 @@ import {
   extractSearchNeighborhoods,
   filterAndSortSearchBusinesses,
 } from '../../utils/searchDiscoveryLogic';
+import { useUserLocation } from '../../hooks/useUserLocation';
+import {
+  CityPickerModal,
+  CitySelectorPill,
+} from '../../components/common/CityPickerModal';
+import {
+  formatDistancePersian,
+  matchesSelectedCity,
+  resolveBusinessDistanceKm,
+} from '../../utils/locationGeoLogic';
 import {
   computeFairRotationScore,
   formatPriceToman,
@@ -100,7 +111,18 @@ export const SearchPage: React.FC = () => {
     toggleFavoriteBusiness,
     favoriteSpecialistIds,
     toggleFavoriteSpecialist,
+    showToast,
   } = usePrototypeData();
+
+  const {
+    selectedCity,
+    hasExplicitChoice,
+    userCoords,
+    gpsStatus,
+    selectCity,
+    requestGpsLocation,
+  } = useUserLocation();
+  const [cityPickerOpen, setCityPickerOpen] = useState(false);
 
   const [query, setQuery] = useState(searchParams.get('q') ?? '');
   const [categoryFilter, setCategoryFilter] = useState<string>(
@@ -113,6 +135,9 @@ export const SearchPage: React.FC = () => {
   const [minServices, setMinServices] = useState<number>(0);
   const [verifiedOnly, setVerifiedOnly] = useState<boolean>(false);
   const [topRatedOnly, setTopRatedOnly] = useState<boolean>(false);
+  const [openTodayOnly, setOpenTodayOnly] = useState<boolean>(false);
+  const [hasDiscountOnly, setHasDiscountOnly] = useState<boolean>(false);
+  const [noDepositOnly, setNoDepositOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<SortOption>('recommended');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -140,104 +165,137 @@ export const SearchPage: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
+  useEffect(() => {
+    const cityParam = searchParams.get('city');
+    if (cityParam && cityParam.trim() && cityParam !== selectedCity) {
+      selectCity(cityParam.trim());
+    }
+  }, [searchParams, selectedCity, selectCity]);
+
   const publicReadyBusinesses = React.useMemo(() => {
     return businesses.filter((b) =>
       isBusinessReadyForPublicDisplay({ business: b, services, specialists })
     );
   }, [businesses, services, specialists]);
 
-  const publicReadyBusinessIds = React.useMemo(() => {
-    return new Set(publicReadyBusinesses.flatMap((b) => [b.id, b.slug]));
-  }, [publicReadyBusinesses]);
+  // فیلتر دقیق مراکز بر اساس شهر فعال کاربر
+  const cityScopedBusinesses = React.useMemo(() => {
+    if (!selectedCity || selectedCity === 'ALL') return publicReadyBusinesses;
+    return publicReadyBusinesses.filter((b) =>
+      matchesSelectedCity(b.city, selectedCity)
+    );
+  }, [publicReadyBusinesses, selectedCity]);
 
-  // استخراج محله‌های واقعی مراکز فعال
+  const publicReadyBusinessIds = React.useMemo(() => {
+    return new Set(cityScopedBusinesses.flatMap((b) => [b.id, b.slug]));
+  }, [cityScopedBusinesses]);
+
+  // استخراج محله‌های واقعی مراکز فعال در شهر انتخاب‌شده
   const availableNeighborhoods = React.useMemo(
-    () => extractSearchNeighborhoods(publicReadyBusinesses),
-    [publicReadyBusinesses]
+    () => extractSearchNeighborhoods(cityScopedBusinesses),
+    [cityScopedBusinesses]
   );
 
-  // مرتب‌سازی هوشمند نوار لاین‌های خدماتی (اولویت با دسته‌هایی که واقعاً مرکز فعال دارند + لاین‌های سفارشی)
+  // مرتب‌سازی هوشمند نوار لاین‌های خدماتی (بر اساس شهر فعال)
   const smartCategories = React.useMemo(
     () =>
       buildSmartSearchCategories(
         categories,
-        publicReadyBusinesses,
+        cityScopedBusinesses,
         services,
         specialists
       ),
-    [categories, publicReadyBusinesses, services, specialists]
+    [categories, cityScopedBusinesses, services, specialists]
   );
 
   // شمارش زنده مراکز به تفکیک نوع مرکز با لحاظ سایر فیلترها
   const centerTypeCounts = React.useMemo(
     () =>
-      computeCenterTypeCounts(publicReadyBusinesses, services, specialists, {
+      computeCenterTypeCounts(cityScopedBusinesses, services, specialists, {
         query,
+        city: selectedCity,
         categorySlug: categoryFilter,
         neighborhood: neighborhoodFilter,
         minServices,
         verifiedOnly,
         topRatedOnly,
+        openTodayOnly,
+        hasDiscountOnly,
+        noDepositOnly,
       }),
     [
-      publicReadyBusinesses,
+      cityScopedBusinesses,
       services,
       specialists,
       query,
+      selectedCity,
       categoryFilter,
       neighborhoodFilter,
       minServices,
       verifiedOnly,
       topRatedOnly,
+      openTodayOnly,
+      hasDiscountOnly,
+      noDepositOnly,
     ]
   );
 
-  // فیلتر و مرتب‌سازی جامع و خدمت‌محور (بدون فیلتر قیمت)
+  // فیلتر و مرتب‌سازی جامع و خدمت‌محور (همراه با شهر و فاصله GPS)
   const finalFiltered = React.useMemo(
     () =>
       filterAndSortSearchBusinesses({
-        businesses: publicReadyBusinesses,
+        businesses: cityScopedBusinesses,
         services,
         specialists,
         filters: {
           query,
+          city: selectedCity,
           categorySlug: categoryFilter,
           type: typeFilter,
           neighborhood: neighborhoodFilter,
           minServices,
           verifiedOnly,
           topRatedOnly,
+          openTodayOnly,
+          hasDiscountOnly,
+          noDepositOnly,
+          userCoords,
           sortBy,
         },
       }),
     [
-      publicReadyBusinesses,
+      cityScopedBusinesses,
       services,
       specialists,
       query,
+      selectedCity,
       categoryFilter,
       typeFilter,
       neighborhoodFilter,
       minServices,
       verifiedOnly,
       topRatedOnly,
+      openTodayOnly,
+      hasDiscountOnly,
+      noDepositOnly,
+      userCoords,
       sortBy,
     ]
   );
 
-  // پیشنهادهای سریع هوشمند (محبوب‌ترین خدمات/محله‌ها در حالت خالی و تطابق زنده هنگام تایپ)
+  // پیشنهادهای سریع هوشمند مرتبط با شهر فعال
   const quickSuggestions = React.useMemo(
     () =>
       buildSearchQuickSuggestions({
         query,
-        businesses: publicReadyBusinesses,
+        businesses: cityScopedBusinesses,
         services,
         specialists,
         neighborhoods: availableNeighborhoods,
       }),
     [
       query,
-      publicReadyBusinesses,
+      cityScopedBusinesses,
       services,
       specialists,
       availableNeighborhoods,
@@ -293,7 +351,10 @@ export const SearchPage: React.FC = () => {
     (neighborhoodFilter !== 'ALL' ? 1 : 0) +
     (minServices > 0 ? 1 : 0) +
     (verifiedOnly ? 1 : 0) +
-    (topRatedOnly ? 1 : 0);
+    (topRatedOnly ? 1 : 0) +
+    (openTodayOnly ? 1 : 0) +
+    (hasDiscountOnly ? 1 : 0) +
+    (noDepositOnly ? 1 : 0);
 
   const hasActiveFilters =
     Boolean(query.trim()) ||
@@ -309,8 +370,30 @@ export const SearchPage: React.FC = () => {
     setMinServices(0);
     setVerifiedOnly(false);
     setTopRatedOnly(false);
+    setOpenTodayOnly(false);
+    setHasDiscountOnly(false);
+    setNoDepositOnly(false);
     setSortBy('recommended');
     setSearchParams({});
+  };
+
+  const handleSelectSort = async (nextSort: SortOption) => {
+    if (nextSort === 'distance_asc' && !userCoords) {
+      const res = await requestGpsLocation({ autoSelectCity: !hasExplicitChoice });
+      if (res.status === 'granted') {
+        setSortBy('distance_asc');
+        showToast(
+          res.city
+            ? `مرتب‌سازی بر اساس نزدیکی در «${res.city}» فعال شد.`
+            : 'مراکز بر اساس فاصله مرتب شدند.',
+          'success'
+        );
+      } else if (res.message) {
+        showToast(res.message, 'warning');
+      }
+      return;
+    }
+    setSortBy(nextSort);
   };
 
   const selectedCategoryTitle = React.useMemo(() => {
@@ -331,6 +414,7 @@ export const SearchPage: React.FC = () => {
 
   const SORT_OPTIONS: Array<{ id: SortOption; label: string }> = [
     { id: 'recommended', label: 'پیشنهادی' },
+    { id: 'distance_asc', label: 'نزدیک‌ترین' },
     { id: 'services_desc', label: 'بیشترین خدمات' },
     { id: 'rating_desc', label: 'بالاترین امتیاز' },
     { id: 'reviews_desc', label: 'پرنظرترین' },
@@ -344,8 +428,14 @@ export const SearchPage: React.FC = () => {
         data-testid="search-discovery-header"
         className="bg-white p-3 sm:p-4 rounded-2xl border border-[#CBD5E1] shadow-xs space-y-3"
       >
-        <div className="relative flex items-center gap-2">
-          <div className="flex-1 flex items-center gap-2.5 px-3.5 min-h-[44px] rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] focus-within:border-[#0057FF] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#0057FF]/10 transition-all">
+        <div className="relative flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <CitySelectorPill
+            selectedCity={selectedCity}
+            hasCoords={Boolean(userCoords)}
+            onClick={() => setCityPickerOpen(true)}
+            testId="search-city-selector-pill"
+          />
+          <div className="flex-1 min-w-[180px] flex items-center gap-2.5 px-3.5 min-h-[44px] rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] focus-within:border-[#0057FF] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#0057FF]/10 transition-all">
             <Search className="w-4 h-4 text-[#0057FF] shrink-0" />
             <input
               type="text"
@@ -628,6 +718,51 @@ export const SearchPage: React.FC = () => {
                   <Star className="w-3.5 h-3.5 shrink-0" />
                   <span>امتیاز ۴.۸ به بالا</span>
                 </button>
+
+                <button
+                  type="button"
+                  aria-pressed={openTodayOnly}
+                  onClick={() => setOpenTodayOnly((v) => !v)}
+                  data-testid="search-filter-open-today"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border whitespace-nowrap transition-colors cursor-pointer ${
+                    openTodayOnly
+                      ? 'bg-[#EFF6FF] text-[#0057FF] border-[#0057FF]'
+                      : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:border-[#0057FF]'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>امروز باز</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={hasDiscountOnly}
+                  onClick={() => setHasDiscountOnly((v) => !v)}
+                  data-testid="search-filter-discount"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border whitespace-nowrap transition-colors cursor-pointer ${
+                    hasDiscountOnly
+                      ? 'bg-[#FDF2F8] text-[#BE185D] border-[#EC4899]'
+                      : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:border-[#0057FF]'
+                  }`}
+                >
+                  <Percent className="w-3.5 h-3.5 shrink-0" />
+                  <span>تخفیف و پکیج</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={noDepositOnly}
+                  onClick={() => setNoDepositOnly((v) => !v)}
+                  data-testid="search-filter-no-deposit"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border whitespace-nowrap transition-colors cursor-pointer ${
+                    noDepositOnly
+                      ? 'bg-[#ECFDF5] text-[#047857] border-[#10B981]'
+                      : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:border-[#0057FF]'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>بدون بیعانه</span>
+                </button>
               </div>
             </div>
           </div>
@@ -785,14 +920,18 @@ export const SearchPage: React.FC = () => {
                     key={opt.id}
                     type="button"
                     aria-pressed={isSelected}
-                    onClick={() => setSortBy(opt.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
+                    disabled={opt.id === 'distance_asc' && gpsStatus === 'loading'}
+                    onClick={() => void handleSelectSort(opt.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 ${
                       isSelected
                         ? 'bg-[#0057FF] text-white'
                         : 'text-[#334155] hover:bg-[#F1F5F9] hover:text-[#061138]'
                     }`}
                   >
-                    {opt.label}
+                    {opt.id === 'distance_asc' ? (
+                      <LocateFixed className="w-3.5 h-3.5" />
+                    ) : null}
+                    <span>{opt.label}</span>
                   </button>
                 );
               })}
@@ -804,10 +943,11 @@ export const SearchPage: React.FC = () => {
                 id="sort-select"
                 aria-label="مرتب‌سازی نتایج"
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                onChange={(e) => void handleSelectSort(e.target.value as SortOption)}
                 className="bg-transparent text-xs font-extrabold text-[#061138] focus:outline-none cursor-pointer"
               >
                 <option value="recommended">پیشنهادی</option>
+                <option value="distance_asc">نزدیک‌ترین به من (GPS)</option>
                 <option value="services_desc">بیشترین تنوع خدمات</option>
                 <option value="rating_desc">بالاترین امتیاز</option>
                 <option value="reviews_desc">پرنظرترین مراکز</option>
@@ -853,25 +993,84 @@ export const SearchPage: React.FC = () => {
           </div>
         ) : finalFiltered.length === 0 ? (
           <EmptyState
-            title="مرکزی مطابق با فیلترهای انتخابی شما یافت نشد"
-            description="با برداشتن یکی از فیلترها یا انتخاب «همه لاین‌ها» می‌توانید تمام مراکز فعال را ببینید."
-            actionLabel="نمایش همه مراکز"
-            onAction={handleResetFilters}
+            title={
+              selectedCity &&
+              selectedCity !== 'ALL' &&
+              cityScopedBusinesses.length === 0
+                ? `هنوز در شهر ${selectedCity} مرکز فعالی ثبت نشده است`
+                : 'مرکزی مطابق با فیلترهای انتخابی شما یافت نشد'
+            }
+            description={
+              selectedCity &&
+              selectedCity !== 'ALL' &&
+              cityScopedBusinesses.length === 0
+                ? 'می‌توانید شهر دیگری را انتخاب کنید، همه شهرها را ببینید یا دوره‌های آنلاین کل کشور را در داشبورد مشاهده کنید.'
+                : 'با برداشتن یکی از فیلترها یا انتخاب «همه لاین‌ها» می‌توانید تمام مراکز فعال را ببینید.'
+            }
+            actionLabel={
+              selectedCity &&
+              selectedCity !== 'ALL' &&
+              cityScopedBusinesses.length === 0
+                ? 'انتخاب شهر دیگر'
+                : 'نمایش همه مراکز'
+            }
+            onAction={
+              selectedCity &&
+              selectedCity !== 'ALL' &&
+              cityScopedBusinesses.length === 0
+                ? () => setCityPickerOpen(true)
+                : handleResetFilters
+            }
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {finalFiltered.map((biz) => (
-              <BusinessCard
-                key={biz.id}
-                business={biz}
-                compact
-                isFavorite={favoriteBusinessIds.includes(biz.id)}
-                onToggleFavorite={toggleFavoriteBusiness}
-              />
-            ))}
+            {finalFiltered.map((biz) => {
+              const distKm = resolveBusinessDistanceKm(biz, userCoords);
+              return (
+                <div key={biz.id} className="space-y-1">
+                  <BusinessCard
+                    business={biz}
+                    compact
+                    isFavorite={favoriteBusinessIds.includes(biz.id)}
+                    onToggleFavorite={toggleFavoriteBusiness}
+                  />
+                  {distKm !== null ? (
+                    <p className="px-2 text-[11px] font-bold text-[#0057FF] inline-flex items-center gap-1 tabular-nums">
+                      <LocateFixed className="w-3 h-3" />
+                      <span>فاصله تقریبی: {formatDistancePersian(distKm)}</span>
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
+
+      <CityPickerModal
+        isOpen={cityPickerOpen}
+        onClose={() => setCityPickerOpen(false)}
+        selectedCity={selectedCity}
+        businesses={publicReadyBusinesses}
+        onSelectCity={(city) => {
+          selectCity(city);
+          setNeighborhoodFilter('ALL');
+          if (city && city !== 'ALL') {
+            showToast(`شهر فعال روی «${city}» تنظیم شد.`, 'info');
+          } else {
+            showToast('مراکز همه شهرهای فعال نمایش داده می‌شوند.', 'info');
+          }
+        }}
+        onRequestGps={async () => {
+          const res = await requestGpsLocation({ autoSelectCity: true });
+          if (res.status === 'granted' && res.city) {
+            setNeighborhoodFilter('ALL');
+            showToast(`شهر شما به‌صورت خودکار روی «${res.city}» تنظیم شد.`, 'success');
+          }
+          return res;
+        }}
+        gpsLoading={gpsStatus === 'loading'}
+      />
     </div>
   );
 };

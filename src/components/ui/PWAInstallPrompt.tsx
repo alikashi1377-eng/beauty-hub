@@ -56,20 +56,45 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({
   );
 };
 
+const DEFAULT_PROFILE_INSTALL_DISMISSED_KEY =
+  'timeto_pwa_profile_install_dismissed_v1';
+
 /**
- * ردیف دائمی و خلوت «نصب اپلیکیشن» برای پروفایل مشتری، تنظیمات کسب‌وکار و منوی کاربری.
- * هیچ دکمه حذف دائمی ندارد تا اگر کاربر قبلاً اعلان را بسته یا اپلیکیشن را از گوشی حذف کرده باشد،
- * همیشه بتواند از اینجا دوباره آن را نصب کند.
- * فقط زمانی مخفی می‌شود که کاربر واقعاً داخل اپلیکیشن نصب‌شده (Standalone) باشد.
+ * ردیف «نصب اپلیکیشن» برای پروفایل مشتری، تنظیمات کسب‌وکار و منوی کاربری.
+ * در حالت dismissible کاربر می‌تواند با زدن ضربدر کارت را ببندد.
+ * فقط زمانی نمایش داده می‌شود که کاربر داخل اپلیکیشن نصب‌شده (Standalone) نباشد.
  */
 export const PWAProfileInstallRow: React.FC<{
   variant?: 'card' | 'menu-row';
-}> = ({ variant = 'card' }) => {
+  dismissible?: boolean;
+  dismissStorageKey?: string;
+}> = ({
+  variant = 'card',
+  dismissible = false,
+  dismissStorageKey = DEFAULT_PROFILE_INSTALL_DISMISSED_KEY,
+}) => {
   const { isStandalone, install, confirmInstalled } = usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<boolean>(() => {
+    if (!dismissible || typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(dismissStorageKey) === '1';
+    } catch {
+      return false;
+    }
+  });
 
-  if (isStandalone) return null;
+  if (isStandalone || (dismissible && dismissed)) return null;
+
+  const handleDismiss = () => {
+    setDismissed(true);
+    try {
+      window.localStorage.setItem(dismissStorageKey, '1');
+    } catch {
+      // ignore storage quota errors
+    }
+  };
 
   const handleAction = async () => {
     setStatusMessage(null);
@@ -111,34 +136,50 @@ export const PWAProfileInstallRow: React.FC<{
         </button>
       ) : (
         <div className="space-y-2" data-testid="pwa-profile-install-row">
-          <button
-            type="button"
-            onClick={() => void handleAction()}
-            className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl bg-white dark:bg-slate-900 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70 border border-[#E8EEF6] dark:border-slate-800 text-right transition-colors cursor-pointer shadow-2xs"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <img
-                src={PWA_INSTALL_ICON_SRC}
-                alt="اپلیکیشن تایم تو"
-                className="w-9 h-9 rounded-xl object-cover bg-[#010414] border border-[#E2E8F0] dark:border-slate-700 shrink-0"
-              />
-              <div className="min-w-0">
-                <p className="text-xs sm:text-[13px] font-extrabold text-[#061138] dark:text-white truncate">
-                  نصب اپلیکیشن تایم تو
-                </p>
-                <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
-                  دسترسی سریع‌تر از صفحه اصلی گوشی (نصب یا نصب مجدد)
-                </p>
+          <div className="w-full flex items-center gap-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-[#E8EEF6] dark:border-slate-800 px-2 py-2 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => void handleAction()}
+              className="flex-1 min-w-0 flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-xl hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70 text-right transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src={PWA_INSTALL_ICON_SRC}
+                  alt="اپلیکیشن تایم تو"
+                  className="w-9 h-9 rounded-xl object-cover bg-[#010414] border border-[#E2E8F0] dark:border-slate-700 shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-[13px] font-extrabold text-[#061138] dark:text-white truncate">
+                    نصب اپلیکیشن تایم تو
+                  </p>
+                  <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
+                    دسترسی سریع‌تر از صفحه اصلی گوشی
+                  </p>
+                </div>
               </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0 text-[#0057FF] dark:text-[#38BDF8]">
-              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#EFF6FF] dark:bg-slate-800 text-[11px] font-extrabold">
-                <Download className="w-3.5 h-3.5" />
-                <span>نصب</span>
-              </span>
-              <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
-            </div>
-          </button>
+              <div className="flex items-center gap-1.5 shrink-0 text-[#0057FF] dark:text-[#38BDF8]">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#EFF6FF] dark:bg-slate-800 text-[11px] font-extrabold">
+                  <Download className="w-3.5 h-3.5" />
+                  <span>نصب</span>
+                </span>
+                {!dismissible ? (
+                  <ChevronLeft className="w-4 h-4 text-[#94A3B8]" />
+                ) : null}
+              </div>
+            </button>
+
+            {dismissible ? (
+              <button
+                type="button"
+                onClick={handleDismiss}
+                data-testid="pwa-profile-install-dismiss-btn"
+                aria-label="بستن پیشنهاد نصب اپلیکیشن"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[#94A3B8] hover:text-[#475569] dark:hover:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            ) : null}
+          </div>
 
           {statusMessage ? (
             <p className="text-[11px] font-semibold text-[#334155] dark:text-slate-200 bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 rounded-xl px-3 py-2">
