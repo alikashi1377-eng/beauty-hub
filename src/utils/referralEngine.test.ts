@@ -1,20 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeCommissionAmountToman,
   computeReferralFirstPlanPricing,
+  evaluateAdminPromoCode,
   generateBusinessReferralCode,
   isBusinessEligibleForReferralDiscount,
   REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT,
   REFERRER_REWARD_TOMAN,
   resolveReferralCodeOwner,
+  sanitizeReferralSettings,
 } from './referralEngine';
 import { generateCustomerReferralCode } from './customerPortalLogic';
 import { resolveBusinessSubscriptionQuotaStatus } from './financialEngine';
 import { computeNextBusinessMetaForOrder } from './panelBusinessLogic';
 import {
+  AdminPromoCodeItem,
   BusinessItem,
   BusinessType,
   CustomerRecord,
+  ReferralRedemptionItem,
   SubscriptionStatus,
 } from '../types';
 
@@ -235,4 +240,249 @@ test('فعال‌سازی پلن‌های pro و basic به درستی سهمی�
   assert.equal(basicQuota.activePackage?.id, 'plan-independent');
   assert.equal(basicQuota.quotaLimit, 50);
   assert.equal(isBusinessEligibleForReferralDiscount(basicBiz), false);
+});
+
+test('sanitizeReferralSettings clamps bounds and preserves defaults', () => {
+  const high = sanitizeReferralSettings({
+    enabled: true,
+    firstPlanDiscountPercent: 120,
+    referrerRewardToman: -5000,
+    maxDiscountToman: 0,
+    helperNote: '  تست  ',
+  });
+  assert.equal(high.firstPlanDiscountPercent, 90);
+  assert.equal(high.referrerRewardToman, 0);
+  assert.equal(high.maxDiscountToman, null);
+  assert.equal(high.helperNote, 'تست');
+
+  const defaults = sanitizeReferralSettings(null);
+  assert.equal(defaults.enabled, true);
+  assert.equal(defaults.firstPlanDiscountPercent, 50);
+  assert.equal(defaults.referrerRewardToman, 100_000);
+});
+
+test('evaluateAdminPromoCode enforces percent cap, fixed discount, plan restriction, usage cap, oncePerBusiness, expiry, and inactive state', () => {
+  const basePromo: AdminPromoCodeItem = {
+    id: 'promo-1',
+    code: 'SARA30',
+    title: 'کمپین سارا',
+    discountType: 'PERCENT',
+    discountValue: 40,
+    maxDiscountToman: 300_000,
+    allowedPlanIds: ['pro', 'vip'],
+    maxTotalUses: 2,
+    oncePerBusiness: true,
+    expiresAtJalali: '1410/01/01',
+    isActive: true,
+    assignedOwnerName: 'سارا رضایی',
+    assignedEntityType: 'MARKETER',
+    commissionType: 'PERCENT',
+    commissionValue: 10,
+    usedCount: 0,
+    totalDiscountGivenToman: 0,
+    totalCommissionAccruedToman: 0,
+    createdAtJalali: '1405/09/01',
+    createdAtMs: 0,
+    updatedAtMs: 0,
+  };
+
+  // درصد با سقف ریالی روی پلن پرو
+  const proOk = evaluateAdminPromoCode({
+    promo: basePromo,
+    planId: 'plan-professional',
+    planPriceToman: 1_090_000,
+    businessId: 'biz-new',
+    redemptions: [],
+  });
+  assert.equal(proOk.eligible, true);
+  assert.equal(proOk.discountAmountToman, 300_000);
+  assert.equal(proOk.finalPayableToman, 790_000);
+  assert.equal(proOk.commissionAmountToman, 79_000);
+
+  // پلن غیرمجاز
+  const basicDenied = evaluateAdminPromoCode({
+    promo: basePromo,
+    planId: 'plan-independent',
+    planPriceToman: 690_000,
+    businessId: 'biz-new',
+    redemptions: [],
+  });
+  assert.equal(basicDenied.eligible, false);
+
+  // استفاده قبلی توسط همین کسب‌وکار
+  const existingRedemption: ReferralRedemptionItem = {
+    id: 'red-1',
+    referralCode: 'SARA30',
+    sourceType: 'ADMIN_PROMO',
+    promoCodeId: 'promo-1',
+    referrerType: 'MARKETER',
+    referrerEntityId: 'm-1',
+    referrerName: 'سارا رضایی',
+    referredBusinessId: 'biz-new',
+    referredBusinessName: 'سالن آ',
+    paymentOrderId: 'ord-1',
+    planId: 'pro',
+    planTitle: 'حرفه‌ای',
+    originalAmountToman: 1_090_000,
+    discountAmountToman: 300_000,
+    finalAmountToman: 790_000,
+    rewardAmountToman: 79_000,
+    redeemedAtJalali: '1405/09/01',
+    redeemedAtMs: Date.now(),
+  };
+  const repeatDenied = evaluateAdminPromoCode({
+    promo: basePromo,
+    planId: 'pro',
+    planPriceToman: 1_090_000,
+    businessId: 'biz-new',
+    redemptions: [existingRedemption],
+  });
+  assert.equal(repeatDenied.eligible, false);
+
+  // تکمیل ظرفیت کل
+  const exhausted = evaluateAdminPromoCode({
+    promo: { ...basePromo, usedCount: 2 },
+    planId: 'pro',
+    planPriceToman: 1_090_000,
+    businessId: 'biz-other',
+    redemptions: [],
+  });
+  assert.equal(exhausted.eligible, false);
+
+  // غیرفعال
+  const inactive = evaluateAdminPromoCode({
+    promo: { ...basePromo, isActive: false },
+    planId: 'pro',
+    planPriceToman: 1_090_000,
+    businessId: 'biz-other',
+    redemptions: [],
+  });
+  assert.equal(inactive.eligible, false);
+
+  // تاریخ منقضی
+  const expired = evaluateAdminPromoCode({
+    promo: { ...basePromo, expiresAtJalali: '1399/01/01' },
+    planId: 'pro',
+    planPriceToman: 1_090_000,
+    businessId: 'biz-other',
+    redemptions: [],
+  });
+  assert.equal(expired.eligible, false);
+
+  // تخفیف مبلغ ثابت و پورسانت ثابت
+  const fixedRes = evaluateAdminPromoCode({
+    promo: {
+      ...basePromo,
+      discountType: 'FIXED',
+      discountValue: 250_000,
+      commissionType: 'FIXED',
+      commissionValue: 80_000,
+      allowedPlanIds: [],
+    },
+    planId: 'basic',
+    planPriceToman: 690_000,
+    businessId: 'biz-other',
+    redemptions: [],
+  });
+  assert.equal(fixedRes.eligible, true);
+  assert.equal(fixedRes.discountAmountToman, 250_000);
+  assert.equal(fixedRes.finalPayableToman, 440_000);
+  assert.equal(fixedRes.commissionAmountToman, 80_000);
+  assert.equal(computeCommissionAmountToman('NONE', 50_000, 500_000), 0);
+});
+
+test('computeReferralFirstPlanPricing reflects live referralSettings and allows ADMIN_PROMO even on redeemed businesses', () => {
+  const newTrialBiz = makeBiz({
+    id: 'biz-trial-live',
+    subscriptionPlan: 'شروع رایگان (پایه)',
+    subscriptionStatus: SubscriptionStatus.Trial,
+    referralDiscountRedeemed: false,
+  });
+  const globalOwner = {
+    code: 'TM-555555',
+    referrerType: 'BUSINESS' as const,
+    referrerEntityId: 'biz-ref',
+    referrerName: 'سالن مرجع',
+    sourceType: 'GLOBAL_REFERRAL' as const,
+  };
+  const customSettingsPricing = computeReferralFirstPlanPricing({
+    planPriceToman: 1_000_000,
+    business: newTrialBiz,
+    activeReferralOwner: globalOwner,
+    referralSettings: {
+      enabled: true,
+      firstPlanDiscountPercent: 30,
+      referrerRewardToman: 150_000,
+      maxDiscountToman: null,
+    },
+  });
+  assert.equal(customSettingsPricing.hasDiscount, true);
+  assert.equal(customSettingsPricing.discountPercent, 30);
+  assert.equal(customSettingsPricing.discountAmountToman, 300_000);
+  assert.equal(customSettingsPricing.finalPayableToman, 700_000);
+  assert.equal(customSettingsPricing.rewardAmountToman, 150_000);
+
+  // توقف برنامه سراسری جلوی تخفیف معرفی عادی را می‌گیرد
+  const pausedPricing = computeReferralFirstPlanPricing({
+    planPriceToman: 1_000_000,
+    business: newTrialBiz,
+    activeReferralOwner: globalOwner,
+    referralSettings: {
+      enabled: false,
+      firstPlanDiscountPercent: 30,
+      referrerRewardToman: 150_000,
+    },
+  });
+  assert.equal(pausedPricing.hasDiscount, false);
+
+  // کد اختصاصی مدیر حتی برای کسب‌وکاری که قبلاً از معرفی عادی استفاده کرده اعمال می‌شود
+  const promo: AdminPromoCodeItem = {
+    id: 'promo-vip',
+    code: 'VIP20',
+    title: 'تخفیف تمدید VIP',
+    discountType: 'PERCENT',
+    discountValue: 20,
+    maxDiscountToman: null,
+    allowedPlanIds: ['vip'],
+    maxTotalUses: 10,
+    oncePerBusiness: true,
+    expiresAtJalali: null,
+    isActive: true,
+    commissionType: 'FIXED',
+    commissionValue: 120_000,
+    usedCount: 0,
+    totalDiscountGivenToman: 0,
+    totalCommissionAccruedToman: 0,
+    createdAtJalali: '1405/09/01',
+    createdAtMs: 0,
+    updatedAtMs: 0,
+  };
+  const redeemedBiz = makeBiz({
+    id: 'biz-already-paid',
+    subscriptionPlan: 'vip',
+    subscriptionStatus: SubscriptionStatus.Active,
+    referralDiscountRedeemed: true,
+  });
+  const resolved = resolveReferralCodeOwner({
+    code: 'vip20',
+    promoCodes: [promo],
+    referralSettings: { enabled: false },
+    planId: 'plan-vip-brand',
+    currentBusiness: redeemedBiz,
+  });
+  assert.equal(resolved.valid, true);
+  assert.equal(resolved.owner?.sourceType, 'ADMIN_PROMO');
+
+  const promoPricing = computeReferralFirstPlanPricing({
+    planPriceToman: 1_690_000,
+    planId: 'plan-vip-brand',
+    business: redeemedBiz,
+    activeReferralOwner: resolved.owner,
+    promoCodes: [promo],
+    redemptions: [],
+  });
+  assert.equal(promoPricing.hasDiscount, true);
+  assert.equal(promoPricing.discountAmountToman, 338_000);
+  assert.equal(promoPricing.finalPayableToman, 1_352_000);
+  assert.equal(promoPricing.rewardAmountToman, 120_000);
 });

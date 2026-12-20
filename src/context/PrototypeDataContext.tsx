@@ -71,6 +71,7 @@ import {
   AdPackageItem,
   AdminNotificationItem,
   AdminNotificationSettings,
+  AdminPromoCodeItem,
   AdminUserRecord,
   AffiliationSettlementMode,
   AppointmentItem,
@@ -93,7 +94,11 @@ import {
   PaymentGatewayConfig,
   PaymentOrderItem,
   PlatformBusinessNoticeItem,
+  PromoCommissionType,
+  PromoDiscountType,
+  ReferralOwnerType,
   ReferralRedemptionItem,
+  ReferralSettingsConfig,
   ReviewItem,
   ServiceItem,
   SettlementRequestItem,
@@ -152,14 +157,15 @@ import {
 } from '../utils/financialEngine';
 import {
   clearPendingReferralCodeFromStorage,
+  DEFAULT_REFERRAL_SETTINGS,
+  evaluateAdminPromoCode,
   generateBusinessReferralCode,
   getPendingReferralCodeFromStorage,
   isBusinessEligibleForReferralDiscount,
   normalizeReferralCodeInput,
-  REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT,
-  REFERRER_REWARD_TOMAN,
   ResolvedReferralOwner,
   resolveReferralCodeOwner,
+  sanitizeReferralSettings,
 } from '../utils/referralEngine';
 import {
   calculateCancellationRefundForAppointment,
@@ -682,13 +688,54 @@ interface PrototypeDataContextValue {
   updatePaymentConfig: (patch: Partial<PaymentGatewayConfig>) => void;
   paymentOrders: PaymentOrderItem[];
   referralRedemptions: ReferralRedemptionItem[];
+  referralSettings: ReferralSettingsConfig;
+  adminPromoCodes: AdminPromoCodeItem[];
+  refreshAdminReferralsOverview: () => Promise<{
+    settings: ReferralSettingsConfig;
+    promoCodes: AdminPromoCodeItem[];
+    redemptions: ReferralRedemptionItem[];
+  }>;
+  saveAdminReferralSettings: (
+    patch: Partial<ReferralSettingsConfig>
+  ) => Promise<ReferralSettingsConfig>;
+  upsertAdminPromoCode: (
+    payload: {
+      id?: string;
+      code: string;
+      title: string;
+      discountType: PromoDiscountType;
+      discountValue: number;
+      maxDiscountToman?: number | null;
+      allowedPlanIds: string[];
+      maxTotalUses?: number | null;
+      oncePerBusiness: boolean;
+      expiresAtJalali?: string | null;
+      isActive: boolean;
+      assignedOwnerName?: string;
+      assignedOwnerPhone?: string;
+      assignedEntityType?: ReferralOwnerType;
+      assignedEntityId?: string;
+      commissionType: PromoCommissionType;
+      commissionValue: number;
+      notes?: string;
+    }
+  ) => Promise<AdminPromoCodeItem>;
+  deleteAdminPromoCode: (
+    id: string
+  ) => Promise<{ ok: boolean; softDisabled: boolean }>;
+  updateReferralRedemptionPayout: (
+    id: string,
+    payload: { payoutStatus: 'PENDING' | 'PAID'; payoutNote?: string }
+  ) => Promise<ReferralRedemptionItem | null>;
   applyBusinessReferralCode: (
     businessId: string,
-    rawCode: string
+    rawCode: string,
+    planId?: string
   ) => { ok: boolean; error?: string; owner?: ResolvedReferralOwner };
   verifyAndApplyBusinessReferralCode: (
     businessId: string,
-    rawCode: string
+    rawCode: string,
+    planId?: string
   ) => Promise<{ ok: boolean; error?: string; owner?: ResolvedReferralOwner }>;
   clearBusinessReferralCode: (businessId: string) => void;
   submitPaymentOrder: (
@@ -1278,14 +1325,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               ? stickyWhEntry!.workingHours
               : b.workingHours;
 
-        const mergedWorkingHoursConfigured =
-          typeof safeOv.workingHoursConfigured === 'boolean'
+        const mergedWorkingHoursConfigured = serverHasWorkingHours
+          ? true
+          : typeof safeOv.workingHoursConfigured === 'boolean'
             ? safeOv.workingHoursConfigured
-            : serverHasWorkingHours
+            : hasStickyWorkingHours
               ? true
-              : hasStickyWorkingHours
-                ? true
-                : b.workingHoursConfigured;
+              : b.workingHoursConfigured;
 
         const mergedCategoryNorm = normalizeBusinessCategorySlugs(
           safeOv.categorySlug || b.categorySlug,
@@ -2333,6 +2379,53 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       // ignore
     }
   };
+  const [referralSettings, setReferralSettings] = useState<ReferralSettingsConfig>(
+    () => {
+      try {
+        const saved = window.localStorage.getItem('timeto_referral_settings_v1');
+        if (saved) {
+          return sanitizeReferralSettings(JSON.parse(saved));
+        }
+      } catch {
+        // ignore
+      }
+      return DEFAULT_REFERRAL_SETTINGS;
+    }
+  );
+  const persistReferralSettings = (next: ReferralSettingsConfig) => {
+    try {
+      window.localStorage.setItem(
+        'timeto_referral_settings_v1',
+        JSON.stringify(next)
+      );
+    } catch {
+      // ignore
+    }
+  };
+  const [adminPromoCodes, setAdminPromoCodes] = useState<AdminPromoCodeItem[]>(
+    () => {
+      try {
+        const saved = window.localStorage.getItem('timeto_admin_promo_codes_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {
+        // ignore
+      }
+      return [];
+    }
+  );
+  const persistAdminPromoCodes = (next: AdminPromoCodeItem[]) => {
+    try {
+      window.localStorage.setItem(
+        'timeto_admin_promo_codes_v1',
+        JSON.stringify(next)
+      );
+    } catch {
+      // ignore
+    }
+  };
   const [activePlanId, setActivePlanId] = useState<string>('plan-free-start');
   const [onboardingDraft, setOnboardingDraft] = useState<OnboardingDraft>(() => {
     const pendingRef = getPendingReferralCodeFromStorage();
@@ -2663,48 +2756,54 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           return mergedWithPrev;
         });
 
-        let updatedBusinessesSnapshot: BusinessItem[] = businesses;
+        const prevBusinessesSnapshot = businessesRef.current;
+        const bizMap = new Map(prevBusinessesSnapshot.map((b) => [b.id, b]));
         let resolvedOwnedForPointer: BusinessItem | null = mergedOwnedBiz;
+        if (mergedOwnedBiz) {
+          const existingPrev =
+            bizMap.get(mergedOwnedBiz.id) ||
+            Array.from(bizMap.values()).find(
+              (b) => b.slug && b.slug === mergedOwnedBiz.slug
+            );
+          const safeOwnedBiz: BusinessItem = existingPrev
+            ? {
+                ...mergedOwnedBiz,
+                workingHoursConfigured:
+                  mergedOwnedBiz.workingHoursConfigured ||
+                  (existingPrev.workingHoursConfigured &&
+                    String(mergedOwnedBiz.approvalStatus || '') !==
+                      'PENDING_INCOMPLETE')
+                    ? true
+                    : mergedOwnedBiz.workingHoursConfigured,
+                workingHours:
+                  Array.isArray(mergedOwnedBiz.workingHours) &&
+                  mergedOwnedBiz.workingHours.length > 0
+                    ? mergedOwnedBiz.workingHours
+                    : existingPrev.workingHours,
+                address: mergedOwnedBiz.address?.trim()
+                  ? mergedOwnedBiz.address
+                  : existingPrev.address,
+                name: mergedOwnedBiz.name?.trim()
+                  ? mergedOwnedBiz.name
+                  : existingPrev.name,
+              }
+            : mergedOwnedBiz;
+          resolvedOwnedForPointer = safeOwnedBiz;
+          bizMap.set(safeOwnedBiz.id, safeOwnedBiz);
+        }
+        const updatedBusinessesSnapshot = syncStartingPricesWithServices(
+          Array.from(bizMap.values()),
+          nextMergedServices
+        );
         setBusinesses((prev) => {
           const map = new Map(prev.map((b) => [b.id, b]));
-          if (mergedOwnedBiz) {
-            const existingPrev =
-              map.get(mergedOwnedBiz.id) ||
-              Array.from(map.values()).find(
-                (b) => b.slug && b.slug === mergedOwnedBiz.slug
-              );
-            const safeOwnedBiz: BusinessItem = existingPrev
-              ? {
-                  ...mergedOwnedBiz,
-                  workingHoursConfigured:
-                    mergedOwnedBiz.workingHoursConfigured ||
-                    (existingPrev.workingHoursConfigured &&
-                      String(mergedOwnedBiz.approvalStatus || '') !==
-                        'PENDING_INCOMPLETE')
-                      ? true
-                      : mergedOwnedBiz.workingHoursConfigured,
-                  workingHours:
-                    Array.isArray(mergedOwnedBiz.workingHours) &&
-                    mergedOwnedBiz.workingHours.length > 0
-                      ? mergedOwnedBiz.workingHours
-                      : existingPrev.workingHours,
-                  address: mergedOwnedBiz.address?.trim()
-                    ? mergedOwnedBiz.address
-                    : existingPrev.address,
-                  name: mergedOwnedBiz.name?.trim()
-                    ? mergedOwnedBiz.name
-                    : existingPrev.name,
-                }
-              : mergedOwnedBiz;
-            resolvedOwnedForPointer = safeOwnedBiz;
-            map.set(safeOwnedBiz.id, safeOwnedBiz);
+          if (resolvedOwnedForPointer) {
+            map.set(resolvedOwnedForPointer.id, resolvedOwnedForPointer);
           }
-          const synced = syncStartingPricesWithServices(
+          return syncStartingPricesWithServices(
             Array.from(map.values()),
             nextMergedServices
           );
-          updatedBusinessesSnapshot = synced;
-          return synced;
         });
 
         if (resolvedOwnedForPointer) {
@@ -3316,6 +3415,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             persistReferralRedemptions(merged);
             return merged;
           });
+        }
+
+        if (sharedData?.referralSettings) {
+          const nextRefSettings = sanitizeReferralSettings(
+            sharedData.referralSettings
+          );
+          setReferralSettings(nextRefSettings);
+          persistReferralSettings(nextRefSettings);
         }
 
         setCustomers(mergeManualCustomers([]));
@@ -4598,6 +4705,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               businesses,
               customers,
               adminUsers,
+              promoCodes: adminPromoCodes,
+              referralSettings,
+              redemptions: referralRedemptions,
               currentUserPhone: payload.phone,
               currentUserName: payload.fullName,
             })
@@ -5810,27 +5920,262 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('تنظیمات درگاه پرداخت و نرخ کارمزد در پایگاه داده ذخیره شد.');
   };
 
+  const refreshAdminReferralsOverview = async (): Promise<{
+    settings: ReferralSettingsConfig;
+    promoCodes: AdminPromoCodeItem[];
+    redemptions: ReferralRedemptionItem[];
+  }> => {
+    if (dataMode === 'real') {
+      const res = await realApiClient.fetchAdminReferralsOverview();
+      const nextSettings = sanitizeReferralSettings(res.settings || referralSettings);
+      const nextPromos = Array.isArray(res.promoCodes) ? res.promoCodes : [];
+      const nextRedemptions = Array.isArray(res.redemptions) ? res.redemptions : [];
+      setReferralSettings(nextSettings);
+      persistReferralSettings(nextSettings);
+      setAdminPromoCodes(nextPromos);
+      persistAdminPromoCodes(nextPromos);
+      setReferralRedemptions(nextRedemptions);
+      persistReferralRedemptions(nextRedemptions);
+      return {
+        settings: nextSettings,
+        promoCodes: nextPromos,
+        redemptions: nextRedemptions,
+      };
+    }
+    return {
+      settings: referralSettings,
+      promoCodes: adminPromoCodes,
+      redemptions: referralRedemptions,
+    };
+  };
+
+  const saveAdminReferralSettings = async (
+    patch: Partial<ReferralSettingsConfig>
+  ): Promise<ReferralSettingsConfig> => {
+    const merged = sanitizeReferralSettings({
+      ...referralSettings,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+      updatedByName: authUser?.fullName || 'مدیر کل',
+    });
+    if (dataMode === 'real') {
+      const res = await realApiClient.saveAdminReferralSettings(merged);
+      const saved = sanitizeReferralSettings(res.settings || merged);
+      setReferralSettings(saved);
+      persistReferralSettings(saved);
+      showToast('تنظیمات معرفی سراسری با موفقیت ذخیره شد ✓');
+      return saved;
+    }
+    setReferralSettings(merged);
+    persistReferralSettings(merged);
+    showToast('تنظیمات معرفی سراسری ذخیره شد ✓');
+    return merged;
+  };
+
+  const upsertAdminPromoCode = async (payload: {
+    id?: string;
+    code: string;
+    title: string;
+    discountType: PromoDiscountType;
+    discountValue: number;
+    maxDiscountToman?: number | null;
+    allowedPlanIds: string[];
+    maxTotalUses?: number | null;
+    oncePerBusiness: boolean;
+    expiresAtJalali?: string | null;
+    isActive: boolean;
+    assignedOwnerName?: string;
+    assignedOwnerPhone?: string;
+    assignedEntityType?: ReferralOwnerType;
+    assignedEntityId?: string;
+    commissionType: PromoCommissionType;
+    commissionValue: number;
+    notes?: string;
+  }): Promise<AdminPromoCodeItem> => {
+    const { id, ...body } = payload;
+    if (dataMode === 'real') {
+      const res = id
+        ? await realApiClient.updateAdminPromoCode(id, body)
+        : await realApiClient.createAdminPromoCode(body);
+      const saved = res.item;
+      setAdminPromoCodes((prev) => {
+        const exists = prev.some((p) => p.id === saved.id);
+        const next = exists
+          ? prev.map((p) => (p.id === saved.id ? saved : p))
+          : [saved, ...prev];
+        persistAdminPromoCodes(next);
+        return next;
+      });
+      showToast(id ? 'کد تخفیف ویرایش شد ✓' : 'کد تخفیف جدید ساخته شد ✓');
+      return saved;
+    }
+
+    const normCode = normalizeReferralCodeInput(body.code);
+    if (!normCode) {
+      throw new Error('کد تخفیف نمی‌تواند خالی باشد.');
+    }
+    const existing = adminPromoCodes.find(
+      (p) => normalizeReferralCodeInput(p.code) === normCode && p.id !== id
+    );
+    if (existing) {
+      throw new Error('این کد تخفیف قبلاً ثبت شده است.');
+    }
+    const nowMs = Date.now();
+    const todayJalali = getUpcomingJalaliDays(1)[0]?.dateJalali || 'امروز';
+    const prevItem = id ? adminPromoCodes.find((p) => p.id === id) : undefined;
+    const saved: AdminPromoCodeItem = {
+      id: id || makeUniqueId('promo'),
+      code: normCode,
+      title: body.title.trim() || normCode,
+      discountType: body.discountType,
+      discountValue: Math.max(0, Number(body.discountValue) || 0),
+      maxDiscountToman: body.maxDiscountToman ?? null,
+      allowedPlanIds: body.allowedPlanIds || [],
+      maxTotalUses: body.maxTotalUses ?? null,
+      oncePerBusiness: Boolean(body.oncePerBusiness),
+      expiresAtJalali: body.expiresAtJalali || null,
+      isActive: Boolean(body.isActive),
+      assignedOwnerName: body.assignedOwnerName?.trim() || '',
+      assignedOwnerPhone: body.assignedOwnerPhone?.trim() || '',
+      assignedEntityType: body.assignedEntityType || 'MARKETER',
+      assignedEntityId: body.assignedEntityId || '',
+      commissionType: body.commissionType || 'NONE',
+      commissionValue: Math.max(0, Number(body.commissionValue) || 0),
+      usedCount: prevItem?.usedCount || 0,
+      totalDiscountGivenToman: prevItem?.totalDiscountGivenToman || 0,
+      totalCommissionAccruedToman: prevItem?.totalCommissionAccruedToman || 0,
+      notes: body.notes?.trim() || '',
+      createdAtJalali: prevItem?.createdAtJalali || todayJalali,
+      createdAtMs: prevItem?.createdAtMs || nowMs,
+      updatedAtMs: nowMs,
+    };
+    setAdminPromoCodes((prev) => {
+      const exists = prev.some((p) => p.id === saved.id);
+      const next = exists
+        ? prev.map((p) => (p.id === saved.id ? saved : p))
+        : [saved, ...prev];
+      persistAdminPromoCodes(next);
+      return next;
+    });
+    showToast(id ? 'کد تخفیف ویرایش شد ✓' : 'کد تخفیف جدید ساخته شد ✓');
+    return saved;
+  };
+
+  const deleteAdminPromoCode = async (
+    id: string
+  ): Promise<{ ok: boolean; softDisabled: boolean }> => {
+    if (dataMode === 'real') {
+      const res = await realApiClient.deleteAdminPromoCode(id);
+      if (Array.isArray(res.promoCodes)) {
+        setAdminPromoCodes(res.promoCodes);
+        persistAdminPromoCodes(res.promoCodes);
+      }
+      showToast(
+        res.softDisabled
+          ? 'این کد سابقه استفاده دارد؛ برای حفظ تاریخچه، غیرفعال شد.'
+          : 'کد تخفیف با موفقیت حذف شد.'
+      );
+      return { ok: true, softDisabled: res.softDisabled };
+    }
+    const target = adminPromoCodes.find((p) => p.id === id);
+    const hasHistory =
+      Boolean(target && target.usedCount > 0) ||
+      referralRedemptions.some((r) => r.promoCodeId === id);
+    setAdminPromoCodes((prev) => {
+      const next = hasHistory
+        ? prev.map((p) => (p.id === id ? { ...p, isActive: false } : p))
+        : prev.filter((p) => p.id !== id);
+      persistAdminPromoCodes(next);
+      return next;
+    });
+    showToast(
+      hasHistory
+        ? 'این کد سابقه استفاده دارد؛ برای حفظ تاریخچه، غیرفعال شد.'
+        : 'کد تخفیف با موفقیت حذف شد.'
+    );
+    return { ok: true, softDisabled: hasHistory };
+  };
+
+  const updateReferralRedemptionPayout = async (
+    id: string,
+    payload: { payoutStatus: 'PENDING' | 'PAID'; payoutNote?: string }
+  ): Promise<ReferralRedemptionItem | null> => {
+    const todayJalali = getUpcomingJalaliDays(1)[0]?.dateJalali || 'امروز';
+    if (dataMode === 'real') {
+      const res = await realApiClient.updateReferralRedemptionPayout(id, payload);
+      const saved = res.item;
+      setReferralRedemptions((prev) => {
+        const next = prev.map((r) => (r.id === saved.id ? saved : r));
+        persistReferralRedemptions(next);
+        return next;
+      });
+      showToast(
+        payload.payoutStatus === 'PAID'
+          ? 'وضعیت پورسانت به «تسویه‌شده» تغییر کرد ✓'
+          : 'وضعیت پورسانت به «در انتظار تسویه» برگشت.'
+      );
+      return saved;
+    }
+    let updatedItem: ReferralRedemptionItem | null = null;
+    setReferralRedemptions((prev) => {
+      const next = prev.map((r) => {
+        if (r.id !== id) return r;
+        updatedItem = {
+          ...r,
+          payoutStatus: payload.payoutStatus,
+          paidAtJalali:
+            payload.payoutStatus === 'PAID' ? todayJalali : undefined,
+          payoutNote:
+            payload.payoutNote !== undefined
+              ? payload.payoutNote.trim()
+              : r.payoutNote,
+        };
+        return updatedItem;
+      });
+      persistReferralRedemptions(next);
+      return next;
+    });
+    showToast(
+      payload.payoutStatus === 'PAID'
+        ? 'وضعیت پورسانت به «تسویه‌شده» تغییر کرد ✓'
+        : 'وضعیت پورسانت به «در انتظار تسویه» برگشت.'
+    );
+    return updatedItem;
+  };
+
+  const buildReferralAppliedToast = (owner: ResolvedReferralOwner): string => {
+    if (owner.sourceType === 'ADMIN_PROMO') {
+      const discountLabel =
+        owner.discountType === 'FIXED'
+          ? `${(owner.discountValue || 0).toLocaleString('fa-IR')} تومان تخفیف`
+          : `${(owner.discountValue || 0).toLocaleString('fa-IR')}٪ تخفیف`;
+      return `کد تخفیف «${owner.promoTitle || owner.code}» تایید شد و ${discountLabel} اعمال گردید ✓`;
+    }
+    const pct = sanitizeReferralSettings(referralSettings).firstPlanDiscountPercent;
+    const referrerRoleText =
+      owner.referrerType === 'BUSINESS' ? 'کسب‌وکار همکار' : 'کاربر تایم‌تو';
+    return `کد معرف از طرف «${owner.referrerName}» (${referrerRoleText}) تایید شد و ${pct.toLocaleString('fa-IR')}٪ تخفیف روی اولین پکیج اعمال گردید ✓`;
+  };
+
   const applyBusinessReferralCode = (
     businessId: string,
-    rawCode: string
+    rawCode: string,
+    planId?: string
   ): { ok: boolean; error?: string; owner?: ResolvedReferralOwner } => {
     const targetBiz =
       businesses.find((b) => b.id === businessId) || currentBusiness;
     if (!targetBiz) {
       return { ok: false, error: 'کسب‌وکار فعال یافت نشد.' };
     }
-    if (!isBusinessEligibleForReferralDiscount(targetBiz)) {
-      return {
-        ok: false,
-        error:
-          'تخفیف ۵۰٪ کد معرف صرفاً برای خرید اولین پکیج اشتراک ماهانه قابل استفاده است.',
-      };
-    }
     const resolution = resolveReferralCodeOwner({
       code: rawCode,
       businesses,
       customers,
       adminUsers,
+      promoCodes: adminPromoCodes,
+      referralSettings,
+      redemptions: referralRedemptions,
+      planId,
       currentBusiness: targetBiz,
       currentUserPhone: authUser?.phone,
       currentUserName: authUser?.fullName,
@@ -5838,7 +6183,17 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!resolution.valid || !resolution.owner) {
       return {
         ok: false,
-        error: resolution.error || 'کد معرف معتبر نیست.',
+        error: resolution.error || 'کد معرف یا تخفیف معتبر نیست.',
+      };
+    }
+    if (
+      resolution.owner.sourceType !== 'ADMIN_PROMO' &&
+      !isBusinessEligibleForReferralDiscount(targetBiz)
+    ) {
+      const pct = sanitizeReferralSettings(referralSettings).firstPlanDiscountPercent;
+      return {
+        ok: false,
+        error: `تخفیف ${pct.toLocaleString('fa-IR')}٪ کد معرف صرفاً برای خرید اولین پکیج اشتراک ماهانه قابل استفاده است.`,
       };
     }
     void updateBusinessProfile(
@@ -5854,31 +6209,23 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       { silentToast: true }
     );
     clearPendingReferralCodeFromStorage();
-    showToast(
-      `کد معرف از طرف «${resolution.owner.referrerName}» (${resolution.owner.referrerType === 'BUSINESS' ? 'کسب‌وکار همکار' : 'کاربر تایم‌تو'}) تایید شد و ۵۰٪ تخفیف نیم‌بها روی اولین پکیج اعمال گردید ✓`
-    );
+    showToast(buildReferralAppliedToast(resolution.owner));
     return { ok: true, owner: resolution.owner };
   };
 
   const verifyAndApplyBusinessReferralCode = async (
     businessId: string,
-    rawCode: string
+    rawCode: string,
+    planId?: string
   ): Promise<{ ok: boolean; error?: string; owner?: ResolvedReferralOwner }> => {
     const targetBiz =
       businesses.find((b) => b.id === businessId) || currentBusiness;
     if (!targetBiz) {
       return { ok: false, error: 'کسب‌وکار فعال یافت نشد.' };
     }
-    if (!isBusinessEligibleForReferralDiscount(targetBiz)) {
-      return {
-        ok: false,
-        error:
-          'تخفیف ۵۰٪ کد معرف صرفاً برای خرید اولین پکیج اشتراک ماهانه قابل استفاده است.',
-      };
-    }
     const normalized = normalizeReferralCodeInput(rawCode);
     if (!normalized) {
-      return { ok: false, error: 'لطفاً کد معرف معتبر وارد کنید.' };
+      return { ok: false, error: 'لطفاً کد معرف یا تخفیف معتبر وارد کنید.' };
     }
 
     let resolvedOwner: ResolvedReferralOwner | null = null;
@@ -5889,6 +6236,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           currentBusinessId: targetBiz.id,
           currentUserPhone: authUser?.phone,
           currentUserName: authUser?.fullName,
+          planId,
         });
         if (res.result) {
           if (!res.result.valid || !res.result.owner) {
@@ -5896,7 +6244,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               ok: false,
               error:
                 res.result.error ||
-                'کد معرف واردشده در سیستم یافت نشد. لطفاً کد ۶ رقمی کاربر یا کد TM کسب‌وکار معرف را بررسی کنید.',
+                'کد معرف یا تخفیف واردشده در سیستم یافت نشد.',
             };
           }
           resolvedOwner = res.result.owner;
@@ -5907,7 +6255,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           error:
             err instanceof Error && err.message
               ? err.message
-              : 'خطا در بررسی آنلاین کد معرف. لطفاً مجدداً تلاش کنید.',
+              : 'خطا در بررسی آنلاین کد تخفیف. لطفاً مجدداً تلاش کنید.',
         };
       }
     }
@@ -5918,6 +6266,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         businesses,
         customers,
         adminUsers,
+        promoCodes: adminPromoCodes,
+        referralSettings,
+        redemptions: referralRedemptions,
+        planId,
         currentBusiness: targetBiz,
         currentUserPhone: authUser?.phone,
         currentUserName: authUser?.fullName,
@@ -5927,10 +6279,21 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           ok: false,
           error:
             localResolution.error ||
-            'کد معرف واردشده معتبر نیست. کد ۶ رقمی کاربر یا کد TM کسب‌وکار معرف را بررسی کنید.',
+            'کد معرف یا تخفیف واردشده معتبر نیست.',
         };
       }
       resolvedOwner = localResolution.owner;
+    }
+
+    if (
+      resolvedOwner.sourceType !== 'ADMIN_PROMO' &&
+      !isBusinessEligibleForReferralDiscount(targetBiz)
+    ) {
+      const pct = sanitizeReferralSettings(referralSettings).firstPlanDiscountPercent;
+      return {
+        ok: false,
+        error: `تخفیف ${pct.toLocaleString('fa-IR')}٪ کد معرف صرفاً برای خرید اولین پکیج اشتراک ماهانه قابل استفاده است.`,
+      };
     }
 
     await updateBusinessProfile(
@@ -5946,20 +6309,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       { silentToast: true }
     );
     clearPendingReferralCodeFromStorage();
-    const referrerRoleText =
-      resolvedOwner.referrerType === 'BUSINESS'
-        ? 'کسب‌وکار همکار'
-        : 'کاربر تایم‌تو';
-    showToast(
-      `کد معرف از طرف «${resolvedOwner.referrerName}» (${referrerRoleText}) تایید شد و ۵۰٪ تخفیف نیم‌بها روی اولین پکیج اعمال گردید ✓`
-    );
+    showToast(buildReferralAppliedToast(resolvedOwner));
     return { ok: true, owner: resolvedOwner };
   };
 
   const clearBusinessReferralCode = (businessId: string) => {
     const targetBiz =
       businesses.find((b) => b.id === businessId) || currentBusiness;
-    if (!targetBiz || targetBiz.referralDiscountRedeemed) return;
+    if (!targetBiz) return;
     void updateBusinessProfile(
       targetBiz.id,
       {
@@ -6004,46 +6361,106 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       const candidateCode = normalizeReferralCodeInput(
         order.referralCode || targetBiz?.referredByCode || targetBiz?.referralCode
       );
+      const matchedPromo = candidateCode
+        ? adminPromoCodes.find(
+            (p) => normalizeReferralCodeInput(p.code) === candidateCode
+          )
+        : undefined;
+      const liveSettings = sanitizeReferralSettings(referralSettings);
+      const alreadyLoggedOrder = referralRedemptions.some(
+        (r) => r.paymentOrderId === order.id
+      );
       const canRedeemReferral =
         Boolean(candidateCode) &&
-        !targetBiz?.referralDiscountRedeemed &&
-        !referralRedemptions.some(
-          (r) =>
-            r.paymentOrderId === order.id ||
-            r.referredBusinessId === order.businessId
-        );
+        !alreadyLoggedOrder &&
+        (matchedPromo
+          ? true
+          : liveSettings.enabled &&
+            !targetBiz?.referralDiscountRedeemed &&
+            !referralRedemptions.some(
+              (r) =>
+                r.referredBusinessId === order.businessId &&
+                r.sourceType !== 'ADMIN_PROMO'
+            ));
 
       const resolvedOwner: ResolvedReferralOwner | null = canRedeemReferral
-        ? order.referrerName
-          ? {
+        ? matchedPromo
+          ? resolveReferralCodeOwner({
               code: candidateCode,
-              referrerType: order.referrerType || targetBiz?.referredByType || 'CUSTOMER',
-              referrerEntityId:
-                order.referrerEntityId || targetBiz?.referredByEntityId || '',
-              referrerName: order.referrerName,
-              referrerPhone: order.referrerPhone || targetBiz?.referredByPhone,
-            }
-          : targetBiz?.referredByName
+              promoCodes: [matchedPromo],
+              referralSettings: liveSettings,
+              redemptions: referralRedemptions,
+              planId: order.itemId,
+              currentBusiness: targetBiz || null,
+            }).owner || null
+          : order.referrerName
             ? {
                 code: candidateCode,
-                referrerType: targetBiz.referredByType || 'CUSTOMER',
-                referrerEntityId: targetBiz.referredByEntityId || '',
-                referrerName: targetBiz.referredByName,
-                referrerPhone: targetBiz.referredByPhone,
+                referrerType: order.referrerType || targetBiz?.referredByType || 'CUSTOMER',
+                referrerEntityId:
+                  order.referrerEntityId || targetBiz?.referredByEntityId || '',
+                referrerName: order.referrerName,
+                referrerPhone: order.referrerPhone || targetBiz?.referredByPhone,
+                sourceType: 'GLOBAL_REFERRAL',
               }
-            : resolveReferralCodeOwner({
-                code: candidateCode,
-                businesses,
-                customers,
-                adminUsers,
-                currentBusiness: targetBiz || null,
-              }).owner || null
+            : targetBiz?.referredByName
+              ? {
+                  code: candidateCode,
+                  referrerType: targetBiz.referredByType || 'CUSTOMER',
+                  referrerEntityId: targetBiz.referredByEntityId || '',
+                  referrerName: targetBiz.referredByName,
+                  referrerPhone: targetBiz.referredByPhone,
+                  sourceType: 'GLOBAL_REFERRAL',
+                }
+              : resolveReferralCodeOwner({
+                  code: candidateCode,
+                  businesses,
+                  customers,
+                  adminUsers,
+                  promoCodes: adminPromoCodes,
+                  referralSettings: liveSettings,
+                  redemptions: referralRedemptions,
+                  planId: order.itemId,
+                  currentBusiness: targetBiz || null,
+                }).owner || null
         : null;
 
       const nowMs = Date.now();
       const prevExpiryMs = Number(targetBiz?.planExpiresAtMs) || 0;
       const planStartBaseMs = Math.max(nowMs, prevExpiryMs);
       const planExpiresAtMs = planStartBaseMs + 30 * 24 * 60 * 60 * 1000;
+
+      const isGlobalRef = resolvedOwner?.sourceType !== 'ADMIN_PROMO';
+      const basePrice =
+        order.originalAmountToman ||
+        pkgSpec?.monthlyPriceToman ||
+        foundPlan?.monthlyPriceToman ||
+        order.amountToman;
+      const promoEval =
+        matchedPromo && resolvedOwner?.sourceType === 'ADMIN_PROMO'
+          ? evaluateAdminPromoCode({
+              promo: matchedPromo,
+              planId: order.itemId,
+              planPriceToman: basePrice,
+              businessId: order.businessId,
+              redemptions: referralRedemptions,
+            })
+          : null;
+
+      const discountAmt = promoEval
+        ? order.referralDiscountToman ?? promoEval.discountAmountToman
+        : order.referralDiscountToman ??
+          Math.min(
+            basePrice,
+            Math.round(
+              (basePrice * liveSettings.firstPlanDiscountPercent) / 100
+            )
+          );
+      const effectivePct =
+        basePrice > 0 ? Math.round((discountAmt / basePrice) * 100) : 0;
+      const rewardAmount = promoEval
+        ? promoEval.commissionAmountToman
+        : liveSettings.referrerRewardToman;
 
       updateBusinessProfile(order.businessId, {
         subscriptionPlan: foundPlan?.name || pkgSpec?.name || order.itemTitle,
@@ -6053,7 +6470,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         planExpiresAtMs,
         // بازنشانی سهمیه پیامک هدیه دوره جدید بدون تغییر یا دوباره‌شماری اعتبار شارژ خریداری‌شده
         planSmsUsedInCycle: 0,
-        ...(resolvedOwner
+        ...(resolvedOwner && isGlobalRef
           ? {
               referralCode: resolvedOwner.code,
               referredByCode: resolvedOwner.code,
@@ -6067,17 +6484,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       });
 
       if (resolvedOwner) {
-        const basePrice =
-          order.originalAmountToman ||
-          pkgSpec?.monthlyPriceToman ||
-          foundPlan?.monthlyPriceToman ||
-          order.amountToman * 2;
-        const discountAmt =
-          order.referralDiscountToman ||
-          Math.round((basePrice * REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT) / 100);
         const redemption: ReferralRedemptionItem = {
           id: makeUniqueId('ref'),
           referralCode: resolvedOwner.code,
+          sourceType:
+            resolvedOwner.sourceType === 'ADMIN_PROMO'
+              ? 'ADMIN_PROMO'
+              : 'GLOBAL_REFERRAL',
+          promoCodeId: matchedPromo?.id,
+          promoTitle: matchedPromo?.title,
+          discountType: matchedPromo?.discountType || 'PERCENT',
+          discountPercent: effectivePct,
+          commissionType: matchedPromo?.commissionType || 'FIXED',
+          commissionValue:
+            matchedPromo?.commissionValue ?? liveSettings.referrerRewardToman,
           referrerType: resolvedOwner.referrerType,
           referrerEntityId: resolvedOwner.referrerEntityId,
           referrerName: resolvedOwner.referrerName,
@@ -6090,19 +6510,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           originalAmountToman: basePrice,
           discountAmountToman: discountAmt,
           finalAmountToman: order.amountToman,
-          rewardAmountToman: REFERRER_REWARD_TOMAN,
+          rewardAmountToman: rewardAmount,
+          payoutStatus: rewardAmount > 0 ? 'PENDING' : 'PAID',
           redeemedAtJalali: todayJalali,
           redeemedAtMs: nowMs,
         };
 
         setReferralRedemptions((prev) => {
-          if (
-            prev.some(
-              (r) =>
-                r.paymentOrderId === order.id ||
-                r.referredBusinessId === order.businessId
-            )
-          ) {
+          if (prev.some((r) => r.paymentOrderId === order.id)) {
             return prev;
           }
           const next = [redemption, ...prev];
@@ -6110,17 +6525,37 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           return next;
         });
 
+        if (matchedPromo) {
+          setAdminPromoCodes((prev) => {
+            const next = prev.map((p) =>
+              p.id === matchedPromo.id
+                ? {
+                    ...p,
+                    usedCount: (p.usedCount || 0) + 1,
+                    totalDiscountGivenToman:
+                      (p.totalDiscountGivenToman || 0) + discountAmt,
+                    totalCommissionAccruedToman:
+                      (p.totalCommissionAccruedToman || 0) + rewardAmount,
+                    updatedAtMs: nowMs,
+                  }
+                : p
+            );
+            persistAdminPromoCodes(next);
+            return next;
+          });
+        }
+
         const rewardTrackingCode = `REF-${order.id}`;
         const rewardPhone = normalizeCustomerPhoneKey(resolvedOwner.referrerPhone);
-        if (rewardPhone && /^09\d{9}$/.test(rewardPhone)) {
+        if (rewardAmount > 0 && isGlobalRef && rewardPhone && /^09\d{9}$/.test(rewardPhone)) {
           const rewardTx: CustomerWalletTransactionItem = {
             id: makeUniqueId('cwtx-ref'),
             customerPhone: rewardPhone,
             customerName: resolvedOwner.referrerName,
             type: 'TOPUP',
-            amountToman: REFERRER_REWARD_TOMAN,
+            amountToman: rewardAmount,
             title: 'پاداش معرفی کسب‌وکار جدید به تایم‌تو',
-            description: `اعتبار هدیه ${REFERRER_REWARD_TOMAN.toLocaleString('fa-IR')} تومانی بابت خرید اولین پلن توسط «${order.businessName}» (کد معرف: ${resolvedOwner.code})`,
+            description: `اعتبار هدیه ${rewardAmount.toLocaleString('fa-IR')} تومانی بابت خرید اولین پلن توسط «${order.businessName}» (کد معرف: ${resolvedOwner.code})`,
             trackingCode: rewardTrackingCode,
             createdAtJalali: todayJalali,
             createdAtMs: nowMs,
@@ -6136,6 +6571,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
 
         if (
+          rewardAmount > 0 &&
+          isGlobalRef &&
           resolvedOwner.referrerType === 'BUSINESS' &&
           resolvedOwner.referrerEntityId
         ) {
@@ -6149,7 +6586,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   ? {
                       ...b,
                       walletBalanceToman:
-                        (b.walletBalanceToman ?? 0) + REFERRER_REWARD_TOMAN,
+                        (b.walletBalanceToman ?? 0) + rewardAmount,
                     }
                   : b
               )
@@ -6158,8 +6595,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               id: `ntc-ref-${order.id}`,
               targetBusinessId: referrerBiz.id,
               targetBusinessName: referrerBiz.name,
-              title: 'پاداش ۱۰۰,۰۰۰ تومانی معرفی همکار واریز شد',
-              message: `کسب‌وکار «${order.businessName}» با کد معرف شما (${resolvedOwner.code}) اولین پکیج اشتراک خود را خریداری کرد و مبلغ ${REFERRER_REWARD_TOMAN.toLocaleString('fa-IR')} تومان اعتبار به حساب شما افزوده شد.`,
+              title: `پاداش ${rewardAmount.toLocaleString('fa-IR')} تومانی معرفی همکار واریز شد`,
+              message: `کسب‌وکار «${order.businessName}» با کد معرف شما (${resolvedOwner.code}) اولین پکیج اشتراک خود را خریداری کرد و مبلغ ${rewardAmount.toLocaleString('fa-IR')} تومان اعتبار به حساب شما افزوده شد.`,
               createdAtJalali: todayJalali,
               readByBusinessIds: [],
             };
@@ -6181,7 +6618,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       noticeTitle = `اشتراک «${pkgSpec?.name || foundPlan?.name || order.itemTitle}» فعال شد`;
-      noticeMessage = `پکیج اشتراک شما با موفقیت فعال شد${bonusSms > 0 ? ` و ${bonusSms.toLocaleString('fa-IR')} پیامک هدیه ماهانه به حساب شما اضافه گردید` : ''}${resolvedOwner ? ` (با تخفیف ۵۰٪ معرفی از طرف ${resolvedOwner.referrerName})` : ''}.`;
+      noticeMessage = `پکیج اشتراک شما با موفقیت فعال شد${bonusSms > 0 ? ` و ${bonusSms.toLocaleString('fa-IR')} پیامک هدیه ماهانه به حساب شما اضافه گردید` : ''}${resolvedOwner ? ` (با ${effectivePct.toLocaleString('fa-IR')}٪ تخفیف کد ${resolvedOwner.code})` : ''}.`;
     } else if (order.itemType === 'AD_PACKAGE') {
       const duration = order.requestedDurationDays || 14;
       const placement = order.requestedPlacement || 'SEARCH_TOP';
@@ -9714,6 +10151,27 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return next;
     });
 
+    if (dataMode === 'real') {
+      void realApiClient
+        .updateAppointmentStatus(
+          appointmentId,
+          AppointmentStatus.Completed,
+          undefined,
+          {
+            inPersonSettled: true,
+            inPersonSettledAmountToman: resolvedAmount,
+            inPersonSettledAtJalali: todayJalali,
+            priceToman: resolvedFinalServicePrice,
+          }
+        )
+        .catch(() => {
+          showToast(
+            'ثبت وضعیت انجام‌شده نوبت در سرور با خطا مواجه شد؛ لطفاً اتصال را بررسی کنید.',
+            'warning'
+          );
+        });
+    }
+
     if (priceDiff !== 0) {
       setCustomers((prev) =>
         prev.map((c) => {
@@ -12102,7 +12560,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           // ignore
         }
         setCategories(res.data.categories);
-        const hydratedBusinesses = mergeBusinessOverrides(
+        const baseHydratedBusinesses = mergeBusinessOverrides(
           res.data.businesses,
           undefined,
           true
@@ -12111,11 +12569,92 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             ? {
                 ...b,
                 workingHoursConfigured: true,
-                address: b.address || effectiveOnboardingDraft.address,
-                name: b.name || effectiveOnboardingDraft.businessName,
+                address: b.address?.trim()
+                  ? b.address
+                  : effectiveOnboardingDraft.address,
+                name: b.name?.trim()
+                  ? b.name
+                  : effectiveOnboardingDraft.businessName,
+                approvalStatus:
+                  String(b.approvalStatus || '') === 'PENDING_INCOMPLETE'
+                    ? ('APPROVED' as const)
+                    : b.approvalStatus,
               }
             : b
         );
+        const hasNewBizInPayload = baseHydratedBusinesses.some(
+          (b) => b.id === res.businessId || (res.slug && b.slug === res.slug)
+        );
+        const hydratedBusinesses: BusinessItem[] = hasNewBizInPayload
+          ? baseHydratedBusinesses
+          : [
+              {
+                ...(fallbackBiz || {}),
+                id: res.businessId,
+                slug:
+                  res.slug ||
+                  effectiveOnboardingDraft.slug ||
+                  `salon-${res.businessId.slice(-4)}`,
+                name: effectiveOnboardingDraft.businessName,
+                type:
+                  effectiveOnboardingDraft.businessType ||
+                  fallbackBiz?.type ||
+                  BusinessType.WomenSalon,
+                typeLabel:
+                  fallbackBiz?.typeLabel || 'سالن زیبایی زنانه',
+                categorySlug:
+                  effectiveOnboardingDraft.categorySlug ||
+                  fallbackBiz?.categorySlug ||
+                  'hair-color',
+                city: effectiveOnboardingDraft.city,
+                neighborhood:
+                  effectiveOnboardingDraft.neighborhood ||
+                  fallbackBiz?.neighborhood ||
+                  'مرکز شهر',
+                address: effectiveOnboardingDraft.address,
+                phoneDisplay:
+                  effectiveOnboardingDraft.phone ||
+                  fallbackBiz?.phoneDisplay ||
+                  '',
+                ownerName:
+                  effectiveOnboardingDraft.ownerName ||
+                  fallbackBiz?.ownerName ||
+                  '',
+                ownerPhone:
+                  effectiveOnboardingDraft.phone ||
+                  fallbackBiz?.ownerPhone ||
+                  '',
+                rating: fallbackBiz?.rating ?? 5.0,
+                reviewCount: fallbackBiz?.reviewCount ?? 0,
+                startingPriceToman: fallbackBiz?.startingPriceToman ?? 0,
+                shortDescription:
+                  effectiveOnboardingDraft.shortDescription ||
+                  fallbackBiz?.shortDescription ||
+                  '',
+                aboutText:
+                  effectiveOnboardingDraft.shortDescription ||
+                  fallbackBiz?.aboutText ||
+                  '',
+                verifiedBadge: fallbackBiz?.verifiedBadge ?? false,
+                approvalStatus:
+                  fallbackBiz?.approvalStatus === 'REJECTED'
+                    ? 'REJECTED'
+                    : 'APPROVED',
+                subscriptionPlan:
+                  chosenPlan?.name ??
+                  fallbackBiz?.subscriptionPlan ??
+                  'شروع رایگان (پایه)',
+                subscriptionStatus: isFreePlan
+                  ? SubscriptionStatus.Trial
+                  : SubscriptionStatus.Active,
+                workingHours: effectiveOnboardingDraft.workingHours,
+                workingHoursConfigured: true,
+                visualTheme: fallbackBiz?.visualTheme ?? 'violet',
+                featured: fallbackBiz?.featured ?? false,
+                isSampleShowcase: false,
+              },
+              ...baseHydratedBusinesses,
+            ];
         setBusinesses(hydratedBusinesses);
         writeRealBootstrapSnapshot({
           businesses: hydratedBusinesses,
@@ -12212,7 +12751,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           `کسب‌وکار «${effectiveOnboardingDraft.businessName}» با موفقیت ثبت شد و آماده پذیرش نوبت است.`
         );
         return true;
-      } catch {
+      } catch (onboardErr) {
         // تلاش پشتیبان برای ثبت مستقیم در پروفایل کسب‌وکار موجود سرور تا همگام‌سازی بعدی آن را پاک نکند
         const serverOwnedTarget =
           (fallbackBiz && !/^biz-(owner|onb)-/.test(fallbackBiz.id)
@@ -12225,6 +12764,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   !/^biz-(owner|onb)-/.test(b.id)
               )
             : null);
+        let fallbackSavedOnServer = false;
         if (serverOwnedTarget) {
           try {
             await realApiClient.updateBusinessProfile(serverOwnedTarget.id, {
@@ -12245,9 +12785,24 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               maxFutureBookingDays:
                 effectiveOnboardingDraft.maxFutureBookingDays,
             });
+            fallbackSavedOnServer = true;
+            persistStickyWorkingHours(
+              serverOwnedTarget.id,
+              serverOwnedTarget.slug,
+              effectiveOnboardingDraft.address,
+              effectiveOnboardingDraft.businessName
+            );
           } catch {
-            // ادامه با ذخیره پایدار محلی
+            fallbackSavedOnServer = false;
           }
+        }
+        if (!fallbackSavedOnServer) {
+          const errMsg =
+            onboardErr instanceof ApiClientError && onboardErr.message
+              ? onboardErr.message
+              : 'ذخیره نهایی اطلاعات کسب‌وکار در سرور انجام نشد. لطفاً دوباره تلاش کنید.';
+          showToast(errMsg, 'danger');
+          return false;
         }
       }
     }
@@ -15179,6 +15734,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           updatePaymentConfig,
           paymentOrders,
           referralRedemptions,
+          referralSettings,
+          adminPromoCodes,
+          refreshAdminReferralsOverview,
+          saveAdminReferralSettings,
+          upsertAdminPromoCode,
+          deleteAdminPromoCode,
+          updateReferralRedemptionPayout,
           applyBusinessReferralCode,
           verifyAndApplyBusinessReferralCode,
           clearBusinessReferralCode,

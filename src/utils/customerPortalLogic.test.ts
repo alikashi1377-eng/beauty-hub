@@ -253,6 +253,38 @@ test('classifies Persian and English appointment statuses into 3 tabs', () => {
   assert.equal(classifyCustomerAppointmentTab('انجام شده'), 'completed');
   assert.equal(classifyCustomerAppointmentTab('لغو شده'), 'cancelled');
   assert.equal(classifyCustomerAppointmentTab('عدم حضور'), 'cancelled');
+  // settled in person should always be completed even if status lagged behind
+  assert.equal(
+    classifyCustomerAppointmentTab('CONFIRMED', { inPersonSettled: true }),
+    'completed'
+  );
+  // confirmed appointment in the past moves automatically to completed
+  assert.equal(
+    classifyCustomerAppointmentTab('CONFIRMED', {
+      dateJalali: '۱۴۰۰/۰۱/۰۱',
+      timeSlot: '10:00',
+      durationMinutes: 60,
+    }),
+    'completed'
+  );
+  // confirmed appointment in the future stays active
+  assert.equal(
+    classifyCustomerAppointmentTab('CONFIRMED', {
+      dateJalali: '۱۴۲۰/۰۱/۰۱',
+      timeSlot: '10:00',
+      durationMinutes: 60,
+    }),
+    'active'
+  );
+  // pending appointment in the past stays active (never silently marked completed)
+  assert.equal(
+    classifyCustomerAppointmentTab('PENDING', {
+      dateJalali: '۱۴۰۰/۰۱/۰۱',
+      timeSlot: '10:00',
+      durationMinutes: 60,
+    }),
+    'active'
+  );
 });
 
 test('persists, resumes, validates, and clears half-completed customer auth drafts', () => {

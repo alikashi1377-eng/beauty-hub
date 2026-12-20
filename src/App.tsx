@@ -344,6 +344,11 @@ const AdminSubscriptionsPage = lazyWithRetry(() =>
     default: m.AdminSubscriptionsPage,
   }))
 );
+const AdminReferralsPage = lazyWithRetry(() =>
+  import('./pages/admin/AdminReferralsPage').then((m) => ({
+    default: m.AdminReferralsPage,
+  }))
+);
 const AdminPaymentsPage = lazyWithRetry(() =>
   import('./pages/admin/AdminFinanceGrowthSettingsPages').then((m) => ({
     default: m.AdminPaymentsPage,
@@ -1004,6 +1009,14 @@ export default function App() {
               element={
                 <RequirePlatformAdmin>
                   <AdminSubscriptionsPage />
+                </RequirePlatformAdmin>
+              }
+            />
+            <Route
+              path="/admin/referrals"
+              element={
+                <RequirePlatformAdmin>
+                  <AdminReferralsPage />
                 </RequirePlatformAdmin>
               }
             />

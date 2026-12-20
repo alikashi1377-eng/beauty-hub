@@ -7,6 +7,7 @@ import {
   SAMPLE_SUBSCRIPTION_PLANS,
 } from '../mocks/sampleData';
 import {
+  AdminPromoCodeItem,
   AdminUserRecord,
   AffiliationSettlementMode,
   AppointmentItem,
@@ -28,7 +29,11 @@ import {
   PaymentGatewayConfig,
   PaymentOrderItem,
   PlatformBusinessNoticeItem,
+  PromoCommissionType,
+  PromoDiscountType,
+  ReferralOwnerType,
   ReferralRedemptionItem,
+  ReferralSettingsConfig,
   ReviewItem,
   ServiceItem,
   SettlementRequestItem,
@@ -825,6 +830,10 @@ export const realApiClient = {
       cancelledByRole?: 'CUSTOMER' | 'BUSINESS_OWNER';
       cancelledAtJalali?: string;
       depositPaidToman?: number;
+      inPersonSettled?: boolean;
+      inPersonSettledAmountToman?: number;
+      inPersonSettledAtJalali?: string;
+      priceToman?: number;
     }
   ): Promise<void> {
     await requestJson(`/api/v1/appointments/${encodeURIComponent(id)}/status`, {
@@ -1097,6 +1106,8 @@ export const realApiClient = {
       platformBusinessNotices?: PlatformBusinessNoticeItem[];
       paymentOrders?: PaymentOrderItem[];
       referralRedemptions?: ReferralRedemptionItem[];
+      referralSettings?: ReferralSettingsConfig;
+      adminPromoCodes?: AdminPromoCodeItem[];
     };
   }> {
     if (!getSavedSessionToken()) {
@@ -1110,6 +1121,8 @@ export const realApiClient = {
         platformBusinessNotices?: PlatformBusinessNoticeItem[];
         paymentOrders?: PaymentOrderItem[];
         referralRedemptions?: ReferralRedemptionItem[];
+        referralSettings?: ReferralSettingsConfig;
+        adminPromoCodes?: AdminPromoCodeItem[];
       };
     }>('/api/v1/platform/shared-state');
   },
@@ -1357,6 +1370,7 @@ export const realApiClient = {
     currentBusinessId?: string;
     currentUserPhone?: string;
     currentUserName?: string;
+    planId?: string;
   }): Promise<{
     ok: boolean;
     mode?: 'real' | 'mock';
@@ -1365,10 +1379,22 @@ export const realApiClient = {
       normalizedCode: string;
       owner?: {
         code: string;
-        referrerType: 'CUSTOMER' | 'BUSINESS';
+        referrerType: ReferralOwnerType;
         referrerEntityId: string;
         referrerName: string;
         referrerPhone?: string;
+        sourceType?: 'GLOBAL_REFERRAL' | 'ADMIN_PROMO';
+        promoCodeId?: string;
+        promoTitle?: string;
+        discountType?: PromoDiscountType;
+        discountValue?: number;
+        maxDiscountToman?: number | null;
+        allowedPlanIds?: string[];
+        oncePerBusiness?: boolean;
+        maxTotalUses?: number | null;
+        expiresAtJalali?: string | null;
+        commissionType?: PromoCommissionType;
+        commissionValue?: number;
       };
       error?: string;
     } | null;
@@ -1377,6 +1403,118 @@ export const realApiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  async fetchPublicReferralSettings(): Promise<{
+    ok: boolean;
+    mode?: 'real' | 'mock';
+    settings: ReferralSettingsConfig | null;
+  }> {
+    return requestJson('/api/v1/referrals/settings');
+  },
+
+  async fetchAdminReferralsOverview(): Promise<{
+    ok: boolean;
+    mode?: 'real' | 'mock';
+    settings: ReferralSettingsConfig | null;
+    promoCodes: AdminPromoCodeItem[];
+    redemptions: ReferralRedemptionItem[];
+  }> {
+    return requestJson('/api/v1/admin/referrals/overview');
+  },
+
+  async saveAdminReferralSettings(
+    settings: Partial<ReferralSettingsConfig>
+  ): Promise<{
+    ok: boolean;
+    settings: ReferralSettingsConfig;
+  }> {
+    return requestJson('/api/v1/admin/referrals/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    });
+  },
+
+  async createAdminPromoCode(payload: {
+    code: string;
+    title: string;
+    discountType: PromoDiscountType;
+    discountValue: number;
+    maxDiscountToman?: number | null;
+    allowedPlanIds: string[];
+    maxTotalUses?: number | null;
+    oncePerBusiness: boolean;
+    expiresAtJalali?: string | null;
+    isActive: boolean;
+    assignedOwnerName?: string;
+    assignedOwnerPhone?: string;
+    assignedEntityType?: ReferralOwnerType;
+    assignedEntityId?: string;
+    commissionType: PromoCommissionType;
+    commissionValue: number;
+    notes?: string;
+  }): Promise<{ ok: boolean; item: AdminPromoCodeItem }> {
+    return requestJson('/api/v1/admin/referrals/promo-codes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateAdminPromoCode(
+    id: string,
+    payload: Partial<{
+      code: string;
+      title: string;
+      discountType: PromoDiscountType;
+      discountValue: number;
+      maxDiscountToman?: number | null;
+      allowedPlanIds: string[];
+      maxTotalUses?: number | null;
+      oncePerBusiness: boolean;
+      expiresAtJalali?: string | null;
+      isActive: boolean;
+      assignedOwnerName?: string;
+      assignedOwnerPhone?: string;
+      assignedEntityType?: ReferralOwnerType;
+      assignedEntityId?: string;
+      commissionType: PromoCommissionType;
+      commissionValue: number;
+      notes?: string;
+    }>
+  ): Promise<{ ok: boolean; item: AdminPromoCodeItem }> {
+    return requestJson(
+      `/api/v1/admin/referrals/promo-codes/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async deleteAdminPromoCode(id: string): Promise<{
+    ok: boolean;
+    softDisabled: boolean;
+    promoCodes: AdminPromoCodeItem[];
+  }> {
+    return requestJson(
+      `/api/v1/admin/referrals/promo-codes/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  async updateReferralRedemptionPayout(
+    id: string,
+    payload: { payoutStatus: 'PENDING' | 'PAID'; payoutNote?: string }
+  ): Promise<{ ok: boolean; item: ReferralRedemptionItem }> {
+    return requestJson(
+      `/api/v1/admin/referrals/redemptions/${encodeURIComponent(id)}/payout`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
   },
 
   async listFlashSlotOffers(businessIdOrSlug: string): Promise<{

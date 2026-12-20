@@ -240,7 +240,7 @@ export interface BusinessItem {
   referralCode?: string;
   referredByCode?: string;
   referredByName?: string;
-  referredByType?: 'CUSTOMER' | 'BUSINESS';
+  referredByType?: ReferralOwnerType;
   referredByEntityId?: string;
   referredByPhone?: string;
   /** آیا تخفیف ۵۰٪ اولین پلن از طریق کد معرف استفاده شده است */
@@ -416,7 +416,7 @@ export interface PaymentOrderItem {
   referralCode?: string;
   referralDiscountToman?: number;
   referrerName?: string;
-  referrerType?: 'CUSTOMER' | 'BUSINESS';
+  referrerType?: ReferralOwnerType;
   referrerEntityId?: string;
   referrerPhone?: string;
   paymentMethod: 'ZIBAL' | 'BALEPAY' | 'CARD_TO_CARD';
@@ -431,10 +431,51 @@ export interface PaymentOrderItem {
   requestedSmsCount?: number;
 }
 
+export interface ReferralSettingsConfig {
+  enabled: boolean;
+  firstPlanDiscountPercent: number;
+  referrerRewardToman: number;
+  maxDiscountToman?: number | null;
+  helperNote?: string;
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
+export type PromoDiscountType = 'PERCENT' | 'FIXED';
+export type PromoCommissionType = 'NONE' | 'FIXED' | 'PERCENT';
+export type ReferralOwnerType = 'CUSTOMER' | 'BUSINESS' | 'MARKETER' | 'CUSTOM';
+
+export interface AdminPromoCodeItem {
+  id: string;
+  code: string;
+  title: string;
+  discountType: PromoDiscountType;
+  discountValue: number;
+  maxDiscountToman?: number | null;
+  allowedPlanIds: string[];
+  maxTotalUses?: number | null;
+  oncePerBusiness: boolean;
+  expiresAtJalali?: string | null;
+  isActive: boolean;
+  assignedOwnerName?: string;
+  assignedOwnerPhone?: string;
+  assignedEntityType?: ReferralOwnerType;
+  assignedEntityId?: string;
+  commissionType: PromoCommissionType;
+  commissionValue: number;
+  usedCount: number;
+  totalDiscountGivenToman: number;
+  totalCommissionAccruedToman: number;
+  notes?: string;
+  createdAtJalali: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface ReferralRedemptionItem {
   id: string;
   referralCode: string;
-  referrerType: 'CUSTOMER' | 'BUSINESS';
+  referrerType: ReferralOwnerType;
   referrerEntityId: string;
   referrerName: string;
   referrerPhone?: string;
@@ -449,6 +490,16 @@ export interface ReferralRedemptionItem {
   rewardAmountToman: number;
   redeemedAtJalali: string;
   redeemedAtMs: number;
+  sourceType?: 'GLOBAL_REFERRAL' | 'ADMIN_PROMO';
+  promoCodeId?: string;
+  promoTitle?: string;
+  discountType?: PromoDiscountType;
+  discountPercent?: number;
+  commissionType?: PromoCommissionType;
+  commissionValue?: number;
+  payoutStatus?: 'PENDING' | 'PAID';
+  paidAtJalali?: string;
+  payoutNote?: string;
 }
 
 export interface SettlementRequestItem {
@@ -869,6 +920,10 @@ export interface WorkshopAcademyConfig {
   modules: WorkshopCurriculumModule[];
   requiredTools?: WorkshopToolChecklistItem[];
   toolsChecklist?: WorkshopToolChecklistItem[];
+  prerequisites?: string;
+  modelNeeded?: boolean;
+  cateringIncluded?: boolean;
+  supportLabel?: string;
   announcements: WorkshopAnnouncementItem[];
   lessonQuestions?: WorkshopLessonQuestion[];
 }

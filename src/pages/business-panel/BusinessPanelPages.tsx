@@ -231,7 +231,6 @@ import {
   generateBusinessReferralCode,
   isBusinessEligibleForReferralDiscount,
   normalizeReferralCodeInput,
-  REFERRER_REWARD_TOMAN,
   resolveReferralCodeOwner,
   type ResolvedReferralOwner,
 } from '../../utils/referralEngine';
@@ -13858,6 +13857,8 @@ export const BusinessSubscriptionPage: React.FC = () => {
     affiliations,
     appointments,
     referralRedemptions,
+    referralSettings,
+    adminPromoCodes,
     verifyAndApplyBusinessReferralCode,
     clearBusinessReferralCode,
     updateBusinessProfile,
@@ -14057,6 +14058,21 @@ export const BusinessSubscriptionPage: React.FC = () => {
 
   const activeReferralOwner: ResolvedReferralOwner | null = useMemo(() => {
     if (!currentBiz) return null;
+    const candidate = normalizeReferralCodeInput(
+      currentBiz.referredByCode || currentBiz.referralCode
+    );
+    if (!candidate) return null;
+    const resolved = resolveReferralCodeOwner({
+      code: candidate,
+      businesses,
+      customers,
+      adminUsers,
+      promoCodes: adminPromoCodes,
+      referralSettings,
+      redemptions: referralRedemptions,
+      currentBusiness: currentBiz,
+    }).owner;
+    if (resolved) return resolved;
     if (currentBiz.referredByCode && currentBiz.referredByName) {
       return {
         code: normalizeReferralCodeInput(currentBiz.referredByCode),
@@ -14064,25 +14080,23 @@ export const BusinessSubscriptionPage: React.FC = () => {
         referrerEntityId: currentBiz.referredByEntityId || '',
         referrerName: currentBiz.referredByName,
         referrerPhone: currentBiz.referredByPhone,
+        sourceType: 'GLOBAL_REFERRAL',
       };
     }
-    const candidate = normalizeReferralCodeInput(
-      currentBiz.referredByCode || currentBiz.referralCode
-    );
-    if (!candidate) return null;
-    return (
-      resolveReferralCodeOwner({
-        code: candidate,
-        businesses,
-        customers,
-        adminUsers,
-        currentBusiness: currentBiz,
-      }).owner || null
-    );
-  }, [currentBiz, businesses, customers, adminUsers]);
+    return null;
+  }, [
+    currentBiz,
+    businesses,
+    customers,
+    adminUsers,
+    adminPromoCodes,
+    referralSettings,
+    referralRedemptions,
+  ]);
 
   const canApplyReferralDiscount =
-    isBusinessEligibleForReferralDiscount(currentBiz);
+    isBusinessEligibleForReferralDiscount(currentBiz) ||
+    adminPromoCodes.some((p) => p.isActive);
   const ownBusinessReferralCode =
     normalizeReferralCodeInput(currentBiz.businessReferralCode) ||
     generateBusinessReferralCode(
@@ -14300,7 +14314,9 @@ export const BusinessSubscriptionPage: React.FC = () => {
                   <div className="space-y-1 text-xs min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-black text-[#065F46]">
-                        کد معرف تایید شد · ۵۰٪ تخفیف نیم‌بها روی همه پکیج‌ها اعمال گردید
+                        {activeReferralOwner.sourceType === 'ADMIN_PROMO'
+                          ? `کد تخفیف اختصاصی تایید شد · ${activeReferralOwner.discountType === 'FIXED' ? `${formatPriceToman(activeReferralOwner.discountValue || 0)} تخفیف` : `${toPersianDigits(activeReferralOwner.discountValue || 0)}٪ تخفیف`}`
+                          : `کد معرف تایید شد · ${toPersianDigits(referralSettings.firstPlanDiscountPercent)}٪ تخفیف روی اولین پکیج اعمال گردید`}
                       </p>
                       <span
                         dir="ltr"
@@ -14310,16 +14326,30 @@ export const BusinessSubscriptionPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-[11px] font-bold text-[#047857] leading-5 tabular-nums">
-                      این کد معرف از طرف{' '}
-                      <strong className="text-[#064E3B] underline decoration-[#6EE7B7] underline-offset-4">
-                        «{activeReferralOwner.referrerName}»
-                      </strong>{' '}
-                      (
-                      {activeReferralOwner.referrerType === 'BUSINESS'
-                        ? 'کسب‌وکار همکار تایم‌تو'
-                        : 'کاربر تایم‌تو'}
-                      ) است · با خرید اولین پکیج اشتراک،{' '}
-                      {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار هدیه برای معرف ثبت می‌شود.
+                      {activeReferralOwner.sourceType === 'ADMIN_PROMO' ? (
+                        <>
+                          عنوان کد:{' '}
+                          <strong className="text-[#064E3B]">
+                            «{activeReferralOwner.promoTitle || activeReferralOwner.referrerName}»
+                          </strong>
+                          {activeReferralOwner.allowedPlanIds?.length
+                            ? ' · قابل استفاده روی پلن‌های منتخب'
+                            : ' · قابل استفاده روی همه پلن‌های مجاز'}
+                        </>
+                      ) : (
+                        <>
+                          این کد معرف از طرف{' '}
+                          <strong className="text-[#064E3B] underline decoration-[#6EE7B7] underline-offset-4">
+                            «{activeReferralOwner.referrerName}»
+                          </strong>{' '}
+                          (
+                          {activeReferralOwner.referrerType === 'BUSINESS'
+                            ? 'کسب‌وکار همکار تایم‌تو'
+                            : 'کاربر تایم‌تو'}
+                          ) است · با خرید اولین پکیج اشتراک،{' '}
+                          {formatPriceToman(referralSettings.referrerRewardToman)} اعتبار هدیه برای معرف ثبت می‌شود.
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
@@ -14338,9 +14368,14 @@ export const BusinessSubscriptionPage: React.FC = () => {
               >
                 <div className="flex items-center gap-2 text-xs font-extrabold text-[#1E1433]">
                   <Gift className="w-4 h-4 text-[#0057FF] shrink-0" />
-                  <span>کد معرف دارید؟ اولین پلن را ۵۰٪ تخفیف (نیم‌بها) بخرید:</span>
+                  <span>
+                    {referralSettings.enabled &&
+                    isBusinessEligibleForReferralDiscount(currentBiz)
+                      ? `کد معرف یا تخفیف دارید؟ اولین پلن را با ${toPersianDigits(referralSettings.firstPlanDiscountPercent)}٪ تخفیف بخرید:`
+                      : 'کد تخفیف اختصاصی دارید؟'}
+                  </span>
                 </div>
-                <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="flex items-stretch gap-2 w-full sm:w-auto min-w-0">
                   <input
                     type="text"
                     dir="ltr"
@@ -14350,13 +14385,14 @@ export const BusinessSubscriptionPage: React.FC = () => {
                       setReferralInput(normalizeReferralCodeInput(e.target.value));
                       if (referralApplyError) setReferralApplyError('');
                     }}
-                    placeholder="TM-482190 یا کد ۶ رقمی"
-                    className="flex-1 sm:w-44 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs font-mono font-bold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF] disabled:opacity-60"
+                    placeholder="TM-482190"
+                    className="flex-1 min-w-0 sm:w-44 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs font-mono font-bold text-[#061138] outline-none focus:bg-white focus:border-[#0057FF] disabled:opacity-60"
                   />
                   <Button
                     type="submit"
                     variant="primary"
                     size="sm"
+                    className="!px-3 sm:!px-4 text-[11px] sm:text-xs shrink-0"
                     disabled={isCheckingReferral || !referralInput.trim()}
                   >
                     {isCheckingReferral ? 'در حال بررسی...' : 'بررسی و اعمال کد'}
@@ -14401,6 +14437,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
               const planHighlights: Array<{
                 label: string;
                 included: boolean;
+                addonNote?: string;
               }> = [
                 {
                   label: pkg.monthlyBookingCapLabel,
@@ -14409,6 +14446,23 @@ export const BusinessSubscriptionPage: React.FC = () => {
                 {
                   label: pkg.staffLimitLabel,
                   included: true,
+                },
+                {
+                  label: 'کارمزد ۰٪ و تسویه مستقیم شبا',
+                  included: true,
+                },
+                {
+                  label: 'پکیج‌های ترکیبی و تخفیف‌دار خدمات',
+                  included: pkg.canCreateComboPackages,
+                },
+                {
+                  label:
+                    pkg.code === 'VIP'
+                      ? 'دوره‌ها و ورکشاپ‌ها (حضوری و آنلاین) · رایگان'
+                      : 'دوره‌ها و ورکشاپ‌ها (حضوری و آنلاین)',
+                  included: pkg.code === 'VIP',
+                  addonNote:
+                    pkg.code === 'VIP' ? undefined : 'افزونه جداگانه (۳۹۰ هـ)',
                 },
                 {
                   label:
@@ -14444,8 +14498,12 @@ export const BusinessSubscriptionPage: React.FC = () => {
 
               const planReferralPricing = computeReferralFirstPlanPricing({
                 planPriceToman: pkg.monthlyPriceToman,
+                planId: pkg.id,
                 business: currentBiz,
                 activeReferralOwner,
+                referralSettings,
+                promoCodes: adminPromoCodes,
+                redemptions: referralRedemptions,
               });
 
               return (
@@ -14492,7 +14550,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
                       <div className="pt-2 border-t border-[#F0EBF9] flex items-baseline justify-between gap-2">
                         <span className="text-[11px] font-bold text-[#7D6B99]">
                           {planReferralPricing.hasDiscount
-                            ? 'قیمت با ۵۰٪ تخفیف معرف'
+                            ? `قیمت با ${toPersianDigits(planReferralPricing.discountPercent)}٪ تخفیف`
                             : 'اشتراک ماهانه'}
                         </span>
                         <div className="text-left">
@@ -14574,27 +14632,40 @@ export const BusinessSubscriptionPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* چک‌لیست تفاوت‌های کلیدی (فعال در مقابل غیرفعال) */}
+                    {/* چک‌لیست تفاوت‌های کلیدی (فعال در مقابل غیرفعال و افزونه‌ها) */}
                     <ul className="space-y-2 text-xs">
                       {planHighlights.map((item, idx) => (
                         <li
                           key={idx}
-                          className={`flex items-center gap-2 ${
+                          className={`flex items-start gap-2 ${
                             item.included
                               ? 'text-[#1E1433] font-semibold'
-                              : 'text-[#9E91B8] line-through decoration-[#D8CEEE]'
+                              : item.addonNote
+                                ? 'text-[#64748B] font-medium'
+                                : 'text-[#9E91B8] line-through decoration-[#D8CEEE]'
                           }`}
                         >
                           {item.included ? (
-                            <span className="w-4 h-4 rounded-full bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
+                            <span className="mt-0.5 w-4 h-4 rounded-full bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
                               <Check className="w-2.5 h-2.5 stroke-[3]" />
                             </span>
+                          ) : item.addonNote ? (
+                            <span className="mt-0.5 w-4 h-4 rounded-full bg-[#EFF6FF] text-[#0057FF] flex items-center justify-center shrink-0 text-[10px] font-black">
+                              +
+                            </span>
                           ) : (
-                            <span className="w-4 h-4 rounded-full bg-[#F5F2FB] text-[#B8ABC9] flex items-center justify-center shrink-0 text-[10px] font-black">
+                            <span className="mt-0.5 w-4 h-4 rounded-full bg-[#F5F2FB] text-[#B8ABC9] flex items-center justify-center shrink-0 text-[10px] font-black">
                               —
                             </span>
                           )}
-                          <span>{item.label}</span>
+                          <span className="leading-snug flex-1 min-w-0">
+                            {item.label}
+                            {item.addonNote ? (
+                              <span className="block text-[10.5px] font-bold text-[#0057FF] mt-0.5">
+                                {item.addonNote} · رایگان در VIP
+                              </span>
+                            ) : null}
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -14637,6 +14708,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
             }> = [
               { label: 'نوبت ماهانه', basic: '۵۰', pro: '۱۳۰', vip: '۴۰۰' },
               { label: 'متخصص', basic: '۱ نفر', pro: '۳ نفر', vip: '۱۰ نفر' },
+              { label: 'پکیج ترکیبی', basic: '✓', pro: '✓', vip: '✓' },
               { label: 'استوری پروفایل', basic: '—', pro: '✓', vip: 'VIP ★' },
               {
                 label: 'دوره‌ها و ورکشاپ‌ها',
@@ -14662,8 +14734,12 @@ export const BusinessSubscriptionPage: React.FC = () => {
                       const isSelected = activeMobilePkg.id === pkg.id;
                       const tabPricing = computeReferralFirstPlanPricing({
                         planPriceToman: pkg.monthlyPriceToman,
+                        planId: pkg.id,
                         business: currentBiz,
                         activeReferralOwner,
+                        referralSettings,
+                        promoCodes: adminPromoCodes,
+                        redemptions: referralRedemptions,
                       });
                       const tabPriceLabel = tabPricing.hasDiscount
                         ? `${toPersianDigits(Math.round(tabPricing.finalPayableToman / 1000).toLocaleString('en-US'))} هزار`
@@ -14794,12 +14870,21 @@ export const BusinessSubscriptionPage: React.FC = () => {
                       </h3>
                     </div>
                     <p className="text-[11px] text-[#6E5C8A] leading-relaxed tabular-nums">
-                      با دعوت هر سالن یا متخصص جدید، آن‌ها اولین پلن را با{' '}
-                      <strong className="text-[#059669]">۵۰٪ تخفیف</strong> می‌خرند و{' '}
-                      <strong className="text-[#1E1433]">
-                        {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار
-                      </strong>{' '}
-                      به حساب شما افزوده می‌شود.
+                      {referralSettings.enabled ? (
+                        <>
+                          با دعوت هر سالن یا متخصص جدید، آن‌ها اولین پلن را با{' '}
+                          <strong className="text-[#059669]">
+                            {toPersianDigits(referralSettings.firstPlanDiscountPercent)}٪ تخفیف
+                          </strong>{' '}
+                          می‌خرند و{' '}
+                          <strong className="text-[#1E1433]">
+                            {formatPriceToman(referralSettings.referrerRewardToman)} اعتبار
+                          </strong>{' '}
+                          به حساب شما افزوده می‌شود.
+                        </>
+                      ) : (
+                        'برنامه معرفی همکاران در حال حاضر به‌صورت موقت متوقف است.'
+                      )}
                       {bizEarnedReferrals.length > 0
                         ? ` · تاکنون ${toPersianDigits(bizEarnedReferrals.length)} معرفی موفق (${formatPriceToman(bizEarnedReferralsTotalToman)} پاداش)`
                         : ''}

@@ -21,6 +21,7 @@ import {
   WorkshopAcademyConfig,
   WorkshopCurriculumLesson,
   WorkshopCurriculumModule,
+  WorkshopDeliveryMode,
   WorkshopLessonAttachment,
   WorkshopLessonAttachmentKind,
   WorkshopLessonType,
@@ -39,6 +40,7 @@ interface WorkshopCourseContentBuilderProps {
   config: WorkshopAcademyConfig;
   onChange: (nextConfig: WorkshopAcademyConfig) => void;
   onPreviewStudentView?: () => void;
+  mode?: WorkshopDeliveryMode;
 }
 
 function makeLocalId(prefix: string): string {
@@ -151,7 +153,8 @@ function renderLessonLeadingIcon(lesson: WorkshopCurriculumLesson) {
 
 export const WorkshopCourseContentBuilder: React.FC<
   WorkshopCourseContentBuilderProps
-> = ({ config, onChange, onPreviewStudentView }) => {
+> = ({ config, onChange, onPreviewStudentView, mode = 'HYBRID' }) => {
+  const isInPerson = mode === 'IN_PERSON';
   const [newModuleTitle, setNewModuleTitle] = useState('');
   const [expandedModuleId, setExpandedModuleId] = useState<string | null>(
     config.modules[0]?.id || null
@@ -169,6 +172,8 @@ export const WorkshopCourseContentBuilder: React.FC<
 
   // بخش اختیاری تاشو: ابزار مورد نیاز و لینک‌های پشتیبانی/کلاس زنده
   const [showExtraToolsPanel, setShowExtraToolsPanel] = useState(false);
+  const [showOptionalVideoInInPerson, setShowOptionalVideoInInPerson] =
+    useState(false);
   const [newToolTitle, setNewToolTitle] = useState('');
   const [newToolNote, setNewToolNote] = useState('');
   const [newToolMandatory, setNewToolMandatory] = useState(true);
@@ -229,6 +234,7 @@ export const WorkshopCourseContentBuilder: React.FC<
     setAttachmentErrors({});
     setOpenVideoGuideId(null);
     setEditorValidationError(null);
+    setShowOptionalVideoInInPerson(false);
   };
 
   const handleAddModule = (presetTitle?: string) => {
@@ -481,23 +487,119 @@ export const WorkshopCourseContentBuilder: React.FC<
     setNewToolNote('');
   };
 
+  const PREREQUISITE_PRESETS = [
+    'بدون پیش‌نیاز (مناسب مبتدی‌ها)',
+    'آشنایی پایه با مبانی',
+    'نیازمند سابقه کار عملی',
+  ];
+
   return (
     <div data-testid="wizard-course-content-step" className="space-y-4">
-      {/* نوار خلاصه ساده (بدون دکمه پیش‌نمایش تکراری در بالا) */}
+      {/* کارت پیش‌نیازها و شرایط عملی (در حالت حضوری همیشه در بالا و ساده؛ در ترکیبی نیز نمایش داده می‌شود) */}
+      {isInPerson || mode === 'HYBRID' ? (
+        <div
+          data-testid="in-person-essentials-card"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 p-4 space-y-3.5"
+        >
+          <div className="space-y-0.5">
+            <h3 className="text-xs sm:text-sm font-black text-[#061138] dark:text-white">
+              {isInPerson
+                ? 'پیش‌نیاز و امکانات کلاس حضوری'
+                : 'پیش‌نیاز و امکانات بخش حضوری'}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isInPerson
+                ? 'در کلاس حضوری نیازی به آپلود ویدیو نیست؛ فقط موارد لازم برای آمادگی هنرجو را مشخص کنید.'
+                : 'برای جلسه حضوری مشخص کنید هنرجو به چه پیش‌نیاز و امکاناتی نیاز دارد.'}
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+              پیش‌نیاز شرکت در دوره <span className="font-normal text-slate-400">(اختیاری)</span>
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {PREREQUISITE_PRESETS.map((preset) => {
+                const active = (config.prerequisites || '').trim() === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...config,
+                        prerequisites: active ? '' : preset,
+                      })
+                    }
+                    className={`h-7 px-2.5 rounded-lg border text-[10.5px] font-bold cursor-pointer transition-colors ${
+                      active
+                        ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8]'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-[#0057FF]/60'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+            </div>
+            <textarea
+              rows={2}
+              data-testid="workshop-prerequisites-input"
+              value={config.prerequisites || ''}
+              onChange={(e) =>
+                onChange({ ...config, prerequisites: e.target.value })
+              }
+              placeholder="مثلاً: نیازی به سابقه قبلی نیست، یا آشنایی پایه با رنگ و دکلره..."
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-[#061138] dark:text-white placeholder:text-[10.5px] placeholder:text-slate-400 focus:border-[#0057FF] focus:outline-none resize-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 cursor-pointer text-xs font-bold text-[#061138] dark:text-white">
+              <input
+                type="checkbox"
+                data-testid="workshop-model-needed-checkbox"
+                checked={Boolean(config.modelNeeded)}
+                onChange={(e) =>
+                  onChange({ ...config, modelNeeded: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-[#0057FF] shrink-0"
+              />
+              <span>نیازمند مدل زنده توسط هنرجو</span>
+            </label>
+            <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 cursor-pointer text-xs font-bold text-[#061138] dark:text-white">
+              <input
+                type="checkbox"
+                data-testid="workshop-catering-checkbox"
+                checked={Boolean(config.cateringIncluded)}
+                onChange={(e) =>
+                  onChange({ ...config, cateringIncluded: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-[#0057FF] shrink-0"
+              />
+              <span>پذیرایی / ناهار در کلاس دارد</span>
+            </label>
+          </div>
+        </div>
+      ) : null}
+
+      {/* نوار خلاصه ساده */}
       <div className="flex items-baseline justify-between gap-3 px-0.5">
         <div className="min-w-0">
           <h3 className="text-sm font-black text-[#061138] dark:text-white">
-            سرفصل‌ها و جلسات دوره
+            {isInPerson ? 'موضوعات و سرفصل‌های کلاس' : 'سرفصل‌ها و جلسات دوره'}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
             {config.modules.length === 0
-              ? 'یک فصل بسازید و داخل هر جلسه، ویدیو، جزوه یا تصویر اضافه کنید.'
-              : `${toPersianDigits(config.modules.length)} فصل · ${toPersianDigits(totalLessonsCount)} جلسه`}
+              ? isInPerson
+                ? 'فقط تیتر موضوعاتی که در کلاس آموزش می‌دهید را بنویسید (افزودن جزوه اختیاری است).'
+                : 'یک فصل بسازید و داخل هر جلسه، ویدیو، جزوه یا تصویر اضافه کنید.'
+              : `${toPersianDigits(config.modules.length)} ${isInPerson ? 'سرفصل' : 'فصل'} · ${toPersianDigits(totalLessonsCount)} جلسه`}
           </p>
         </div>
       </div>
 
-      {/* افزودن فصل جدید */}
+      {/* افزودن فصل/سرفصل جدید */}
       <div className="space-y-2">
         <div className="flex items-stretch gap-2">
           <input
@@ -511,7 +613,11 @@ export const WorkshopCourseContentBuilder: React.FC<
               }
             }}
             data-testid="wizard-new-module-input"
-            placeholder="نام فصل جدید (مثلاً فصل ۱: مبانی و ابزار)"
+            placeholder={
+              isInPerson
+                ? 'مثلاً تئوری و شناخت ابزار، یا اجرای عملی روی مدل'
+                : 'نام فصل جدید (مثلاً فصل ۱: مبانی و ابزار)'
+            }
             className="flex-1 min-w-0 h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs sm:text-sm font-bold text-[#061138] dark:text-white placeholder:text-[10.5px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 focus:border-[#0057FF] focus:outline-none"
           />
           <button
@@ -521,26 +627,47 @@ export const WorkshopCourseContentBuilder: React.FC<
             className="h-11 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            <span>افزودن فصل</span>
+            <span>{isInPerson ? 'افزودن سرفصل' : 'افزودن فصل'}</span>
           </button>
         </div>
 
         {config.modules.length === 0 ? (
           <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => handleAddModule('فصل ۱: مبانی و آماده‌سازی')}
-              className="h-10 px-3 rounded-xl border border-dashed border-[#BFDBFE] dark:border-blue-800 bg-[#F0F7FF] dark:bg-blue-950/30 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold truncate cursor-pointer hover:bg-[#DBEAFE]/60"
-            >
-              + فصل ۱: مبانی و آماده‌سازی
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAddModule('فصل ۲: اجرای تکنیک اصلی')}
-              className="h-10 px-3 rounded-xl border border-dashed border-[#BFDBFE] dark:border-blue-800 bg-[#F0F7FF] dark:bg-blue-950/30 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold truncate cursor-pointer hover:bg-[#DBEAFE]/60"
-            >
-              + فصل ۲: اجرای تکنیک اصلی
-            </button>
+            {isInPerson ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleAddModule('تئوری و شناخت ابزار')}
+                  className="h-10 px-3 rounded-xl border border-dashed border-[#BFDBFE] dark:border-blue-800 bg-[#F0F7FF] dark:bg-blue-950/30 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold truncate cursor-pointer hover:bg-[#DBEAFE]/60"
+                >
+                  + تئوری و شناخت ابزار
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddModule('اجرای عملی روی مدل')}
+                  className="h-10 px-3 rounded-xl border border-dashed border-[#BFDBFE] dark:border-blue-800 bg-[#F0F7FF] dark:bg-blue-950/30 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold truncate cursor-pointer hover:bg-[#DBEAFE]/60"
+                >
+                  + اجرای عملی روی مدل
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleAddModule('فصل ۱: مبانی و آماده‌سازی')}
+                  className="h-10 px-3 rounded-xl border border-dashed border-[#BFDBFE] dark:border-blue-800 bg-[#F0F7FF] dark:bg-blue-950/30 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold truncate cursor-pointer hover:bg-[#DBEAFE]/60"
+                >
+                  + فصل ۱: مبانی و آماده‌سازی
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddModule('فصل ۲: اجرای تکنیک اصلی')}
+                  className="h-10 px-3 rounded-xl border border-dashed border-[#BFDBFE] dark:border-blue-800 bg-[#F0F7FF] dark:bg-blue-950/30 text-[#0057FF] dark:text-[#38BDF8] text-[11px] font-bold truncate cursor-pointer hover:bg-[#DBEAFE]/60"
+                >
+                  + فصل ۲: اجرای تکنیک اصلی
+                </button>
+              </>
+            )}
           </div>
         ) : null}
       </div>
@@ -548,7 +675,9 @@ export const WorkshopCourseContentBuilder: React.FC<
       {/* فهرست خلوت فصل‌ها و ردیف جلسات */}
       {config.modules.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 p-5 text-center text-[11.5px] text-slate-500 dark:text-slate-400 leading-relaxed">
-          اگر فایل‌های آموزشی هنوز آماده نیستند، می‌توانید همین‌جا به مرحله بعد بروید و بعد از ثبت دوره هم محتوا را تکمیل کنید.
+          {isInPerson
+            ? 'می‌توانید فقط نام سرفصل‌ها را ثبت کنید و مستقیماً به مرحله انتشار بروید؛ نیازی به بارگذاری فایل یا ویدیو نیست.'
+            : 'اگر فایل‌های آموزشی هنوز آماده نیستند، می‌توانید همین‌جا به مرحله بعد بروید و بعد از ثبت دوره هم محتوا را تکمیل کنید.'}
         </div>
       ) : (
         <div className="space-y-3">
@@ -688,7 +817,11 @@ export const WorkshopCourseContentBuilder: React.FC<
                       className="w-full h-11 rounded-xl border border-dashed border-[#BFDBFE] dark:border-blue-800 bg-[#F8FAFC] dark:bg-slate-800/50 hover:border-[#0057FF] text-[#0057FF] dark:text-[#38BDF8] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Plus className="w-4 h-4" />
-                      <span>افزودن جلسه به این فصل</span>
+                      <span>
+                        {isInPerson
+                          ? 'افزودن جزئیات / جزوه (اختیاری)'
+                          : 'افزودن جلسه به این فصل'}
+                      </span>
                     </button>
                   </div>
                 ) : null}
@@ -698,49 +831,66 @@ export const WorkshopCourseContentBuilder: React.FC<
         </div>
       )}
 
-      {/* بخش اختیاری تاشو: ابزار مورد نیاز + لینک کلاس آنلاین و گروه پشتیبانی */}
+      {/* بخش ابزار مورد نیاز + لینک گروه پشتیبانی (در حالت حضوری باز است؛ در آنلاین تاشو) */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowExtraToolsPanel((p) => !p)}
-          className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
-        >
-          <span className="inline-flex items-center gap-2 min-w-0">
-            <Wrench className="w-4 h-4 text-[#0057FF] shrink-0" />
-            <span className="truncate">
-              وسایل مورد نیاز و لینک کلاس آنلاین (اختیاری)
+        {!isInPerson ? (
+          <button
+            type="button"
+            onClick={() => setShowExtraToolsPanel((p) => !p)}
+            className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Wrench className="w-4 h-4 text-[#0057FF] shrink-0" />
+              <span className="truncate">
+                وسایل مورد نیاز و لینک کلاس آنلاین (اختیاری)
+              </span>
             </span>
-          </span>
-          {showExtraToolsPanel ? (
-            <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
-          ) : (
-            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-          )}
-        </button>
+            {showExtraToolsPanel ? (
+              <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+        ) : (
+          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs font-extrabold text-[#061138] dark:text-white">
+            <Wrench className="w-4 h-4 text-[#0057FF] shrink-0" />
+            <span>وسایل مورد نیاز هنرجو و گروه پشتیبانی (اختیاری)</span>
+          </div>
+        )}
 
-        {showExtraToolsPanel ? (
-          <div className="p-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {isInPerson || showExtraToolsPanel ? (
+          <div
+            className={`p-4 space-y-4 ${
+              !isInPerson ? 'border-t border-slate-100 dark:border-slate-800' : ''
+            }`}
+          >
+            <div
+              className={`grid grid-cols-1 gap-3 ${
+                isInPerson ? '' : 'sm:grid-cols-2'
+              }`}
+            >
+              {!isInPerson ? (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
+                    <Link2 className="w-3.5 h-3.5 text-[#0057FF]" />
+                    <span>لینک کلاس زنده (Meet / Skyroom)</span>
+                  </label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={config.liveClassUrl || ''}
+                    onChange={(e) =>
+                      onChange({ ...config, liveClassUrl: e.target.value })
+                    }
+                    placeholder="https://meet.google.com/..."
+                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-medium text-[#061138] dark:text-white placeholder:text-[10.5px]"
+                  />
+                </div>
+              ) : null}
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
                   <Link2 className="w-3.5 h-3.5 text-[#0057FF]" />
-                  <span>لینک کلاس زنده (Meet / Skyroom)</span>
-                </label>
-                <input
-                  type="url"
-                  dir="ltr"
-                  value={config.liveClassUrl || ''}
-                  onChange={(e) =>
-                    onChange({ ...config, liveClassUrl: e.target.value })
-                  }
-                  placeholder="https://meet.google.com/..."
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-medium text-[#061138] dark:text-white placeholder:text-[10.5px]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
-                  <Link2 className="w-3.5 h-3.5 text-[#0057FF]" />
-                  <span>لینک گروه پشتیبانی هنرجویان</span>
+                  <span>لینک گروه پشتیبانی هنرجویان (اختیاری)</span>
                 </label>
                 <input
                   type="url"
@@ -950,10 +1100,12 @@ export const WorkshopCourseContentBuilder: React.FC<
               <div className="space-y-3">
                 <div className="space-y-0.5">
                   <h3 className="text-xs sm:text-sm font-black text-[#061138] dark:text-white">
-                    محتوای این جلسه
+                    {isInPerson ? 'موارد تکمیلی این سرفصل (اختیاری)' : 'محتوای این جلسه'}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    می‌توانید همزمان ویدیو، جزوه PDF، تصویر راهنما و متن تمرین اضافه کنید.
+                    {isInPerson
+                      ? 'برای کلاس حضوری می‌توانید جزوه PDF، تصویر راهنما یا نکات تمرین اضافه کنید.'
+                      : 'می‌توانید همزمان ویدیو، جزوه PDF، تصویر راهنما و متن تمرین اضافه کنید.'}
                   </p>
                 </div>
 
@@ -1209,15 +1361,26 @@ export const WorkshopCourseContentBuilder: React.FC<
                   </div>
                 )}
 
-                {/* دکمه‌های افزودن ترکیبی ۲×۲ */}
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  {ATTACHMENT_ACTIONS.map(({ kind, label, Icon }) => (
+                {/* دکمه‌های افزودن ترکیبی — در حالت حضوری بدون ویدیو برای سادگی */}
+                <div
+                  className={`grid gap-2 pt-1 ${
+                    isInPerson && !showOptionalVideoInInPerson
+                      ? 'grid-cols-3'
+                      : 'grid-cols-2'
+                  }`}
+                >
+                  {ATTACHMENT_ACTIONS.filter(
+                    (a) =>
+                      !isInPerson ||
+                      showOptionalVideoInInPerson ||
+                      a.kind !== 'VIDEO'
+                  ).map(({ kind, label, Icon }) => (
                     <button
                       key={kind}
                       type="button"
                       data-testid={`add-attachment-${kind}-btn`}
                       onClick={() => handleAddAttachmentBlock(kind)}
-                      className="h-11 px-3 rounded-xl border border-[#BFDBFE] dark:border-blue-800 bg-[#F0F7FF] dark:bg-blue-950/35 hover:bg-[#E0ECFF] dark:hover:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                      className="h-11 px-2.5 sm:px-3 rounded-xl border border-[#BFDBFE] dark:border-blue-800 bg-[#F0F7FF] dark:bg-blue-950/35 hover:bg-[#E0ECFF] dark:hover:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8] text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5 shrink-0" />
                       <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -1225,6 +1388,19 @@ export const WorkshopCourseContentBuilder: React.FC<
                     </button>
                   ))}
                 </div>
+                {isInPerson && !showOptionalVideoInInPerson ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOptionalVideoInInPerson(true);
+                      handleAddAttachmentBlock('VIDEO');
+                    }}
+                    className="text-[11px] font-bold text-slate-500 hover:text-[#0057FF] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Video className="w-3.5 h-3.5" />
+                    <span>+ می‌خواهم یک ویدیوی تکمیلی هم اضافه کنم (اختیاری)</span>
+                  </button>
+                ) : null}
 
                 {editorValidationError ? (
                   <p className="text-xs font-bold text-rose-600 dark:text-rose-400">

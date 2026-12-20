@@ -8,8 +8,8 @@ import imgNailsPolish from '../../assets/images/sample_nails_polish_179736511068
 import imgBookingCalendar from '../../assets/images/sample_booking_calendar_1797365110663.jpg';
 import imgDiscountTag from '../../assets/images/sample_discount_tag_1797365111885.jpg';
 import imgCustomersSms from '../../assets/images/sample_customers_sms_1797365112853.jpg';
-import imgWorkingClock from '../../assets/images/timeto_working_clock_1797365772945.jpg';
-import imgStaffTeam from '../../assets/images/timeto_staff_team_1797365773407.jpg';
+import imgWorkingClock from '../../assets/images/working_clock_white_1797767809340.jpg';
+import imgStaffTeam from '../../assets/images/staff_team_white_1797767809172.jpg';
 import imgStoryStudio from '../../assets/images/timeto_story_studio_1797365778752.jpg';
 import imgWorkshopsCap from '../../assets/images/workshops_cap_white_1797686385897.jpg';
 import imgFinanceWallet from '../../assets/images/timeto_finance_wallet_1797365777811.jpg';

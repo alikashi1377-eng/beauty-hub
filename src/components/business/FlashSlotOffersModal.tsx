@@ -75,6 +75,56 @@ function writeLocalFlashOffers(items: FlashSlotOfferItem[]): void {
   }
 }
 
+function buildDeviceSmsHref(phones: string[], body: string): string {
+  const cleanPhones = Array.from(
+    new Set(
+      phones
+        .map((p) => normalizeIranMobileInput(p))
+        .filter((p) => isValidIranMobile(p))
+    )
+  );
+  const isIOS =
+    typeof navigator !== 'undefined' &&
+    /iPad|iPhone|iPod/i.test(navigator.userAgent);
+  const sep = isIOS ? '&' : '?';
+  const encodedBody = encodeURIComponent(body);
+  if (cleanPhones.length === 0) {
+    return `sms:${sep}body=${encodedBody}`;
+  }
+  return `sms:${cleanPhones.join(',')}${sep}body=${encodedBody}`;
+}
+
+async function copyTextToClipboardSafe(text: string): Promise<boolean> {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    if (typeof document === 'undefined') return false;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export interface FlashSlotOffersModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -142,7 +192,17 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
   const [selectedRecipientPhones, setSelectedRecipientPhones] = useState<
     string[]
   >([]);
-  const [isSendingSms, setIsSendingSms] = useState(false);
+  const [customShareMessage, setCustomShareMessage] = useState('');
+
+  useEffect(() => {
+    if (!sharingOffer) {
+      setCustomShareMessage('');
+      return;
+    }
+    setCustomShareMessage(
+      buildFlashOfferShareMessage(sharingOffer, window.location.origin)
+    );
+  }, [sharingOffer?.id]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -428,12 +488,17 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
     }
   };
 
+  const getActiveShareMessage = (offer: FlashSlotOfferItem): string => {
+    const trimmed = customShareMessage.trim();
+    return trimmed || buildFlashOfferShareMessage(offer, window.location.origin);
+  };
+
   const handleCopyOfferLink = async (offer: FlashSlotOfferItem) => {
     const url = buildFlashOfferPublicUrl(offer.token, window.location.origin);
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextToClipboardSafe(url);
+    if (ok) {
       showToast('لینک اختصاصی پیشنهاد کپی شد ✓');
-    } catch {
+    } else {
       showToast(
         'امکان کپی خودکار در این مرورگر نبود؛ لینک را به صورت دستی کپی کنید.',
         'warning'
@@ -441,15 +506,43 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
     }
   };
 
+  const handleCopyOfferMessage = async (offer: FlashSlotOfferItem) => {
+    const msg = getActiveShareMessage(offer);
+    const ok = await copyTextToClipboardSafe(msg);
+    if (ok) {
+      showToast('متن کامل پیام کپی شد؛ می‌توانید آن را در هر پیام‌رسان یا پیامک بفرستید ✓');
+    } else {
+      showToast(
+        'امکان کپی خودکار نبود؛ متن پیام را به صورت دستی انتخاب و کپی کنید.',
+        'warning'
+      );
+    }
+  };
+
+  const handleCopySelectedPhones = async () => {
+    if (selectedRecipientPhones.length === 0) {
+      showToast('ابتدا حداقل یک مشتری را انتخاب کنید.', 'warning');
+      return;
+    }
+    const ok = await copyTextToClipboardSafe(selectedRecipientPhones.join(', '));
+    if (ok) {
+      showToast(
+        `${toPersianDigits(selectedRecipientPhones.length)} شماره انتخاب‌شده کپی شد ✓`
+      );
+    } else {
+      showToast('امکان کپی خودکار شماره‌ها نبود.', 'warning');
+    }
+  };
+
   const handleShareWhatsapp = (offer: FlashSlotOfferItem) => {
-    const msg = buildFlashOfferShareMessage(offer, window.location.origin);
+    const msg = getActiveShareMessage(offer);
     const waHref = `https://wa.me/?text=${encodeURIComponent(msg)}`;
     window.location.assign(waHref);
   };
 
   const handleNativeShare = async (offer: FlashSlotOfferItem) => {
     const url = buildFlashOfferPublicUrl(offer.token, window.location.origin);
-    const msg = buildFlashOfferShareMessage(offer, window.location.origin);
+    const msg = getActiveShareMessage(offer);
     if (
       typeof navigator !== 'undefined' &&
       typeof navigator.share === 'function'
@@ -465,73 +558,24 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
         // user cancelled
       }
     }
-    await handleCopyOfferLink(offer);
+    await handleCopyOfferMessage(offer);
   };
 
-  const handleSendOfferSms = async () => {
+  const handleSendOfferSms = async (overridePhones?: string[]) => {
     if (!sharingOffer) return;
-    if (selectedRecipientPhones.length === 0) {
-      showToast('حداقل یک مشتری از لیست انتخاب کنید.', 'warning');
-      return;
-    }
-    setIsSendingSms(true);
-    try {
-      if (dataMode === 'real' && !business?.isSampleShowcase) {
-        const res = await realApiClient.sendFlashSlotOfferSms(
-          sharingOffer.id,
-          selectedRecipientPhones,
-          window.location.origin
-        );
-        if (res.smsGatewayDisabled) {
-          showToast(
-            res.message ||
-              'درگاه پیامک فعال نیست؛ لینک پیشنهاد را کپی یا از واتساپ بفرستید.',
-            'warning'
-          );
-          return;
-        }
-        if (res.item) {
-          setOffers((prev) =>
-            prev.map((o) => (o.id === res.item!.id ? res.item! : o))
-          );
-          setSharingOffer(res.item);
-        }
-        showToast(
-          `پیامک پیشنهاد ساعت خالی برای ${toPersianDigits(res.sentCount)} مشتری ارسال شد ✓`
-        );
-        setSelectedRecipientPhones([]);
-      } else {
-        const updated: FlashSlotOfferItem = {
-          ...sharingOffer,
-          smsSentCount:
-            (sharingOffer.smsSentCount || 0) + selectedRecipientPhones.length,
-          recipientPhones: Array.from(
-            new Set([
-              ...(sharingOffer.recipientPhones || []),
-              ...selectedRecipientPhones,
-            ])
-          ),
-        };
-        const nextLocal = readLocalFlashOffers().map((o) =>
-          o.id === updated.id ? updated : o
-        );
-        writeLocalFlashOffers(nextLocal);
-        setOffers((prev) =>
-          prev.map((o) => (o.id === updated.id ? updated : o))
-        );
-        setSharingOffer(updated);
-        showToast(
-          `پیامک پیشنهاد برای ${toPersianDigits(selectedRecipientPhones.length)} مشتری ثبت و ارسال شد ✓`
-        );
-        setSelectedRecipientPhones([]);
-      }
-    } catch (err) {
+    const targetPhones = overridePhones ?? selectedRecipientPhones;
+    const msg = getActiveShareMessage(sharingOffer);
+    await copyTextToClipboardSafe(msg);
+    const smsHref = buildDeviceSmsHref(targetPhones, msg);
+    window.location.assign(smsHref);
+    if (targetPhones.length === 0) {
       showToast(
-        err instanceof Error ? err.message : 'خطا در ارسال پیامک پیشنهاد.',
-        'danger'
+        'برنامه پیامک گوشی باز شد (متن پیام هم کپی شد تا در صورت نیاز دستی جایگذاری کنید).'
       );
-    } finally {
-      setIsSendingSms(false);
+    } else {
+      showToast(
+        `پیامک گوشی برای ${toPersianDigits(targetPhones.length)} مشتری آماده ارسال شد (متن هم کپی گردید) ✓`
+      );
     }
   };
 
@@ -674,20 +718,20 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
                   variant="primary"
                   size="sm"
                   className="min-h-[42px]"
-                  onClick={() => void handleCopyOfferLink(sharingOffer)}
+                  onClick={() => void handleCopyOfferMessage(sharingOffer)}
                 >
                   <Copy className="w-3.5 h-3.5" />
-                  <span>کپی لینک</span>
+                  <span>کپی متن پیام</span>
                 </Button>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   className="min-h-[42px]"
-                  onClick={() => handleShareWhatsapp(sharingOffer)}
+                  onClick={() => void handleCopyOfferLink(sharingOffer)}
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>ارسال در واتساپ</span>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>کپی فقط لینک</span>
                 </Button>
                 <Button
                   type="button"
@@ -703,14 +747,19 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
             </div>
 
             <div className="rounded-2xl border border-[#E6E0F5] bg-white p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <MessageSquare className="w-4 h-4 text-[#6D28D9]" />
-                  <h4 className="text-xs font-black text-[#1E1433]">
-                    ارسال پیامک به مشتریان منتخب
-                  </h4>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <MessageSquare className="w-4 h-4 text-[#6D28D9]" />
+                    <h4 className="text-xs font-black text-[#1E1433]">
+                      ارسال مستقیم از گوشی شما یا کپی متن
+                    </h4>
+                  </div>
+                  <p className="text-[11px] font-medium text-[#6E5C8A]">
+                    پیامک از طریق سیم‌کارت گوشی خودتان باز می‌شود؛ همچنین می‌توانید متن و شماره‌ها را کپی کنید.
+                  </p>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] font-bold">
+                <div className="flex items-center gap-2 text-[11px] font-bold shrink-0">
                   <button
                     type="button"
                     onClick={() =>
@@ -733,6 +782,43 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
                 </div>
               </div>
 
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="flash-offer-share-msg"
+                    className="text-[11px] font-extrabold text-[#4C3B69]"
+                  >
+                    متن پیام آماده ارسال (قابل ویرایش)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleShareWhatsapp(sharingOffer)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>واتساپ</span>
+                    </button>
+                    <span className="text-[#CBD5E1]">·</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyOfferMessage(sharingOffer)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6D28D9] hover:underline cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>کپی متن</span>
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  id="flash-offer-share-msg"
+                  rows={4}
+                  value={customShareMessage}
+                  onChange={(e) => setCustomShareMessage(e.target.value)}
+                  className="w-full rounded-xl border border-[#E6E0F5] bg-[#FCFBFF] p-3 text-xs leading-relaxed text-[#1E1433] focus:border-[#6D28D9] focus:outline-none resize-y"
+                />
+              </div>
+
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -753,11 +839,11 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
                   {smsEligibleCustomers.map((cust) => {
                     const checked = selectedRecipientPhones.includes(cust.phone);
                     return (
-                      <label
+                      <div
                         key={cust.phone}
-                        className="flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-[#FAF8FF] cursor-pointer min-h-[44px]"
+                        className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-[#FAF8FF] min-h-[44px]"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer py-0.5">
                           <input
                             type="checkbox"
                             checked={checked}
@@ -768,43 +854,64 @@ export const FlashSlotOffersModal: React.FC<FlashSlotOffersModalProps> = ({
                                   : [...prev, cust.phone]
                               )
                             }
-                            className="w-4 h-4 accent-[#6D28D9] rounded"
+                            className="w-4 h-4 accent-[#6D28D9] rounded shrink-0"
                           />
-                          <span className="text-xs font-bold text-[#1E1433] truncate">
-                            {cust.fullName}
-                          </span>
-                        </div>
-                        <span
-                          dir="ltr"
-                          className="text-[11px] font-semibold text-[#64748B] tabular-nums shrink-0"
+                          <div className="min-w-0 flex items-center justify-between gap-2 flex-1">
+                            <span className="text-xs font-bold text-[#1E1433] truncate">
+                              {cust.fullName}
+                            </span>
+                            <span
+                              dir="ltr"
+                              className="text-[11px] font-semibold text-[#64748B] tabular-nums shrink-0"
+                            >
+                              {cust.phone}
+                            </span>
+                          </div>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => void handleSendOfferSms([cust.phone])}
+                          title={`ارسال مستقیم به ${cust.fullName}`}
+                          aria-label={`ارسال مستقیم پیامک به ${cust.fullName}`}
+                          className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#DDD6FE] bg-[#FAF8FF] px-2 py-1 text-[10px] font-bold text-[#6D28D9] hover:bg-[#6D28D9] hover:text-white transition-colors cursor-pointer"
                         >
-                          {cust.phone}
-                        </span>
-                      </label>
+                          <Send className="w-3 h-3" />
+                          <span className="hidden sm:inline">ارسال</span>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] font-bold text-[#6E5C8A] tabular-nums">
-                  {toPersianDigits(selectedRecipientPhones.length)} مشتری انتخاب شده
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[11px] font-bold text-[#6E5C8A] tabular-nums">
+                    {toPersianDigits(selectedRecipientPhones.length)} مشتری انتخاب شده
+                  </span>
+                  {selectedRecipientPhones.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySelectedPhones()}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6D28D9] hover:underline cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>کپی شماره‌ها</span>
+                    </button>
+                  ) : null}
+                </div>
                 <Button
                   type="button"
                   variant="primary"
                   size="sm"
                   className="min-h-[42px]"
-                  disabled={
-                    isSendingSms || selectedRecipientPhones.length === 0
-                  }
                   onClick={() => void handleSendOfferSms()}
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>
-                    {isSendingSms
-                      ? 'در حال ارسال...'
-                      : `ارسال پیامک (${toPersianDigits(selectedRecipientPhones.length)})`}
+                    {selectedRecipientPhones.length > 0
+                      ? `ارسال از گوشی (${toPersianDigits(selectedRecipientPhones.length)})`
+                      : 'باز کردن پیامک گوشی'}
                   </span>
                 </Button>
               </div>

@@ -21,7 +21,6 @@ import {
   computeReferralFirstPlanPricing,
   isBusinessEligibleForReferralDiscount,
   normalizeReferralCodeInput,
-  REFERRER_REWARD_TOMAN,
   resolveReferralCodeOwner,
   type ResolvedReferralOwner,
 } from '../../utils/referralEngine';
@@ -67,6 +66,9 @@ export const EasyCheckoutModal: React.FC<{
     adminUsers,
     appointments,
     activePlanId,
+    referralSettings,
+    adminPromoCodes,
+    referralRedemptions,
     updateBusinessProfile,
     verifyAndApplyBusinessReferralCode,
     clearBusinessReferralCode,
@@ -144,6 +146,22 @@ export const EasyCheckoutModal: React.FC<{
 
   const activeReferralOwner: ResolvedReferralOwner | null = React.useMemo(() => {
     if (!targetBiz || item.itemType !== 'PLAN') return null;
+    const candidate = normalizeReferralCodeInput(
+      targetBiz.referredByCode || targetBiz.referralCode
+    );
+    if (!candidate) return null;
+    const resolved = resolveReferralCodeOwner({
+      code: candidate,
+      businesses,
+      customers,
+      adminUsers,
+      promoCodes: adminPromoCodes,
+      referralSettings,
+      redemptions: referralRedemptions,
+      planId: item.itemId,
+      currentBusiness: targetBiz,
+    }).owner;
+    if (resolved) return resolved;
     if (targetBiz.referredByCode && targetBiz.referredByName) {
       return {
         code: normalizeReferralCodeInput(targetBiz.referredByCode),
@@ -151,36 +169,40 @@ export const EasyCheckoutModal: React.FC<{
         referrerEntityId: targetBiz.referredByEntityId || '',
         referrerName: targetBiz.referredByName,
         referrerPhone: targetBiz.referredByPhone,
+        sourceType: 'GLOBAL_REFERRAL',
       };
     }
-    const candidate = normalizeReferralCodeInput(
-      targetBiz.referredByCode || targetBiz.referralCode
-    );
-    if (!candidate) return null;
-    return (
-      resolveReferralCodeOwner({
-        code: candidate,
-        businesses,
-        customers,
-        adminUsers,
-        currentBusiness: targetBiz,
-      }).owner || null
-    );
-  }, [targetBiz, item.itemType, businesses, customers, adminUsers]);
+    return null;
+  }, [
+    targetBiz,
+    item.itemType,
+    item.itemId,
+    businesses,
+    customers,
+    adminUsers,
+    adminPromoCodes,
+    referralSettings,
+    referralRedemptions,
+  ]);
 
   const referralPricing =
     item.itemType === 'PLAN'
       ? computeReferralFirstPlanPricing({
           planPriceToman: item.baseAmountToman,
+          planId: item.itemId,
           business: targetBiz,
           activeReferralOwner,
+          referralSettings,
+          promoCodes: adminPromoCodes,
+          redemptions: referralRedemptions,
         })
       : null;
 
   const canApplyModalReferral =
     item.itemType === 'PLAN' &&
     Boolean(targetBiz) &&
-    isBusinessEligibleForReferralDiscount(targetBiz);
+    (isBusinessEligibleForReferralDiscount(targetBiz) ||
+      adminPromoCodes.some((p) => p.isActive));
 
   const computedAmount = dynamicAdCalc
     ? dynamicAdCalc.amountToman
@@ -199,10 +221,11 @@ export const EasyCheckoutModal: React.FC<{
     try {
       const result = await verifyAndApplyBusinessReferralCode(
         targetBiz.id,
-        modalReferralInput
+        modalReferralInput,
+        item.itemId
       );
       if (!result.ok) {
-        setModalReferralError(result.error || 'کد معرف واردشده معتبر نیست.');
+        setModalReferralError(result.error || 'کد معرف یا تخفیف واردشده معتبر نیست.');
       } else {
         setModalReferralInput('');
       }
@@ -488,7 +511,9 @@ export const EasyCheckoutModal: React.FC<{
                     {formatPriceToman(computedAmount)}
                   </span>
                   <span className="text-[10px] font-bold text-[#059669] block">
-                    ۵۰٪ تخفیف کد معرف (نیم‌بها)
+                    {referralPricing.sourceType === 'ADMIN_PROMO'
+                      ? `${toPersianDigits(referralPricing.discountPercent)}٪ تخفیف کد اختصاصی`
+                      : `${toPersianDigits(referralPricing.discountPercent)}٪ تخفیف کد معرف`}
                   </span>
                 </div>
               ) : (
@@ -499,7 +524,7 @@ export const EasyCheckoutModal: React.FC<{
             </div>
           </div>
 
-          {/* بخش شفاف‌سازی کد معرف و تخفیف نیم‌بها برای اولین خرید پلن */}
+          {/* بخش شفاف‌سازی کد معرف و کد تخفیف اختصاصی */}
           {item.itemType === 'PLAN' && targetBiz ? (
             referralPricing?.hasDiscount && activeReferralOwner ? (
               <div
@@ -510,11 +535,14 @@ export const EasyCheckoutModal: React.FC<{
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#065F46]">
                     <Gift className="w-3.5 h-3.5 text-[#059669] shrink-0" />
                     <span>
-                      از طرف «{activeReferralOwner.referrerName}» (
-                      {activeReferralOwner.referrerType === 'BUSINESS'
-                        ? 'کسب‌وکار همکار'
-                        : 'کاربر تایم‌تو'}
-                      ) · کد{' '}
+                      {referralPricing.sourceType === 'ADMIN_PROMO'
+                        ? `کد تخفیف «${referralPricing.promoTitle || activeReferralOwner.referrerName}»`
+                        : `از طرف «${activeReferralOwner.referrerName}» (${
+                            activeReferralOwner.referrerType === 'BUSINESS'
+                              ? 'کسب‌وکار همکار'
+                              : 'کاربر تایم‌تو'
+                          })`}{' '}
+                      · کد{' '}
                       <span dir="ltr" className="font-mono">
                         {activeReferralOwner.code}
                       </span>
@@ -529,8 +557,11 @@ export const EasyCheckoutModal: React.FC<{
                   </button>
                 </div>
                 <p className="text-[11px] text-[#047857] leading-relaxed tabular-nums">
-                  این پکیج به‌صورت نیم‌بها (۵۰٪ تخفیف اولین پلن) محاسبه شد و پس از تایید پرداخت،{' '}
-                  {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار برای معرف ثبت می‌شود.
+                  {toPersianDigits(referralPricing.discountPercent)}٪ تخفیف ({formatPriceToman(referralPricing.discountAmountToman)}) روی این پکیج اعمال شد
+                  {(referralPricing.rewardAmountToman || 0) > 0 &&
+                  referralPricing.sourceType !== 'ADMIN_PROMO'
+                    ? ` و پس از تایید پرداخت، ${formatPriceToman(referralPricing.rewardAmountToman || 0)} اعتبار برای معرف ثبت می‌شود.`
+                    : '.'}
                 </p>
               </div>
             ) : canApplyModalReferral ? (
@@ -538,7 +569,12 @@ export const EasyCheckoutModal: React.FC<{
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#1E1B2E]">
                     <Gift className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
-                    <span>کد معرف دارید؟ (۵۰٪ تخفیف اولین پلن)</span>
+                    <span>
+                      {referralSettings.enabled &&
+                      isBusinessEligibleForReferralDiscount(targetBiz)
+                        ? `کد معرف یا تخفیف دارید؟ (${toPersianDigits(referralSettings.firstPlanDiscountPercent)}٪ تخفیف اولین پلن)`
+                        : 'کد تخفیف اختصاصی دارید؟'}
+                    </span>
                   </span>
                 </div>
                 <div className="flex items-center gap-2">

@@ -1265,6 +1265,40 @@ export const WorkshopClassroomModal: React.FC<WorkshopClassroomModalProps> = ({
                 )}
               </div>
 
+              {/* پیش‌نیازها و اطلاعات تکمیلی کلاس (به‌ویژه حضوری) */}
+              {liveWorkshop.academyConfig?.prerequisites ||
+              liveWorkshop.academyConfig?.modelNeeded ||
+              liveWorkshop.academyConfig?.cateringIncluded ||
+              liveWorkshop.academyConfig?.supportLabel ? (
+                <div className="rounded-2xl border border-[#E8EEF6] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/40 p-4 space-y-2 text-xs">
+                  <h3 className="font-black text-[#061138] dark:text-white">
+                    پیش‌نیازها و نکات شرکت در دوره
+                  </h3>
+                  {liveWorkshop.academyConfig.prerequisites ? (
+                    <p className="text-[#334155] dark:text-slate-300 leading-relaxed">
+                      {liveWorkshop.academyConfig.prerequisites}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2 pt-0.5 text-[11px] font-bold">
+                    {liveWorkshop.academyConfig.modelNeeded ? (
+                      <span className="text-amber-700 dark:text-amber-300">
+                        · نیازمند مدل زنده توسط هنرجو
+                      </span>
+                    ) : null}
+                    {liveWorkshop.academyConfig.cateringIncluded ? (
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        · همراه با پذیرایی
+                      </span>
+                    ) : null}
+                    {liveWorkshop.academyConfig.supportLabel ? (
+                      <span className="text-[#0057FF] dark:text-[#38BDF8]">
+                        · پشتیبانی: {liveWorkshop.academyConfig.supportLabel}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
               {/* چک‌لیست ابزار و متریال مورد نیاز */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">

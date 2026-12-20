@@ -15,6 +15,7 @@ import {
   X,
   ExternalLink,
   LogOut,
+  TicketPercent,
 } from 'lucide-react';
 
 import { TimetoLogo } from '../ui/TimetoLogo';
@@ -93,6 +94,13 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     shortLabel: 'اشتراک‌ها',
     category: 'مالی و رشد',
     icon: <Crown className="w-4 h-4 shrink-0" />,
+  },
+  {
+    to: '/admin/referrals',
+    label: 'کدهای تخفیف و معرفی',
+    shortLabel: 'کدهای تخفیف',
+    category: 'مالی و رشد',
+    icon: <TicketPercent className="w-4 h-4 shrink-0" />,
   },
   {
     to: '/admin/reports',

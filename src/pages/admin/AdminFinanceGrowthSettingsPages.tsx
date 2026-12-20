@@ -842,7 +842,7 @@ export const AdminSubscriptionsPage: React.FC = () => {
                         <span className="text-[11px] font-bold text-[#059669] block">
                           معرف: {biz.referredByName || 'ثبت‌شده'}
                           {biz.referredByCode ? ` (${biz.referredByCode})` : ''}
-                          {biz.referralDiscountRedeemed ? ' · استفاده‌شده' : ' · ۵۰٪ رزرو'}
+                          {biz.referralDiscountRedeemed ? ' · استفاده‌شده' : ' · کد ثبت‌شده'}
                         </span>
                       ) : null}
                     </div>
@@ -1343,7 +1343,10 @@ export const AdminSubscriptionsPage: React.FC = () => {
                       {o.referralCode || o.referrerName ? (
                         <span className="text-[11px] font-bold text-[#059669] block">
                           معرف: {o.referrerName || 'کد معرف'}{' '}
-                          {o.referralCode ? `(${o.referralCode})` : ''} · ۵۰٪ تخفیف
+                          {o.referralCode ? `(${o.referralCode})` : ''}
+                          {o.originalAmountToman && o.referralDiscountToman
+                            ? ` · ${toPersianDigits(Math.round((o.referralDiscountToman / o.originalAmountToman) * 100))}٪ تخفیف`
+                            : ' · دارای تخفیف'}
                         </span>
                       ) : null}
                       <span
@@ -2972,7 +2975,10 @@ export const AdminPaymentsPage: React.FC = () => {
                       {i.referralCode || i.referrerName ? (
                         <span className="text-[11px] font-bold text-[#059669] block">
                           کد معرف: {i.referralCode || '—'} · معرف:{' '}
-                          {i.referrerName || 'ثبت‌شده'} · ۵۰٪ تخفیف
+                          {i.referrerName || 'ثبت‌شده'}
+                          {i.originalAmountToman && i.referralDiscountToman
+                            ? ` · ${toPersianDigits(Math.round((i.referralDiscountToman / i.originalAmountToman) * 100))}٪ تخفیف`
+                            : ' · دارای تخفیف'}
                         </span>
                       ) : null}
                     </div>

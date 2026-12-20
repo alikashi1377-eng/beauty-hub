@@ -32,6 +32,7 @@ import {
   UserCheck,
   Users,
   Video,
+  X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
@@ -372,8 +373,24 @@ export const BusinessWorkshopsPage: React.FC = () => {
     }
   }, [biz?.id]);
 
+  const [isCustomCategory, setIsCustomCategory] = useState(false);
+  const [publishUnlockModalOpen, setPublishUnlockModalOpen] = useState(false);
+  const [publishUnlockReason, setPublishUnlockReason] = useState<
+    'publish' | 'copy_link' | 'registration_page'
+  >('publish');
+
   const accessSource = useMemo(() => getWorkshopsAccessSource(biz), [biz]);
   const addonUnlocked = accessSource !== 'LOCKED';
+  const hasPaidPublishAccess =
+    accessSource === 'PAID_ADDON' || accessSource === 'VIP_PLAN';
+  const canPublishLive = !isTestMode && hasPaidPublishAccess;
+
+  const openPublishUnlockGate = (
+    reason: 'publish' | 'copy_link' | 'registration_page'
+  ) => {
+    setPublishUnlockReason(reason);
+    setPublishUnlockModalOpen(true);
+  };
 
   const bizWorkshopOrders = useMemo(() => {
     if (!biz) return [];
@@ -431,8 +448,9 @@ export const BusinessWorkshopsPage: React.FC = () => {
   );
 
   const publishedCount = useMemo(
-    () => effectiveWorkshops.filter((w) => w.isPublished).length,
-    [effectiveWorkshops]
+    () =>
+      canPublishLive ? effectiveWorkshops.filter((w) => w.isPublished).length : 0,
+    [canPublishLive, effectiveWorkshops]
   );
 
   const enableTestMode = () => {
@@ -463,6 +481,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
   const openCreateModal = () => {
     setEditingWorkshopId(null);
+    setIsCustomCategory(false);
     setWizardStep(1);
     setActiveTimePicker(null);
     const todayJalali = getTodayJalaliString();
@@ -488,6 +507,10 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
   const openEditModal = (workshop: BusinessWorkshopItem) => {
     setEditingWorkshopId(workshop.id);
+    setIsCustomCategory(
+      Boolean(workshop.categoryLabel) &&
+        !WORKSHOP_CATEGORIES.includes(workshop.categoryLabel)
+    );
     setWizardStep(1);
     setActiveTimePicker(null);
     const parsedTime = parseTimeLabelToFields(workshop.timeLabel);
@@ -623,9 +646,10 @@ export const BusinessWorkshopsPage: React.FC = () => {
           ? priceNum
           : 0;
 
-    const composedTimeLabel = formState.isRecordedVideo
-      ? 'ویدیو ضبط‌شده (همیشه باز)'
-      : `${formState.startTime} تا ${formState.endTime}`;
+    const composedTimeLabel =
+      formState.mode !== 'IN_PERSON' && formState.isRecordedVideo
+        ? 'ویدیو ضبط‌شده (همیشه باز)'
+        : `${formState.startTime} تا ${formState.endTime}`;
     const composedDurationLabel =
       composeDurationLabel(
         formState.durationValue,
@@ -683,7 +707,12 @@ export const BusinessWorkshopsPage: React.FC = () => {
       showToast('عنوان دوره یا ورکشاپ را کامل وارد کنید.', 'warning');
       return;
     }
-    const payload = buildWorkshopPayloadFromForm(publishOverride);
+    const wantsPublish =
+      publishOverride !== undefined ? publishOverride : formState.isPublished;
+    const effectivePublish = canPublishLive ? wantsPublish : false;
+    const blockedByUnlockGate = wantsPublish && !canPublishLive;
+
+    const payload = buildWorkshopPayloadFromForm(effectivePublish);
     if (!payload) return;
 
     if (isTestMode) {
@@ -693,7 +722,17 @@ export const BusinessWorkshopsPage: React.FC = () => {
             w.id === editingWorkshopId ? { ...w, ...payload } : w
           )
         );
-        showToast('تغییرات دوره در حالت تست ذخیره شد ✓');
+        if (blockedByUnlockGate) {
+          showToast(
+            hasPaidPublishAccess
+              ? 'تغییرات در حالت تست ذخیره شد؛ برای انتشار واقعی از حالت تست خارج شوید.'
+              : 'پیش‌نویس دوره ذخیره شد؛ برای انتشار واقعی، افزونه یا پلن VIP را فعال کنید.',
+            'info'
+          );
+          openPublishUnlockGate('publish');
+        } else {
+          showToast('تغییرات دوره در حالت تست ذخیره شد ✓');
+        }
       } else {
         const createdDemo: BusinessWorkshopItem = {
           ...payload,
@@ -702,11 +741,17 @@ export const BusinessWorkshopsPage: React.FC = () => {
           createdAtMs: Date.now(),
         };
         setTestWorkshops((prev) => [createdDemo, ...prev]);
-        showToast(
-          payload.isPublished
-            ? 'دوره آزمایشی منتشر شد ✓'
-            : 'پیش‌نویس دوره آزمایشی ذخیره شد ✓'
-        );
+        if (blockedByUnlockGate) {
+          showToast(
+            hasPaidPublishAccess
+              ? 'دوره در حالت تست ذخیره شد؛ برای انتشار واقعی از حالت تست خارج شوید.'
+              : 'پیش‌نویس دوره آزمایشی ذخیره شد؛ برای انتشار و دریافت لینک، افزونه یا پلن VIP را فعال کنید.',
+            'info'
+          );
+          openPublishUnlockGate('publish');
+        } else {
+          showToast('پیش‌نویس دوره آزمایشی ذخیره شد ✓');
+        }
       }
       setEditorOpen(false);
       setEditingWorkshopId(null);
@@ -715,13 +760,28 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
     if (editingWorkshopId) {
       updateBusinessWorkshop(editingWorkshopId, payload);
-      showToast(
-        payload.isPublished
-          ? 'تغییرات دوره ذخیره و منتشر شد ✓'
-          : 'دوره به‌عنوان پیش‌نویس ذخیره شد ✓'
-      );
+      if (blockedByUnlockGate) {
+        showToast(
+          'پیش‌نویس دوره ذخیره شد؛ برای انتشار عمومی و دریافت لینک، افزونه یا پلن VIP را فعال کنید.',
+          'info'
+        );
+        openPublishUnlockGate('publish');
+      } else {
+        showToast(
+          payload.isPublished
+            ? 'تغییرات دوره ذخیره و منتشر شد ✓'
+            : 'دوره به‌عنوان پیش‌نویس ذخیره شد ✓'
+        );
+      }
     } else {
       addBusinessWorkshop(payload);
+      if (blockedByUnlockGate) {
+        showToast(
+          'پیش‌نویس دوره ذخیره شد؛ برای انتشار عمومی و دریافت لینک، افزونه یا پلن VIP را فعال کنید.',
+          'info'
+        );
+        openPublishUnlockGate('publish');
+      }
     }
     setEditorOpen(false);
     setEditingWorkshopId(null);
@@ -734,6 +794,10 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
   const handleCopyShareLink = async (workshop: BusinessWorkshopItem) => {
     if (!biz) return;
+    if (!canPublishLive) {
+      openPublishUnlockGate('copy_link');
+      return;
+    }
     const path = buildWorkshopDirectSharePath({
       businessSlug: biz.slug,
       businessType: biz.type,
@@ -1080,6 +1144,186 @@ export const BusinessWorkshopsPage: React.FC = () => {
     );
   }
 
+  const renderPublishUnlockModal = () => {
+    if (!publishUnlockModalOpen) return null;
+
+    const modalTitle = hasPaidPublishAccess
+      ? 'در حال مشاهده حالت تست هستید'
+      : publishUnlockReason === 'copy_link'
+        ? 'برای دریافت لینک ثبت‌نام، افزونه را فعال کنید'
+        : publishUnlockReason === 'registration_page'
+          ? 'برای فعال‌سازی صفحه ثبت‌نام، قفل را باز کنید'
+          : 'برای انتشار دوره، قفل افزونه را باز کنید';
+
+    return (
+      <div
+        data-testid="workshops-publish-unlock-modal"
+        className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-[#061138]/55 backdrop-blur-xs"
+        onClick={() => setPublishUnlockModalOpen(false)}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="workshops-unlock-modal-title"
+          className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                {hasPaidPublishAccess ? (
+                  <FlaskConical className="w-5 h-5" />
+                ) : (
+                  <Lock className="w-5 h-5" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <h2
+                  id="workshops-unlock-modal-title"
+                  className="text-sm sm:text-[15px] font-black text-[#061138] dark:text-white leading-snug"
+                >
+                  {modalTitle}
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  {hasPaidPublishAccess
+                    ? 'افزونه شما فعال است، اما برای انتشار واقعی و لینک معتبر باید از محیط تست خارج شوید.'
+                    : 'ساخت دوره و پیش‌نمایش هنرجو در حالت تست کامل است؛ برای انتشار عمومی و در دسترس قرار دادن لینک برای هنرجویان، یکی از دو مسیر زیر را انتخاب کنید.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPublishUnlockModalOpen(false)}
+              aria-label="بستن"
+              className="w-8 h-8 rounded-lg text-slate-400 hover:text-[#061138] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-5 space-y-4">
+            {hasPaidPublishAccess ? (
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPublishUnlockModalOpen(false);
+                    exitTestMode();
+                  }}
+                  className="w-full h-11 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>خروج از حالت تست و انتشار واقعی</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPublishUnlockModalOpen(false)}
+                  className="w-full h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold cursor-pointer hover:bg-slate-50"
+                >
+                  ادامه بررسی حالت تست
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 p-3.5 flex items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <span className="block text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
+                      افزونه دوره‌ها و ورکشاپ‌ها
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      انتشار نامحدود، لینک ثبت‌نام اختصاصی، کارمزد ۰٪
+                    </span>
+                  </div>
+                  <div className="text-left shrink-0 tabular-nums">
+                    <strong className="block text-base font-black text-[#061138] dark:text-white leading-none">
+                      {toPersianDigits(
+                        WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN.toLocaleString('en-US')
+                      )}
+                    </strong>
+                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                      تومان / ۳۰ روز
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    data-testid="modal-unlock-workshops-addon-btn"
+                    disabled={Boolean(pendingWorkshopsOrder) || isConnectingZibal}
+                    onClick={() => void handleDirectZibalPurchase()}
+                    className="w-full h-11 px-4 rounded-xl bg-[#0057FF] hover:bg-[#0044CC] disabled:bg-amber-500 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {isConnectingZibal ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <CreditCard className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {pendingWorkshopsOrder
+                        ? 'سفارش قبلی در دست بررسی است...'
+                        : isConnectingZibal
+                          ? 'در حال اتصال به درگاه زیبال...'
+                          : 'خرید افزونه و باز کردن قفل انتشار'}
+                    </span>
+                  </button>
+
+                  <Link
+                    to="/app/subscription?tab=plans"
+                    data-testid="modal-workshops-vip-plan-link"
+                    onClick={() => setPublishUnlockModalOpen(false)}
+                    className="w-full h-11 px-4 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100/80 dark:hover:bg-amber-950/50 text-[#061138] dark:text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Crown className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>تهیه پلن VIP (این افزونه رایگان است)</span>
+                    <ArrowLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </Link>
+                </div>
+
+                {zibalPaymentUrl ? (
+                  <div className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 p-3 space-y-2 text-xs">
+                    <p className="font-bold text-[#061138] dark:text-white">
+                      لینک پرداخت زیبال آماده شد؛ برای تکمیل خرید کلیک کنید:
+                    </p>
+                    <a
+                      href={zibalPaymentUrl}
+                      target="_top"
+                      rel="noopener noreferrer"
+                      className="w-full h-9 px-3 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white font-extrabold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>ورود به درگاه پرداخت زیبال</span>
+                    </a>
+                  </div>
+                ) : null}
+
+                {zibalError ? (
+                  <div className="rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 p-3 text-[11px] font-bold text-rose-700 dark:text-rose-300 leading-relaxed">
+                    {zibalError}
+                  </div>
+                ) : null}
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
+                  {isTestMode
+                    ? 'این بخش محیط آزمایشی است؛ پس از فعال‌سازی افزونه می‌توانید دوره خود را واقعی منتشر کنید.'
+                    : 'پیش‌نویس دوره شما ذخیره شده و بلافاصله بعد از فعال‌سازی آماده انتشار است.'}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setPublishUnlockModalOpen(false)}
+                  className="w-full h-9 rounded-lg text-[11px] font-bold text-slate-500 hover:text-[#061138] dark:hover:text-white cursor-pointer"
+                >
+                  فعلاً ادامه تست و بررسی
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   // حالت قفل‌شده (و غیرتست): صفحه خرید مستقیم زیبال + لینک مستقیم پلن VIP + حالت تست مدرس + راهنمای مدرس
   if (!addonUnlocked && !isTestMode) {
     return (
@@ -1315,10 +1559,15 @@ export const BusinessWorkshopsPage: React.FC = () => {
   // حالت صفحه اختصاصی ساخت / ویرایش دوره (بدون پاپ‌آپ) با نوار پیشرفت مینیمال ۴ مرحله‌ای
   if (editorOpen) {
     const progressWidth = `${wizardStep * 25}%`;
+    const isInPersonMode = formState.mode === 'IN_PERSON';
     const wizardStepsMeta = [
       { step: 1 as const, label: 'اطلاعات پایه', Icon: BookOpen },
       { step: 2 as const, label: 'شهریه', Icon: CreditCard },
-      { step: 3 as const, label: 'محتوای دوره', Icon: Video },
+      {
+        step: 3 as const,
+        label: isInPersonMode ? 'سرفصل و پیش‌نیاز' : 'محتوای دوره',
+        Icon: isInPersonMode ? BookOpen : Video,
+      },
       { step: 4 as const, label: 'انتشار نهایی', Icon: CheckCircle2 },
     ];
     const parsedPriceNum = parseNumericInput(formState.priceToman);
@@ -1466,47 +1715,163 @@ export const BusinessWorkshopsPage: React.FC = () => {
                 />
               </div>
 
-              {/* دسته‌بندی و شیوه برگزاری — دوتا در یک ردیف */}
-              <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5">
-                <div className="space-y-1.5 min-w-0">
+              {/* نوع برگزاری: حضوری / آنلاین / ترکیبی — واضح و یک‌کلیکی */}
+              <div className="space-y-2">
+                <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
+                  این دوره چطور برگزار می‌شود؟
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    {
+                      id: 'IN_PERSON' as WorkshopDeliveryMode,
+                      title: 'حضوری',
+                      sub: 'در سالن · بدون ویدیو',
+                      Icon: MapPin,
+                    },
+                    {
+                      id: 'ONLINE' as WorkshopDeliveryMode,
+                      title: 'آنلاین',
+                      sub: 'ویدیو یا کلاس زنده',
+                      Icon: Video,
+                    },
+                    {
+                      id: 'HYBRID' as WorkshopDeliveryMode,
+                      title: 'ترکیبی',
+                      sub: 'حضوری + آنلاین',
+                      Icon: Users,
+                    },
+                  ].map(({ id, title, sub, Icon }) => {
+                    const selected = formState.mode === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        data-testid={`workshop-mode-btn-${id}`}
+                        onClick={() => {
+                          setActiveTimePicker(null);
+                          setFormState((p) => ({
+                            ...p,
+                            mode: id,
+                            isRecordedVideo:
+                              id === 'IN_PERSON' ? false : p.isRecordedVideo,
+                          }));
+                        }}
+                        className={`rounded-xl border px-2 py-2.5 sm:px-3 text-center transition-colors cursor-pointer flex flex-col items-center gap-1 ${
+                          selected
+                            ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8]'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#0057FF]/50'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="text-[11px] sm:text-xs font-black leading-tight">
+                          {title}
+                        </span>
+                        <span className="text-[9.5px] sm:text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-tight hidden sm:block">
+                          {sub}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {formState.mode === 'IN_PERSON' ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    در حالت حضوری نیازی به آپلود ویدیو نیست؛ در مرحله بعد فقط سرفصل‌ها، پیش‌نیاز و وسایل لازم را وارد می‌کنید.
+                  </p>
+                ) : null}
+              </div>
+
+              {/* دسته‌بندی (با امکان ورود دستی) */}
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex items-center justify-between gap-1">
                   <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
                     دسته‌بندی
                   </label>
-                  <select
+                  {isCustomCategory ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCustomCategory(false);
+                        if (!WORKSHOP_CATEGORIES.includes(formState.category)) {
+                          setFormState((p) => ({
+                            ...p,
+                            category: WORKSHOP_CATEGORIES[0],
+                          }));
+                        }
+                      }}
+                      className="text-[10px] font-bold text-[#0057FF] hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      از لیست
+                    </button>
+                  ) : null}
+                </div>
+                {isCustomCategory ? (
+                  <input
+                    type="text"
+                    data-testid="workshop-category-custom-input"
                     value={formState.category}
                     onChange={(e) =>
                       setFormState((p) => ({ ...p, category: e.target.value }))
                     }
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 sm:px-3 py-2.5 text-[10px] sm:text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none truncate"
+                    placeholder="نام دسته‌بندی دلخواه..."
+                    className="w-full rounded-xl border border-[#0057FF]/60 dark:border-blue-500/60 bg-white dark:bg-slate-900 px-2.5 sm:px-3 py-2.5 text-[9.5px] sm:text-xs font-bold text-[#061138] dark:text-white placeholder:text-[9.5px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 focus:border-[#0057FF] focus:outline-none"
+                  />
+                ) : (
+                  <select
+                    data-testid="workshop-category-select"
+                    value={
+                      WORKSHOP_CATEGORIES.includes(formState.category)
+                        ? formState.category
+                        : '__CUSTOM__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === '__CUSTOM__') {
+                        setIsCustomCategory(true);
+                        setFormState((p) => ({
+                          ...p,
+                          category: WORKSHOP_CATEGORIES.includes(p.category)
+                            ? ''
+                            : p.category,
+                        }));
+                        return;
+                      }
+                      setFormState((p) => ({
+                        ...p,
+                        category: e.target.value,
+                      }));
+                    }}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-1.5 sm:px-3 py-2.5 text-[9.5px] sm:text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none truncate"
                   >
                     {WORKSHOP_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
                     ))}
+                    <option value="__CUSTOM__">سایر (ورود دستی)...</option>
                   </select>
-                </div>
+                )}
+              </div>
 
-                <div className="space-y-1.5 min-w-0">
-                  <label className="block text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300">
-                    شیوه برگزاری
+              {/* نشانی محل برگزاری در گام ۱ برای دوره‌های حضوری و ترکیبی */}
+              {formState.mode === 'IN_PERSON' || formState.mode === 'HYBRID' ? (
+                <div className="space-y-1.5">
+                  <label className="text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#0057FF]" />
+                    <span>محل برگزاری کلاس</span>
                   </label>
-                  <select
-                    value={formState.mode}
+                  <input
+                    type="text"
+                    value={formState.locationText}
                     onChange={(e) =>
                       setFormState((p) => ({
                         ...p,
-                        mode: e.target.value as WorkshopDeliveryMode,
+                        locationText: e.target.value,
                       }))
                     }
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 sm:px-3 py-2.5 text-[10px] sm:text-xs font-bold text-[#061138] dark:text-white focus:border-[#0057FF] focus:outline-none truncate"
-                  >
-                    <option value="HYBRID">حضوری + کلاس آنلاین</option>
-                    <option value="ONLINE">آنلاین (ویدیو / وبینار)</option>
-                    <option value="IN_PERSON">فقط حضوری</option>
-                  </select>
+                    placeholder="مثلاً اصفهان، خیابان نظر غربی، سالن..."
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-xs sm:text-sm font-bold text-[#061138] dark:text-white placeholder:text-[10px] sm:placeholder:text-xs placeholder:font-medium placeholder:text-slate-400 focus:border-[#0057FF] focus:outline-none"
+                  />
                 </div>
-              </div>
+              ) : null}
 
               {/* انتخاب تاریخ شروع با تقویم تعاملی شمسی (کلیک و انتخاب روی تقویم) */}
               <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
@@ -1533,28 +1898,30 @@ export const BusinessWorkshopsPage: React.FC = () => {
                     <span>ساعت برگزاری</span>
                   </label>
 
-                  <button
-                    type="button"
-                    data-testid="toggle-recorded-video-btn"
-                    onClick={() => {
-                      setActiveTimePicker(null);
-                      setFormState((p) => ({
-                        ...p,
-                        isRecordedVideo: !p.isRecordedVideo,
-                      }));
-                    }}
-                    className={`h-8 px-3 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      formState.isRecordedVideo
-                        ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8]'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#0057FF]'
-                    }`}
-                  >
-                    <Video className="w-3.5 h-3.5" />
-                    <span>ویدیو ضبط‌شده (همیشه باز)</span>
-                  </button>
+                  {formState.mode !== 'IN_PERSON' ? (
+                    <button
+                      type="button"
+                      data-testid="toggle-recorded-video-btn"
+                      onClick={() => {
+                        setActiveTimePicker(null);
+                        setFormState((p) => ({
+                          ...p,
+                          isRecordedVideo: !p.isRecordedVideo,
+                        }));
+                      }}
+                      className={`h-8 px-3 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        formState.isRecordedVideo
+                          ? 'border-[#0057FF] bg-[#EFF6FF] dark:bg-blue-950/60 text-[#0057FF] dark:text-[#38BDF8]'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#0057FF]'
+                      }`}
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                      <span>ویدیو ضبط‌شده (همیشه باز)</span>
+                    </button>
+                  ) : null}
                 </div>
 
-                {formState.isRecordedVideo ? (
+                {formState.mode !== 'IN_PERSON' && formState.isRecordedVideo ? (
                   <div className="rounded-xl border border-[#BFDBFE] dark:border-blue-900 bg-[#F0F7FF] dark:bg-blue-950/30 px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs">
                     <span className="font-bold text-[#061138] dark:text-white">
                       کلاس ضبط‌شده است و هنرجو در هر ساعتی می‌تواند ویدیوها را ببیند.
@@ -2128,10 +2495,11 @@ export const BusinessWorkshopsPage: React.FC = () => {
             </div>
           ) : null}
 
-          {/* گام ۳: محتوای دوره (سرفصل‌ها، ویدیوها، جزوه‌ها و وسایل مورد نیاز — بهینه برای موبایل) */}
+          {/* گام ۳: سرفصل‌ها، پیش‌نیاز و ابزار (یا ویدیو/جزوه برای آنلاین) */}
           {wizardStep === 3 ? (
             <WorkshopCourseContentBuilder
               config={formState.academyConfig}
+              mode={formState.mode}
               onChange={(nextCfg) =>
                 setFormState((p) => ({ ...p, academyConfig: nextCfg }))
               }
@@ -2187,14 +2555,42 @@ export const BusinessWorkshopsPage: React.FC = () => {
                     </span>
                   </div>
                   <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2.5 py-1.5">
-                    <span className="block text-[10px] text-slate-400">محتوای دوره</span>
+                    <span className="block text-[10px] text-slate-400">
+                      {isInPersonMode ? 'سرفصل‌ها' : 'محتوای دوره'}
+                    </span>
                     <span className="font-bold text-[#061138] dark:text-white">
-                      {totalContentLessonsCount === 0
-                        ? 'بدون جلسه (تکمیل بعدی)'
-                        : `${toPersianDigits(totalContentModulesCount)} فصل · ${toPersianDigits(totalContentLessonsCount)} جلسه`}
+                      {isInPersonMode
+                        ? totalContentModulesCount === 0
+                          ? 'حضوری (ثبت نشده)'
+                          : `${toPersianDigits(totalContentModulesCount)} سرفصل`
+                        : totalContentLessonsCount === 0
+                          ? 'بدون جلسه (تکمیل بعدی)'
+                          : `${toPersianDigits(totalContentModulesCount)} فصل · ${toPersianDigits(totalContentLessonsCount)} جلسه`}
                     </span>
                   </div>
                 </div>
+                {isInPersonMode &&
+                (formState.academyConfig.modelNeeded ||
+                  formState.academyConfig.cateringIncluded ||
+                  formState.academyConfig.prerequisites) ? (
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] font-bold text-slate-600 dark:text-slate-300 pt-0.5">
+                    {formState.academyConfig.prerequisites ? (
+                      <span className="truncate max-w-full">
+                        پیش‌نیاز: {formState.academyConfig.prerequisites}
+                      </span>
+                    ) : null}
+                    {formState.academyConfig.modelNeeded ? (
+                      <span className="text-amber-700 dark:text-amber-300">
+                        · مدل زنده لازم است
+                      </span>
+                    ) : null}
+                    {formState.academyConfig.cateringIncluded ? (
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        · همراه با پذیرایی
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2272,33 +2668,56 @@ export const BusinessWorkshopsPage: React.FC = () => {
                   </div>
                 </label>
 
-                <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={
-                      formState.academyConfig.singleDeviceLockEnabled !== false
-                    }
-                    onChange={(e) =>
-                      setFormState((p) => ({
-                        ...p,
-                        academyConfig: {
-                          ...p.academyConfig,
-                          singleDeviceLockEnabled: e.target.checked,
-                        },
-                      }))
-                    }
-                    className="mt-0.5 rounded border-slate-300 text-[#0057FF]"
-                  />
-                  <div>
-                    <span className="inline-flex items-center gap-1 text-xs font-bold text-[#061138] dark:text-white">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#0057FF]" />
-                      <span>قفل تک‌کاربره و واترمارک</span>
-                    </span>
-                    <span className="block text-[10px] text-slate-500 mt-0.5">
-                      جلوگیری از اشتراک‌گذاری اکانت بین چند نفر
-                    </span>
+                {isInPersonMode ? (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5">
+                    <label className="block text-xs font-bold text-[#061138] dark:text-white">
+                      پشتیبانی پس از کلاس <span className="font-normal text-slate-400">(اختیاری)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={formState.academyConfig.supportLabel || ''}
+                      onChange={(e) =>
+                        setFormState((p) => ({
+                          ...p,
+                          academyConfig: {
+                            ...p.academyConfig,
+                            supportLabel: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="مثلاً ۳۰ روز رفع اشکال در گروه تلگرام"
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-[#061138] dark:text-white placeholder:text-[10.5px] placeholder:text-slate-400 focus:border-[#0057FF] focus:outline-none"
+                    />
                   </div>
-                </label>
+                ) : (
+                  <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={
+                        formState.academyConfig.singleDeviceLockEnabled !== false
+                      }
+                      onChange={(e) =>
+                        setFormState((p) => ({
+                          ...p,
+                          academyConfig: {
+                            ...p.academyConfig,
+                            singleDeviceLockEnabled: e.target.checked,
+                          },
+                        }))
+                      }
+                      className="mt-0.5 rounded border-slate-300 text-[#0057FF]"
+                    />
+                    <div>
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-[#061138] dark:text-white">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#0057FF]" />
+                        <span>قفل تک‌کاربره و واترمارک</span>
+                      </span>
+                      <span className="block text-[10px] text-slate-500 mt-0.5">
+                        جلوگیری از اشتراک‌گذاری اکانت بین چند نفر
+                      </span>
+                    </div>
+                  </label>
+                )}
               </div>
             </div>
           ) : null}
@@ -2357,17 +2776,35 @@ export const BusinessWorkshopsPage: React.FC = () => {
                   <span>ذخیره پیش‌نویس</span>
                 </button>
 
-                <button
-                  type="submit"
-                  data-testid="workshop-save-submit-btn"
-                  className="h-11 px-3 sm:px-5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
-                >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>
-                    {editingWorkshopId ? 'ذخیره و انتشار' : 'ثبت و انتشار نهایی'}
-                  </span>
-                </button>
+                {canPublishLive ? (
+                  <button
+                    type="submit"
+                    data-testid="workshop-save-submit-btn"
+                    className="h-11 px-3 sm:px-5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      {editingWorkshopId ? 'ذخیره و انتشار' : 'ثبت و انتشار نهایی'}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="workshop-save-submit-locked-btn"
+                    onClick={() => commitSaveWorkshop(true)}
+                    className="h-11 px-3 sm:px-5 rounded-xl bg-[#061138] hover:bg-[#0b1b56] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>انتشار و دریافت لینک</span>
+                  </button>
+                )}
               </div>
+
+              {!canPublishLive && !hasPaidPublishAccess ? (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                  برای انتشار عمومی دوره و در اختیار گذاشتن لینک برای هنرجویان، فعال‌سازی افزونه یا پلن VIP لازم است.
+                </p>
+              ) : null}
 
               <button
                 type="button"
@@ -2421,6 +2858,8 @@ export const BusinessWorkshopsPage: React.FC = () => {
           }}
           onNotify={showToast}
         />
+
+        {renderPublishUnlockModal()}
       </div>
     );
   }
@@ -2431,26 +2870,80 @@ export const BusinessWorkshopsPage: React.FC = () => {
       data-testid="workshops-unlocked-workspace"
       className="space-y-4 max-w-5xl mx-auto"
     >
-      {/* نوار هشدار حالت تست مدرس */}
+      {/* نوار هشدار حالت تست مدرس یا دوره هدیه ۷ روزه */}
       {isTestMode ? (
         <div
           data-testid="workshops-test-mode-banner"
-          className="rounded-2xl border border-[#BFDBFE] dark:border-blue-900 bg-[#EFF6FF] dark:bg-blue-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+          className="rounded-2xl border border-[#BFDBFE] dark:border-blue-900 bg-[#EFF6FF] dark:bg-blue-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs"
         >
-          <div className="flex items-center gap-2 text-[#061138] dark:text-white">
+          <div className="flex items-center gap-2 text-[#061138] dark:text-white min-w-0">
             <FlaskConical className="w-4 h-4 text-[#0057FF] shrink-0" />
-            <span className="font-bold">
-              حالت تست مدرس فعال است — داده‌های این بخش آزمایشی بوده و روی حساب واقعی ذخیره نمی‌شوند.
+            <span className="font-bold leading-relaxed">
+              حالت تست فعال است — همه مراحل ساخت و نمای هنرجو باز است؛ انتشار و لینک ثبت‌نام پس از فعال‌سازی افزونه یا پلن VIP باز می‌شود.
             </span>
           </div>
-          <button
-            type="button"
-            data-testid="exit-workshop-test-mode-btn"
-            onClick={exitTestMode}
-            className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#061138] dark:text-white text-[11px] font-extrabold cursor-pointer hover:bg-slate-50"
-          >
-            خروج از حالت تست
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!hasPaidPublishAccess ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="test-banner-unlock-addon-btn"
+                  onClick={() => openPublishUnlockGate('publish')}
+                  className="h-8 px-3 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>خرید افزونه</span>
+                </button>
+                <Link
+                  to="/app/subscription?tab=plans"
+                  data-testid="test-banner-vip-link"
+                  className="h-8 px-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 text-[#061138] dark:text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Crown className="w-3 h-3 text-amber-500 shrink-0" />
+                  <span>پلن VIP</span>
+                </Link>
+              </>
+            ) : null}
+            <button
+              type="button"
+              data-testid="exit-workshop-test-mode-btn"
+              onClick={exitTestMode}
+              className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#061138] dark:text-white text-[11px] font-extrabold cursor-pointer hover:bg-slate-50 whitespace-nowrap"
+            >
+              خروج از حالت تست
+            </button>
+          </div>
+        </div>
+      ) : accessSource === 'FREE_TRIAL' ? (
+        <div
+          data-testid="workshops-trial-publish-banner"
+          className="rounded-2xl border border-[#BFDBFE] dark:border-blue-900 bg-[#EFF6FF] dark:bg-blue-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+        >
+          <div className="flex items-center gap-2 text-[#061138] dark:text-white min-w-0">
+            <FlaskConical className="w-4 h-4 text-[#0057FF] shrink-0" />
+            <span className="font-bold leading-relaxed">
+              در دوره هدیه ۷ روزه می‌توانید دوره بسازید و پیش‌نمایش هنرجو را تست کنید؛ برای انتشار عمومی و دریافت لینک ثبت‌نام، افزونه یا پلن VIP را فعال کنید.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="trial-banner-unlock-addon-btn"
+              onClick={() => openPublishUnlockGate('publish')}
+              className="h-8 px-3 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Lock className="w-3 h-3 shrink-0" />
+              <span>خرید افزونه</span>
+            </button>
+            <Link
+              to="/app/subscription?tab=plans"
+              data-testid="trial-banner-vip-link"
+              className="h-8 px-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 text-[#061138] dark:text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Crown className="w-3 h-3 text-amber-500 shrink-0" />
+              <span>پلن VIP</span>
+            </Link>
+          </div>
         </div>
       ) : null}
 
@@ -2468,7 +2961,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
                 </h1>
                 {isTestMode ? (
                   <span className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
-                    · محیط آزمایشی مدرس
+                    · محیط آزمایشی (انتشار قفل است)
                   </span>
                 ) : accessSource === 'VIP_PLAN' ? (
                   <span className="text-[11px] font-bold text-[#6D28D9] dark:text-violet-400 inline-flex items-center gap-1">
@@ -2477,7 +2970,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
                   </span>
                 ) : accessSource === 'FREE_TRIAL' ? (
                   <span className="text-[11px] font-bold text-[#0057FF] dark:text-[#38BDF8]">
-                    · باز در دوره هدیه ۷ روزه
+                    · تست در دوره هدیه (انتشار قفل است)
                   </span>
                 ) : (
                   <span className="text-[11px] font-bold text-[#059669] dark:text-emerald-400 tabular-nums">
@@ -2701,12 +3194,20 @@ export const BusinessWorkshopsPage: React.FC = () => {
                               <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap text-[11px]">
                                 <span
                                   className={`font-extrabold ${
-                                    w.isPublished
+                                    canPublishLive && w.isPublished
                                       ? 'text-[#059669] dark:text-emerald-400'
-                                      : 'text-slate-500 dark:text-slate-400'
+                                      : !canPublishLive
+                                        ? 'text-amber-700 dark:text-amber-400'
+                                        : 'text-slate-500 dark:text-slate-400'
                                   }`}
                                 >
-                                  {w.isPublished ? 'منتشرشده در ویترین' : 'پیش‌نویس'}
+                                  {!canPublishLive
+                                    ? isTestMode
+                                      ? 'پیش‌نویس آزمایشی (قفل انتشار)'
+                                      : 'پیش‌نویس (نیاز به فعال‌سازی)'
+                                    : w.isPublished
+                                      ? 'منتشرشده در ویترین'
+                                      : 'پیش‌نویس'}
                                 </span>
                                 <span className="text-slate-300 dark:text-slate-600">·</span>
                                 <span className="font-semibold text-slate-500 dark:text-slate-400">
@@ -2848,21 +3349,33 @@ export const BusinessWorkshopsPage: React.FC = () => {
                           <span>نمای هنرجو</span>
                         </button>
 
-                        <button
-                          type="button"
-                          data-testid={`copy-workshop-link-${w.id}`}
-                          onClick={() => void handleCopyShareLink(w)}
-                          className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-[#EFF6FF] dark:bg-blue-950/50 hover:bg-[#DBEAFE] dark:hover:bg-blue-950/80 text-[#0057FF] dark:text-[#38BDF8] text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
-                        >
-                          {copiedId === w.id ? (
-                            <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5 shrink-0" />
-                          )}
-                          <span>
-                            {copiedId === w.id ? 'کپی شد' : 'کپی لینک'}
-                          </span>
-                        </button>
+                        {canPublishLive ? (
+                          <button
+                            type="button"
+                            data-testid={`copy-workshop-link-${w.id}`}
+                            onClick={() => void handleCopyShareLink(w)}
+                            className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-[#EFF6FF] dark:bg-blue-950/50 hover:bg-[#DBEAFE] dark:hover:bg-blue-950/80 text-[#0057FF] dark:text-[#38BDF8] text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                          >
+                            {copiedId === w.id ? (
+                              <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {copiedId === w.id ? 'کپی شد' : 'کپی لینک'}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid={`unlock-publish-workshop-link-${w.id}`}
+                            onClick={() => openPublishUnlockGate('copy_link')}
+                            className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 hover:bg-amber-100/80 text-[#061138] dark:text-amber-200 text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>انتشار و لینک</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -2935,7 +3448,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          {!isTestMode ? (
+                          {canPublishLive ? (
                             <Link
                               to={directPath}
                               className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#061138] dark:text-white text-[11px] font-bold inline-flex items-center gap-1"
@@ -2943,7 +3456,18 @@ export const BusinessWorkshopsPage: React.FC = () => {
                               <ExternalLink className="w-3.5 h-3.5" />
                               <span>صفحه ثبت‌نام</span>
                             </Link>
-                          ) : null}
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openPublishUnlockGate('registration_page')
+                              }
+                              className="h-8 px-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/30 hover:bg-amber-100/70 text-[#061138] dark:text-amber-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Lock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                              <span>صفحه ثبت‌نام</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -2962,26 +3486,31 @@ export const BusinessWorkshopsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              if (isTestMode) {
-                                setTestWorkshops((prev) =>
-                                  prev.map((item) =>
-                                    item.id === w.id
-                                      ? { ...item, isPublished: !w.isPublished }
-                                      : item
-                                  )
-                                );
-                              } else {
-                                updateBusinessWorkshop(w.id, {
-                                  isPublished: !w.isPublished,
-                                });
+                              if (!canPublishLive) {
+                                if (!isTestMode && w.isPublished) {
+                                  updateBusinessWorkshop(w.id, {
+                                    isPublished: false,
+                                  });
+                                  return;
+                                }
+                                openPublishUnlockGate('publish');
+                                return;
                               }
+                              updateBusinessWorkshop(w.id, {
+                                isPublished: !w.isPublished,
+                              });
                             }}
                             className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
-                            {w.isPublished ? (
+                            {canPublishLive && w.isPublished ? (
                               <>
                                 <EyeOff className="w-3.5 h-3.5" />
                                 <span>تبدیل به پیش‌نویس</span>
+                              </>
+                            ) : !canPublishLive ? (
+                              <>
+                                <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                <span>انتشار در ویترین</span>
                               </>
                             ) : (
                               <>
@@ -3041,7 +3570,9 @@ export const BusinessWorkshopsPage: React.FC = () => {
 
           {filteredRegistrations.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              هنوز هنرجویی ثبت‌نام نکرده است. لینک ثبت‌نام دوره را کپی و منتشر کنید.
+              {canPublishLive
+                ? 'هنوز هنرجویی ثبت‌نام نکرده است. لینک ثبت‌نام دوره را کپی و منتشر کنید.'
+                : 'هنوز هنرجویی ثبت‌نام نکرده است. برای انتشار دوره و دریافت لینک ثبت‌نام، افزونه یا پلن VIP را فعال کنید.'}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -3219,6 +3750,8 @@ export const BusinessWorkshopsPage: React.FC = () => {
         }}
         onNotify={showToast}
       />
+
+      {renderPublishUnlockModal()}
     </div>
   );
 };

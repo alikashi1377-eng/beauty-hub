@@ -97,11 +97,17 @@ import {
   resolveReferralCodeInDb,
   resolveSubscriptionCheckoutPricingInDb,
   reviewWorkshopHomeworkInDb,
+  deleteOrDeactivateAdminPromoCodeInDb,
+  getAdminReferralsOverviewInDb,
+  getPublicReferralSettingsInDb,
   saveAppointmentPaymentMetaInDb,
+  saveReferralSettingsInDb,
   saveServiceExtendedMetaEntry,
   saveSharedPlatformStateInDb,
   softDeleteServiceInDb,
   submitWorkshopHomeworkInDb,
+  upsertAdminPromoCodeInDb,
+  updateReferralRedemptionPayoutInDb,
   syncRegisteredAccountsInDb,
   toggleFavoriteBusinessInDb,
   toggleWorkshopStudentProgressInDb,
@@ -2575,6 +2581,46 @@ export function createApiV1Router(
           }
         }
 
+        if (status === 'COMPLETED' && req.body?.inPersonSettled === true) {
+          try {
+            const aptLookup = await pool.query(
+              `
+              SELECT COALESCE(legacy_demo_id, id::text) AS ext_id, reference_code
+              FROM appointments
+              WHERE id::text = $1 OR legacy_demo_id = $1 OR reference_code = $1
+              LIMIT 1
+              `,
+              [req.params.id]
+            );
+            const metaKeys = [req.params.id];
+            if (aptLookup.rows[0]?.ext_id) metaKeys.push(String(aptLookup.rows[0].ext_id));
+            if (aptLookup.rows[0]?.reference_code) {
+              metaKeys.push(String(aptLookup.rows[0].reference_code));
+            }
+            const settledAmountRaw = Number(req.body?.inPersonSettledAmountToman);
+            const finalPriceRaw = Number(req.body?.priceToman);
+            const settledAtJalali =
+              typeof req.body?.inPersonSettledAtJalali === 'string' &&
+              req.body.inPersonSettledAtJalali.trim()
+                ? req.body.inPersonSettledAtJalali.trim()
+                : undefined;
+            await saveAppointmentPaymentMetaInDb(pool, metaKeys, {
+              inPersonSettled: true,
+              ...(Number.isFinite(settledAmountRaw) && settledAmountRaw >= 0
+                ? { inPersonSettledAmountToman: Math.round(settledAmountRaw) }
+                : {}),
+              ...(settledAtJalali
+                ? { inPersonSettledAtJalali: settledAtJalali }
+                : {}),
+              ...(Number.isFinite(finalPriceRaw) && finalPriceRaw > 0
+                ? { priceToman: Math.round(finalPriceRaw) }
+                : {}),
+            });
+          } catch {
+            // ignore in minimal mock tests
+          }
+        }
+
         // ارسال پیامک اطلاع‌رسانی تایید یا رد/لغو نوبت به مشتری صرفاً پس از تعیین وضعیت توسط صاحب سالن
         if (status === 'CONFIRMED' || status === 'CANCELLED') {
           void dispatchCustomerAppointmentStatusSms({
@@ -4620,6 +4666,18 @@ export function createApiV1Router(
             cancellationPenaltyToman: savedMeta.cancellationPenaltyToman,
             cancelledByRole: savedMeta.cancelledByRole,
             cancelledAtJalali: savedMeta.cancelledAtJalali,
+            ...(savedMeta.inPersonSettled === true
+              ? { inPersonSettled: true }
+              : {}),
+            ...(typeof savedMeta.inPersonSettledAmountToman === 'number'
+              ? {
+                  inPersonSettledAmountToman:
+                    savedMeta.inPersonSettledAmountToman,
+                }
+              : {}),
+            ...(savedMeta.inPersonSettledAtJalali
+              ? { inPersonSettledAtJalali: savedMeta.inPersonSettledAtJalali }
+              : {}),
             status: String(r.status),
             notes: r.notes ? String(r.notes) : undefined,
           };
@@ -4712,6 +4770,7 @@ export function createApiV1Router(
               String(rr.referrerEntityId || ''),
             ])
           ),
+          referralSettings: data.referralSettings,
         },
       });
     } catch (err) {
@@ -6898,11 +6957,17 @@ export function createApiV1Router(
           ? req.body.currentUserName.trim()
           : undefined);
 
+      const planId =
+        typeof req.body?.planId === 'string'
+          ? req.body.planId.trim()
+          : undefined;
+
       const result = await resolveReferralCodeInDb(pool, {
         code,
         currentBusinessId,
         currentUserPhone,
         currentUserName,
+        planId,
         includePhone: false,
       });
       res.status(200).json({ ok: true, mode: 'real', result });
@@ -6910,6 +6975,194 @@ export function createApiV1Router(
       handleRealModeRouteError(res, err);
     }
   });
+
+  /**
+   * دریافت عمومی تنظیمات فعال برنامه معرفی (بدون اطلاعات حساس)
+   */
+  router.get('/referrals/settings', async (_req: Request, res: Response) => {
+    const { mode, pool } = await resolvePoolOrFail(res);
+    if (mode === 'mock' || !pool) {
+      res.status(200).json({ ok: true, mode: 'mock', settings: null });
+      return;
+    }
+    try {
+      const settings = await getPublicReferralSettingsInDb(pool);
+      res.status(200).json({ ok: true, mode: 'real', settings });
+    } catch (err) {
+      handleRealModeRouteError(res, err);
+    }
+  });
+
+  /**
+   * پنل مدیریت کلان: مدیریت قوانین معرفی سراسری، کدهای تخفیف اختصاصی و گزارش پورسانت‌ها
+   */
+  router.get(
+    '/admin/referrals/overview',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (_req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock' || !pool) {
+        res.status(200).json({ ok: true, mode: 'mock', settings: null, promoCodes: [], redemptions: [] });
+        return;
+      }
+      try {
+        const overview = await getAdminReferralsOverviewInDb(pool);
+        res.status(200).json({ ok: true, mode: 'real', ...overview });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.put(
+    '/admin/referrals/settings',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock' || !pool) {
+        res.status(200).json({ ok: true, mode: 'mock', settings: req.body });
+        return;
+      }
+      try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const settings = await saveReferralSettingsInDb(
+          pool,
+          {
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : true,
+            firstPlanDiscountPercent: Number(body.firstPlanDiscountPercent),
+            referrerRewardToman: Number(body.referrerRewardToman),
+            maxDiscountToman:
+              body.maxDiscountToman === null || body.maxDiscountToman === ''
+                ? null
+                : Number(body.maxDiscountToman),
+            helperNote:
+              typeof body.helperNote === 'string' ? body.helperNote : '',
+          },
+          req.authUser?.fullName || 'مدیر کل سامانه'
+        );
+        res.status(200).json({ ok: true, mode: 'real', settings });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/referrals/promo-codes',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock' || !pool) {
+        res.status(201).json({ ok: true, mode: 'mock', item: req.body });
+        return;
+      }
+      try {
+        const item = await upsertAdminPromoCodeInDb(pool, req.body || {});
+        res.status(201).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'PROMO_CODE_ALREADY_EXISTS') {
+          res.status(409).json({
+            ok: false,
+            errorCode: msg,
+            message: 'این کد تخفیف قبلاً ثبت شده است؛ لطفاً کد یکتای دیگری وارد کنید.',
+          });
+          return;
+        }
+        if (
+          msg === 'INVALID_PROMO_CODE' ||
+          msg === 'INVALID_PROMO_TITLE' ||
+          msg === 'INVALID_PROMO_DISCOUNT'
+        ) {
+          res.status(400).json({
+            ok: false,
+            errorCode: msg,
+            message: 'اطلاعات کد تخفیف کامل یا معتبر نیست (کد ۳ تا ۲۴ کاراکتر، عنوان و مقدار تخفیف مثبت الزامی است).',
+          });
+          return;
+        }
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/referrals/promo-codes/:id',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock' || !pool) {
+        res.status(200).json({ ok: true, mode: 'mock', item: { ...(req.body || {}), id: req.params.id } });
+        return;
+      }
+      try {
+        const item = await upsertAdminPromoCodeInDb(pool, {
+          ...(req.body || {}),
+          id: req.params.id,
+        });
+        res.status(200).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'PROMO_CODE_ALREADY_EXISTS') {
+          res.status(409).json({
+            ok: false,
+            errorCode: msg,
+            message: 'این کد تخفیف قبلاً ثبت شده است.',
+          });
+          return;
+        }
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.delete(
+    '/admin/referrals/promo-codes/:id',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock' || !pool) {
+        res.status(200).json({ ok: true, mode: 'mock', softDisabled: false, promoCodes: [] });
+        return;
+      }
+      try {
+        const out = await deleteOrDeactivateAdminPromoCodeInDb(pool, req.params.id);
+        res.status(200).json({ ok: true, mode: 'real', ...out });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/referrals/redemptions/:id/payout',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock' || !pool) {
+        res.status(200).json({ ok: true, mode: 'mock', item: null });
+        return;
+      }
+      try {
+        const item = await updateReferralRedemptionPayoutInDb(pool, req.params.id, {
+          payoutStatus: req.body?.payoutStatus === 'PAID' ? 'PAID' : 'PENDING',
+          payoutNote:
+            typeof req.body?.payoutNote === 'string'
+              ? req.body.payoutNote
+              : undefined,
+        });
+        res.status(200).json({ ok: true, mode: 'real', item });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
 
   // ============================================================================
   // پیشنهاد ساعت‌های خالی با مهلت انقضا (Flash Slot Offers)

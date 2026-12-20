@@ -65,7 +65,6 @@ import {
 } from '../../utils/formatters';
 import {
   normalizeReferralCodeInput,
-  REFERRER_REWARD_TOMAN,
 } from '../../utils/referralEngine';
 import {
   disableCustomerBrowserNotifications,
@@ -1488,7 +1487,8 @@ export const CustomerMinimalTransactionsPage: React.FC = () => {
  */
 export const CustomerMinimalReferralPage: React.FC = () => {
   useCustomerTheme();
-  const { authUser, referralRedemptions, showToast } = usePrototypeData();
+  const { authUser, referralRedemptions, referralSettings, showToast } =
+    usePrototypeData();
   const [copied, setCopied] = useState(false);
 
   const referralCode = useMemo(
@@ -1513,7 +1513,9 @@ export const CustomerMinimalReferralPage: React.FC = () => {
     0
   );
 
-  const shareText = `سلام! برای نوبت‌دهی آنلاین، تایم تو رو امتحان کن. با کد معرف من ${toPersianDigits(referralCode)} ثبت‌نام کن تا ماه اول اشتراک تایم تو نیم‌بها بشه:\ntimeto24.ir/r/${referralCode}`;
+  const liveDiscountPct = referralSettings.firstPlanDiscountPercent;
+  const liveRewardToman = referralSettings.referrerRewardToman;
+  const shareText = `سلام! برای نوبت‌دهی آنلاین، تایم تو رو امتحان کن. با کد معرف من ${toPersianDigits(referralCode)} ثبت‌نام کن تا ماه اول اشتراک تایم تو با ${toPersianDigits(liveDiscountPct)}٪ تخفیف محاسبه بشه:\ntimeto24.ir/r/${referralCode}`;
 
   const handleCopyText = () => {
     try {
@@ -1607,12 +1609,23 @@ export const CustomerMinimalReferralPage: React.FC = () => {
 
           {/* جوایز معرفی */}
           <div className="space-y-2 pt-1 text-[11px] font-bold">
-            <div className="px-3.5 py-2.5 rounded-[12px] bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-200">
-              برای آن‌ها: ماه اول اشتراک تایم تو نیم‌بها (۵۰٪ تخفیف)
-            </div>
-            <div className="px-3.5 py-2.5 rounded-[12px] bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-200 tabular-nums">
-              برای شما: {formatPriceToman(REFERRER_REWARD_TOMAN)} اعتبار کیف پول پس از خرید اولین پلن توسط کسب‌وکار معرفی‌شده
-            </div>
+            {referralSettings.enabled ? (
+              <>
+                <div className="px-3.5 py-2.5 rounded-[12px] bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-200 tabular-nums">
+                  برای آن‌ها: {toPersianDigits(liveDiscountPct)}٪ تخفیف روی ماه اول اشتراک تایم تو
+                  {referralSettings.maxDiscountToman
+                    ? ` (تا سقف ${formatPriceToman(referralSettings.maxDiscountToman)})`
+                    : ''}
+                </div>
+                <div className="px-3.5 py-2.5 rounded-[12px] bg-[#F3F6FC] dark:bg-slate-800 text-[#061138] dark:text-slate-200 tabular-nums">
+                  برای شما: {formatPriceToman(liveRewardToman)} اعتبار کیف پول پس از خرید اولین پلن توسط کسب‌وکار معرفی‌شده
+                </div>
+              </>
+            ) : (
+              <div className="px-3.5 py-2.5 rounded-[12px] bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 text-amber-800 dark:text-amber-300">
+                برنامه معرفی در حال حاضر به‌صورت موقت متوقف شده است.
+              </div>
+            )}
           </div>
 
           {myEarnedReferrals.length > 0 ? (

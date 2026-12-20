@@ -1671,10 +1671,34 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
     });
   }, [appointments, authUser, bookingDraft, localBookedIds]);
 
+  const tabCounts = useMemo(() => {
+    const counts: Record<CustomerBookingsTab, number> = {
+      active: 0,
+      completed: 0,
+      cancelled: 0,
+    };
+    for (const apt of myAppointments) {
+      const tab = classifyCustomerAppointmentTab(apt.status, {
+        inPersonSettled: apt.inPersonSettled,
+        dateJalali: apt.dateJalali,
+        timeSlot: apt.timeSlot,
+        durationMinutes: apt.durationMinutes,
+      });
+      counts[tab] += 1;
+    }
+    return counts;
+  }, [myAppointments]);
+
   const filteredAppointments = useMemo(
     () =>
       myAppointments.filter(
-        (apt) => classifyCustomerAppointmentTab(apt.status) === activeTab
+        (apt) =>
+          classifyCustomerAppointmentTab(apt.status, {
+            inPersonSettled: apt.inPersonSettled,
+            dateJalali: apt.dateJalali,
+            timeSlot: apt.timeSlot,
+            durationMinutes: apt.durationMinutes,
+          }) === activeTab
       ),
     [myAppointments, activeTab]
   );
@@ -1851,13 +1875,16 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                     aria-selected={isSelected}
                     onClick={() => setActiveTab(tab.id)}
                     data-testid={`customer-bookings-tab-${tab.id}`}
-                    className={`min-h-[40px] py-2 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer ${
+                    className={`min-h-[40px] py-2 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer tabular-nums ${
                       isSelected
                         ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
                         : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
                     }`}
                   >
                     {tab.label}
+                    {tabCounts[tab.id] > 0
+                      ? ` (${toPersianDigits(tabCounts[tab.id])})`
+                      : ''}
                   </button>
                 );
               })}
@@ -1910,11 +1937,22 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                       colorClass: 'text-[#64748B] dark:text-slate-400',
                     },
                   };
+                  const resolvedTab = classifyCustomerAppointmentTab(
+                    apt.status,
+                    {
+                      inPersonSettled: apt.inPersonSettled,
+                      dateJalali: apt.dateJalali,
+                      timeSlot: apt.timeSlot,
+                      durationMinutes: apt.durationMinutes,
+                    }
+                  );
                   const currentStatusMeta =
-                    statusMeta[apt.status] ?? {
-                      label: String(apt.status),
-                      colorClass: 'text-[#0057FF] dark:text-[#38BDF8]',
-                    };
+                    resolvedTab === 'completed'
+                      ? statusMeta[AppointmentStatus.Completed]
+                      : (statusMeta[apt.status] ?? {
+                          label: String(apt.status),
+                          colorClass: 'text-[#0057FF] dark:text-[#38BDF8]',
+                        });
                   return (
                     <article
                       key={apt.id}

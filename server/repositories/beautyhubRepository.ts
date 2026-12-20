@@ -25,9 +25,15 @@ import {
   BusinessOrderPurpose,
 } from '../../src/utils/panelBusinessLogic';
 import {
+  AdminPromoCodeItem,
   AdminUserRecord,
   AffiliationSettlementMode,
   AffiliationStatus,
+  PromoCommissionType,
+  PromoDiscountType,
+  ReferralOwnerType,
+  ReferralRedemptionItem,
+  ReferralSettingsConfig,
   AppointmentItem,
   AppointmentStatus,
   ApprovalStatus,
@@ -79,11 +85,17 @@ import {
   TIMETO_MONTHLY_PACKAGES,
 } from '../../src/utils/financialEngine';
 import {
+  computeCommissionAmountToman,
+  DEFAULT_REFERRAL_SETTINGS,
+  evaluateAdminPromoCode,
   isBusinessEligibleForReferralDiscount,
+  normalizePlanShortId,
   normalizeReferralCodeInput,
   REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT,
   REFERRER_REWARD_TOMAN,
+  resolvePromoCodeUsageCount,
   resolveReferralCodeOwner,
+  sanitizeReferralSettings,
   type ReferralResolutionResult,
   type ResolvedReferralOwner,
 } from '../../src/utils/referralEngine';
@@ -1292,6 +1304,10 @@ async function ensureRegisteredOwnerBusinessesInDb(
             ? (item as Record<string, unknown>).freeTrialStartedAtMs
             : Date.now(),
         freeTrialDurationDays: 7,
+        ...(item.workingHoursConfigured === true &&
+        String(item.address || '').trim().length > 0
+          ? { workingHoursConfigured: true }
+          : {}),
         isSampleShowcase: false,
       };
       await client.query(
@@ -1748,6 +1764,8 @@ const SHARED_PLATFORM_STATE_KEYS = {
   platformBusinessNotices: 'platform_business_notices_v1',
   paymentOrders: 'platform_payment_orders_v1',
   referralRedemptions: 'platform_referral_redemptions_v1',
+  referralSettings: 'platform_referral_settings_v1',
+  adminPromoCodes: 'platform_admin_promo_codes_v1',
   zibalOrders: 'zibal_gateway_orders_v1',
   appointmentPaymentMeta: 'appointment_payment_meta_v1',
   flashSlotOffers: 'platform_flash_slot_offers_v1',
@@ -1768,6 +1786,9 @@ export interface AppointmentPaymentMetaRecord {
   cancellationPenaltyToman?: number;
   cancelledByRole?: 'CUSTOMER' | 'BUSINESS_OWNER';
   cancelledAtJalali?: string;
+  inPersonSettled?: boolean;
+  inPersonSettledAmountToman?: number;
+  inPersonSettledAtJalali?: string;
   hostBusinessId?: string;
   hostBusinessName?: string;
   affiliationId?: string;
@@ -2298,6 +2319,23 @@ export async function saveAppointmentPaymentMetaInDb(
       ...(meta.cancelledAtJalali
         ? { cancelledAtJalali: String(meta.cancelledAtJalali).trim() }
         : {}),
+      ...(meta.inPersonSettled === true ? { inPersonSettled: true } : {}),
+      ...(typeof meta.inPersonSettledAmountToman === 'number' &&
+      Number.isFinite(meta.inPersonSettledAmountToman)
+        ? {
+            inPersonSettledAmountToman: Math.max(
+              0,
+              Math.round(meta.inPersonSettledAmountToman)
+            ),
+          }
+        : {}),
+      ...(meta.inPersonSettledAtJalali
+        ? {
+            inPersonSettledAtJalali: String(
+              meta.inPersonSettledAtJalali
+            ).trim(),
+          }
+        : {}),
       ...(meta.hostBusinessId
         ? { hostBusinessId: String(meta.hostBusinessId).trim() }
         : {}),
@@ -2358,6 +2396,8 @@ export async function getSharedPlatformState(
   platformBusinessNotices?: Array<Record<string, unknown>>;
   paymentOrders?: Array<Record<string, unknown>>;
   referralRedemptions?: Array<Record<string, unknown>>;
+  referralSettings?: ReferralSettingsConfig;
+  adminPromoCodes?: AdminPromoCodeItem[];
 }> {
   try {
     const res = await client.query(
@@ -2374,6 +2414,8 @@ export async function getSharedPlatformState(
       platformBusinessNotices?: Array<Record<string, unknown>>;
       paymentOrders?: Array<Record<string, unknown>>;
       referralRedemptions?: Array<Record<string, unknown>>;
+      referralSettings?: ReferralSettingsConfig;
+      adminPromoCodes?: AdminPromoCodeItem[];
     } = {};
     for (const row of res.rows) {
       if (
@@ -2403,6 +2445,20 @@ export async function getSharedPlatformState(
         Array.isArray(row.value_json)
       ) {
         out.referralRedemptions = row.value_json as Array<Record<string, unknown>>;
+      } else if (
+        row.key === SHARED_PLATFORM_STATE_KEYS.referralSettings &&
+        row.value_json &&
+        typeof row.value_json === 'object' &&
+        !Array.isArray(row.value_json)
+      ) {
+        out.referralSettings = sanitizeReferralSettings(
+          row.value_json as Partial<ReferralSettingsConfig>
+        );
+      } else if (
+        row.key === SHARED_PLATFORM_STATE_KEYS.adminPromoCodes &&
+        Array.isArray(row.value_json)
+      ) {
+        out.adminPromoCodes = row.value_json as AdminPromoCodeItem[];
       }
     }
     return out;
@@ -2419,6 +2475,8 @@ export async function saveSharedPlatformStateInDb(
     platformBusinessNotices?: Array<Record<string, unknown>>;
     paymentOrders?: Array<Record<string, unknown>>;
     referralRedemptions?: Array<Record<string, unknown>>;
+    referralSettings?: ReferralSettingsConfig;
+    adminPromoCodes?: AdminPromoCodeItem[];
   }
 ): Promise<void> {
   const client = await pool.connect();
@@ -2489,9 +2547,411 @@ export async function saveSharedPlatformStateInDb(
         ]
       );
     }
+    if (patch.referralSettings && typeof patch.referralSettings === 'object') {
+      await client.query(
+        `
+        INSERT INTO platform_kv_store (key, value_json, updated_at)
+        VALUES ($1, $2::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+        `,
+        [
+          SHARED_PLATFORM_STATE_KEYS.referralSettings,
+          JSON.stringify(sanitizeReferralSettings(patch.referralSettings)),
+        ]
+      );
+    }
+    if (Array.isArray(patch.adminPromoCodes)) {
+      await client.query(
+        `
+        INSERT INTO platform_kv_store (key, value_json, updated_at)
+        VALUES ($1, $2::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+        `,
+        [
+          SHARED_PLATFORM_STATE_KEYS.adminPromoCodes,
+          JSON.stringify(patch.adminPromoCodes),
+        ]
+      );
+    }
   } finally {
     client.release();
   }
+}
+
+export async function getPublicReferralSettingsInDb(
+  poolOrClient: Pool | PoolClient
+): Promise<ReferralSettingsConfig> {
+  const isPoolClient =
+    'release' in poolOrClient && typeof poolOrClient.release === 'function';
+  const client: PoolClient = isPoolClient
+    ? (poolOrClient as PoolClient)
+    : await (poolOrClient as Pool).connect();
+  try {
+    await ensureExtendedMetaTables(client);
+    const shared = await getSharedPlatformState(client);
+    return sanitizeReferralSettings(
+      shared.referralSettings || DEFAULT_REFERRAL_SETTINGS
+    );
+  } finally {
+    if (!isPoolClient) client.release();
+  }
+}
+
+export async function saveReferralSettingsInDb(
+  pool: Pool,
+  input: Partial<ReferralSettingsConfig>,
+  updatedByName?: string
+): Promise<ReferralSettingsConfig> {
+  const next = sanitizeReferralSettings({
+    ...input,
+    updatedAt: getTodayJalaliString(),
+    updatedByName: updatedByName || 'مدیر کل سامانه',
+  });
+  await saveSharedPlatformStateInDb(pool, { referralSettings: next });
+  return next;
+}
+
+export function hydrateAdminPromoCodesWithStats(
+  promoCodes: AdminPromoCodeItem[],
+  redemptions: Array<Record<string, unknown>>
+): AdminPromoCodeItem[] {
+  const typedRedemptions = redemptions as unknown as ReferralRedemptionItem[];
+  return promoCodes.map((promo) => {
+    const normCode = normalizeReferralCodeInput(promo.code);
+    const matches = typedRedemptions.filter((r) => {
+      if (r?.promoCodeId && r.promoCodeId === promo.id) return true;
+      return normalizeReferralCodeInput(r?.referralCode) === normCode;
+    });
+    const usedCount = Math.max(matches.length, Number(promo.usedCount) || 0);
+    const totalDiscountGivenToman = matches.reduce(
+      (sum, r) => sum + Math.max(0, Number(r?.discountAmountToman) || 0),
+      0
+    );
+    const totalCommissionAccruedToman = matches.reduce(
+      (sum, r) => sum + Math.max(0, Number(r?.rewardAmountToman) || 0),
+      0
+    );
+    return {
+      ...promo,
+      usedCount,
+      totalDiscountGivenToman: Math.max(
+        totalDiscountGivenToman,
+        Number(promo.totalDiscountGivenToman) || 0
+      ),
+      totalCommissionAccruedToman: Math.max(
+        totalCommissionAccruedToman,
+        Number(promo.totalCommissionAccruedToman) || 0
+      ),
+    };
+  });
+}
+
+export async function getAdminReferralsOverviewInDb(pool: Pool): Promise<{
+  settings: ReferralSettingsConfig;
+  promoCodes: AdminPromoCodeItem[];
+  redemptions: ReferralRedemptionItem[];
+}> {
+  const client = await pool.connect();
+  try {
+    await ensureExtendedMetaTables(client);
+    const shared = await getSharedPlatformState(client);
+    const settings = sanitizeReferralSettings(
+      shared.referralSettings || DEFAULT_REFERRAL_SETTINGS
+    );
+    const rawPromos = Array.isArray(shared.adminPromoCodes)
+      ? shared.adminPromoCodes
+      : [];
+    const rawRedemptions = Array.isArray(shared.referralRedemptions)
+      ? shared.referralRedemptions
+      : [];
+    const promoCodes = hydrateAdminPromoCodesWithStats(rawPromos, rawRedemptions);
+    const redemptions = (rawRedemptions as unknown as ReferralRedemptionItem[]).map(
+      (r) => ({
+        ...r,
+        sourceType: r.sourceType || (r.promoCodeId ? 'ADMIN_PROMO' : 'GLOBAL_REFERRAL'),
+        payoutStatus: r.payoutStatus || (r.referrerType === 'BUSINESS' ? 'PAID' : 'PENDING'),
+      })
+    );
+    return { settings, promoCodes, redemptions };
+  } finally {
+    client.release();
+  }
+}
+
+export interface UpsertAdminPromoCodeInput {
+  id?: string;
+  code: string;
+  title: string;
+  discountType: PromoDiscountType;
+  discountValue: number;
+  maxDiscountToman?: number | null;
+  allowedPlanIds?: string[];
+  maxTotalUses?: number | null;
+  oncePerBusiness?: boolean;
+  expiresAtJalali?: string | null;
+  isActive?: boolean;
+  assignedOwnerName?: string;
+  assignedOwnerPhone?: string;
+  assignedEntityType?: ReferralOwnerType;
+  assignedEntityId?: string;
+  commissionType?: PromoCommissionType;
+  commissionValue?: number;
+  notes?: string;
+}
+
+export async function upsertAdminPromoCodeInDb(
+  pool: Pool,
+  input: UpsertAdminPromoCodeInput
+): Promise<AdminPromoCodeItem> {
+  const cleanCode = normalizeReferralCodeInput(input.code).replace(
+    /[^A-Z0-9_-]/g,
+    ''
+  );
+  if (!cleanCode || cleanCode.length < 3 || cleanCode.length > 24) {
+    throw new Error('INVALID_PROMO_CODE');
+  }
+  const cleanTitle = String(input.title || '').trim().slice(0, 80);
+  if (!cleanTitle) {
+    throw new Error('INVALID_PROMO_TITLE');
+  }
+  const discountType: PromoDiscountType =
+    input.discountType === 'FIXED' ? 'FIXED' : 'PERCENT';
+  const rawDiscVal = Number(input.discountValue);
+  if (!Number.isFinite(rawDiscVal) || rawDiscVal <= 0) {
+    throw new Error('INVALID_PROMO_DISCOUNT');
+  }
+  const discountValue =
+    discountType === 'PERCENT'
+      ? Math.max(1, Math.min(95, Math.round(rawDiscVal)))
+      : Math.max(1000, Math.round(rawDiscVal));
+  const rawCap =
+    input.maxDiscountToman === null || input.maxDiscountToman === undefined
+      ? null
+      : Number(input.maxDiscountToman);
+  const maxDiscountToman =
+    discountType === 'PERCENT' &&
+    rawCap !== null &&
+    Number.isFinite(rawCap) &&
+    rawCap > 0
+      ? Math.round(rawCap)
+      : null;
+  const allowedPlanIds = Array.isArray(input.allowedPlanIds)
+    ? Array.from(
+        new Set(
+          input.allowedPlanIds
+            .map((p) => normalizePlanShortId(p))
+            .filter((p): p is 'basic' | 'pro' | 'vip' => Boolean(p))
+        )
+      )
+    : [];
+  const rawMaxUses =
+    input.maxTotalUses === null || input.maxTotalUses === undefined
+      ? null
+      : Number(input.maxTotalUses);
+  const maxTotalUses =
+    rawMaxUses !== null && Number.isFinite(rawMaxUses) && rawMaxUses > 0
+      ? Math.round(rawMaxUses)
+      : null;
+  const commissionType: PromoCommissionType =
+    input.commissionType === 'FIXED' || input.commissionType === 'PERCENT'
+      ? input.commissionType
+      : 'NONE';
+  const rawCommVal = Number(input.commissionValue);
+  const commissionValue =
+    commissionType === 'NONE' || !Number.isFinite(rawCommVal) || rawCommVal <= 0
+      ? 0
+      : commissionType === 'PERCENT'
+        ? Math.min(100, Math.round(rawCommVal))
+        : Math.round(rawCommVal);
+  const allowedOwnerTypes: ReferralOwnerType[] = [
+    'CUSTOMER',
+    'BUSINESS',
+    'MARKETER',
+    'CUSTOM',
+  ];
+  const assignedEntityType: ReferralOwnerType = allowedOwnerTypes.includes(
+    input.assignedEntityType as ReferralOwnerType
+  )
+    ? (input.assignedEntityType as ReferralOwnerType)
+    : 'MARKETER';
+  const expiresAtJalali =
+    typeof input.expiresAtJalali === 'string' && input.expiresAtJalali.trim()
+      ? input.expiresAtJalali.trim().slice(0, 16)
+      : null;
+
+  const client = await pool.connect();
+  let nextList: AdminPromoCodeItem[] = [];
+  let savedItem!: AdminPromoCodeItem;
+  try {
+    await ensureExtendedMetaTables(client);
+    const shared = await getSharedPlatformState(client);
+    const existingList = Array.isArray(shared.adminPromoCodes)
+      ? shared.adminPromoCodes
+      : [];
+    const existingRedemptions = Array.isArray(shared.referralRedemptions)
+      ? shared.referralRedemptions
+      : [];
+    const targetId = String(input.id || '').trim();
+    const existingById = targetId
+      ? existingList.find((p) => p.id === targetId)
+      : undefined;
+
+    const duplicate = existingList.find(
+      (p) =>
+        normalizeReferralCodeInput(p.code) === cleanCode &&
+        p.id !== existingById?.id
+    );
+    if (duplicate) {
+      throw new Error('PROMO_CODE_ALREADY_EXISTS');
+    }
+
+    const nowMs = Date.now();
+    savedItem = {
+      id: existingById?.id || `promo-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      code: cleanCode,
+      title: cleanTitle,
+      discountType,
+      discountValue,
+      maxDiscountToman,
+      allowedPlanIds,
+      maxTotalUses,
+      oncePerBusiness: Boolean(input.oncePerBusiness),
+      expiresAtJalali,
+      isActive:
+        typeof input.isActive === 'boolean'
+          ? input.isActive
+          : existingById?.isActive ?? true,
+      assignedOwnerName:
+        typeof input.assignedOwnerName === 'string'
+          ? input.assignedOwnerName.trim().slice(0, 80)
+          : existingById?.assignedOwnerName || '',
+      assignedOwnerPhone:
+        typeof input.assignedOwnerPhone === 'string'
+          ? input.assignedOwnerPhone.trim().slice(0, 20)
+          : existingById?.assignedOwnerPhone || '',
+      assignedEntityType,
+      assignedEntityId:
+        typeof input.assignedEntityId === 'string' && input.assignedEntityId.trim()
+          ? input.assignedEntityId.trim()
+          : existingById?.assignedEntityId,
+      commissionType,
+      commissionValue,
+      usedCount: existingById?.usedCount ?? 0,
+      totalDiscountGivenToman: existingById?.totalDiscountGivenToman ?? 0,
+      totalCommissionAccruedToman: existingById?.totalCommissionAccruedToman ?? 0,
+      notes:
+        typeof input.notes === 'string'
+          ? input.notes.trim().slice(0, 240)
+          : existingById?.notes || '',
+      createdAtJalali: existingById?.createdAtJalali || getTodayJalaliString(nowMs),
+      createdAtMs: existingById?.createdAtMs || nowMs,
+      updatedAtMs: nowMs,
+    };
+
+    nextList = existingById
+      ? existingList.map((p) => (p.id === existingById.id ? savedItem : p))
+      : [savedItem, ...existingList];
+
+    const hydrated = hydrateAdminPromoCodesWithStats([savedItem], existingRedemptions)[0];
+    savedItem = hydrated;
+  } finally {
+    client.release();
+  }
+
+  await saveSharedPlatformStateInDb(pool, { adminPromoCodes: nextList });
+  return savedItem;
+}
+
+export async function deleteOrDeactivateAdminPromoCodeInDb(
+  pool: Pool,
+  id: string
+): Promise<{ softDisabled: boolean; promoCodes: AdminPromoCodeItem[] }> {
+  const cleanId = String(id || '').trim();
+  const client = await pool.connect();
+  let nextList: AdminPromoCodeItem[] = [];
+  let softDisabled = false;
+  let redemptions: Array<Record<string, unknown>> = [];
+  try {
+    await ensureExtendedMetaTables(client);
+    const shared = await getSharedPlatformState(client);
+    const existingList = Array.isArray(shared.adminPromoCodes)
+      ? shared.adminPromoCodes
+      : [];
+    redemptions = Array.isArray(shared.referralRedemptions)
+      ? shared.referralRedemptions
+      : [];
+    const target = existingList.find((p) => p.id === cleanId);
+    if (!target) {
+      throw new Error('PROMO_CODE_NOT_FOUND');
+    }
+    const usedCount = resolvePromoCodeUsageCount(
+      target,
+      redemptions as unknown as ReferralRedemptionItem[]
+    );
+    if (usedCount > 0) {
+      softDisabled = true;
+      nextList = existingList.map((p) =>
+        p.id === cleanId ? { ...p, isActive: false, updatedAtMs: Date.now() } : p
+      );
+    } else {
+      nextList = existingList.filter((p) => p.id !== cleanId);
+    }
+  } finally {
+    client.release();
+  }
+
+  await saveSharedPlatformStateInDb(pool, { adminPromoCodes: nextList });
+  return {
+    softDisabled,
+    promoCodes: hydrateAdminPromoCodesWithStats(nextList, redemptions),
+  };
+}
+
+export async function updateReferralRedemptionPayoutInDb(
+  pool: Pool,
+  redemptionId: string,
+  input: { payoutStatus: 'PENDING' | 'PAID'; payoutNote?: string }
+): Promise<ReferralRedemptionItem> {
+  const cleanId = String(redemptionId || '').trim();
+  const nextStatus: 'PENDING' | 'PAID' =
+    input.payoutStatus === 'PAID' ? 'PAID' : 'PENDING';
+  const cleanNote =
+    typeof input.payoutNote === 'string'
+      ? input.payoutNote.trim().slice(0, 200)
+      : undefined;
+
+  const client = await pool.connect();
+  let nextRedemptions: Array<Record<string, unknown>> = [];
+  let updatedItem: ReferralRedemptionItem | null = null;
+  try {
+    await ensureExtendedMetaTables(client);
+    const shared = await getSharedPlatformState(client);
+    const existing = Array.isArray(shared.referralRedemptions)
+      ? shared.referralRedemptions
+      : [];
+    nextRedemptions = existing.map((item) => {
+      if (String(item?.id || '') !== cleanId) return item;
+      const merged = {
+        ...item,
+        payoutStatus: nextStatus,
+        paidAtJalali:
+          nextStatus === 'PAID' ? getTodayJalaliString() : undefined,
+        ...(cleanNote !== undefined ? { payoutNote: cleanNote } : {}),
+      };
+      updatedItem = merged as unknown as ReferralRedemptionItem;
+      return merged;
+    });
+    if (!updatedItem) {
+      throw new Error('REDEMPTION_NOT_FOUND');
+    }
+  } finally {
+    client.release();
+  }
+
+  await saveSharedPlatformStateInDb(pool, {
+    referralRedemptions: nextRedemptions,
+  });
+  return updatedItem;
 }
 
 export async function resolveReferralCodeInDb(
@@ -2501,6 +2961,7 @@ export async function resolveReferralCodeInDb(
     currentBusinessId?: string;
     currentUserPhone?: string;
     currentUserName?: string;
+    planId?: string;
     includePhone?: boolean;
   }
 ): Promise<ReferralResolutionResult> {
@@ -2522,7 +2983,7 @@ export async function resolveReferralCodeInDb(
   try {
     await ensureExtendedMetaTables(client);
 
-    const [bizRes, usersRes, customersRes] = await Promise.all([
+    const [bizRes, usersRes, customersRes, sharedState] = await Promise.all([
       client
         .query(
           `
@@ -2560,6 +3021,7 @@ export async function resolveReferralCodeInDb(
           `
         )
         .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      getSharedPlatformState(client),
     ]);
 
     const currentBizToken = String(params.currentBusinessId || '').trim();
@@ -2643,20 +3105,22 @@ export async function resolveReferralCodeInDb(
       businesses: businessesList,
       customers: customersList,
       adminUsers: adminUsersList,
+      promoCodes: sharedState.adminPromoCodes || [],
+      referralSettings: sharedState.referralSettings || DEFAULT_REFERRAL_SETTINGS,
+      redemptions:
+        (sharedState.referralRedemptions as unknown as ReferralRedemptionItem[]) || [],
+      planId: params.planId,
       currentBusiness,
       currentUserPhone: params.currentUserPhone,
       currentUserName: params.currentUserName,
     });
 
     if (resolution.valid && resolution.owner && !params.includePhone) {
+      const { referrerPhone: _hiddenPhone, ...safeOwner } = resolution.owner;
       return {
-        ...resolution,
-        owner: {
-          code: resolution.owner.code,
-          referrerType: resolution.owner.referrerType,
-          referrerEntityId: resolution.owner.referrerEntityId,
-          referrerName: resolution.owner.referrerName,
-        },
+        valid: true,
+        normalizedCode: resolution.normalizedCode,
+        owner: safeOwner,
       };
     }
 
@@ -2774,25 +3238,77 @@ export async function resolveSubscriptionCheckoutPricingInDb(
       (typeof row?.owner_user_phone === 'string' && row.owner_user_phone.trim()) ||
       params.currentUserPhone;
 
+    const sharedState = await getSharedPlatformState(client);
+    const liveSettings = sanitizeReferralSettings(
+      sharedState.referralSettings || DEFAULT_REFERRAL_SETTINGS
+    );
+    const livePromos = Array.isArray(sharedState.adminPromoCodes)
+      ? sharedState.adminPromoCodes
+      : [];
+    const liveRedemptions = (Array.isArray(sharedState.referralRedemptions)
+      ? sharedState.referralRedemptions
+      : []) as unknown as ReferralRedemptionItem[];
+    const targetBizExtId = row ? String(row.ext_id || row.id) : params.businessId;
+
     let verifiedOwner: ResolvedReferralOwner | null = null;
-    if (isEligible && candidateCode) {
+    if (candidateCode) {
       const resolution = await resolveReferralCodeInDb(client, {
         code: candidateCode,
-        currentBusinessId: row ? String(row.ext_id || row.id) : params.businessId,
+        currentBusinessId: targetBizExtId,
         currentUserPhone: authoritativeOwnerPhone,
+        planId: shortCode,
         includePhone: true,
       });
       if (resolution.valid && resolution.owner) {
-        verifiedOwner = resolution.owner;
+        if (resolution.owner.sourceType === 'ADMIN_PROMO') {
+          verifiedOwner = resolution.owner;
+        } else if (isEligible && liveSettings.enabled) {
+          verifiedOwner = resolution.owner;
+        }
       }
     }
 
-    const hasDiscount = Boolean(isEligible && verifiedOwner);
-    const discountAmountToman = hasDiscount
-      ? Math.round(
-          (originalAmountToman * REFERRAL_FIRST_PLAN_DISCOUNT_PERCENT) / 100
-        )
-      : 0;
+    let hasDiscount = false;
+    let discountAmountToman = 0;
+
+    if (verifiedOwner?.sourceType === 'ADMIN_PROMO') {
+      const matchedPromo = livePromos.find(
+        (p) =>
+          p.id === verifiedOwner?.promoCodeId ||
+          normalizeReferralCodeInput(p.code) ===
+            normalizeReferralCodeInput(verifiedOwner?.code)
+      );
+      if (matchedPromo) {
+        const evalRes = evaluateAdminPromoCode({
+          promo: matchedPromo,
+          planId: shortCode,
+          planPriceToman: originalAmountToman,
+          businessId: targetBizExtId,
+          redemptions: liveRedemptions,
+        });
+        if (evalRes.eligible && evalRes.discountAmountToman > 0) {
+          hasDiscount = true;
+          discountAmountToman = evalRes.discountAmountToman;
+        } else if (!evalRes.eligible) {
+          verifiedOwner = null;
+        }
+      } else {
+        verifiedOwner = null;
+      }
+    } else if (isEligible && verifiedOwner && liveSettings.enabled) {
+      let rawDisc = Math.round(
+        (originalAmountToman * liveSettings.firstPlanDiscountPercent) / 100
+      );
+      if (
+        liveSettings.maxDiscountToman &&
+        liveSettings.maxDiscountToman > 0
+      ) {
+        rawDisc = Math.min(rawDisc, liveSettings.maxDiscountToman);
+      }
+      discountAmountToman = Math.max(0, Math.min(originalAmountToman, rawDisc));
+      hasDiscount = discountAmountToman > 0;
+    }
+
     const canonicalAmountToman = Math.max(
       1000,
       originalAmountToman - discountAmountToman
@@ -3236,21 +3752,59 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
       : existingNotices;
 
     let nextRedemptions: Array<Record<string, unknown>> | undefined;
+    let nextAdminPromoCodes: AdminPromoCodeItem[] | undefined;
     if (verifiedReferralOwner) {
-      const alreadyRecorded = existingRedemptions.some(
-        (r) =>
-          String(r?.paymentOrderId || '') === params.orderId ||
-          String(r?.referredBusinessId || '') === extBizId
-      );
+      const isAdminPromo = verifiedReferralOwner.sourceType === 'ADMIN_PROMO';
+      const alreadyRecorded = existingRedemptions.some((r) => {
+        if (String(r?.paymentOrderId || '') === params.orderId) return true;
+        if (!isAdminPromo && String(r?.referredBusinessId || '') === extBizId) {
+          return true;
+        }
+        return false;
+      });
       if (!alreadyRecorded) {
         const canonicalSpec = resolveCanonicalMonthlyPackageSpec(
           typeof payload.targetPlanId === 'string' ? payload.targetPlanId : undefined,
           typeof payload.itemId === 'string' ? payload.itemId : undefined
         ).spec;
+        const liveSettings = sanitizeReferralSettings(
+          shared.referralSettings || DEFAULT_REFERRAL_SETTINGS
+        );
+        const existingPromos = Array.isArray(shared.adminPromoCodes)
+          ? shared.adminPromoCodes
+          : [];
+        const matchedPromo = isAdminPromo
+          ? existingPromos.find(
+              (p) =>
+                p.id === verifiedReferralOwner.promoCodeId ||
+                normalizeReferralCodeInput(p.code) ===
+                  normalizeReferralCodeInput(verifiedReferralOwner.code)
+            )
+          : undefined;
         const basePrice = resolvedOriginalAmount || canonicalSpec.monthlyPriceToman;
         const discountAmt =
           resolvedReferralDiscount ??
           Math.max(0, basePrice - params.amountToman);
+        const discountPctSnapshot =
+          basePrice > 0 ? Math.round((discountAmt / basePrice) * 100) : 0;
+        const rewardAmountSnapshot = isAdminPromo
+          ? computeCommissionAmountToman(
+              matchedPromo?.commissionType ||
+                verifiedReferralOwner.commissionType ||
+                'NONE',
+              matchedPromo?.commissionValue ??
+                verifiedReferralOwner.commissionValue ??
+                0,
+              params.amountToman
+            )
+          : liveSettings.referrerRewardToman;
+
+        const isCreditedToBizWallet =
+          !isAdminPromo &&
+          verifiedReferralOwner.referrerType === 'BUSINESS' &&
+          Boolean(verifiedReferralOwner.referrerEntityId) &&
+          rewardAmountSnapshot > 0;
+
         nextRedemptions = [
           {
             id: `ref-${params.orderId}`,
@@ -3267,18 +3821,66 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
             originalAmountToman: basePrice,
             discountAmountToman: discountAmt,
             finalAmountToman: params.amountToman,
-            rewardAmountToman: REFERRER_REWARD_TOMAN,
+            rewardAmountToman: rewardAmountSnapshot,
             redeemedAtJalali: resolvedCreatedAt,
             redeemedAtMs: Date.now(),
+            sourceType: isAdminPromo ? 'ADMIN_PROMO' : 'GLOBAL_REFERRAL',
+            ...(matchedPromo?.id || verifiedReferralOwner.promoCodeId
+              ? {
+                  promoCodeId:
+                    matchedPromo?.id || verifiedReferralOwner.promoCodeId,
+                }
+              : {}),
+            ...(matchedPromo?.title || verifiedReferralOwner.promoTitle
+              ? {
+                  promoTitle:
+                    matchedPromo?.title || verifiedReferralOwner.promoTitle,
+                }
+              : {}),
+            discountType: isAdminPromo
+              ? matchedPromo?.discountType ||
+                verifiedReferralOwner.discountType ||
+                'PERCENT'
+              : 'PERCENT',
+            discountPercent: discountPctSnapshot,
+            commissionType: isAdminPromo
+              ? matchedPromo?.commissionType ||
+                verifiedReferralOwner.commissionType ||
+                'NONE'
+              : 'FIXED',
+            commissionValue: isAdminPromo
+              ? matchedPromo?.commissionValue ??
+                verifiedReferralOwner.commissionValue ??
+                0
+              : liveSettings.referrerRewardToman,
+            payoutStatus:
+              rewardAmountSnapshot <= 0 || isCreditedToBizWallet
+                ? 'PAID'
+                : 'PENDING',
+            ...(isCreditedToBizWallet ? { paidAtJalali: resolvedCreatedAt } : {}),
           },
           ...existingRedemptions,
         ].slice(0, 500);
 
-        // پاداش ۱۰۰ هزار تومانی کیف پول معرف (در صورت کسب‌وکار بودن معرف)
-        if (
-          verifiedReferralOwner.referrerType === 'BUSINESS' &&
-          verifiedReferralOwner.referrerEntityId
-        ) {
+        if (isAdminPromo && matchedPromo) {
+          nextAdminPromoCodes = existingPromos.map((p) =>
+            p.id === matchedPromo.id
+              ? {
+                  ...p,
+                  usedCount: (Number(p.usedCount) || 0) + 1,
+                  totalDiscountGivenToman:
+                    (Number(p.totalDiscountGivenToman) || 0) + discountAmt,
+                  totalCommissionAccruedToman:
+                    (Number(p.totalCommissionAccruedToman) || 0) +
+                    rewardAmountSnapshot,
+                  updatedAtMs: Date.now(),
+                }
+              : p
+          );
+        }
+
+        // پاداش کیف پول معرف (در صورت معرفی سراسری کسب‌وکار)
+        if (isCreditedToBizWallet) {
           await client
             .query(
               `
@@ -3294,7 +3896,7 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
               WHERE m.business_id = b.id
                 AND (b.id::text = $1 OR b.legacy_demo_id = $1)
               `,
-              [verifiedReferralOwner.referrerEntityId, REFERRER_REWARD_TOMAN]
+              [verifiedReferralOwner.referrerEntityId, rewardAmountSnapshot]
             )
             .catch(() => {});
         }
@@ -3305,6 +3907,7 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
       paymentOrders: dedupedOrders,
       platformBusinessNotices: nextNotices,
       ...(nextRedemptions ? { referralRedemptions: nextRedemptions } : {}),
+      ...(nextAdminPromoCodes ? { adminPromoCodes: nextAdminPromoCodes } : {}),
     });
 
     const isWorkshopsAddon = params.purpose === 'workshops_addon';
@@ -7253,32 +7856,22 @@ export async function updateBusinessWorkingHoursInDb(
       );
     }
 
-    try {
-      await client.query('SAVEPOINT sp_wh_meta');
-      await client.query(
-        `
-        INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
-        VALUES ($1, $2::jsonb, NOW())
-        ON CONFLICT (business_id) DO UPDATE
-        SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
-            updated_at = NOW()
-        `,
-        [
-          biz.id,
-          JSON.stringify({
-            workingHours,
-            workingHoursConfigured: true,
-          }),
-        ]
-      );
-      await client.query('RELEASE SAVEPOINT sp_wh_meta');
-    } catch {
-      try {
-        await client.query('ROLLBACK TO SAVEPOINT sp_wh_meta');
-      } catch {
-        // ignore if savepoints are not mocked in unit tests
-      }
-    }
+    await client.query(
+      `
+      INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+      VALUES ($1, $2::jsonb, NOW())
+      ON CONFLICT (business_id) DO UPDATE
+      SET extra_json = COALESCE(business_meta_ext.extra_json, '{}'::jsonb) || $2::jsonb,
+          updated_at = NOW()
+      `,
+      [
+        biz.id,
+        JSON.stringify({
+          workingHours,
+          workingHoursConfigured: true,
+        }),
+      ]
+    );
 
     await client.query('COMMIT');
     return workingHours;
@@ -9961,7 +10554,11 @@ export async function onboardBusinessInDb(
             AND bm.is_active = TRUE
         )
       )
-      AND COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = FALSE
+      AND (
+        COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = FALSE
+        OR btrim(COALESCE(b.address, '')) = ''
+        OR COALESCE(b.approval_status, '') = 'PENDING_INCOMPLETE'
+      )
       ORDER BY b.created_at DESC
       LIMIT 1
       `,
@@ -10513,6 +11110,17 @@ export async function getCustomerPrivatePayloadInDb(
         depositPaidToman: computedDeposit,
         paymentMethod: savedMeta.paymentMethod,
         paymentTrackingCode: savedMeta.paymentTrackingCode,
+        ...(savedMeta.inPersonSettled === true
+          ? { inPersonSettled: true }
+          : {}),
+        ...(typeof savedMeta.inPersonSettledAmountToman === 'number'
+          ? {
+              inPersonSettledAmountToman: savedMeta.inPersonSettledAmountToman,
+            }
+          : {}),
+        ...(savedMeta.inPersonSettledAtJalali
+          ? { inPersonSettledAtJalali: savedMeta.inPersonSettledAtJalali }
+          : {}),
         status: r.status as AppointmentStatus,
         notes: r.notes ? String(r.notes) : undefined,
       };
@@ -11379,6 +11987,17 @@ export async function getAdminOverviewPayloadInDb(
         cancellationPenaltyToman: savedMeta.cancellationPenaltyToman,
         cancelledByRole: savedMeta.cancelledByRole,
         cancelledAtJalali: savedMeta.cancelledAtJalali,
+        ...(savedMeta.inPersonSettled === true
+          ? { inPersonSettled: true }
+          : {}),
+        ...(typeof savedMeta.inPersonSettledAmountToman === 'number'
+          ? {
+              inPersonSettledAmountToman: savedMeta.inPersonSettledAmountToman,
+            }
+          : {}),
+        ...(savedMeta.inPersonSettledAtJalali
+          ? { inPersonSettledAtJalali: savedMeta.inPersonSettledAtJalali }
+          : {}),
         status: r.status as AppointmentStatus,
         notes: r.notes ? String(r.notes) : undefined,
       };
@@ -12997,6 +13616,7 @@ export async function syncRegisteredAccountsInDb(
     contractAcceptedAtJalali?: string;
     isVipPartner?: boolean;
     vipCommissionPercent?: number;
+    workingHoursConfigured?: boolean;
   }>,
   options?: {
     issueSessionForPhone?: string;
@@ -13252,6 +13872,9 @@ export async function syncRegisteredAccountsInDb(
         ...(acc.contractAcceptedAtJalali ? { contractAcceptedAtJalali: acc.contractAcceptedAtJalali } : {}),
         ...(acc.isVipPartner !== undefined ? { isVipPartner: Boolean(acc.isVipPartner) } : {}),
         ...(typeof acc.vipCommissionPercent === 'number' ? { vipCommissionPercent: acc.vipCommissionPercent } : {}),
+        ...(acc.workingHoursConfigured === true || existingRec.workingHoursConfigured === true
+          ? { workingHoursConfigured: true }
+          : {}),
       };
       if (existingIdx >= 0) {
         registryList[existingIdx] = recordObj;
@@ -13273,6 +13896,9 @@ export async function syncRegisteredAccountsInDb(
       if (acc.isVipPartner !== undefined) bizMetaPatch.isVipPartner = Boolean(acc.isVipPartner);
       if (typeof acc.vipCommissionPercent === 'number' && acc.vipCommissionPercent >= 0 && acc.vipCommissionPercent <= 20) {
         bizMetaPatch.vipCommissionPercent = acc.vipCommissionPercent;
+      }
+      if (acc.workingHoursConfigured === true) {
+        bizMetaPatch.workingHoursConfigured = true;
       }
       if (Object.keys(bizMetaPatch).length > 0) {
         const matchedBizRow = await client.query(

@@ -698,23 +698,134 @@ export function filterBusinessesByCustomerCategory<
   });
 }
 
+export interface CustomerAppointmentTabOptions {
+  inPersonSettled?: boolean;
+  dateJalali?: string;
+  timeSlot?: string;
+  durationMinutes?: number;
+  nowMs?: number;
+}
+
+function toAsciiDigitsLocal(value: string): string {
+  return value
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
+function parseJalaliDateKeyInt(raw?: string | null): number | null {
+  const clean = toAsciiDigitsLocal(String(raw || '')).trim();
+  const match = clean.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/);
+  if (!match) return null;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (y < 1390 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return y * 10000 + m * 100 + d;
+}
+
+function getTehranNowJalaliParts(nowMs: number): {
+  dateKey: number;
+  minutes: number;
+} | null {
+  try {
+    const dt = new Date(nowMs);
+    const jalaliParts = new Intl.DateTimeFormat('en-US-u-ca-persian', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(dt);
+    const y = Number(
+      toAsciiDigitsLocal(jalaliParts.find((p) => p.type === 'year')?.value || '')
+    );
+    const m = Number(
+      toAsciiDigitsLocal(
+        jalaliParts.find((p) => p.type === 'month')?.value || ''
+      )
+    );
+    const d = Number(
+      toAsciiDigitsLocal(jalaliParts.find((p) => p.type === 'day')?.value || '')
+    );
+    if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+      return null;
+    }
+    const timeParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Tehran',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(dt);
+    const rawHour = Number(
+      toAsciiDigitsLocal(timeParts.find((p) => p.type === 'hour')?.value || '0')
+    );
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(
+      toAsciiDigitsLocal(
+        timeParts.find((p) => p.type === 'minute')?.value || '0'
+      )
+    );
+    return {
+      dateKey: y * 10000 + m * 100 + d,
+      minutes: (Number.isFinite(hour) ? hour : 0) * 60 + (Number.isFinite(minute) ? minute : 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function hasConfirmedAppointmentTimePassed(
+  opts?: CustomerAppointmentTabOptions
+): boolean {
+  if (!opts?.dateJalali) return false;
+  const rawDate = toAsciiDigitsLocal(opts.dateJalali).trim();
+  if (rawDate.includes('دیروز') || rawDate.includes('گذشته')) return true;
+  if (rawDate.includes('فردا')) return false;
+
+  const aptDateKey = parseJalaliDateKeyInt(rawDate);
+  const nowParts = getTehranNowJalaliParts(opts.nowMs ?? Date.now());
+  if (!aptDateKey || !nowParts) return false;
+  if (aptDateKey < nowParts.dateKey) return true;
+  if (aptDateKey > nowParts.dateKey) return false;
+
+  const timeRaw = toAsciiDigitsLocal(String(opts.timeSlot || '')).trim();
+  const timeMatch = timeRaw.match(/(\d{1,2}):(\d{2})/);
+  if (!timeMatch) return false;
+  const startMinutes = Number(timeMatch[1]) * 60 + Number(timeMatch[2]);
+  const durationMinutes =
+    typeof opts.durationMinutes === 'number' && opts.durationMinutes > 0
+      ? opts.durationMinutes
+      : 60;
+  return nowParts.minutes >= startMinutes + durationMinutes;
+}
+
 export function classifyCustomerAppointmentTab(
-  status: string
+  status: string,
+  opts?: CustomerAppointmentTabOptions
 ): CustomerBookingsTab {
   const normalized = String(status || '').trim();
-  if (
-    normalized === 'انجام شده' ||
-    normalized.toUpperCase() === 'COMPLETED'
-  ) {
-    return 'completed';
-  }
+  const upper = normalized.toUpperCase();
   if (
     normalized === 'لغو شده' ||
     normalized === 'عدم حضور' ||
-    normalized.toUpperCase() === 'CANCELLED' ||
-    normalized.toUpperCase() === 'NO_SHOW'
+    upper === 'CANCELLED' ||
+    upper === 'NO_SHOW'
   ) {
     return 'cancelled';
+  }
+  if (
+    normalized === 'انجام شده' ||
+    upper === 'COMPLETED' ||
+    opts?.inPersonSettled === true
+  ) {
+    return 'completed';
+  }
+  const isConfirmed =
+    upper === 'CONFIRMED' ||
+    normalized === 'تایید شده' ||
+    normalized === 'تایید نهایی' ||
+    normalized === 'تایید نهایی سالن';
+  if (isConfirmed && hasConfirmedAppointmentTimePassed(opts)) {
+    return 'completed';
   }
   return 'active';
 }
