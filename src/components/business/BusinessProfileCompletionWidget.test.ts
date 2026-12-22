@@ -312,3 +312,80 @@ test('synthetic fallback specialist spec-ind-<id> does not falsely complete step
   assert.equal(indSummary.totalPercent, 15);
 });
 
+test('active affiliation matched by hostBusinessSlug satisfies step 4', () => {
+  const slugAff: BusinessSpecialistAffiliation = {
+    id: 'aff-slug-1',
+    hostBusinessId: 'some-other-internal-uuid',
+    hostBusinessSlug: 'test-salon',
+    specialistBusinessId: 'biz-spec-2',
+    specialistName: 'زهرا کریمی',
+    specialistPhone: '09131112244',
+    status: 'ACTIVE',
+    initiatedBy: 'HOST',
+    settlementMode: 'INDEPENDENT_PAYOUT',
+    commissionPercent: 0,
+    allowedCategorySlugs: ['nail-services'],
+    showAffiliationPublicly: true,
+    createdAtJalali: '۱۴۰۵/۰۸/۱۲',
+  };
+  const summary = computeBusinessProfileCompletion({
+    business: { ...baseBusiness, workingHoursConfigured: true },
+    services: [],
+    specialists: [],
+    affiliations: [slugAff],
+  });
+  assert.equal(summary.activeAffiliatedCount, 1);
+  assert.equal(summary.steps.find((s) => s.id === 'specialists')?.completed, true);
+});
+
+test('pending invited affiliation and inactive specialist keep step 4 incomplete with clear status notes', () => {
+  const pendingInvite: BusinessSpecialistAffiliation = {
+    id: 'aff-inv-1',
+    hostBusinessId: 'biz-test-1',
+    specialistName: 'نرگس موسوی',
+    specialistPhone: '09132223344',
+    status: 'INVITED_BY_HOST',
+    initiatedBy: 'HOST',
+    settlementMode: 'INDEPENDENT_PAYOUT',
+    commissionPercent: 0,
+    allowedCategorySlugs: ['hair-color'],
+    showAffiliationPublicly: true,
+    createdAtJalali: '۱۴۰۵/۰۸/۱۲',
+  };
+  const invitedSummary = computeBusinessProfileCompletion({
+    business: { ...baseBusiness, workingHoursConfigured: true },
+    services: [],
+    specialists: [],
+    affiliations: [pendingInvite],
+  });
+  const invitedStep = invitedSummary.steps.find((s) => s.id === 'specialists');
+  assert.equal(invitedSummary.pendingInvitedAffiliatedCount, 1);
+  assert.equal(invitedStep?.completed, false);
+  assert.match(invitedStep?.shortStatusNote || '', /دعوت/);
+
+  const inactiveSpec: SpecialistItem = {
+    id: 'sp-inactive-1',
+    businessId: 'biz-test-1',
+    slug: 'sp-inactive-1',
+    fullName: 'مینا راد',
+    roleTitle: 'رنگ کار',
+    experienceYears: 3,
+    rating: 5,
+    reviewCount: 0,
+    specialties: ['hair-color'],
+    bio: '',
+    isIndependent: false,
+    isActive: false,
+  };
+  const inactiveSummary = computeBusinessProfileCompletion({
+    business: { ...baseBusiness, workingHoursConfigured: true },
+    services: [],
+    specialists: [inactiveSpec],
+  });
+  const inactiveStep = inactiveSummary.steps.find((s) => s.id === 'specialists');
+  assert.equal(inactiveSummary.inactiveSpecialistsCount, 1);
+  assert.equal(inactiveStep?.completed, false);
+  assert.match(inactiveStep?.shortStatusNote || '', /غیرفعال/);
+});
+
+

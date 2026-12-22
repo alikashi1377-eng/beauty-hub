@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { HelpCircle, Info, X } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { TIMETO_EASE_OUT } from './MotionPrimitives';
 
 export interface ClickPopoverProps {
   /** متن دکمه بازکننده پاپ‌اور (در حالت iconOnly نمایش داده نمی‌شود) */
@@ -41,6 +43,7 @@ export const ClickPopover: React.FC<ClickPopoverProps> = ({
   const [openUpward, setOpenUpward] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const prefersReduced = useReducedMotion();
   const resolvedLabel = triggerLabel ?? label ?? 'راهنما';
   const isMinimalIcon = iconOnly || resolvedLabel === '';
 
@@ -160,41 +163,58 @@ export const ClickPopover: React.FC<ClickPopoverProps> = ({
         {!isMinimalIcon ? <span>{resolvedLabel}</span> : null}
       </button>
 
-      {isOpen ? (
-        <div
-          ref={popoverRef}
-          role="dialog"
-          aria-label={title}
-          style={nudgeX !== 0 ? { transform: `translateX(${nudgeX}px)` } : undefined}
-          className={`absolute ${
-            openUpward ? 'bottom-full mb-2' : 'top-full mt-2'
-          } z-50 ${
-            wide ? 'w-80 sm:w-96' : 'w-72 sm:w-80'
-          } max-w-[calc(100vw-24px)] rounded-2xl bg-white border border-[#CBD5E1] shadow-[0_18px_45px_-12px_rgba(6,17,56,0.28)] p-3.5 text-right space-y-2 animate-in fade-in zoom-in-95 duration-150 ${alignClasses[align]}`}
-        >
-          <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
-            <div className="flex items-center gap-1.5 text-xs font-black text-[#061138]">
-              {iconType === 'help' ? (
-                <HelpCircle className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
-              ) : (
-                <Info className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
-              )}
-              <span>{title}</span>
+      <AnimatePresence>
+        {isOpen ? (
+          <motion.div
+            key="popover-panel"
+            ref={popoverRef}
+            role="dialog"
+            aria-label={title}
+            initial={
+              prefersReduced
+                ? false
+                : { opacity: 0, scale: 0.95, y: openUpward ? 6 : -6, x: nudgeX }
+            }
+            animate={{ opacity: 1, scale: 1, y: 0, x: nudgeX }}
+            exit={
+              prefersReduced
+                ? undefined
+                : { opacity: 0, scale: 0.96, y: openUpward ? 4 : -4, x: nudgeX }
+            }
+            transition={{ duration: 0.18, ease: TIMETO_EASE_OUT }}
+            style={{
+              transformOrigin: openUpward ? 'bottom center' : 'top center',
+            }}
+            className={`absolute ${
+              openUpward ? 'bottom-full mb-2' : 'top-full mt-2'
+            } z-50 ${
+              wide ? 'w-80 sm:w-96' : 'w-72 sm:w-80'
+            } max-w-[calc(100vw-24px)] rounded-2xl bg-white border border-[#CBD5E1] shadow-[0_18px_45px_-12px_rgba(6,17,56,0.28)] p-3.5 text-right space-y-2 will-change-transform ${alignClasses[align]}`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
+              <div className="flex items-center gap-1.5 text-xs font-black text-[#061138]">
+                {iconType === 'help' ? (
+                  <HelpCircle className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                ) : (
+                  <Info className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
+                )}
+                <span>{title}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                aria-label="بستن راهنما"
+                className="w-6 h-6 rounded-full bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] flex items-center justify-center cursor-pointer transition-colors shrink-0 timeto-press"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              aria-label="بستن راهنما"
-              className="w-6 h-6 rounded-full bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] flex items-center justify-center cursor-pointer transition-colors shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="text-[11px] sm:text-xs text-[#334155] leading-relaxed space-y-1.5 font-normal">
-            {children}
-          </div>
-        </div>
-      ) : null}
+            <div className="text-[11px] sm:text-xs text-[#334155] leading-relaxed space-y-1.5 font-normal">
+              {children}
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 };

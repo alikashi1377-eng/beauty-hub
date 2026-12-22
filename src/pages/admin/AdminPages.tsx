@@ -49,6 +49,10 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  AnimatedNumber,
+  SlidingIndicatorPill,
+} from '../../components/ui/MotionPrimitives';
+import {
   AdPackageItem,
   AppointmentStatus,
   ApprovalStatus,
@@ -2479,7 +2483,7 @@ export const AdminDashboardPage: React.FC = () => {
               <Building2 className="w-4 h-4 text-slate-400 group-hover:text-[#0057FF] transition-colors shrink-0" />
             </div>
             <p className="text-xl xl:text-[22px] font-extrabold text-[#061138] tabular-nums whitespace-nowrap">
-              {toPersianDigits(executiveMetrics.totalBusinessesCount)}{' '}
+              <AnimatedNumber value={executiveMetrics.totalBusinessesCount} />{' '}
               <span className="text-xs font-semibold text-slate-500">
                 در {toPersianDigits(activeCitiesBreakdown.length)} شهر
               </span>
@@ -2534,7 +2538,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <p className="text-xl xl:text-[22px] font-extrabold text-[#061138] tabular-nums whitespace-nowrap">
-                {toPersianDigits(platformSummary.totalBookings)}{' '}
+                <AnimatedNumber value={platformSummary.totalBookings} />{' '}
                 <span className="text-xs font-semibold text-slate-500">نوبت</span>
               </p>
               <span className="text-[11px] font-bold text-[#0057FF] opacity-85 group-hover:opacity-100 inline-flex items-center gap-0.5 whitespace-nowrap">
@@ -2792,16 +2796,22 @@ export const AdminDashboardPage: React.FC = () => {
                 role="tab"
                 aria-selected={isSelected}
                 onClick={() => handleSelectTab(tab.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                className={`relative inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums timeto-press ${
                   isSelected
-                    ? 'bg-white text-[#061138] shadow-2xs ring-1 ring-slate-200'
+                    ? 'text-[#061138]'
                     : 'text-slate-600 hover:text-[#061138] hover:bg-white/60'
                 }`}
               >
-                <span>{tab.label}</span>
+                {isSelected ? (
+                  <SlidingIndicatorPill
+                    layoutGroupId="admin-exec-tabs"
+                    className="bg-white shadow-2xs ring-1 ring-slate-200 z-0"
+                  />
+                ) : null}
+                <span className="relative z-10">{tab.label}</span>
                 {tab.count !== null ? (
                   <span
-                    className={`text-[11px] font-extrabold ${
+                    className={`relative z-10 text-[11px] font-extrabold transition-colors duration-200 ${
                       isSelected ? 'text-[#0057FF]' : 'text-slate-400'
                     }`}
                   >

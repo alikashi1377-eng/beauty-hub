@@ -43,10 +43,16 @@ import {
   getBusinessAllCategorySlugs,
   getServiceLineLabel,
 } from '../../utils/clinicAffiliationLogic';
+import { motion, useReducedMotion } from 'motion/react';
 import { Button } from './Button';
 import { Card } from './Card';
 import { Modal } from './Modal';
 import { StatusBadge } from './StatusBadge';
+import {
+  SlidingIndicatorPill,
+  TIMETO_SPRING_PANEL,
+  useSlidingTabId,
+} from './MotionPrimitives';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import {
   getBeautyPhotoUrl,
@@ -137,6 +143,7 @@ export const Tabs: React.FC<{
   onChange: (id: string) => void;
 }> = ({ tabs, activeTab, onChange }) => {
   const [touchStartPos, setTouchStartPos] = useState<{ x: number; y: number } | null>(null);
+  const indicatorGroupId = useSlidingTabId('marketplace-tabs');
 
   return (
     <div
@@ -168,17 +175,23 @@ export const Tabs: React.FC<{
             role="tab"
             aria-selected={isActive}
             onClick={() => onChange(tab.id)}
-            className={`px-4 py-2 rounded-full text-xs sm:text-sm font-extrabold transition-all whitespace-nowrap cursor-pointer inline-flex items-center gap-2 border ${
+            className={`relative px-4 py-2 rounded-full text-xs sm:text-sm font-extrabold transition-[color,border-color,background-color] duration-200 whitespace-nowrap cursor-pointer inline-flex items-center gap-2 border timeto-press ${
               isActive
-                ? 'bg-[#0057FF] text-white border-[#0057FF] shadow-[0_6px_16px_-4px_rgba(0,87,255,0.42)]'
+                ? 'text-white border-[#0057FF]'
                 : 'bg-white text-[#334155] border-[#CBD5E1] hover:bg-[#E0ECFF]/60 hover:text-[#061138] hover:border-[#0057FF]'
             }`}
           >
-            {tab.icon ? <span className="shrink-0">{tab.icon}</span> : null}
-            <span>{tab.label}</span>
+            {isActive ? (
+              <SlidingIndicatorPill
+                layoutGroupId={indicatorGroupId}
+                className="bg-[#0057FF] shadow-[0_6px_16px_-4px_rgba(0,87,255,0.42)] -z-0"
+              />
+            ) : null}
+            {tab.icon ? <span className="relative z-10 shrink-0">{tab.icon}</span> : null}
+            <span className="relative z-10">{tab.label}</span>
             {typeof tab.count === 'number' ? (
               <span
-                className={`px-1.5 py-0.5 rounded-full text-[11px] tabular-nums ${
+                className={`relative z-10 px-1.5 py-0.5 rounded-full text-[11px] tabular-nums transition-colors duration-200 ${
                   isActive
                     ? 'bg-white/25 text-white'
                     : 'bg-[#E0ECFF] text-[#0057FF]'
@@ -489,7 +502,8 @@ export const BusinessCard: React.FC<{
     <Card
       padding="none"
       variant="interactive"
-      className={`overflow-hidden rounded-3xl flex flex-col justify-between group bg-white shadow-[0_8px_28px_-14px_rgba(6,17,56,0.12)] hover:shadow-[0_18px_40px_-14px_rgba(0,87,255,0.22)] ${
+      tilt
+      className={`h-full overflow-hidden rounded-3xl flex flex-col justify-between group bg-white shadow-[0_8px_28px_-14px_rgba(6,17,56,0.12)] hover:shadow-[0_18px_40px_-14px_rgba(0,87,255,0.22)] ${
         business.isSponsored
           ? 'border-2 border-[#0057FF] ring-2 ring-[#0057FF]/10'
           : 'border border-[#CBD5E1]'
@@ -560,9 +574,10 @@ export const BusinessCard: React.FC<{
           }`}
         >
           <Heart
+            key={resolvedFavorite ? 'fav-on' : 'fav-off'}
             className={`w-3.5 h-3.5 transition-transform ${
               resolvedFavorite
-                ? 'text-[#0057FF] fill-[#0057FF] scale-110'
+                ? 'text-[#0057FF] fill-[#0057FF] animate-timeto-heart-pop'
                 : 'text-[#334155]'
             }`}
           />
@@ -1367,6 +1382,7 @@ export const ToastBanner: React.FC<{
   tone?: 'success' | 'info' | 'warning' | 'danger';
   onDismiss: () => void;
 }> = ({ message, tone = 'success', onDismiss }) => {
+  const prefersReduced = useReducedMotion();
   const styles = {
     success: 'bg-[#065F46] text-white border-[#10B981]',
     info: 'bg-[#1E1B2E] text-white border-[#8B5CF6]',
@@ -1375,10 +1391,14 @@ export const ToastBanner: React.FC<{
   }[tone];
 
   return (
-    <div
+    <motion.div
       role="status"
       aria-live="polite"
-      className={`fixed bottom-4 left-4 z-50 max-w-md rounded-2xl border px-4 py-3 shadow-lg flex items-center justify-between gap-3 text-xs font-medium ${styles}`}
+      initial={prefersReduced ? false : { opacity: 0, y: 16, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={prefersReduced ? undefined : { opacity: 0, y: 12, scale: 0.97 }}
+      transition={prefersReduced ? { duration: 0 } : TIMETO_SPRING_PANEL}
+      className={`fixed bottom-4 left-4 z-50 max-w-md rounded-2xl border px-4 py-3 shadow-lg flex items-center justify-between gap-3 text-xs font-medium will-change-transform ${styles}`}
     >
       <div className="flex items-center gap-2">
         {tone === 'success' ? (
@@ -1392,10 +1412,10 @@ export const ToastBanner: React.FC<{
         type="button"
         onClick={onDismiss}
         aria-label="بستن پیام"
-        className="p-1 rounded-full hover:bg-white/10 cursor-pointer"
+        className="p-1 rounded-full hover:bg-white/10 cursor-pointer timeto-press"
       >
         <X className="w-3.5 h-3.5" />
       </button>
-    </div>
+    </motion.div>
   );
 };

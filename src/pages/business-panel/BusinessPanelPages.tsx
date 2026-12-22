@@ -49,6 +49,7 @@ import {
   AppointmentItem,
   AppointmentStatus,
   BusinessItem,
+  BusinessSpecialistAffiliation,
   BusinessType,
   CustomerRecord,
   ServiceAddonItem,
@@ -5144,12 +5145,20 @@ export const BusinessStaffPage: React.FC = () => {
   const isCurrentHostCenter = Boolean(
     currentBiz && isHostCenterBusiness(currentBiz)
   );
+  const matchesCurrentHost = (a: BusinessSpecialistAffiliation): boolean =>
+    Boolean(
+      currentBiz &&
+        (a.hostBusinessId === currentBiz.id ||
+          (Boolean(currentBiz.slug) &&
+            (a.hostBusinessId === currentBiz.slug ||
+              a.hostBusinessSlug === currentBiz.slug)))
+    );
   const incomingAffRequestsCount = useMemo(
     () =>
       currentBiz
         ? affiliations.filter(
             (a) =>
-              a.hostBusinessId === currentBiz.id &&
+              matchesCurrentHost(a) &&
               a.status === 'REQUESTED_BY_SPECIALIST'
           ).length
         : 0,
@@ -5159,9 +5168,16 @@ export const BusinessStaffPage: React.FC = () => {
     () =>
       currentBiz
         ? affiliations.filter(
-            (a) =>
-              a.hostBusinessId === currentBiz.id &&
-              (a.status === 'ACTIVE' || a.status === 'INVITED_BY_HOST')
+            (a) => matchesCurrentHost(a) && a.status === 'ACTIVE'
+          ).length
+        : 0,
+    [affiliations, currentBiz]
+  );
+  const hostAffiliatedPendingInviteCount = useMemo(
+    () =>
+      currentBiz
+        ? affiliations.filter(
+            (a) => matchesCurrentHost(a) && a.status === 'INVITED_BY_HOST'
           ).length
         : 0,
     [affiliations, currentBiz]
@@ -5169,7 +5185,9 @@ export const BusinessStaffPage: React.FC = () => {
   const [staffHubTab, setStaffHubTab] = useState<'affiliated' | 'internal'>(
     () =>
       isCurrentHostCenter &&
-      (incomingAffRequestsCount > 0 || hostAffiliatedActiveCount > 0)
+      (incomingAffRequestsCount > 0 ||
+        hostAffiliatedActiveCount > 0 ||
+        hostAffiliatedPendingInviteCount > 0)
         ? 'affiliated'
         : 'internal'
   );
@@ -5232,6 +5250,9 @@ export const BusinessStaffPage: React.FC = () => {
       )
     : [];
   const effectiveStaffList = bizSpecialistsList;
+  const activeInternalStaffCount = effectiveStaffList.filter(
+    (s) => s.isActive !== false
+  ).length;
   const isLimitReached = effectiveStaffList.length >= staffLimitCount;
   const isOverPlanStaffLimit = effectiveStaffList.length > staffLimitCount;
 
@@ -5407,14 +5428,7 @@ export const BusinessStaffPage: React.FC = () => {
         affiliations,
       });
       if (updatedCompletion.isReadyForPublicShowcase) {
-        try {
-          if (currentBiz?.id) {
-            window.localStorage.setItem(`timeto_biz_ready_v1_${currentBiz.id}`, '1');
-          }
-        } catch {
-          // ignore
-        }
-        showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
+        showToast('متخصص ثبت شد و در حال نهایی‌سازی پروفایل کسب‌وکار هستید ✓');
       }
     }
   };
@@ -5460,6 +5474,11 @@ export const BusinessStaffPage: React.FC = () => {
               <span>
                 همکاران مستقل ({toPersianDigits(hostAffiliatedActiveCount)})
               </span>
+              {hostAffiliatedPendingInviteCount > 0 ? (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-black leading-none">
+                  {toPersianDigits(hostAffiliatedPendingInviteCount)} در انتظار
+                </span>
+              ) : null}
               {incomingAffRequestsCount > 0 ? (
                 <span className="px-1.5 py-0.5 rounded-md bg-[#0057FF] text-white text-[10px] font-black leading-none">
                   +{toPersianDigits(incomingAffRequestsCount)}
@@ -5763,15 +5782,7 @@ export const BusinessStaffPage: React.FC = () => {
                       affiliations,
                     });
                     if (updatedCompletion.isReadyForPublicShowcase) {
-                      try {
-                        window.localStorage.setItem(
-                          `timeto_biz_ready_v1_${currentBiz.id}`,
-                          '1'
-                        );
-                      } catch {
-                        // ignore
-                      }
-                      showToast('تبریک! پروفایل کسب‌وکار شما ۱۰۰٪ تکمیل شد ✓');
+                      showToast('شما به‌عنوان متخصص ثبت شدید ✓');
                       setTimeout(() => navigate('/app'), 250);
                     } else {
                       showToast('شما به عنوان متخصص ثبت شدید ✓');
@@ -5794,7 +5805,13 @@ export const BusinessStaffPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="rounded-2xl border border-[#E2E8F0] bg-white divide-y divide-[#F1F5F9] overflow-hidden">
+            <>
+              {activeInternalStaffCount === 0 && hostAffiliatedActiveCount === 0 ? (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+                  همه متخصصان داخلی این مجموعه غیرفعال هستند؛ برای تکمیل مرحله «معرفی متخصصان» در پیشخوان، حداقل یک متخصص را فعال کنید.
+                </div>
+              ) : null}
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white divide-y divide-[#F1F5F9] overflow-hidden">
               {effectiveStaffList.map((sp) => {
                 const effectiveAvatar =
                   sp.avatarUrl?.trim() || currentBiz?.avatarUrl?.trim() || undefined;
@@ -5878,6 +5895,7 @@ export const BusinessStaffPage: React.FC = () => {
                 );
               })}
             </div>
+            </>
           )}
         </>
       )}

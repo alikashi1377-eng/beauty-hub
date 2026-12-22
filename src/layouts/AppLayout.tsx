@@ -15,7 +15,12 @@ import {
 import { ARCHITECTURE_ROUTES } from '../config/designTokens';
 import { Modal } from '../components/ui/Modal';
 import { Button } from '../components/ui/Button';
+import { AnimatePresence } from 'motion/react';
 import { ToastBanner } from '../components/ui/MarketplaceComponents';
+import {
+  RouteTransitionShell,
+  useScrollElevated,
+} from '../components/ui/MotionPrimitives';
 import { PWAMobileInstallBanner } from '../components/ui/PWAInstallPrompt';
 import { usePrototypeData } from '../context/PrototypeDataContext';
 import { useScrollToTop } from '../hooks/useScrollToTop';
@@ -64,6 +69,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   } | null>(null);
   // فراخوانی هوک مدیریت اسکرول برای بازگشت فوری به بالای صفحه در تمام مسیرها
   useScrollToTop();
+  const isHeaderScrolled = useScrollElevated(10);
 
   const [previewBarCollapsed, setPreviewBarCollapsed] = useState(false);
 
@@ -500,7 +506,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         >
           {/* سربرگ مینیمال پنل کسب‌وکار فقط در تب‌های پیشخوان، رزروها، صفحه اول خدمات و تنظیمات */}
           {showBusinessShellNav ? (
-            <header className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#E2E8F0] dark:border-slate-800 px-4 sm:px-6 lg:px-10 pb-2.5 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] relative md:sticky md:top-0 z-20 transition-colors">
+            <header
+              className={`bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b px-4 sm:px-6 lg:px-10 pb-2.5 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] relative md:sticky md:top-0 z-20 transition-[border-color,box-shadow,background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                isHeaderScrolled
+                  ? 'border-[#CBD5E1]/90 dark:border-slate-700 shadow-[0_6px_20px_-10px_rgba(6,17,56,0.16)]'
+                  : 'border-[#E2E8F0] dark:border-slate-800 shadow-none'
+              }`}
+            >
               <div className="max-w-[1360px] mx-auto grid grid-cols-3 items-center gap-2">
                 {/* تصویر پروفایل کاربر / سالن در سمت راست برای دسترسی مستقیم به پروفایل */}
                 <div className="justify-self-start">
@@ -630,7 +642,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                 showBusinessShellNav ? 'pb-32 sm:pb-36' : 'pb-10 sm:pb-12'
               }`}
             >
-              {children}
+              <RouteTransitionShell routeKey={pathname}>
+                {children}
+              </RouteTransitionShell>
               {showBusinessShellNav ? (
                 <div className="h-20 shrink-0 lg:hidden" aria-hidden="true" />
               ) : null}
@@ -645,7 +659,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           <AdminSidebar />
           <div className="flex-1 flex flex-col min-w-0">
             <main className="flex-1 w-full max-w-[1220px] mx-auto px-3.5 pt-4 pb-24 sm:px-6 sm:pt-5 lg:px-8 lg:py-7 min-w-0">
-              {children}
+              <RouteTransitionShell routeKey={pathname}>
+                {children}
+              </RouteTransitionShell>
             </main>
           </div>
         </div>
@@ -658,12 +674,18 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       ) : isStandaloneMinimalShell ? (
         <div className="flex-1 flex flex-col w-full min-h-screen bg-[#F6F8FC] dark:bg-[#070D1F] transition-colors">
           <main className="flex-1 w-full bg-[#F6F8FC] dark:bg-[#070D1F] min-w-0 transition-colors">
-            {children}
+            <RouteTransitionShell routeKey={pathname}>
+              {children}
+            </RouteTransitionShell>
           </main>
         </div>
       ) : isBusinessOnboardingShell ? (
         <div className="flex-1 flex flex-col w-full min-h-screen bg-white">
-          <main className="flex-1 w-full bg-white min-w-0">{children}</main>
+          <main className="flex-1 w-full bg-white min-w-0">
+            <RouteTransitionShell routeKey={pathname}>
+              {children}
+            </RouteTransitionShell>
+          </main>
         </div>
       ) : (
         <>
@@ -713,7 +735,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             }
             className="flex-1 max-w-7xl w-full mx-auto px-3.5 sm:px-6 lg:px-12 xl:px-16 py-4 sm:py-7 min-w-0"
           >
-            {children}
+            <RouteTransitionShell routeKey={pathname}>
+              {children}
+            </RouteTransitionShell>
           </main>
 
           {shouldShowPublicFooter ? (
@@ -745,13 +769,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         </React.Suspense>
       ) : null}
 
-      {toast ? (
-        <ToastBanner
-          message={toast.message}
-          tone={toast.tone}
-          onDismiss={dismissToast}
-        />
-      ) : null}
+      <AnimatePresence>
+        {toast ? (
+          <ToastBanner
+            key={`${toast.tone}:${toast.message}`}
+            message={toast.message}
+            tone={toast.tone}
+            onDismiss={dismissToast}
+          />
+        ) : null}
+      </AnimatePresence>
 
       <BusinessPushNotificationModal
         isOpen={pushPromptOpen}

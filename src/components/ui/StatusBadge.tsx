@@ -6,6 +6,8 @@ import {
   Info,
   MinusCircle,
 } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { TIMETO_EASE_OUT } from './MotionPrimitives';
 
 export interface StatusBadgeProps {
   label: string;
@@ -23,6 +25,8 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   label,
   tone = 'neutral',
 }) => {
+  const prefersReduced = useReducedMotion();
+
   const styles = {
     success: 'text-[#059669] bg-[#ECFDF5] border-[#10B981]/30',
     warning: 'text-[#D97706] bg-[#FFFBEB] border-[#F59E0B]/35',
@@ -43,12 +47,25 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
     neutral: <MinusCircle className="w-3.5 h-3.5 text-[#6B6480] shrink-0" aria-hidden="true" />,
   };
 
+  const morphKey = `${tone}:${label}`;
+
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-semibold whitespace-nowrap ${styles[tone]}`}
+      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-semibold whitespace-nowrap transition-[color,background-color,border-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${styles[tone]}`}
     >
-      {icons[tone]}
-      <span>{label}</span>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.span
+          key={morphKey}
+          initial={prefersReduced ? false : { opacity: 0, scale: 0.92 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={prefersReduced ? undefined : { opacity: 0, scale: 0.92 }}
+          transition={{ duration: 0.16, ease: TIMETO_EASE_OUT }}
+          className="inline-flex items-center gap-1.5"
+        >
+          {icons[tone]}
+          <span>{label}</span>
+        </motion.span>
+      </AnimatePresence>
     </span>
   );
 };

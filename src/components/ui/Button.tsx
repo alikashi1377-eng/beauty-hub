@@ -1,11 +1,14 @@
 import React from 'react';
-import { Loader2 } from 'lucide-react';
+import { Check, Loader2 } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { TIMETO_EASE_OUT, TIMETO_SPRING_PRESS } from './MotionPrimitives';
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'accent' | 'secondary' | 'outline' | 'ghost' | 'danger';
   size?: 'sm' | 'md' | 'lg';
   fullWidth?: boolean;
   isLoading?: boolean;
+  isSuccess?: boolean;
 }
 
 export const Button: React.FC<ButtonProps> = ({
@@ -13,14 +16,18 @@ export const Button: React.FC<ButtonProps> = ({
   size = 'md',
   fullWidth = false,
   isLoading = false,
+  isSuccess = false,
   className = '',
   children,
   disabled,
   type = 'button',
   ...props
 }) => {
+  const prefersReduced = useReducedMotion();
+  const isDisabled = Boolean(disabled || isLoading);
+
   const baseStyles =
-    'inline-flex items-center justify-center gap-2 font-semibold rounded-full transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0057FF] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]';
+    'inline-flex items-center justify-center gap-2 font-semibold rounded-full transition-[background-color,border-color,color,box-shadow,opacity] duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0057FF] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap shrink-0 cursor-pointer select-none';
 
   const variantStyles: Record<NonNullable<ButtonProps['variant']>, string> = {
     primary:
@@ -43,17 +50,53 @@ export const Button: React.FC<ButtonProps> = ({
     lg: 'px-6.5 py-2.5 text-sm sm:text-base min-h-[48px]',
   };
 
+  const motionProps = props as Omit<
+    React.ButtonHTMLAttributes<HTMLButtonElement>,
+    'onDrag' | 'onDragStart' | 'onDragEnd' | 'onAnimationStart'
+  >;
+
   return (
-    <button
+    <motion.button
       type={type}
-      disabled={disabled || isLoading}
+      disabled={isDisabled}
+      whileTap={prefersReduced || isDisabled ? undefined : { scale: 0.972 }}
+      whileHover={
+        prefersReduced || isDisabled || variant === 'ghost'
+          ? undefined
+          : { y: -0.75 }
+      }
+      transition={TIMETO_SPRING_PRESS}
       className={`${baseStyles} ${variantStyles[variant]} ${sizeStyles[size]} ${
         fullWidth ? 'w-full' : ''
       } ${className}`}
-      {...props}
+      {...motionProps}
     >
-      {isLoading ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : null}
+      <AnimatePresence mode="popLayout" initial={false}>
+        {isLoading ? (
+          <motion.span
+            key="loading"
+            initial={prefersReduced ? false : { opacity: 0, scale: 0.7 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={prefersReduced ? undefined : { opacity: 0, scale: 0.7 }}
+            transition={{ duration: 0.16, ease: TIMETO_EASE_OUT }}
+            className="inline-flex items-center justify-center shrink-0"
+          >
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          </motion.span>
+        ) : isSuccess ? (
+          <motion.span
+            key="success"
+            initial={prefersReduced ? false : { opacity: 0, scale: 0.65 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={prefersReduced ? undefined : { opacity: 0, scale: 0.7 }}
+            transition={{ duration: 0.18, ease: TIMETO_EASE_OUT }}
+            className="inline-flex items-center justify-center shrink-0"
+          >
+            <Check className="w-4 h-4 stroke-[2.75] shrink-0" />
+          </motion.span>
+        ) : null}
+      </AnimatePresence>
       {children}
-    </button>
+    </motion.button>
   );
 };

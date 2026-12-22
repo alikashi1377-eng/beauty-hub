@@ -596,6 +596,68 @@ textarea {
   animation: timeto-step-check-pop 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* ظرافت‌های حرکتی یکپارچه تایم‌تو (Apple / Stripe-refined) */
+:root {
+  --timeto-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --timeto-ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes timeto-error-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-4px, 0, 0);
+  }
+  40% {
+    transform: translate3d(4px, 0, 0);
+  }
+  60% {
+    transform: translate3d(-2.5px, 0, 0);
+  }
+  80% {
+    transform: translate3d(2.5px, 0, 0);
+  }
+}
+
+.animate-timeto-error-shake {
+  animation: timeto-error-shake 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+@keyframes timeto-heart-pop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.24);
+  }
+  70% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-timeto-heart-pop {
+  animation: timeto-heart-pop 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.timeto-press {
+  transition:
+    transform 160ms var(--timeto-ease-out),
+    box-shadow 200ms var(--timeto-ease-out),
+    background-color 180ms var(--timeto-ease-out),
+    border-color 180ms var(--timeto-ease-out),
+    color 180ms var(--timeto-ease-out);
+}
+
+.timeto-press:active:not(:disabled) {
+  transform: scale(0.978);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

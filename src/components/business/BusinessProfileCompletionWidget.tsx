@@ -24,6 +24,7 @@ import {
 import { toPersianDigits } from '../../utils/formatters';
 import { isBusinessPubliclyVisible } from '../../utils/panelBusinessLogic';
 import { hasValidIranianSheba } from '../../utils/clinicAffiliationLogic';
+import { GpuProgressBar } from '../ui/MotionPrimitives';
 
 export interface ProfileCompletionStep {
   id:
@@ -42,6 +43,7 @@ export interface ProfileCompletionStep {
   completed: boolean;
   href: string;
   statusHint: string;
+  shortStatusNote?: string;
 }
 
 export interface BusinessProfileCompletionSummary {
@@ -56,6 +58,9 @@ export interface BusinessProfileCompletionSummary {
   recommendedServicesMin: number;
   activeServicesCount: number;
   activeSpecialistsCount: number;
+  activeAffiliatedCount: number;
+  pendingInvitedAffiliatedCount: number;
+  inactiveSpecialistsCount: number;
   openDaysCount: number;
   steps: ProfileCompletionStep[];
   completedSteps: ProfileCompletionStep[];
@@ -118,6 +123,9 @@ export function computeBusinessProfileCompletion(params: {
       recommendedServicesMin,
       activeServicesCount: 0,
       activeSpecialistsCount: 0,
+      activeAffiliatedCount: 0,
+      pendingInvitedAffiliatedCount: 0,
+      inactiveSpecialistsCount: 0,
       openDaysCount: 0,
       steps: [],
       completedSteps: [],
@@ -132,16 +140,17 @@ export function computeBusinessProfileCompletion(params: {
         (Boolean(business.slug) && s.businessId === business.slug)) &&
       s.isActive !== false
   );
-  const bizSpecialists = specialists.filter(
+  const allBizSpecialists = specialists.filter(
     (sp) =>
       (sp.businessId === business.id ||
         (Boolean(business.slug) && sp.businessId === business.slug)) &&
-      sp.isActive !== false &&
       !(
         sp.id === `spec-ind-${business.id}` &&
         business.type !== BusinessType.IndependentSpecialist
       )
   );
+  const bizSpecialists = allBizSpecialists.filter((sp) => sp.isActive !== false);
+  const inactiveSpecialistsCount = allBizSpecialists.length - bizSpecialists.length;
   const openDays = (Array.isArray(business.workingHours) ? business.workingHours : []).filter((h) => h.isOpen);
 
   // ۱. مشخصات پایه و نشانی دقیق (۲۰٪)
@@ -159,8 +168,16 @@ export function computeBusinessProfileCompletion(params: {
     openDays.length > 0 && Boolean(business.workingHoursConfigured);
 
   // ۴. معرفی متخصص سالن یا همکاری فعال با متخصص مستقل (۱۵٪)
+  const matchesHostBusiness = (a: BusinessSpecialistAffiliation): boolean =>
+    a.hostBusinessId === business.id ||
+    (Boolean(business.slug) &&
+      (a.hostBusinessId === business.slug ||
+        a.hostBusinessSlug === business.slug));
   const activeAffiliatedCount = (affiliations || []).filter(
-    (a) => a.hostBusinessId === business.id && a.status === 'ACTIVE'
+    (a) => matchesHostBusiness(a) && a.status === 'ACTIVE'
+  ).length;
+  const pendingInvitedAffiliatedCount = (affiliations || []).filter(
+    (a) => matchesHostBusiness(a) && a.status === 'INVITED_BY_HOST'
   ).length;
   const hasSpecialists = bizSpecialists.length >= 1 || activeAffiliatedCount >= 1;
 
@@ -217,7 +234,16 @@ export function computeBusinessProfileCompletion(params: {
       weightPercent: 15,
       completed: hasSpecialists,
       href: '/app/staff?from=setup',
-      statusHint: 'معرفی خودتان یا اعضای تیم برای انتخاب در زمان رزرو نوبت',
+      statusHint: !hasSpecialists && pendingInvitedAffiliatedCount > 0
+        ? 'دعوت‌نامه همکار در انتظار تایید است؛ تا تایید او می‌توانید خودتان یا پرسنل داخلی را ثبت کنید'
+        : !hasSpecialists && inactiveSpecialistsCount > 0
+          ? 'متخصص ثبت‌شده غیرفعال است؛ برای تکمیل این مرحله او را فعال کنید'
+          : 'معرفی خودتان یا اعضای تیم برای انتخاب در زمان رزرو نوبت',
+      shortStatusNote: !hasSpecialists && pendingInvitedAffiliatedCount > 0
+        ? `${toPersianDigits(pendingInvitedAffiliatedCount)} دعوت در انتظار تایید`
+        : !hasSpecialists && inactiveSpecialistsCount > 0
+          ? `${toPersianDigits(inactiveSpecialistsCount)} متخصص غیرفعال`
+          : undefined,
     },
     {
       id: 'financial_info',
@@ -255,6 +281,9 @@ export function computeBusinessProfileCompletion(params: {
     recommendedServicesMin,
     activeServicesCount: bizServices.length,
     activeSpecialistsCount: bizSpecialists.length + activeAffiliatedCount,
+    activeAffiliatedCount,
+    pendingInvitedAffiliatedCount,
+    inactiveSpecialistsCount,
     openDaysCount: openDays.length,
     steps,
     completedSteps,
@@ -416,21 +445,15 @@ export const DashboardProfileCompletionCard: React.FC<{
       </div>
 
       {/* نوار پیشرفت درصدی */}
-      <div
-        role="progressbar"
-        aria-label="درصد تکمیل پروفایل کسب‌وکار"
-        aria-valuenow={summary.totalPercent}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        className="w-full h-2 rounded-full bg-[#EFF6FF] overflow-hidden"
-      >
-        <div
-          className={`h-full rounded-full transition-all duration-300 ${
-            isNearComplete ? 'bg-[#10B981]' : 'bg-[#0057FF]'
-          }`}
-          style={{ width: `${Math.max(4, summary.totalPercent)}%` }}
-        />
-      </div>
+      <GpuProgressBar
+        percent={Math.max(4, summary.totalPercent)}
+        ariaLabel="درصد تکمیل پروفایل کسب‌وکار"
+        valueNow={summary.totalPercent}
+        valueMin={0}
+        valueMax={100}
+        trackClassName="h-2 rounded-full bg-[#EFF6FF]"
+        fillClassName={isNearComplete ? 'bg-[#10B981]' : 'bg-[#0057FF]'}
+      />
 
       {/* نمایش خلوت موارد تکمیل‌شده (تیک‌خورده و کنار رفته) */}
       {summary.completedSteps.length > 0 ? (
@@ -638,12 +661,16 @@ export const BusinessProfileCompletionBanner: React.FC<{
                 : `تکمیل پروفایل: ${toPersianDigits(summary.incompleteSteps.length)} مورد باقی‌مانده`}
           </p>
           {!isCurrentStepCompleted ? (
-            <div className="mt-1 h-1.5 w-full max-w-[200px] rounded-full bg-[#EFF6FF] overflow-hidden">
-              <div
-                className="h-full rounded-full bg-[#0057FF] transition-all duration-300"
-                style={{ width: `${Math.max(5, summary.totalPercent)}%` }}
-              />
-            </div>
+            <GpuProgressBar
+              percent={Math.max(5, summary.totalPercent)}
+              ariaLabel="پیشرفت تکمیل پروفایل"
+              valueNow={summary.totalPercent}
+              valueMin={0}
+              valueMax={100}
+              className="mt-1 max-w-[200px]"
+              trackClassName="h-1.5 rounded-full bg-[#EFF6FF]"
+              fillClassName="bg-[#0057FF]"
+            />
           ) : null}
         </div>
       </div>

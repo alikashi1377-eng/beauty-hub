@@ -12,6 +12,7 @@ import {
   AppointmentItem,
   BusinessItem,
   BusinessSpecialistAffiliation,
+  BusinessType,
   CustomerRecord,
   DailyIncomeLogItem,
   DiscountCodeItem,
@@ -27,6 +28,11 @@ import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEng
 import { BusinessStoriesBar } from './BusinessStoriesBar';
 import { BusinessQuickAccessGrid } from './BusinessQuickAccessGrid';
 import { computeBusinessProfileCompletion } from './BusinessProfileCompletionWidget';
+import {
+  AnimatedNumber,
+  GpuProgressBar,
+  StaggerItem,
+} from '../ui/MotionPrimitives';
 
 interface BusinessDashboardOverviewProps {
   currentBiz: BusinessItem | null | undefined;
@@ -108,7 +114,14 @@ export const BusinessDashboardOverview: React.FC<
     () =>
       currentBiz
         ? specialists.filter(
-            (sp) => sp.businessId === currentBiz.id && sp.isActive !== false
+            (sp) =>
+              (sp.businessId === currentBiz.id ||
+                (Boolean(currentBiz.slug) && sp.businessId === currentBiz.slug)) &&
+              sp.isActive !== false &&
+              !(
+                sp.id === `spec-ind-${currentBiz.id}` &&
+                currentBiz.type !== BusinessType.IndependentSpecialist
+              )
           )
         : [],
     [currentBiz, specialists]
@@ -139,7 +152,12 @@ export const BusinessDashboardOverview: React.FC<
   const bizServicesCount = useMemo(
     () =>
       currentBiz
-        ? services.filter((s) => s.businessId === currentBiz.id).length
+        ? services.filter(
+            (s) =>
+              (s.businessId === currentBiz.id ||
+                (Boolean(currentBiz.slug) && s.businessId === currentBiz.slug)) &&
+              s.isActive !== false
+          ).length
         : 0,
     [currentBiz, services]
   );
@@ -221,8 +239,15 @@ export const BusinessDashboardOverview: React.FC<
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#EF4444] opacity-75" />
                     <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#DC2626]" />
                   </span>
-                  <span className="text-xs font-extrabold text-[#061138] dark:text-white truncate">
-                    {step.cleanTitle}
+                  <span className="min-w-0">
+                    <span className="block text-xs font-extrabold text-[#061138] dark:text-white truncate">
+                      {step.cleanTitle}
+                    </span>
+                    {step.shortStatusNote ? (
+                      <span className="block text-[10px] font-bold text-[#B45309] dark:text-amber-400 truncate">
+                        {step.shortStatusNote}
+                      </span>
+                    ) : null}
                   </span>
                 </span>
                 <span className="inline-flex items-center gap-0.5 text-[11px] font-black text-[#B45309] dark:text-amber-400 shrink-0 whitespace-nowrap">
@@ -312,25 +337,21 @@ export const BusinessDashboardOverview: React.FC<
             </div>
           </div>
 
-          <div
-            role="progressbar"
-            aria-label="نوبت‌های باقی‌مانده"
-            aria-valuenow={quotaStatus.remainingBookingsCount}
-            aria-valuemin={0}
-            aria-valuemax={quotaStatus.quotaLimit}
-            className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden"
-          >
-            <div
-              className={`h-full rounded-full transition-all duration-500 ${
-                quotaStatus.isQuotaExhausted
-                  ? 'bg-[#EF4444]'
-                  : isQuotaLow
-                    ? 'bg-[#F59E0B]'
-                    : 'bg-[#00E5FF]'
-              }`}
-              style={{ width: `${remainingPercent}%` }}
-            />
-          </div>
+          <GpuProgressBar
+            percent={remainingPercent}
+            ariaLabel="نوبت‌های باقی‌مانده"
+            valueNow={quotaStatus.remainingBookingsCount}
+            valueMin={0}
+            valueMax={quotaStatus.quotaLimit}
+            trackClassName="h-1.5 rounded-full bg-white/15"
+            fillClassName={
+              quotaStatus.isQuotaExhausted
+                ? 'bg-[#EF4444]'
+                : isQuotaLow
+                  ? 'bg-[#F59E0B]'
+                  : 'bg-[#00E5FF]'
+            }
+          />
         </div>
       </section>
 
@@ -339,74 +360,80 @@ export const BusinessDashboardOverview: React.FC<
         aria-label="خلاصه وضعیت امروز سالن"
         className="grid grid-cols-3 gap-2 sm:gap-3"
       >
-        <Link
-          to="/app/appointments"
-          data-testid="kpi-pending-count"
-          className={`text-right rounded-2xl bg-white border p-3 sm:p-4 transition-all flex flex-col justify-between gap-2 min-w-0 hover:-translate-y-0.5 ${
-            overview.pendingCount > 0
-              ? 'border-[#FCD34D] hover:border-[#D97706] shadow-[0_6px_14px_-6px_rgba(217,119,6,0.18),0_2px_6px_-2px_rgba(180,83,9,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(217,119,6,0.08)] hover:shadow-[0_12px_22px_-8px_rgba(217,119,6,0.24),0_4px_10px_-3px_rgba(180,83,9,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(217,119,6,0.08)]'
-              : 'border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)]'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-tight whitespace-nowrap">
-              در انتظار تایید
-            </span>
-            {overview.pendingCount > 0 ? (
-              <AlertCircle className="hidden sm:block w-4 h-4 text-[#D97706] shrink-0" />
-            ) : (
-              <CheckCircle2 className="hidden sm:block w-4 h-4 text-[#10B981] shrink-0" />
-            )}
-          </div>
-          <div className="flex items-baseline gap-1 tabular-nums">
-            <span
-              className={`text-xl sm:text-2xl font-black ${
-                overview.pendingCount > 0 ? 'text-[#B45309]' : 'text-[#061138]'
-              }`}
-            >
-              {toPersianDigits(overview.pendingCount)}
-            </span>
-            <span className="text-[11px] font-bold text-[#64748B]">نوبت</span>
-          </div>
-        </Link>
+        <StaggerItem index={0} className="min-w-0">
+          <Link
+            to="/app/appointments"
+            data-testid="kpi-pending-count"
+            className={`h-full text-right rounded-2xl bg-white border p-3 sm:p-4 flex flex-col justify-between gap-2 min-w-0 hover:-translate-y-0.5 timeto-press ${
+              overview.pendingCount > 0
+                ? 'border-[#FCD34D] hover:border-[#D97706] shadow-[0_6px_14px_-6px_rgba(217,119,6,0.18),0_2px_6px_-2px_rgba(180,83,9,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(217,119,6,0.08)] hover:shadow-[0_12px_22px_-8px_rgba(217,119,6,0.24),0_4px_10px_-3px_rgba(180,83,9,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(217,119,6,0.08)]'
+                : 'border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-tight whitespace-nowrap">
+                در انتظار تایید
+              </span>
+              {overview.pendingCount > 0 ? (
+                <AlertCircle className="hidden sm:block w-4 h-4 text-[#D97706] shrink-0" />
+              ) : (
+                <CheckCircle2 className="hidden sm:block w-4 h-4 text-[#10B981] shrink-0" />
+              )}
+            </div>
+            <div className="flex items-baseline gap-1 tabular-nums">
+              <span
+                className={`text-xl sm:text-2xl font-black ${
+                  overview.pendingCount > 0 ? 'text-[#B45309]' : 'text-[#061138]'
+                }`}
+              >
+                <AnimatedNumber value={overview.pendingCount} />
+              </span>
+              <span className="text-[11px] font-bold text-[#64748B]">نوبت</span>
+            </div>
+          </Link>
+        </StaggerItem>
 
-        <Link
-          to="/app/appointments"
-          data-testid="kpi-today-count"
-          className="text-right rounded-2xl bg-white border border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:-translate-y-0.5 p-3 sm:p-4 transition-all flex flex-col justify-between gap-2 min-w-0"
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-tight whitespace-nowrap">
-              نوبت‌های امروز
-            </span>
-            <Calendar className="hidden sm:block w-4 h-4 text-[#0057FF] shrink-0" />
-          </div>
-          <div className="flex items-baseline gap-1 tabular-nums">
-            <span className="text-xl sm:text-2xl font-black text-[#061138]">
-              {toPersianDigits(overview.todayTotalCount)}
-            </span>
-            <span className="text-[11px] font-bold text-[#64748B]">نوبت</span>
-          </div>
-        </Link>
+        <StaggerItem index={1} className="min-w-0">
+          <Link
+            to="/app/appointments"
+            data-testid="kpi-today-count"
+            className="h-full text-right rounded-2xl bg-white border border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:-translate-y-0.5 p-3 sm:p-4 flex flex-col justify-between gap-2 min-w-0 timeto-press"
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-tight whitespace-nowrap">
+                نوبت‌های امروز
+              </span>
+              <Calendar className="hidden sm:block w-4 h-4 text-[#0057FF] shrink-0" />
+            </div>
+            <div className="flex items-baseline gap-1 tabular-nums">
+              <span className="text-xl sm:text-2xl font-black text-[#061138]">
+                <AnimatedNumber value={overview.todayTotalCount} />
+              </span>
+              <span className="text-[11px] font-bold text-[#64748B]">نوبت</span>
+            </div>
+          </Link>
+        </StaggerItem>
 
-        <Link
-          to="/app/customers"
-          data-testid="kpi-customers-count"
-          className="text-right rounded-2xl bg-white border border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:-translate-y-0.5 p-3 sm:p-4 transition-all flex flex-col justify-between gap-2 min-w-0"
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-tight whitespace-nowrap">
-              مشتریان سالن
-            </span>
-            <Users className="hidden sm:block w-4 h-4 text-[#475569] shrink-0" />
-          </div>
-          <div className="flex items-baseline gap-1 tabular-nums">
-            <span className="text-xl sm:text-2xl font-black text-[#061138]">
-              {toPersianDigits(overview.customersCount)}
-            </span>
-            <span className="text-[11px] font-bold text-[#64748B]">نفر</span>
-          </div>
-        </Link>
+        <StaggerItem index={2} className="min-w-0">
+          <Link
+            to="/app/customers"
+            data-testid="kpi-customers-count"
+            className="h-full text-right rounded-2xl bg-white border border-[#E6EEF8] hover:border-[#0057FF]/45 shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:-translate-y-0.5 p-3 sm:p-4 flex flex-col justify-between gap-2 min-w-0 timeto-press"
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] sm:text-xs font-bold text-[#64748B] leading-tight whitespace-nowrap">
+                مشتریان سالن
+              </span>
+              <Users className="hidden sm:block w-4 h-4 text-[#475569] shrink-0" />
+            </div>
+            <div className="flex items-baseline gap-1 tabular-nums">
+              <span className="text-xl sm:text-2xl font-black text-[#061138]">
+                <AnimatedNumber value={overview.customersCount} />
+              </span>
+              <span className="text-[11px] font-bold text-[#64748B]">نفر</span>
+            </div>
+          </Link>
+        </StaggerItem>
       </section>
 
       {/* جداکننده بصری بین شاخص‌های امروز و ابزارهای دسترسی سریع */}

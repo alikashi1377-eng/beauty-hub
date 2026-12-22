@@ -42,6 +42,7 @@ import QRCode from 'qrcode';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { CustomerMinimalSubHeader } from './CustomerAccountSubPages';
 import { CustomerMinimalBottomNav } from '../../components/customer/CustomerMinimalBottomNav';
+import { SlidingIndicatorPill } from '../../components/ui/MotionPrimitives';
 import { BookingPendingApprovalModal } from '../../components/customer/BookingPendingApprovalModal';
 import {
   buildGuestLoginRedirectUrl,
@@ -2943,13 +2944,21 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
               aria-selected={activeSection === 'booking'}
               onClick={() => switchSection('booking')}
               data-testid="minimal-section-tab-booking"
-              className={`py-2.5 px-2 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer tabular-nums ${
+              className={`relative py-2.5 px-2 rounded-[12px] text-xs font-extrabold transition-colors cursor-pointer tabular-nums timeto-press ${
                 activeSection === 'booking'
-                  ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
+                  ? 'text-[#0057FF] dark:text-[#38BDF8]'
                   : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
               }`}
             >
-              رزرو نوبت ({toPersianDigits(activeServiceCount)})
+              {activeSection === 'booking' ? (
+                <SlidingIndicatorPill
+                  layoutGroupId="minimal-biz-section-tabs"
+                  className="bg-white dark:bg-slate-900 shadow-[0_4px_12px_rgba(6,17,56,0.06)] z-0"
+                />
+              ) : null}
+              <span className="relative z-10">
+                رزرو نوبت ({toPersianDigits(activeServiceCount)})
+              </span>
             </button>
             <button
               type="button"
@@ -2957,14 +2966,22 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
               aria-selected={activeSection === 'workshops'}
               onClick={() => switchSection('workshops')}
               data-testid="minimal-section-tab-workshops"
-              className={`py-2.5 px-2 rounded-[12px] text-xs font-extrabold transition-all cursor-pointer tabular-nums inline-flex items-center justify-center gap-1.5 ${
+              className={`relative py-2.5 px-2 rounded-[12px] text-xs font-extrabold transition-colors cursor-pointer tabular-nums inline-flex items-center justify-center gap-1.5 timeto-press ${
                 activeSection === 'workshops'
-                  ? 'bg-white dark:bg-slate-900 text-[#0057FF] dark:text-[#38BDF8] shadow-[0_4px_12px_rgba(6,17,56,0.06)]'
+                  ? 'text-[#0057FF] dark:text-[#38BDF8]'
                   : 'text-[#64748B] dark:text-slate-400 hover:text-[#061138] dark:hover:text-white'
               }`}
             >
-              <GraduationCap className="w-3.5 h-3.5 shrink-0" />
-              <span>دوره‌ها ({toPersianDigits(publicWorkshops.length)})</span>
+              {activeSection === 'workshops' ? (
+                <SlidingIndicatorPill
+                  layoutGroupId="minimal-biz-section-tabs"
+                  className="bg-white dark:bg-slate-900 shadow-[0_4px_12px_rgba(6,17,56,0.06)] z-0"
+                />
+              ) : null}
+              <GraduationCap className="relative z-10 w-3.5 h-3.5 shrink-0" />
+              <span className="relative z-10">
+                دوره‌ها ({toPersianDigits(publicWorkshops.length)})
+              </span>
             </button>
           </div>
         ) : null}
@@ -2983,8 +3000,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 className="pointer-events-none absolute top-[14.5px] inset-x-[16.666%] h-[3px] rounded-full bg-[#E2E8F0] dark:bg-slate-800 overflow-hidden"
               >
                 <div
-                  className="h-full rounded-full bg-gradient-to-l from-[#10B981] to-[#0057FF] transition-all duration-500 ease-out"
-                  style={{ width: `${stepperProgressPct}%` }}
+                  className="h-full w-full rounded-full bg-gradient-to-l from-[#10B981] to-[#0057FF] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] origin-right will-change-transform"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, stepperProgressPct / 100))})` }}
                 />
               </div>
 

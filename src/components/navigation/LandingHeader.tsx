@@ -7,12 +7,14 @@ import {
   isAutoPreviewDemoUser,
   resolveLandingPanelShortcut,
 } from '../../utils/landingRedirectLogic';
+import { useScrollElevated } from '../ui/MotionPrimitives';
 
 export const LandingHeader: React.FC = () => {
   const { authUser, ownedBusinessId, openAuthModal } = usePrototypeData();
   const navigate = useNavigate();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
+  const isScrolled = useScrollElevated(12);
 
   const panelShortcut = resolveLandingPanelShortcut(authUser, ownedBusinessId);
   const isRealLoggedInUser = Boolean(
@@ -92,7 +94,13 @@ export const LandingHeader: React.FC = () => {
 
   return (
     <>
-      <header className="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-md border-b border-[#E9EEF6]">
+      <header
+        className={`sticky top-0 z-40 w-full backdrop-blur-md border-b transition-[background-color,border-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          isScrolled
+            ? 'bg-white/95 border-[#DCE5F2] shadow-[0_8px_24px_-14px_rgba(6,17,56,0.16)]'
+            : 'bg-white/90 border-[#E9EEF6] shadow-none'
+        }`}
+      >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
           {/* راست: لوگوی مینیمال تایم تو */}
           <Link

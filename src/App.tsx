@@ -14,6 +14,7 @@ import {
   useParams,
 } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
+import { MotionConfig } from 'motion/react';
 import {
   PrototypeDataProvider,
   usePrototypeData,
@@ -649,9 +650,10 @@ const RouteDataHydrator: React.FC = () => {
 
 export default function App() {
   return (
-    <AppErrorBoundary>
-      <PrototypeDataProvider>
-        <BrowserRouter>
+    <MotionConfig reducedMotion="user">
+      <AppErrorBoundary>
+        <PrototypeDataProvider>
+          <BrowserRouter>
           <RouteDataHydrator />
           <RouteSeoManager />
           <AppLayout>
@@ -1058,5 +1060,6 @@ export default function App() {
         </BrowserRouter>
       </PrototypeDataProvider>
     </AppErrorBoundary>
+    </MotionConfig>
   );
 }

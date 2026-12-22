@@ -3,10 +3,12 @@ import { Link } from 'react-router-dom';
 import { Check } from 'lucide-react';
 import { BusinessItem } from '../../types';
 import { toPersianDigits } from '../../utils/formatters';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   BusinessQuickTile3DIcon,
   QuickTileVisualKey,
 } from '../common/TimetoDashboard3DIcons';
+import { StaggerItem, TIMETO_EASE_OUT } from '../ui/MotionPrimitives';
 import type { ProfileCompletionStep } from './BusinessProfileCompletionWidget';
 
 export interface BusinessQuickAccessGridProps {
@@ -151,7 +153,7 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
   ];
 
   const activeTileClasses =
-    'relative group rounded-2xl bg-white border border-[#E6EEF8] shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:border-[#0057FF]/45 hover:-translate-y-0.5 hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] active:scale-[0.98] p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-2 min-h-[88px] sm:min-h-[96px] transition-all cursor-pointer select-none min-w-0';
+    'relative w-full h-full group rounded-2xl bg-white border border-[#E6EEF8] shadow-[0_6px_14px_-6px_rgba(59,130,246,0.14),0_2px_6px_-2px_rgba(6,17,56,0.06),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] hover:border-[#0057FF]/45 hover:-translate-y-0.5 hover:shadow-[0_12px_22px_-8px_rgba(0,87,255,0.20),0_4px_10px_-3px_rgba(6,17,56,0.08),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(148,163,184,0.10)] p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-2 min-h-[88px] sm:min-h-[96px] timeto-press cursor-pointer select-none min-w-0';
 
   const disabledTileClasses =
     'relative rounded-2xl bg-[#F1F5F9] border border-[#E2E8F0] p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-2 min-h-[88px] sm:min-h-[96px] cursor-not-allowed select-none min-w-0 opacity-80';
@@ -162,7 +164,7 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
       aria-label="ابزارهای مدیریت سالن"
     >
       <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-7 gap-2.5">
-        {tiles.map((tile) => {
+        {tiles.map((tile, idx) => {
           const isDisabled = Boolean(tile.disabled);
           const inner = (
             <>
@@ -198,10 +200,34 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
                     : 'transition-transform duration-200 group-hover:-translate-y-0.5'
                 }
               >
-                {tile.id === 'brandLink' && copiedLink ? (
-                  <div className="w-11 h-11 rounded-xl bg-[#ECFDF5] border border-[#BBF7D0] text-[#059669] flex items-center justify-center">
-                    <Check className="w-5 h-5" />
-                  </div>
+                {tile.id === 'brandLink' ? (
+                  <AnimatePresence mode="wait" initial={false}>
+                    {copiedLink ? (
+                      <motion.div
+                        key="copied"
+                        initial={{ opacity: 0, scale: 0.7 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.75 }}
+                        transition={{ duration: 0.18, ease: TIMETO_EASE_OUT }}
+                        className="w-11 h-11 rounded-xl bg-[#ECFDF5] border border-[#BBF7D0] text-[#059669] flex items-center justify-center"
+                      >
+                        <Check className="w-5 h-5 stroke-[2.5]" />
+                      </motion.div>
+                    ) : (
+                      <motion.div
+                        key="default"
+                        initial={{ opacity: 0, scale: 0.85 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.85 }}
+                        transition={{ duration: 0.16, ease: TIMETO_EASE_OUT }}
+                      >
+                        <BusinessQuickTile3DIcon
+                          kind={tile.id}
+                          businessType={currentBiz?.type}
+                        />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 ) : (
                   <BusinessQuickTile3DIcon
                     kind={tile.id}
@@ -226,46 +252,49 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
 
           if (isDisabled) {
             return (
-              <button
-                key={tile.id}
-                type="button"
-                disabled
-                aria-disabled="true"
-                data-testid={`quick-tile-${tile.id}`}
-                className={disabledTileClasses}
-              >
-                {inner}
-              </button>
+              <StaggerItem key={tile.id} index={idx} className="min-w-0">
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  data-testid={`quick-tile-${tile.id}`}
+                  className={`w-full h-full ${disabledTileClasses}`}
+                >
+                  {inner}
+                </button>
+              </StaggerItem>
             );
           }
 
           if (tile.to) {
             return (
-              <Link
-                key={tile.id}
-                to={tile.to}
-                data-testid={`quick-tile-${tile.id}`}
-                className={
-                  tile.id === 'storyMaker'
-                    ? `${activeTileClasses} timeto-story-aura-tile`
-                    : activeTileClasses
-                }
-              >
-                {inner}
-              </Link>
+              <StaggerItem key={tile.id} index={idx} className="min-w-0">
+                <Link
+                  to={tile.to}
+                  data-testid={`quick-tile-${tile.id}`}
+                  className={
+                    tile.id === 'storyMaker'
+                      ? `${activeTileClasses} timeto-story-aura-tile`
+                      : activeTileClasses
+                  }
+                >
+                  {inner}
+                </Link>
+              </StaggerItem>
             );
           }
 
           return (
-            <button
-              key={tile.id}
-              type="button"
-              onClick={tile.onClick}
-              data-testid={`quick-tile-${tile.id}`}
-              className={activeTileClasses}
-            >
-              {inner}
-            </button>
+            <StaggerItem key={tile.id} index={idx} className="min-w-0">
+              <button
+                type="button"
+                onClick={tile.onClick}
+                data-testid={`quick-tile-${tile.id}`}
+                className={activeTileClasses}
+              >
+                {inner}
+              </button>
+            </StaggerItem>
           );
         })}
       </div>

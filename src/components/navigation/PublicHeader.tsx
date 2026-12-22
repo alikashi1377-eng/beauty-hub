@@ -13,8 +13,10 @@ import {
   Store,
   User,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../ui/TimetoLogo';
+import { TIMETO_EASE_OUT } from '../ui/MotionPrimitives';
 import { PWAProfileInstallRow } from '../ui/PWAInstallPrompt';
 import { toPersianDigits } from '../../utils/formatters';
 import { canCustomerUpgradeToBusiness } from '../../utils/panelBusinessLogic';
@@ -202,12 +204,19 @@ export const PublicHeader: React.FC = () => {
           ) : null}
 
           {/* پاپ‌اور تفکیک‌شده: فضای مدیریت کسب‌وکار در برابر بخش شخصی (مشتری) */}
-          {authUser && profileMenuOpen ? (
-            <div
-              role="dialog"
-              aria-label="منوی حساب کاربری"
-              className="absolute right-0 top-[calc(100%+10px)] w-[19rem] sm:w-80 max-w-[calc(100vw-1.5rem)] rounded-3xl bg-white text-[#061138] border border-[#CBD5E1] shadow-[0_24px_60px_-15px_rgba(6,17,56,0.38)] p-3.5 z-50 space-y-3"
-            >
+          <AnimatePresence>
+            {authUser && profileMenuOpen ? (
+              <motion.div
+                key="public-header-profile-menu"
+                role="dialog"
+                aria-label="منوی حساب کاربری"
+                initial={{ opacity: 0, scale: 0.96, y: -6 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97, y: -4 }}
+                transition={{ duration: 0.18, ease: TIMETO_EASE_OUT }}
+                style={{ transformOrigin: 'top right' }}
+                className="absolute right-0 top-[calc(100%+10px)] w-[19rem] sm:w-80 max-w-[calc(100vw-1.5rem)] rounded-3xl bg-white text-[#061138] border border-[#CBD5E1] shadow-[0_24px_60px_-15px_rgba(6,17,56,0.38)] p-3.5 z-50 space-y-3 will-change-transform"
+              >
               {/* مشخصات فرد واردشده */}
               <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center gap-3">
                 <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-[#0057FF] to-[#00E5FF] text-white font-black text-sm flex items-center justify-center shrink-0">
@@ -447,8 +456,9 @@ export const PublicHeader: React.FC = () => {
                   </span>
                 </button>
               </div>
-            </div>
-          ) : null}
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
         </div>
 
         {/* ناوبری اصلی دسکتاپ */}

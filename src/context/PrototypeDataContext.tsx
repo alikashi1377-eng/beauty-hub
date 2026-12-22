@@ -3193,7 +3193,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
         setServices(nextServices);
         setBusinesses(nextBusinesses);
-        setSpecialists(nextSpecialists);
+        setSpecialists((prev) => {
+          if (inFlightMutationsRef.current <= 0) {
+            return nextSpecialists;
+          }
+          const byId = new Map(nextSpecialists.map((sp) => [sp.id, sp]));
+          for (const localSp of prev) {
+            if (localSp && localSp.id && !byId.has(localSp.id)) {
+              byId.set(localSp.id, localSp);
+            }
+          }
+          return Array.from(byId.values());
+        });
         setReviews(nextReviews);
         setGallery(nextGallery);
         if (
@@ -8295,6 +8306,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             persistLocalSpecialists(rolledBack);
             return rolledBack;
           });
+          try {
+            if (item.businessId) {
+              window.localStorage.removeItem(
+                `timeto_biz_ready_v1_${item.businessId}`
+              );
+            }
+          } catch {
+            // ignore
+          }
           showToast(
             err instanceof ApiClientError && err.message
               ? err.message

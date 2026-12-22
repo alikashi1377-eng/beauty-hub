@@ -1490,6 +1490,7 @@ export function createApiV1Router(
           req.params.id,
           req.body
         );
+        invalidateBootstrapCache();
         res.status(200).json({
           ok: true,
           mode: 'real',
@@ -1518,6 +1519,7 @@ export function createApiV1Router(
           req.params.id,
           workingHours
         );
+        invalidateBootstrapCache();
         res.status(200).json({
           ok: true,
           mode: 'real',
@@ -1541,6 +1543,7 @@ export function createApiV1Router(
 
       try {
         const item = await createServiceInDb(pool, req.authUser!, req.body);
+        invalidateBootstrapCache();
         res.status(201).json({
           ok: true,
           mode: 'real',
@@ -1566,6 +1569,7 @@ export function createApiV1Router(
           req.params.id,
           req.body
         );
+        invalidateBootstrapCache();
         res.status(200).json({
           ok: true,
           mode: 'real',
@@ -1586,6 +1590,7 @@ export function createApiV1Router(
 
       try {
         await softDeleteServiceInDb(pool, req.authUser!, req.params.id);
+        invalidateBootstrapCache();
         res.status(200).json({
           ok: true,
           mode: 'real',
@@ -1636,6 +1641,7 @@ export function createApiV1Router(
             return;
           }
           await pool.query(`UPDATE services SET is_active = FALSE WHERE id = $1`, [row.id]);
+          invalidateBootstrapCache();
           res.status(200).json({ ok: true, mode: 'real' });
           return;
         }
@@ -1788,6 +1794,7 @@ export function createApiV1Router(
               [cur.business_id]
             );
 
+            invalidateBootstrapCache();
             res.status(200).json({ ok: true, mode: 'real', id: extId });
             return;
           }
@@ -1903,6 +1910,7 @@ export function createApiV1Router(
                 `,
                 [bUuid]
               );
+              invalidateBootstrapCache();
               res.status(200).json({ ok: true, mode: 'real', id: createdExtId });
               return;
             }
@@ -1929,6 +1937,7 @@ export function createApiV1Router(
 
       try {
         const item = await createSpecialistInDb(pool, req.authUser!, req.body);
+        invalidateBootstrapCache();
         res.status(201).json({
           ok: true,
           mode: 'real',
@@ -1954,6 +1963,7 @@ export function createApiV1Router(
           req.params.id,
           req.body
         );
+        invalidateBootstrapCache();
         res.status(200).json({
           ok: true,
           mode: 'real',
@@ -7036,6 +7046,7 @@ export function createApiV1Router(
           }
         }
 
+        invalidateBootstrapCache();
         res.status(201).json({
           ok: true,
           mode: 'real',
@@ -7116,6 +7127,7 @@ export function createApiV1Router(
                 : undefined,
           }
         );
+        invalidateBootstrapCache();
         res.status(200).json({ ok: true, mode: 'real', item });
       } catch (err) {
         handleRealModeRouteError(res, err);
@@ -7139,6 +7151,7 @@ export function createApiV1Router(
           req.authUser!,
           String(req.params.id || '')
         );
+        invalidateBootstrapCache();
         res.status(200).json({ ok: true, mode: 'real', deleted });
       } catch (err) {
         handleRealModeRouteError(res, err);
