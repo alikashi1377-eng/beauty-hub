@@ -2,18 +2,23 @@ import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  AlertTriangle,
   Calendar,
   CheckCircle2,
+  ChevronLeft,
   Users,
 } from 'lucide-react';
 import {
   AppointmentItem,
   BusinessItem,
+  BusinessSpecialistAffiliation,
   CustomerRecord,
   DailyIncomeLogItem,
   DiscountCodeItem,
+  GalleryItem,
   ServiceItem,
   SpecialistItem,
+  SubscriptionPlanItem,
 } from '../../types';
 import { computeDiscountFinancialSummary } from '../../utils/discountCodeLogic';
 import { getUpcomingJalaliDays, toPersianDigits } from '../../utils/formatters';
@@ -21,12 +26,16 @@ import { computeBusinessDashboardOverview } from '../../utils/panelBusinessLogic
 import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
 import { BusinessStoriesBar } from './BusinessStoriesBar';
 import { BusinessQuickAccessGrid } from './BusinessQuickAccessGrid';
+import { computeBusinessProfileCompletion } from './BusinessProfileCompletionWidget';
 
 interface BusinessDashboardOverviewProps {
   currentBiz: BusinessItem | null | undefined;
   appointments: AppointmentItem[];
   services: ServiceItem[];
   specialists: SpecialistItem[];
+  affiliations?: BusinessSpecialistAffiliation[];
+  gallery?: GalleryItem[];
+  plans?: SubscriptionPlanItem[];
   customers: CustomerRecord[];
   dailyIncomeLogs: DailyIncomeLogItem[];
   discountCodes?: DiscountCodeItem[];
@@ -44,6 +53,9 @@ export const BusinessDashboardOverview: React.FC<
   appointments,
   services,
   specialists,
+  affiliations = [],
+  gallery = [],
+  plans = [],
   customers,
   dailyIncomeLogs,
   discountCodes = [],
@@ -132,6 +144,24 @@ export const BusinessDashboardOverview: React.FC<
     [currentBiz, services]
   );
 
+  const profileCompletion = useMemo(
+    () =>
+      computeBusinessProfileCompletion({
+        business: currentBiz,
+        services,
+        specialists,
+        affiliations,
+        gallery,
+        plans,
+      }),
+    [currentBiz, services, specialists, affiliations, gallery, plans]
+  );
+
+  const incompleteStepIds = useMemo(
+    () => new Set(profileCompletion.incompleteSteps.map((s) => s.id)),
+    [profileCompletion.incompleteSteps]
+  );
+
   const remainingPercent = Math.min(
     100,
     Math.max(
@@ -148,6 +178,62 @@ export const BusinessDashboardOverview: React.FC<
   return (
     <div className="space-y-4 sm:space-y-5">
       <BusinessStoriesBar />
+
+      {currentBiz && profileCompletion.incompleteSteps.length > 0 ? (
+        <section
+          aria-label="موارد باقی‌مانده برای تکمیل پروفایل کسب‌وکار"
+          data-testid="dashboard-incomplete-setup-alert"
+          className="rounded-2xl border border-[#F59E0B]/70 bg-[#FFFBEB] dark:bg-amber-950/30 dark:border-amber-700/70 p-3.5 sm:p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="relative flex h-3 w-3 shrink-0" aria-hidden="true">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#F59E0B] opacity-75" />
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-[#D97706]" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-black text-[#92400E] dark:text-amber-300 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
+                  <span>
+                    پروفایل شما هنوز برای مشتریان نمایش داده نمی‌شود ({toPersianDigits(profileCompletion.completedStepsCount)} از {toPersianDigits(profileCompletion.totalStepsCount)} تکمیل)
+                  </span>
+                </p>
+                <p className="text-[11px] font-semibold text-[#B45309] dark:text-amber-400/90 mt-0.5">
+                  هر یک از موارد دارای هشدار چشمک‌زن را همین‌جا در پیشخوان تکمیل کنید تا سالن شما فعال و قابل رزرو شود.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-black text-[#92400E] dark:text-amber-300 tabular-nums shrink-0">
+              {toPersianDigits(profileCompletion.totalPercent)}٪
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {profileCompletion.incompleteSteps.map((step) => (
+              <Link
+                key={step.id}
+                to={step.routePath}
+                data-testid={`dashboard-incomplete-step-${step.id}`}
+                className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-slate-900 border border-[#FCD34D] dark:border-amber-700/60 hover:border-[#D97706] hover:bg-[#FEF3C7]/40 px-3 py-2.5 min-h-[44px] transition-colors"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#EF4444] opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#DC2626]" />
+                  </span>
+                  <span className="text-xs font-extrabold text-[#061138] dark:text-white truncate">
+                    {step.cleanTitle}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-0.5 text-[11px] font-black text-[#B45309] dark:text-amber-400 shrink-0 whitespace-nowrap">
+                  <span>تکمیل</span>
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {currentBiz &&
       currentBiz.isSponsored &&
@@ -344,6 +430,7 @@ export const BusinessDashboardOverview: React.FC<
         pendingWorkshopRegsCount={pendingWorkshopRegsCount}
         pendingAffiliationCount={pendingAffiliationCount}
         activeDiscountCount={discountOverview?.activeCodesCount ?? 0}
+        incompleteStepIds={incompleteStepIds}
         onOpenManualBooking={onOpenManualBooking}
         onShowToast={onShowToast}
         variant="dashboard"

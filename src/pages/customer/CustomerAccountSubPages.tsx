@@ -565,12 +565,12 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
           </Link>
         ) : profileBusinessAction === 'RESUME_ONBOARDING' ? (
           <Link
-            to="/business/onboarding"
+            to="/app"
             className="w-full px-4 py-3.5 min-h-[54px] rounded-[20px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black shadow-[0_10px_24px_-12px_rgba(6,17,56,0.35)] transition-colors"
           >
             <span className="inline-flex items-center gap-3">
               <Store className="w-4 h-4 text-white" />
-              <span>ادامه تکمیل ثبت‌نام کسب‌وکار من</span>
+              <span>ورود به پیشخوان کسب‌وکار من</span>
             </span>
             <ChevronLeft className="w-4 h-4 text-white/80" />
           </Link>

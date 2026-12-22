@@ -1325,13 +1325,16 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               ? stickyWhEntry!.workingHours
               : b.workingHours;
 
-        const mergedWorkingHoursConfigured = serverHasWorkingHours
-          ? true
-          : typeof safeOv.workingHoursConfigured === 'boolean'
-            ? safeOv.workingHoursConfigured
-            : hasStickyWorkingHours
+        const mergedWorkingHoursConfigured =
+          serverHasWorkingHours || b.workingHoursConfigured === true
+            ? true
+            : safeOv.workingHoursConfigured === true
               ? true
-              : b.workingHoursConfigured;
+              : hasStickyWorkingHours
+                ? true
+                : typeof safeOv.workingHoursConfigured === 'boolean'
+                  ? safeOv.workingHoursConfigured
+                  : b.workingHoursConfigured;
 
         const mergedCategoryNorm = normalizeBusinessCategorySlugs(
           safeOv.categorySlug || b.categorySlug,
@@ -1339,6 +1342,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             ? safeOv.categorySlugs
             : b.categorySlugs
         );
+        const safeMergedName =
+          typeof safeOv.name === 'string' && safeOv.name.trim().length > 0
+            ? safeOv.name
+            : b.name;
+        const safeMergedAddress =
+          typeof safeOv.address === 'string' && safeOv.address.trim().length > 0
+            ? safeOv.address
+            : b.address;
         const rawMerged: BusinessItem = {
           ...b,
           ...safeOv,
@@ -1382,10 +1393,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   Number.isFinite(b.maxFutureBookingDays)
                 ? b.maxFutureBookingDays
                 : undefined,
-          name: safeOv.name || b.name || 'سالن زیبایی',
+          name: safeMergedName || 'سالن زیبایی',
           city: safeOv.city || b.city || 'اصفهان',
           neighborhood: safeOv.neighborhood || b.neighborhood || 'چهارباغ بالا',
-          address: safeOv.address || b.address || 'اصفهان',
+          address: safeMergedAddress || 'اصفهان',
           ownerName: safeOv.ownerName || b.ownerName,
           ownerPhone: safeOv.ownerPhone || b.ownerPhone || b.phoneDisplay,
           shortDescription:
@@ -5853,6 +5864,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     return true;
   };
 
+  const prevCurrentBusinessIdRef = React.useRef<string | undefined>(
+    currentBusiness?.id
+  );
+  useEffect(() => {
+    const prevId = prevCurrentBusinessIdRef.current;
+    const nextId = currentBusiness?.id;
+    prevCurrentBusinessIdRef.current = nextId;
+    if (prevId && nextId && prevId !== nextId) {
+      setActivePlanId('plan-free-start');
+    }
+  }, [currentBusiness?.id]);
+
   const updatePlan = (planId: string, patch: Partial<SubscriptionPlanItem>) => {
     setPlans((prev) => {
       const next = prev.map((p) => (p.id === planId ? { ...p, ...patch } : p));
@@ -5866,6 +5889,28 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return next;
     });
+    if (dataMode === 'real') {
+      void fetch(`/api/v1/plans/${encodeURIComponent(planId)}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            showToast(
+              'ذخیره تغییر پلن در سرور انجام نشد؛ دسترسی مدیریت یا اتصال را بررسی کنید.',
+              'warning'
+            );
+            return;
+          }
+          showToast('پلن اشتراک در سرور ذخیره و برای تمام کاربران فعال شد ✓');
+        })
+        .catch(() => {
+          showToast('خطا در ارتباط با سرور هنگام ذخیره پلن اشتراک.', 'warning');
+        });
+      return;
+    }
     showToast('پلن اشتراک با موفقیت ویرایش و ذخیره شد.');
   };
 

@@ -172,7 +172,6 @@ export function resolveHomeLandingRedirect(
     authUser,
     ownedBusinessId = null,
     isLoadingInitialData = false,
-    ownedBusinessIsCompleted = null,
   } = input;
 
   const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
@@ -188,9 +187,6 @@ export function resolveHomeLandingRedirect(
 
   if (authUser && !isAutoPreviewDemoUser(authUser)) {
     if (isBusinessAccountUser(authUser, ownedBusinessId)) {
-      if (ownedBusinessIsCompleted === false) {
-        return '/business/onboarding';
-      }
       return '/app';
     }
 

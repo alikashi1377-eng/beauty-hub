@@ -1,5 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  SMS_PATTERN_DEFINITIONS,
+  SMS_PATTERN_MAP,
+  type SmsPatternKey,
+  type SmsPatternOverrideMap,
+  type SmsPatternRuntimeState,
+  normalizeSmsBodyId,
+  resolveFullSmsPatternStateMap,
+  sanitizeSmsPatternOverrideMap,
+} from '../../src/utils/smsPatterns';
 
 export type SmsProviderType =
   | 'disabled'
@@ -31,6 +41,7 @@ export interface SmsConfig {
   bookingCustomerTemplate?: string | null;
   bookingCancelTemplate?: string | null;
   reminderTemplate?: string | null;
+  patterns?: SmsPatternOverrideMap;
   apiUrl: string | null;
 }
 
@@ -298,19 +309,34 @@ export function resolveSmsConfig(
   );
   const rawApiUrl = stripSurroundingQuotes(envSource.SMS_API_URL);
 
+  const envPatternOverrides: SmsPatternOverrideMap = {};
+  for (const def of SMS_PATTERN_DEFINITIONS) {
+    const val = normalizeSmsBodyId(stripSurroundingQuotes(envSource[def.envVar]));
+    if (val) {
+      envPatternOverrides[def.key] = { bodyId: val };
+    }
+  }
+
   if (provider === 'melipayamak') {
     const { extractedKey, extractedEndpoint } =
       normalizeMelipayamakApiKey(rawApiKey);
+    const isTestEnv = nodeEnv === 'test';
+    const defaultFor = (key: SmsPatternKey): string | null =>
+      isTestEnv ? null : SMS_PATTERN_MAP[key].defaultBodyId || null;
     return {
       provider,
       apiKey: extractedKey || null,
       sender: rawSender || null,
-      template: rawTemplate || null,
-      bookingOwnerTemplate: rawBookingOwnerTemplate || null,
-      bookingCustomerTemplate: rawBookingCustomerTemplate || null,
-      bookingCancelTemplate: rawBookingCancelTemplate || null,
+      template: rawTemplate || defaultFor('otp'),
+      bookingOwnerTemplate:
+        rawBookingOwnerTemplate || defaultFor('bookingOwner'),
+      bookingCustomerTemplate:
+        rawBookingCustomerTemplate || defaultFor('bookingCustomer'),
+      bookingCancelTemplate:
+        rawBookingCancelTemplate || defaultFor('bookingCancel'),
       reminderTemplate:
         rawReminderTemplate || DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
+      patterns: envPatternOverrides,
       apiUrl: rawApiUrl || extractedEndpoint || null,
     };
   }
@@ -324,6 +350,7 @@ export function resolveSmsConfig(
     bookingCustomerTemplate: rawBookingCustomerTemplate || null,
     bookingCancelTemplate: rawBookingCancelTemplate || null,
     reminderTemplate: rawReminderTemplate || null,
+    patterns: envPatternOverrides,
     apiUrl: rawApiUrl || null,
   };
 }
@@ -339,7 +366,7 @@ function readPersistedSmsConfig(): SmsConfig | null {
     if (fs.existsSync(smsGatewayConfigFilePath)) {
       const raw = fs.readFileSync(smsGatewayConfigFilePath, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<SmsConfig>;
-      if (parsed && parsed.provider && parsed.apiKey) {
+      if (parsed && parsed.provider && (parsed.apiKey || parsed.patterns)) {
         return {
           provider: parsed.provider,
           apiKey: parsed.apiKey || null,
@@ -353,6 +380,7 @@ function readPersistedSmsConfig(): SmsConfig | null {
             (parsed.provider === 'melipayamak'
               ? DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID
               : null),
+          patterns: sanitizeSmsPatternOverrideMap(parsed.patterns),
           apiUrl: parsed.apiUrl || null,
         };
       }
@@ -383,6 +411,67 @@ function writePersistedSmsConfig(cfg: SmsConfig | null): void {
 }
 
 let runtimeSmsOverride: SmsConfig | null = readPersistedSmsConfig();
+let runtimePatternOverrides: SmsPatternOverrideMap =
+  runtimeSmsOverride?.patterns
+    ? sanitizeSmsPatternOverrideMap(runtimeSmsOverride.patterns)
+    : {};
+
+export function hydrateRuntimeSmsPatterns(
+  patterns: SmsPatternOverrideMap | null | undefined
+): void {
+  const clean = sanitizeSmsPatternOverrideMap(patterns);
+  runtimePatternOverrides = {
+    ...runtimePatternOverrides,
+    ...clean,
+  };
+  if (runtimeSmsOverride) {
+    runtimeSmsOverride = {
+      ...runtimeSmsOverride,
+      patterns: runtimePatternOverrides,
+    };
+  }
+}
+
+export function setRuntimeSmsPatterns(
+  patterns: SmsPatternOverrideMap
+): SmsPatternOverrideMap {
+  const clean = sanitizeSmsPatternOverrideMap(patterns);
+  runtimePatternOverrides = {
+    ...runtimePatternOverrides,
+    ...clean,
+  };
+  if (runtimeSmsOverride) {
+    const pick = (key: SmsPatternKey, fallback: string | null | undefined) => {
+      const ov = runtimePatternOverrides[key];
+      if (ov && ov.bodyId !== undefined) return ov.bodyId || null;
+      return fallback ?? null;
+    };
+    runtimeSmsOverride = {
+      ...runtimeSmsOverride,
+      template: pick('otp', runtimeSmsOverride.template),
+      bookingOwnerTemplate: pick(
+        'bookingOwner',
+        runtimeSmsOverride.bookingOwnerTemplate
+      ),
+      bookingCustomerTemplate: pick(
+        'bookingCustomer',
+        runtimeSmsOverride.bookingCustomerTemplate
+      ),
+      bookingCancelTemplate: pick(
+        'bookingCancel',
+        runtimeSmsOverride.bookingCancelTemplate
+      ),
+      reminderTemplate: pick('reminder', runtimeSmsOverride.reminderTemplate),
+      patterns: runtimePatternOverrides,
+    };
+    writePersistedSmsConfig(runtimeSmsOverride);
+  }
+  return runtimePatternOverrides;
+}
+
+export function getRuntimeSmsPatterns(): SmsPatternOverrideMap {
+  return runtimePatternOverrides;
+}
 
 export function setRuntimeSmsOverride(input: {
   provider?: SmsProviderType;
@@ -393,10 +482,12 @@ export function setRuntimeSmsOverride(input: {
   bookingCustomerTemplate?: string | null;
   bookingCancelTemplate?: string | null;
   reminderTemplate?: string | null;
+  patterns?: SmsPatternOverrideMap;
   apiUrl?: string | null;
 } | null): SmsConfig | null {
   if (!input) {
     runtimeSmsOverride = null;
+    runtimePatternOverrides = {};
     writePersistedSmsConfig(null);
     return null;
   }
@@ -431,6 +522,38 @@ export function setRuntimeSmsOverride(input: {
       input.reminderTemplate ?? runtimeSmsOverride?.reminderTemplate ?? ''
     )
   );
+  const mergedPatterns: SmsPatternOverrideMap = {
+    ...runtimePatternOverrides,
+    ...sanitizeSmsPatternOverrideMap(input.patterns),
+  };
+  if (input.template !== undefined && rawTemplate) {
+    mergedPatterns.otp = { ...mergedPatterns.otp, bodyId: rawTemplate };
+  }
+  if (input.bookingOwnerTemplate !== undefined) {
+    mergedPatterns.bookingOwner = {
+      ...mergedPatterns.bookingOwner,
+      bodyId: rawBookingOwner,
+    };
+  }
+  if (input.bookingCustomerTemplate !== undefined) {
+    mergedPatterns.bookingCustomer = {
+      ...mergedPatterns.bookingCustomer,
+      bodyId: rawBookingCustomer,
+    };
+  }
+  if (input.bookingCancelTemplate !== undefined) {
+    mergedPatterns.bookingCancel = {
+      ...mergedPatterns.bookingCancel,
+      bodyId: rawBookingCancel,
+    };
+  }
+  if (input.reminderTemplate !== undefined) {
+    mergedPatterns.reminder = {
+      ...mergedPatterns.reminder,
+      bodyId: rawReminderTemplate,
+    };
+  }
+  runtimePatternOverrides = mergedPatterns;
   const rawUrl = stripSurroundingQuotes(input.apiUrl ?? '');
 
   if (provider === 'melipayamak') {
@@ -446,6 +569,7 @@ export function setRuntimeSmsOverride(input: {
       bookingCancelTemplate: rawBookingCancel || null,
       reminderTemplate:
         rawReminderTemplate || DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
+      patterns: mergedPatterns,
       apiUrl: rawUrl || extractedEndpoint || null,
     };
     writePersistedSmsConfig(runtimeSmsOverride);
@@ -461,6 +585,7 @@ export function setRuntimeSmsOverride(input: {
     bookingCustomerTemplate: rawBookingCustomer || null,
     bookingCancelTemplate: rawBookingCancel || null,
     reminderTemplate: rawReminderTemplate || null,
+    patterns: mergedPatterns,
     apiUrl: rawUrl || null,
   };
   writePersistedSmsConfig(runtimeSmsOverride);
@@ -474,47 +599,144 @@ export function getRuntimeSmsOverride(): SmsConfig | null {
 export function resolveEffectiveSmsConfig(baseConfig: SmsConfig): SmsConfig {
   if (!runtimeSmsOverride && process.env.NODE_ENV !== 'test') {
     runtimeSmsOverride = readPersistedSmsConfig();
-  }
-  if (!runtimeSmsOverride) {
-    if (
-      baseConfig.provider === 'melipayamak' &&
-      !baseConfig.reminderTemplate
-    ) {
-      return {
-        ...baseConfig,
-        reminderTemplate: DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
+    if (runtimeSmsOverride?.patterns) {
+      runtimePatternOverrides = {
+        ...sanitizeSmsPatternOverrideMap(runtimeSmsOverride.patterns),
+        ...runtimePatternOverrides,
       };
     }
-    return baseConfig;
+  }
+  const mergedPatterns: SmsPatternOverrideMap = {
+    ...sanitizeSmsPatternOverrideMap(baseConfig.patterns),
+    ...sanitizeSmsPatternOverrideMap(runtimeSmsOverride?.patterns),
+    ...runtimePatternOverrides,
+  };
+
+  if (!runtimeSmsOverride) {
+    const reminderId =
+      mergedPatterns.reminder?.bodyId !== undefined
+        ? mergedPatterns.reminder.bodyId || null
+        : baseConfig.reminderTemplate ||
+          (baseConfig.provider === 'melipayamak'
+            ? DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID
+            : null);
+    return {
+      ...baseConfig,
+      template: mergedPatterns.otp?.bodyId || baseConfig.template,
+      bookingOwnerTemplate:
+        mergedPatterns.bookingOwner?.bodyId !== undefined
+          ? mergedPatterns.bookingOwner.bodyId || null
+          : baseConfig.bookingOwnerTemplate,
+      bookingCustomerTemplate:
+        mergedPatterns.bookingCustomer?.bodyId !== undefined
+          ? mergedPatterns.bookingCustomer.bodyId || null
+          : baseConfig.bookingCustomerTemplate,
+      bookingCancelTemplate:
+        mergedPatterns.bookingCancel?.bodyId !== undefined
+          ? mergedPatterns.bookingCancel.bodyId || null
+          : baseConfig.bookingCancelTemplate,
+      reminderTemplate: reminderId,
+      patterns: mergedPatterns,
+    };
   }
   const effectiveProvider =
     runtimeSmsOverride.provider !== 'disabled'
       ? runtimeSmsOverride.provider
       : baseConfig.provider;
+  const pickId = (
+    key: SmsPatternKey,
+    overrideVal: string | null | undefined,
+    baseVal: string | null | undefined,
+    fallbackDefault: string | null = null
+  ) => {
+    if (mergedPatterns[key]?.bodyId !== undefined) {
+      return mergedPatterns[key]!.bodyId || null;
+    }
+    return overrideVal || baseVal || fallbackDefault;
+  };
   return {
     provider: effectiveProvider,
     apiKey: runtimeSmsOverride.apiKey || baseConfig.apiKey,
     sender: runtimeSmsOverride.sender || baseConfig.sender,
-    template: runtimeSmsOverride.template || baseConfig.template,
-    bookingOwnerTemplate:
-      runtimeSmsOverride.bookingOwnerTemplate ||
-      baseConfig.bookingOwnerTemplate ||
-      null,
-    bookingCustomerTemplate:
-      runtimeSmsOverride.bookingCustomerTemplate ||
-      baseConfig.bookingCustomerTemplate ||
-      null,
-    bookingCancelTemplate:
-      runtimeSmsOverride.bookingCancelTemplate ||
-      baseConfig.bookingCancelTemplate ||
-      null,
-    reminderTemplate:
-      runtimeSmsOverride.reminderTemplate ||
-      baseConfig.reminderTemplate ||
-      (effectiveProvider === 'melipayamak'
+    template: pickId('otp', runtimeSmsOverride.template, baseConfig.template),
+    bookingOwnerTemplate: pickId(
+      'bookingOwner',
+      runtimeSmsOverride.bookingOwnerTemplate,
+      baseConfig.bookingOwnerTemplate
+    ),
+    bookingCustomerTemplate: pickId(
+      'bookingCustomer',
+      runtimeSmsOverride.bookingCustomerTemplate,
+      baseConfig.bookingCustomerTemplate
+    ),
+    bookingCancelTemplate: pickId(
+      'bookingCancel',
+      runtimeSmsOverride.bookingCancelTemplate,
+      baseConfig.bookingCancelTemplate
+    ),
+    reminderTemplate: pickId(
+      'reminder',
+      runtimeSmsOverride.reminderTemplate,
+      baseConfig.reminderTemplate,
+      effectiveProvider === 'melipayamak'
         ? DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID
-        : null),
+        : null
+    ),
+    patterns: mergedPatterns,
     apiUrl: runtimeSmsOverride.apiUrl || baseConfig.apiUrl,
+  };
+}
+
+export function getEffectiveSmsPatternStateMap(
+  config: SmsConfig,
+  nodeEnv: 'development' | 'production' | 'test' = process.env.NODE_ENV ===
+    'test'
+    ? 'test'
+    : 'production'
+): Record<SmsPatternKey, SmsPatternRuntimeState> {
+  const envFallbacks: Partial<Record<SmsPatternKey, string | null | undefined>> = {
+    otp: config.template ?? process.env.SMS_OTP_TEMPLATE,
+    bookingOwner:
+      config.bookingOwnerTemplate ?? process.env.SMS_BOOKING_OWNER_TEMPLATE,
+    bookingCustomer:
+      config.bookingCustomerTemplate ??
+      process.env.SMS_BOOKING_CUSTOMER_TEMPLATE,
+    bookingCancel:
+      config.bookingCancelTemplate ?? process.env.SMS_BOOKING_CANCEL_TEMPLATE,
+    reminder: config.reminderTemplate ?? process.env.SMS_REMINDER_TEMPLATE,
+    bookingReschedule: process.env.SMS_BOOKING_RESCHEDULE_TEMPLATE,
+    ownerCancelNotice: process.env.SMS_OWNER_CANCEL_TEMPLATE,
+    affiliationInvite: process.env.SMS_AFFILIATION_INVITE_TEMPLATE,
+    workshopWelcome: process.env.SMS_WORKSHOP_WELCOME_TEMPLATE,
+    workshopInstallmentPaid: process.env.SMS_WORKSHOP_INSTALLMENT_PAID_TEMPLATE,
+    workshopInstallmentReminder:
+      process.env.SMS_WORKSHOP_INSTALLMENT_REMINDER_TEMPLATE,
+    settlementPaid: process.env.SMS_SETTLEMENT_PAID_TEMPLATE,
+    subscriptionExpiry: process.env.SMS_SUBSCRIPTION_EXPIRY_TEMPLATE,
+    newBusinessAdmin: process.env.SMS_NEW_BUSINESS_TEMPLATE,
+    businessApproval: process.env.SMS_BUSINESS_APPROVAL_TEMPLATE,
+  };
+  return resolveFullSmsPatternStateMap(
+    config.patterns,
+    envFallbacks,
+    config.provider === 'melipayamak' && nodeEnv !== 'test'
+  );
+}
+
+export function resolvePatternDispatchTarget(
+  config: SmsConfig,
+  key: SmsPatternKey,
+  nodeEnv: 'development' | 'production' | 'test' = process.env.NODE_ENV ===
+    'test'
+    ? 'test'
+    : 'production'
+): { enabled: boolean; bodyId: string | null; text: string } {
+  const stateMap = getEffectiveSmsPatternStateMap(config, nodeEnv);
+  const state = stateMap[key];
+  return {
+    enabled: state.enabled,
+    bodyId: state.bodyId || null,
+    text: state.text,
   };
 }
 

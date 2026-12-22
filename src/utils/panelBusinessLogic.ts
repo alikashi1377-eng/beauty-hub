@@ -97,6 +97,10 @@ export function computeNextBusinessMetaForOrder(
     nextExtra.planCycleStartedAtMs = baseNowMs;
     nextExtra.planExpiresAtMs = planStartBaseMs + 30 * 24 * 60 * 60 * 1000;
     nextExtra.trialDaysRemaining = 30;
+    nextExtra.contractAccepted = true;
+    if (!nextExtra.contractAcceptedAtJalali) {
+      nextExtra.contractAcceptedAtJalali = createdAtJalali;
+    }
     // بازنشانی سهمیه پیامک هدیه دوره جدید بدون تغییر یا سوختن اعتبار بسته‌های خریداری‌شده (extraSmsBalance)
     nextExtra.planSmsUsedInCycle = 0;
     const planLabel =

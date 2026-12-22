@@ -136,7 +136,7 @@ async function runSeed(): Promise<void> {
           plan.audience,
           plan.monthlyPriceToman,
           plan.staffLimit,
-          i === 0 ? 1 : i === 1 ? 8 : 50,
+          i === 0 ? 1 : i === 1 ? 3 : 10,
           plan.smsQuotaMonthly,
           JSON.stringify(plan.features),
           JSON.stringify(plan.comparison),

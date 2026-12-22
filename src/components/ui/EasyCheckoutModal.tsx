@@ -57,6 +57,7 @@ export const EasyCheckoutModal: React.FC<{
   item,
   businessId,
   businessName,
+  onPaymentSuccess,
 }) => {
   const {
     authUser,
@@ -65,20 +66,26 @@ export const EasyCheckoutModal: React.FC<{
     customers,
     adminUsers,
     appointments,
+    plans,
     activePlanId,
     referralSettings,
     adminPromoCodes,
     referralRedemptions,
-    updateBusinessProfile,
     verifyAndApplyBusinessReferralCode,
     clearBusinessReferralCode,
+    refreshRealData,
+    setActivePlanId,
+    showToast,
   } = usePrototypeData();
   const targetBiz =
     businesses.find((b) => b.id === businessId) || currentBusiness;
   const subQuotaStatus = resolveBusinessSubscriptionQuotaStatus({
     business: targetBiz,
     appointments,
-    activePlanId,
+    activePlanId:
+      targetBiz?.id && currentBusiness?.id && targetBiz.id === currentBusiness.id
+        ? activePlanId
+        : undefined,
   });
 
   const [durationDays, setDurationDays] = useState<number>(
@@ -123,7 +130,7 @@ export const EasyCheckoutModal: React.FC<{
 
   if (!item) return null;
 
-  const selectedPlanSpec =
+  const baseSelectedPlanSpec =
     item.itemType === 'PLAN'
       ? TIMETO_MONTHLY_PACKAGES.find((p) => p.id === item.itemId) ||
         TIMETO_MONTHLY_PACKAGES.find((p) =>
@@ -131,6 +138,25 @@ export const EasyCheckoutModal: React.FC<{
         ) ||
         TIMETO_MONTHLY_PACKAGES[0]
       : null;
+  const livePlanOverride = baseSelectedPlanSpec
+    ? plans.find((p) => p.id === baseSelectedPlanSpec.id)
+    : undefined;
+  const selectedPlanSpec = baseSelectedPlanSpec
+    ? {
+        ...baseSelectedPlanSpec,
+        name: livePlanOverride?.name || baseSelectedPlanSpec.name,
+        monthlyPriceToman:
+          typeof livePlanOverride?.monthlyPriceToman === 'number' &&
+          livePlanOverride.monthlyPriceToman >= 0
+            ? livePlanOverride.monthlyPriceToman
+            : baseSelectedPlanSpec.monthlyPriceToman,
+        freeMarketingSmsMonthly:
+          typeof livePlanOverride?.smsQuotaMonthly === 'number' &&
+          livePlanOverride.smsQuotaMonthly >= 0
+            ? livePlanOverride.smsQuotaMonthly
+            : baseSelectedPlanSpec.freeMarketingSmsMonthly,
+      }
+    : null;
 
   const dynamicAdCalc =
     item.itemType === 'AD_PACKAGE'
@@ -188,7 +214,8 @@ export const EasyCheckoutModal: React.FC<{
   const referralPricing =
     item.itemType === 'PLAN'
       ? computeReferralFirstPlanPricing({
-          planPriceToman: item.baseAmountToman,
+          planPriceToman:
+            selectedPlanSpec?.monthlyPriceToman ?? item.baseAmountToman,
           planId: item.itemId,
           business: targetBiz,
           activeReferralOwner,
@@ -342,10 +369,25 @@ export const EasyCheckoutModal: React.FC<{
       });
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        freeActivated?: boolean;
         trackId?: string | null;
         paymentUrl?: string | null;
         message?: string;
       } | null;
+
+      if (res.ok && data?.ok && data?.freeActivated) {
+        if (item.itemType === 'PLAN' && selectedPlanSpec) {
+          setActivePlanId(selectedPlanSpec.id);
+        }
+        await refreshRealData();
+        showToast(
+          data.message ||
+            'اشتراک شما با کد تخفیف ۱۰۰ درصدی به‌صورت رایگان فعال شد ✓'
+        );
+        onPaymentSuccess?.(item);
+        onClose();
+        return;
+      }
 
       if (!res.ok || !data?.ok || !data?.paymentUrl) {
         setZibalError(
@@ -366,14 +408,6 @@ export const EasyCheckoutModal: React.FC<{
       return;
     } finally {
       setIsConnectingZibal(false);
-    }
-
-    if (item.itemType === 'PLAN' && targetBiz) {
-      updateBusinessProfile(targetBiz.id, {
-        contractAccepted: true,
-        contractAcceptedAtJalali:
-          targetBiz.contractAcceptedAtJalali || '۱۴۰۵/۰۸/۲۴',
-      });
     }
 
     try {
@@ -802,8 +836,12 @@ export const EasyCheckoutModal: React.FC<{
               <CreditCard className="w-4 h-4 shrink-0" />
               <span className="tabular-nums truncate">
                 {isConnectingZibal
-                  ? 'در حال اتصال به درگاه...'
-                  : `پرداخت ${formatPriceToman(computedAmount)}`}
+                  ? computedAmount <= 0
+                    ? 'در حال فعال‌سازی رایگان...'
+                    : 'در حال اتصال به درگاه...'
+                  : computedAmount <= 0
+                    ? 'فعال‌سازی رایگان با کد تخفیف'
+                    : `پرداخت ${formatPriceToman(computedAmount)}`}
               </span>
             </Button>
           </div>

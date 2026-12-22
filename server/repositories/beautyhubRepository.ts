@@ -3149,6 +3149,94 @@ function resolveCanonicalMonthlyPackageSpec(
   return { spec: TIMETO_MONTHLY_PACKAGES[0], shortCode: 'basic' };
 }
 
+export async function updateSubscriptionPlanInDb(
+  pool: Pool,
+  planId: string,
+  patch: Partial<{
+    name: string;
+    audience: string;
+    monthlyPriceToman: number;
+    staffLimit: string;
+    smsQuotaMonthly: number;
+    features: string[];
+  }>
+): Promise<{ updated: boolean; plan?: Record<string, unknown> }> {
+  const cleanId = String(planId || '').trim();
+  if (!cleanId) return { updated: false };
+  const client = await pool.connect();
+  try {
+    const sets: string[] = [];
+    const values: unknown[] = [cleanId];
+    let idx = 2;
+
+    if (typeof patch.name === 'string' && patch.name.trim()) {
+      sets.push(`name = $${idx++}`);
+      values.push(patch.name.trim().slice(0, 100));
+    }
+    if (typeof patch.audience === 'string' && patch.audience.trim()) {
+      sets.push(`audience = $${idx++}`);
+      values.push(patch.audience.trim());
+    }
+    if (
+      typeof patch.monthlyPriceToman === 'number' &&
+      Number.isFinite(patch.monthlyPriceToman)
+    ) {
+      sets.push(`monthly_price_toman = $${idx++}`);
+      values.push(Math.max(0, Math.min(10_000_000_000, Math.round(patch.monthlyPriceToman))));
+    }
+    if (typeof patch.staffLimit === 'string' && patch.staffLimit.trim()) {
+      sets.push(`staff_limit_label = $${idx++}`);
+      values.push(patch.staffLimit.trim().slice(0, 60));
+    }
+    if (
+      typeof patch.smsQuotaMonthly === 'number' &&
+      Number.isFinite(patch.smsQuotaMonthly)
+    ) {
+      sets.push(`sms_quota_monthly = $${idx++}`);
+      values.push(Math.max(0, Math.round(patch.smsQuotaMonthly)));
+    }
+    if (Array.isArray(patch.features)) {
+      const cleanFeatures = patch.features
+        .map((f) => String(f || '').trim())
+        .filter(Boolean)
+        .slice(0, 30);
+      sets.push(`features = $${idx++}::jsonb`);
+      values.push(JSON.stringify(cleanFeatures));
+    }
+
+    if (sets.length === 0) return { updated: false };
+    sets.push('updated_at = NOW()');
+
+    const res = await client.query(
+      `
+      UPDATE subscription_plans
+      SET ${sets.join(', ')}
+      WHERE id::text = $1 OR legacy_demo_id = $1 OR LOWER(code) = LOWER($1)
+      RETURNING id::text AS id, legacy_demo_id, code, name, audience, monthly_price_toman, staff_limit_label, max_staff_count, sms_quota_monthly, features
+      `,
+      values
+    );
+    if (!res.rowCount || !res.rows[0]) return { updated: false };
+    const r = res.rows[0];
+    return {
+      updated: true,
+      plan: {
+        id: String(r.legacy_demo_id || r.id),
+        code: String(r.code || ''),
+        name: String(r.name || ''),
+        audience: String(r.audience || ''),
+        monthlyPriceToman: Number(r.monthly_price_toman) || 0,
+        staffLimit: String(r.staff_limit_label || ''),
+        maxStaffCount: Number(r.max_staff_count) || 1,
+        smsQuotaMonthly: Number(r.sms_quota_monthly) || 0,
+        features: Array.isArray(r.features) ? r.features : [],
+      },
+    };
+  } finally {
+    client.release();
+  }
+}
+
 export async function resolveSubscriptionCheckoutPricingInDb(
   pool: Pool,
   params: {
@@ -3173,12 +3261,43 @@ export async function resolveSubscriptionCheckoutPricingInDb(
     params.targetPlanId,
     params.itemId
   );
-  const originalAmountToman = spec.monthlyPriceToman;
-  const canonicalPlanTitle = `${spec.name} (اشتراک ۱ ماهه)`;
+  let originalAmountToman = spec.monthlyPriceToman;
+  let canonicalPlanName = spec.name;
+  let planIncludedSms = spec.freeMarketingSmsMonthly;
 
   const client = await pool.connect();
   try {
     await ensureExtendedMetaTables(client);
+
+    // در صورت وجود ویرایش ادمین روی جدول subscription_plans، قیمت، عنوان و پیامک هدیه زنده از دیتابیس خوانده می‌شود
+    try {
+      const livePlanRes = await client.query(
+        `
+        SELECT name, monthly_price_toman, sms_quota_monthly
+        FROM subscription_plans
+        WHERE legacy_demo_id = $1 OR LOWER(code) = LOWER($2)
+        LIMIT 1
+        `,
+        [spec.id, spec.code]
+      );
+      if (livePlanRes.rowCount && livePlanRes.rows[0]) {
+        const lp = livePlanRes.rows[0];
+        const lpPrice = Number(lp.monthly_price_toman);
+        if (Number.isFinite(lpPrice) && lpPrice >= 0) {
+          originalAmountToman = Math.round(lpPrice);
+        }
+        if (typeof lp.name === 'string' && lp.name.trim()) {
+          canonicalPlanName = lp.name.trim();
+        }
+        const lpSms = Number(lp.sms_quota_monthly);
+        if (Number.isFinite(lpSms) && lpSms >= 0) {
+          planIncludedSms = Math.round(lpSms);
+        }
+      }
+    } catch {
+      // fallback to canonical TIMETO_MONTHLY_PACKAGES spec
+    }
+    const canonicalPlanTitle = `${canonicalPlanName} (اشتراک ۱ ماهه)`;
     const bizRes = await client.query(
       `
       SELECT
@@ -3309,10 +3428,8 @@ export async function resolveSubscriptionCheckoutPricingInDb(
       hasDiscount = discountAmountToman > 0;
     }
 
-    const canonicalAmountToman = Math.max(
-      1000,
-      originalAmountToman - discountAmountToman
-    );
+    const rawPayable = Math.max(0, originalAmountToman - discountAmountToman);
+    const canonicalAmountToman = rawPayable === 0 ? 0 : Math.max(1000, rawPayable);
 
     return {
       canonicalAmountToman,
@@ -3321,7 +3438,7 @@ export async function resolveSubscriptionCheckoutPricingInDb(
       discountAmountToman,
       canonicalPlanTitle,
       targetPlanId: shortCode,
-      planIncludedSms: spec.freeMarketingSmsMonthly,
+      planIncludedSms,
       verifiedOwner,
     };
   } finally {
@@ -3532,7 +3649,7 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
       };
     }
 
-    // بررسی و ثبت نهایی تخفیف کد معرف برای اولین خرید پکیج اشتراک
+    // بررسی و ثبت نهایی تخفیف کد معرف یا کد تخفیف اختصاصی مدیر برای خرید پکیج اشتراک
     let verifiedReferralOwner: ResolvedReferralOwner | null = null;
     const candidateRefCode = normalizeReferralCodeInput(
       (typeof payload.referralCode === 'string' ? payload.referralCode : '') ||
@@ -3543,12 +3660,14 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
           ? currentExtra.referralCode
           : '')
     );
+    const payloadIsAdminPromo = payload.sourceType === 'ADMIN_PROMO';
     if (
       params.purpose === 'subscription_plan' &&
       candidateRefCode &&
-      !currentExtra.referralDiscountRedeemed
+      (payloadIsAdminPromo || !currentExtra.referralDiscountRedeemed)
     ) {
       if (
+        payloadIsAdminPromo &&
         typeof payload.referrerName === 'string' &&
         payload.referrerName.trim()
       ) {
@@ -3565,6 +3684,29 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
             typeof payload.referrerPhone === 'string'
               ? payload.referrerPhone
               : undefined,
+          sourceType: 'ADMIN_PROMO',
+          promoCodeId:
+            typeof payload.promoCodeId === 'string' ? payload.promoCodeId : undefined,
+          promoTitle:
+            typeof payload.promoTitle === 'string' ? payload.promoTitle : undefined,
+          discountType:
+            payload.discountType === 'FIXED' || payload.discountType === 'PERCENT'
+              ? payload.discountType
+              : undefined,
+          discountValue:
+            typeof payload.discountValue === 'number'
+              ? payload.discountValue
+              : undefined,
+          commissionType:
+            payload.commissionType === 'NONE' ||
+            payload.commissionType === 'PERCENT' ||
+            payload.commissionType === 'FIXED'
+              ? payload.commissionType
+              : undefined,
+          commissionValue:
+            typeof payload.commissionValue === 'number'
+              ? payload.commissionValue
+              : undefined,
         };
       } else {
         const resolvedRef = await resolveReferralCodeInDb(client, {
@@ -3574,17 +3716,50 @@ export async function fulfillVerifiedZibalBusinessOrderInDb(
             typeof currentExtra.ownerPhone === 'string'
               ? currentExtra.ownerPhone
               : undefined,
+          planId:
+            typeof payload.targetPlanId === 'string'
+              ? payload.targetPlanId
+              : undefined,
           includePhone: true,
         });
         if (resolvedRef.valid && resolvedRef.owner) {
-          verifiedReferralOwner = resolvedRef.owner;
+          if (
+            resolvedRef.owner.sourceType === 'ADMIN_PROMO' ||
+            !currentExtra.referralDiscountRedeemed
+          ) {
+            verifiedReferralOwner = resolvedRef.owner;
+          }
+        } else if (
+          payload.sourceType === 'GLOBAL_REFERRAL' &&
+          !currentExtra.referralDiscountRedeemed &&
+          typeof payload.referrerName === 'string' &&
+          payload.referrerName.trim()
+        ) {
+          verifiedReferralOwner = {
+            code: candidateRefCode,
+            referrerType:
+              payload.referrerType === 'BUSINESS' ? 'BUSINESS' : 'CUSTOMER',
+            referrerEntityId:
+              typeof payload.referrerEntityId === 'string'
+                ? payload.referrerEntityId
+                : '',
+            referrerName: payload.referrerName.trim(),
+            referrerPhone:
+              typeof payload.referrerPhone === 'string'
+                ? payload.referrerPhone
+                : undefined,
+            sourceType: 'GLOBAL_REFERRAL',
+          };
         }
       }
     }
 
+    const isVerifiedGlobalReferral =
+      Boolean(verifiedReferralOwner) &&
+      verifiedReferralOwner?.sourceType !== 'ADMIN_PROMO';
     const nextExtraToPersist: Record<string, unknown> = {
       ...computed.nextExtraJson,
-      ...(verifiedReferralOwner
+      ...(verifiedReferralOwner && isVerifiedGlobalReferral
         ? {
             referralCode: verifiedReferralOwner.code,
             referredByCode: verifiedReferralOwner.code,
@@ -4885,11 +5060,19 @@ function mergeBusinessRowWithExtra(
     type: resolvedType,
     workingHours: mergedWorkingHours,
     workingHoursConfigured:
-      extra.workingHoursConfigured !== undefined
-        ? Boolean(extra.workingHoursConfigured)
+      extra.workingHoursConfigured === true
+        ? true
         : extraWorkingHoursRaw.length > 0
           ? true
-          : base.workingHoursConfigured,
+          : base.workingHoursConfigured === true
+            ? true
+            : extra.workingHoursConfigured === false
+              ? false
+              : base.approvalStatus === 'APPROVED' &&
+                  String(base.address || '').trim().length > 0 &&
+                  mergedWorkingHours.length > 0
+                ? true
+                : base.workingHoursConfigured,
     cancellationDeadlineHours: resolvedCancellationDeadlineHours,
     lateCancellationPenaltyPercent: resolvedLateCancellationPenaltyPercent,
     minAdvanceNoticeMinutes: resolvedMinAdvanceNoticeMinutes,
@@ -7629,6 +7812,23 @@ export async function updateBusinessProfileInDb(
     const isPlatformAdmin = actorUser.roles.includes('PLATFORM_ADMIN');
     const adminOnlyExtKeys = new Set<keyof BusinessItem>([
       'freeTrialBonusBookings',
+      'planCycleStartedAtMs',
+      'planExpiresAtMs',
+      'trialDaysRemaining',
+      'extraSmsBalance',
+      'planSmsUsedInCycle',
+      'walletBalanceToman',
+      'isVipPartner',
+      'vipCommissionPercent',
+      'workshopsAddonUnlocked',
+      'workshopsAddonExpiresAtMs',
+      'isSponsored',
+      'sponsoredLabel',
+      'sponsoredPlacement',
+      'sponsoredOrder',
+      'sponsoredDaysRemaining',
+      'sponsoredExpiresJalali',
+      'referralDiscountRedeemed',
     ]);
     for (const k of extKeys) {
       if (patch[k] !== undefined) {
@@ -7717,6 +7917,25 @@ export async function updateBusinessProfileInDb(
             updated_at = NOW()
         `,
         [biz.id, JSON.stringify(extPatch)]
+      );
+    }
+
+    // اگر کسب‌وکار هنوز PENDING_INCOMPLETE بوده ولی نام، آدرس و ساعات کاری آن تکمیل شده‌اند، وضعیت آن را به APPROVED ارتقا بده تا کاربر در ویزارد گیر نکند
+    const nextAddressClean = (patch.address ?? String(current.address)).trim();
+    const shouldPromoteFromIncomplete =
+      String(current.approval_status || '') === 'PENDING_INCOMPLETE' &&
+      nextName.length > 0 &&
+      nextAddressClean.length > 0 &&
+      (extPatch.workingHoursConfigured === true ||
+        patch.workingHoursConfigured === true);
+    if (shouldPromoteFromIncomplete) {
+      await client.query(
+        `
+        UPDATE businesses
+        SET approval_status = 'APPROVED', updated_at = NOW()
+        WHERE id = $1 AND approval_status = 'PENDING_INCOMPLETE'
+        `,
+        [biz.id]
       );
     }
 

@@ -123,6 +123,7 @@ import {
   updateCustomerProfileInDb,
   updateServiceInDb,
   updateSpecialistInDb,
+  updateSubscriptionPlanInDb,
   updateWorkshopRegistrationAdminInDb,
   upsertWorkshopInDb,
   upsertZibalOrderInDb,
@@ -130,6 +131,8 @@ import {
   verifyWorkshopClassroomAccessInDb,
 } from '../repositories/beautyhubRepository';
 import {
+  WORKSHOPS_ADDON_DURATION_DAYS,
+  WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN,
   computeWorkshopCapacityStats,
   getWorkshopPricingSummary,
   redactWorkshopCurriculumForPublic,
@@ -151,6 +154,7 @@ import {
 import {
   DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
   resolveEffectiveSmsConfig,
+  resolvePatternDispatchTarget,
   sendCancellationNoticeSmsViaGateway,
   sendPatternSmsViaGateway,
 } from '../services/smsGateway';
@@ -171,8 +175,10 @@ import {
 import { doesBusinessMatchCategorySlug } from '../../src/utils/clinicAffiliationLogic';
 import {
   computeSmsDeduction,
+  resolveBusinessSubscriptionQuotaStatus,
   resolveCanonicalSmsPackage,
 } from '../../src/utils/financialEngine';
+import { computeAdPackagePriceAndTitle } from '../../src/utils/formatters';
 import { invalidateSeoSnapshotCache } from '../services/seoServerService';
 
 function handleRealModeRouteError(res: Response, err: unknown): void {
@@ -1321,6 +1327,58 @@ export function createApiV1Router(
     }
   });
 
+  router.patch(
+    '/plans/:planId',
+    requireAuth,
+    requireRole('PLATFORM_ADMIN'),
+    async (req: Request, res: Response) => {
+      const { mode, pool } = await resolvePoolOrFail(res);
+      if (mode === 'mock') {
+        res.status(200).json({ ok: true, mode: 'mock' });
+        return;
+      }
+      if (!pool) return;
+
+      try {
+        const planId = String(req.params.planId || '').trim();
+        const body = (req.body || {}) as Record<string, unknown>;
+        const result = await updateSubscriptionPlanInDb(pool, planId, {
+          name: typeof body.name === 'string' ? body.name : undefined,
+          audience: typeof body.audience === 'string' ? body.audience : undefined,
+          monthlyPriceToman:
+            typeof body.monthlyPriceToman === 'number'
+              ? body.monthlyPriceToman
+              : undefined,
+          staffLimit:
+            typeof body.staffLimit === 'string' ? body.staffLimit : undefined,
+          smsQuotaMonthly:
+            typeof body.smsQuotaMonthly === 'number'
+              ? body.smsQuotaMonthly
+              : undefined,
+          features: Array.isArray(body.features)
+            ? body.features.map((f) => String(f || ''))
+            : undefined,
+        });
+        if (!result.updated) {
+          res.status(404).json({
+            ok: false,
+            mode: 'real',
+            errorCode: 'PLAN_NOT_FOUND',
+            message: 'پلن اشتراک مورد نظر یافت نشد.',
+          });
+          return;
+        }
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          plan: result.plan,
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
   /**
    * ۶. راه‌اندازی و ثبت کسب‌وکار جدید (پشتیبانی از کاربر لاگین‌شده و ثبت‌نام مستقیم سالن جدید با صدور خودکار نشست)
    * POST /api/v1/businesses/onboard
@@ -1352,18 +1410,22 @@ export function createApiV1Router(
         if (created.sessionToken) {
           setSessionCookie(res, created.sessionToken, isProdMode());
         }
-        // ارسال پیامک اطلاع‌رسانی ثبت سالن جدید فقط در صورت تعریف صریح الگوی اختصاصی (بدون استفاده از الگوی کد ورود OTP)
-        const dedicatedNewBizTemplate = String(
-          process.env.SMS_NEW_BUSINESS_TEMPLATE || ''
-        ).trim();
-        const ownerPhone = (
-          process.env.INITIAL_ADMIN_PHONE || '09138201042'
-        ).trim();
+        // ارسال پیامک اطلاع‌رسانی ثبت سالن جدید فقط در صورت تعریف صریح و فعال بودن الگوی اختصاصی
         const config = customEnv ?? loadServerEnv();
         const effectiveSms = customEnv
           ? config.sms
           : resolveEffectiveSmsConfig(config.sms);
+        const newBizTarget = resolvePatternDispatchTarget(
+          effectiveSms,
+          'newBusinessAdmin',
+          config.nodeEnv
+        );
+        const dedicatedNewBizTemplate = newBizTarget.bodyId || '';
+        const ownerPhone = (
+          process.env.INITIAL_ADMIN_PHONE || '09138201042'
+        ).trim();
         if (
+          newBizTarget.enabled &&
           dedicatedNewBizTemplate &&
           /^\d+$/.test(dedicatedNewBizTemplate) &&
           effectiveSms.provider === 'melipayamak' &&
@@ -2107,14 +2169,16 @@ export function createApiV1Router(
         : resolveEffectiveSmsConfig(config.sms);
 
       if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
-        const ownerPatternId =
-          effectiveSms.bookingOwnerTemplate ||
-          process.env.SMS_BOOKING_OWNER_TEMPLATE ||
-          undefined;
-        const customerPatternId =
-          effectiveSms.bookingCustomerTemplate ||
-          process.env.SMS_BOOKING_CUSTOMER_TEMPLATE ||
-          undefined;
+        const ownerTarget = resolvePatternDispatchTarget(
+          effectiveSms,
+          'bookingOwner',
+          config.nodeEnv
+        );
+        const customerTarget = resolvePatternDispatchTarget(
+          effectiveSms,
+          'bookingCustomer',
+          config.nodeEnv
+        );
 
         const custLabel = String(params.customerName || 'مشتری').trim();
         const srvLabel = String(params.serviceTitle || 'خدمات زیبایی').trim();
@@ -2123,13 +2187,17 @@ export function createApiV1Router(
         const safeTimeStr =
           timeStr || ensureResult?.appointment?.timeSlot || 'ساعت ثبت‌شده';
 
-        // ۱. پیامک اطلاع‌رسانی ثبت نوبت جدید برای صاحب کسب‌وکار / سالن‌دار
-        if (!ownerSmsSent && /^09\d{9}$/.test(resolvedOwnerPhone)) {
+        // ۱. پیامک اطلاع‌رسانی ثبت نوبت جدید برای صاحب کسب‌وکار / سالن‌دار (پترن ۵۷۹۳۴۶: ۳ پارامتر [مشتری، تاریخ، ساعت])
+        if (
+          !ownerSmsSent &&
+          ownerTarget.enabled &&
+          /^09\d{9}$/.test(resolvedOwnerPhone)
+        ) {
           const ownerDelivery = await sendPatternSmsViaGateway({
             phone: resolvedOwnerPhone,
-            args: [custLabel, srvLabel, safeDateStr, safeTimeStr],
+            args: [custLabel, safeDateStr, safeTimeStr],
             fallbackSingleArg: `نوبت جدید ${custLabel} (${srvLabel}) در تاریخ ${safeDateStr} ساعت ${safeTimeStr}`,
-            customTemplateId: ownerPatternId,
+            customTemplateId: ownerTarget.bodyId || undefined,
             config: effectiveSms,
             nodeEnv: config.nodeEnv,
           }).catch(() => ({ sent: false }));
@@ -2139,9 +2207,10 @@ export function createApiV1Router(
           }
         }
 
-        // ۲. پیامک رسید ثبت نوبت و پرداخت بیعانه برای خود مشتری
+        // ۲. پیامک رسید ثبت نوبت و پرداخت بیعانه برای خود مشتری (پترن ۵۷۹۳۴۷: ۴ پارامتر)
         if (
           !customerSmsSent &&
+          customerTarget.enabled &&
           /^09\d{9}$/.test(cleanCustPhone) &&
           cleanCustPhone !== '09000000000' &&
           cleanCustPhone !== '09130000000'
@@ -2155,7 +2224,7 @@ export function createApiV1Router(
             phone: cleanCustPhone,
             args: [custLabel, resolvedBizName, safeDateStr, safeTimeStr],
             fallbackSingleArg: `نوبت شما در ${resolvedBizName} (${srvLabel}) برای ${safeDateStr} ساعت ${safeTimeStr} با موفقیت ثبت شد.${refTag ? ` کد پیگیری: ${refTag}` : ''}`,
-            customTemplateId: customerPatternId,
+            customTemplateId: customerTarget.bodyId || undefined,
             config: effectiveSms,
             nodeEnv: config.nodeEnv,
           }).catch(() => ({ sent: false }));
@@ -2284,10 +2353,14 @@ export function createApiV1Router(
         : resolveEffectiveSmsConfig(config.sms);
       if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
         if (normalizedStatus === 'CANCELLED') {
-          const cancelPatternId =
-            effectiveSms.bookingCancelTemplate ||
-            process.env.SMS_BOOKING_CANCEL_TEMPLATE ||
-            undefined;
+          const cancelTarget = resolvePatternDispatchTarget(
+            effectiveSms,
+            'bookingCancel',
+            config.nodeEnv
+          );
+          if (!cancelTarget.enabled) {
+            return { customerSmsSent: false };
+          }
           const cancelMessageText = `${custName || 'مراجع عزیز'} عزیز، نوبت شما در ${bizName} برای تاریخ ${dateStr} ساعت ${timeStr} لغو شد. در صورت پرداخت بیعانه، مبلغ به کیف پول شما بازگشت داده شد.`;
           const cancelDelivery = await sendCancellationNoticeSmsViaGateway({
             phone: custPhone,
@@ -2298,17 +2371,21 @@ export function createApiV1Router(
               timeStr,
             ],
             messageText: cancelMessageText,
-            cancelTemplateId: cancelPatternId,
+            cancelTemplateId: cancelTarget.bodyId || undefined,
             config: effectiveSms,
             nodeEnv: config.nodeEnv,
           }).catch(() => ({ sent: false }));
           return { customerSmsSent: Boolean(cancelDelivery.sent) };
         }
 
-        const customerPatternId =
-          effectiveSms.bookingCustomerTemplate ||
-          process.env.SMS_BOOKING_CUSTOMER_TEMPLATE ||
-          undefined;
+        const customerTarget = resolvePatternDispatchTarget(
+          effectiveSms,
+          'bookingCustomer',
+          config.nodeEnv
+        );
+        if (!customerTarget.enabled) {
+          return { customerSmsSent: false };
+        }
         const delivery = await sendPatternSmsViaGateway({
           phone: custPhone,
           args: [
@@ -2318,7 +2395,7 @@ export function createApiV1Router(
             timeStr,
           ],
           fallbackSingleArg: `نوبت شما در ${bizName} مورخ ${dateStr} ساعت ${timeStr} تایید شد`,
-          customTemplateId: customerPatternId,
+          customTemplateId: customerTarget.bodyId || undefined,
           config: effectiveSms,
           nodeEnv: config.nodeEnv,
         }).catch(() => ({ sent: false }));
@@ -2621,7 +2698,7 @@ export function createApiV1Router(
           }
         }
 
-        // ارسال پیامک اطلاع‌رسانی تایید یا رد/لغو نوبت به مشتری صرفاً پس از تعیین وضعیت توسط صاحب سالن
+        // ارسال پیامک اطلاع‌رسانی تایید یا رد/لغو نوبت به مشتری صرفاً پس از تعیین وضعیت
         if (status === 'CONFIRMED' || status === 'CANCELLED') {
           void dispatchCustomerAppointmentStatusSms({
             appointmentId: req.params.id,
@@ -2633,6 +2710,71 @@ export function createApiV1Router(
             dateJalali: req.body?.dateJalali,
             timeSlot: req.body?.timeSlot,
           });
+        }
+
+        // ارسال پیامک اطلاع لغو نوبت توسط مشتری به مدیر سالن (پترن ۶۲۶۴۷۰)
+        if (status === 'CANCELLED' && req.body?.cancelledByRole === 'CUSTOMER') {
+          void (async () => {
+            try {
+              const config = customEnv ?? loadServerEnv();
+              const effectiveSms = customEnv
+                ? config.sms
+                : resolveEffectiveSmsConfig(config.sms);
+              const ownerCancelTarget = resolvePatternDispatchTarget(
+                effectiveSms,
+                'ownerCancelNotice',
+                config.nodeEnv
+              );
+              if (
+                !ownerCancelTarget.enabled ||
+                !ownerCancelTarget.bodyId ||
+                effectiveSms.provider === 'disabled' ||
+                !effectiveSms.apiKey
+              ) {
+                return;
+              }
+              const rowRes = await pool.query(
+                `
+                SELECT b.name AS business_name, b.phone_display AS owner_phone,
+                       u.full_name AS customer_name, a.date_jalali, a.time_slot
+                FROM appointments a
+                JOIN businesses b ON b.id = a.business_id
+                LEFT JOIN users u ON u.id = a.customer_user_id
+                WHERE a.id::text = $1 OR a.legacy_demo_id = $1 OR a.reference_code = $1
+                LIMIT 1
+                `,
+                [req.params.id]
+              );
+              const row = rowRes.rows[0];
+              const ownerPhone = normalizeIranMobile(
+                String(req.body?.ownerPhone || row?.owner_phone || '')
+              );
+              if (!/^09\d{9}$/.test(ownerPhone)) return;
+              const bizLabel = String(
+                req.body?.businessName || row?.business_name || 'سالن زیبایی'
+              ).trim();
+              const custLabel = String(
+                req.body?.customerName || row?.customer_name || 'مشتری'
+              ).trim();
+              const dateLabel = String(
+                req.body?.dateJalali || row?.date_jalali || ''
+              ).trim();
+              const timeLabel = String(
+                req.body?.timeSlot || row?.time_slot || ''
+              ).trim();
+              await sendPatternSmsViaGateway({
+                phone: ownerPhone,
+                args: [bizLabel, custLabel, dateLabel, timeLabel],
+                fallbackSingleArg: `نوبت ${custLabel} در ${dateLabel} ساعت ${timeLabel} لغو شد.`,
+                customTemplateId: ownerCancelTarget.bodyId,
+                strictDedicatedPattern: true,
+                config: effectiveSms,
+                nodeEnv: config.nodeEnv,
+              }).catch(() => {});
+            } catch {
+              // خطای پیامک جانبی مانع لغو نوبت نشود
+            }
+          })();
         }
 
         res.status(200).json({
@@ -2681,12 +2823,16 @@ export function createApiV1Router(
           timeSlot: string;
         }> = Array.isArray(req.body?.items) ? req.body.items : [];
 
-        const reminderTemplateId =
-          effectiveSms.reminderTemplate ||
-          process.env.SMS_REMINDER_TEMPLATE ||
-          (effectiveSms.provider === 'melipayamak'
-            ? DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID
-            : null);
+        const reminderTarget = resolvePatternDispatchTarget(
+          effectiveSms,
+          'reminder',
+          config.nodeEnv
+        );
+        const reminderTemplateId = reminderTarget.bodyId;
+        if (!reminderTarget.enabled) {
+          res.status(200).json({ ok: true, sentCount: 0, disabled: true });
+          return;
+        }
 
         let sentCount = 0;
         for (const item of items) {
@@ -3365,7 +3511,14 @@ export function createApiV1Router(
       const bizRes = await pool.query(
         `
         SELECT b.id, b.name, b.address, b.approval_status,
-               COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) AS wh_configured
+               COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) AS wh_configured,
+               (bme.extra_json->>'workingHoursConfigured') AS wh_configured_raw,
+               COALESCE((bme.extra_json->>'contractAccepted')::boolean, FALSE) AS contract_accepted,
+               CASE
+                 WHEN jsonb_typeof(bme.extra_json->'workingHours') = 'array'
+                   THEN jsonb_array_length(bme.extra_json->'workingHours') > 0
+                 ELSE FALSE
+               END AS has_extra_wh
         FROM businesses b
         LEFT JOIN business_members bm
           ON bm.business_id = b.id AND bm.user_id = $1 AND bm.is_active = TRUE
@@ -3375,8 +3528,20 @@ export function createApiV1Router(
         ORDER BY
           CASE
             WHEN COALESCE(b.approval_status, '') <> 'PENDING_INCOMPLETE'
+              AND btrim(COALESCE(b.name, '')) <> ''
               AND btrim(COALESCE(b.address, '')) <> ''
-              AND COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = TRUE
+              AND (
+                COALESCE((bme.extra_json->>'workingHoursConfigured')::boolean, FALSE) = TRUE
+                OR COALESCE((bme.extra_json->>'contractAccepted')::boolean, FALSE) = TRUE
+                OR (
+                  jsonb_typeof(bme.extra_json->'workingHours') = 'array'
+                  AND jsonb_array_length(bme.extra_json->'workingHours') > 0
+                )
+                OR (
+                  COALESCE(b.approval_status, '') = 'APPROVED'
+                  AND (bme.extra_json->>'workingHoursConfigured') IS NULL
+                )
+              )
             THEN 0
             ELSE 1
           END ASC,
@@ -3392,12 +3557,19 @@ export function createApiV1Router(
       if (bizRow) {
         const hasName = String(bizRow.name || '').trim().length > 0;
         const hasAddr = String(bizRow.address || '').trim().length > 0;
-        const hasHoursConfigured = Boolean(bizRow.wh_configured);
+        const approvalStatus = String(bizRow.approval_status || '');
+        const hasHoursConfigured =
+          Boolean(bizRow.wh_configured) ||
+          Boolean(bizRow.contract_accepted) ||
+          Boolean(bizRow.has_extra_wh) ||
+          (approvalStatus === 'APPROVED' &&
+            (bizRow.wh_configured_raw === null ||
+              bizRow.wh_configured_raw === undefined));
         hasCompletedOnboarding =
           hasName &&
           hasAddr &&
           hasHoursConfigured &&
-          String(bizRow.approval_status || '') !== 'PENDING_INCOMPLETE';
+          approvalStatus !== 'PENDING_INCOMPLETE';
       }
 
       let hasPassword = false;
@@ -5539,7 +5711,129 @@ export function createApiV1Router(
           referrerPhone: verifiedPricing.hasDiscount
             ? verifiedPricing.verifiedOwner?.referrerPhone
             : undefined,
+          sourceType: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.sourceType
+            : undefined,
+          promoCodeId: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.promoCodeId
+            : undefined,
+          promoTitle: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.promoTitle
+            : undefined,
+          discountType: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.discountType
+            : undefined,
+          discountValue: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.discountValue
+            : undefined,
+          commissionType: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.commissionType
+            : undefined,
+          commissionValue: verifiedPricing.hasDiscount
+            ? verifiedPricing.verifiedOwner?.commissionValue
+            : undefined,
         };
+
+        // تخفیف ۱۰۰ درصدی معتبر (مبلغ ۰ تومان): فعال‌سازی فوری بدون ارسال به درگاه بانکی فقط برای مالک احرازشده کسب‌وکار یا مدیر کل
+        if (effectiveAmountToman <= 0) {
+          let activeActor = req.authUser ?? null;
+          if (!activeActor && dbPoolForPricing) {
+            const rawToken = extractSessionTokenFromRequest(req);
+            if (rawToken) {
+              try {
+                const cfg = customEnv ?? loadServerEnv();
+                const sessionSecret =
+                  cfg.sessionSecret ?? resolveSessionSecret(process.env);
+                const verifiedToken = verifySignedSessionToken(
+                  rawToken,
+                  sessionSecret
+                );
+                if (verifiedToken) {
+                  const lookup = await resolveAuthenticatedSessionFromDb(
+                    dbPoolForPricing,
+                    verifiedToken.sessionId,
+                    verifiedToken.tokenHash
+                  );
+                  if (lookup.status === 'ACTIVE') {
+                    activeActor = lookup.user;
+                  }
+                }
+              } catch {
+                activeActor = null;
+              }
+            }
+          }
+          if (!activeActor) {
+            res.status(401).json({
+              ok: false,
+              provider: 'zibal',
+              errorCode: 'AUTH_REQUIRED',
+              trackId: null,
+              paymentUrl: null,
+              message: 'برای فعال‌سازی اشتراک رایگان با کد تخفیف ۱۰۰٪ لطفاً ابتدا وارد حساب کاربری خود شوید.',
+            });
+            return;
+          }
+          const canActivateFree =
+            activeActor.isPlatformAdmin ||
+            userOwnsBusiness(activeActor, [
+              requestedBusinessId,
+              requestedBusinessSlug,
+            ]);
+          if (!canActivateFree) {
+            res.status(403).json({
+              ok: false,
+              provider: 'zibal',
+              errorCode: 'BUSINESS_ACCESS_DENIED',
+              trackId: null,
+              paymentUrl: null,
+              message: 'شما مجوز فعال‌سازی اشتراک برای این کسب‌وکار را ندارید.',
+            });
+            return;
+          }
+          const freeOrderId = String(
+            req.body?.orderId || `FREE-PL-${Date.now()}`
+          ).trim();
+          const freeRef = `FREE-${freeOrderId}`;
+          const fulfillRes = await fulfillVerifiedZibalBusinessOrderInDb(
+            dbPoolForPricing,
+            {
+              orderId: freeOrderId,
+              trackId: freeRef,
+              refNumber: freeRef,
+              purpose: 'subscription_plan',
+              businessId: requestedBusinessId,
+              businessSlug: requestedBusinessSlug,
+              businessName: String(req.body?.businessName || '').trim(),
+              amountToman: 0,
+              orderPayload: effectiveOrderPayload,
+            }
+          );
+          if (!fulfillRes.fulfilled) {
+            res.status(400).json({
+              ok: false,
+              provider: 'zibal',
+              errorCode: 'FREE_ACTIVATION_FAILED',
+              trackId: null,
+              paymentUrl: null,
+              message: 'فعال‌سازی اشتراک با کد تخفیف ۱۰۰٪ انجام نشد. لطفاً دوباره تلاش کنید.',
+            });
+            return;
+          }
+          res.status(200).json({
+            ok: true,
+            provider: 'promo_free',
+            freeActivated: true,
+            verified: true,
+            businessOrderFulfilled: true,
+            trackId: freeRef,
+            refNumber: freeRef,
+            paymentUrl: null,
+            orderId: freeOrderId,
+            message: `«${verifiedPricing.canonicalPlanTitle}» با کد تخفیف ۱۰۰ درصدی به‌صورت رایگان فعال شد.`,
+          });
+          return;
+        }
       } else if (resolvedPurpose === 'sms_pack') {
         // قیمت‌گذاری و تعداد رسمی بسته‌های پیامک صرفاً از کاتالوگ سرور خوانده می‌شود تا امکان دستکاری قیمت/تعداد از کلاینت وجود نداشته باشد
         const canonicalSmsPkg = resolveCanonicalSmsPackage({
@@ -5559,6 +5853,101 @@ export function createApiV1Router(
           itemId: canonicalSmsPkg.id,
           smsCount: canonicalSmsPkg.smsCount,
           packageTitle: canonicalSmsPkg.title,
+        };
+      } else if (resolvedPurpose === 'ad_package') {
+        const rawPlacement = String(
+          effectiveOrderPayload?.adPlacement || 'SEARCH_TOP'
+        ).toUpperCase();
+        const canonicalPlacement:
+          | 'SEARCH_TOP'
+          | 'HOME_BANNER'
+          | 'HERO_SPOTLIGHT' =
+          rawPlacement === 'HOME_BANNER' || rawPlacement === 'HERO_SPOTLIGHT'
+            ? rawPlacement
+            : 'SEARCH_TOP';
+        const rawDuration = Number(effectiveOrderPayload?.durationDays) || 7;
+        const canonicalDurationDays: 7 | 14 = rawDuration <= 7 ? 7 : 14;
+        let serverAdDiscountPercent = 0;
+        if (dbPoolForPricing && (requestedBusinessId || requestedBusinessSlug)) {
+          try {
+            const bizRes = await dbPoolForPricing.query(
+              `
+              SELECT b.id::text AS id, b.slug, b.name, b.subscription_plan, b.subscription_status, m.extra_json
+              FROM businesses b
+              LEFT JOIN business_meta_ext m ON m.business_id = b.id
+              WHERE ($1 <> '' AND (b.id::text = $1 OR b.legacy_demo_id = $1))
+                 OR ($2 <> '' AND b.slug = $2)
+              LIMIT 1
+              `,
+              [requestedBusinessId, requestedBusinessSlug]
+            );
+            const row = bizRes.rows[0];
+            if (row) {
+              const extra =
+                row.extra_json &&
+                typeof row.extra_json === 'object' &&
+                !Array.isArray(row.extra_json)
+                  ? (row.extra_json as Record<string, unknown>)
+                  : {};
+              const subStatusRaw = String(
+                extra.subscriptionStatus || row.subscription_status || 'TRIAL'
+              ).toUpperCase();
+              const subStatus =
+                subStatusRaw === 'ACTIVE'
+                  ? SubscriptionStatus.Active
+                  : subStatusRaw === 'EXPIRED'
+                    ? SubscriptionStatus.Expired
+                    : SubscriptionStatus.Trial;
+              const quota = resolveBusinessSubscriptionQuotaStatus({
+                business: {
+                  id: String(row.id),
+                  slug: String(row.slug || ''),
+                  name: String(row.name || ''),
+                  subscriptionPlan: String(
+                    (typeof extra.subscriptionPlan === 'string' && extra.subscriptionPlan) ||
+                      row.subscription_plan ||
+                      ''
+                  ),
+                  subscriptionStatus: subStatus,
+                  isVipPartner: Boolean(extra.isVipPartner),
+                  planExpiresAtMs:
+                    typeof extra.planExpiresAtMs === 'number'
+                      ? extra.planExpiresAtMs
+                      : undefined,
+                },
+                appointments: [],
+              });
+              serverAdDiscountPercent = quota.adDiscountPercent;
+            }
+          } catch {
+            serverAdDiscountPercent = 0;
+          }
+        }
+        const canonicalAd = computeAdPackagePriceAndTitle({
+          placementSlot: canonicalPlacement,
+          durationDays: canonicalDurationDays,
+          discountPercent: serverAdDiscountPercent,
+        });
+        effectiveAmountToman = Math.max(1000, canonicalAd.amountToman);
+        effectiveOrderPayload = {
+          ...(effectiveOrderPayload || {}),
+          itemType: 'AD_PACKAGE',
+          adPlacement: canonicalPlacement,
+          durationDays: canonicalAd.normalizedDurationDays,
+          packageTitle: `${canonicalAd.title} (${canonicalAd.normalizedDurationDays} روزه)`,
+          originalAmountToman:
+            canonicalAd.discountPercent > 0
+              ? canonicalAd.originalAmountToman
+              : undefined,
+        };
+      } else if (resolvedPurpose === 'workshops_addon') {
+        effectiveAmountToman = WORKSHOPS_ADDON_MONTHLY_PRICE_TOMAN;
+        effectiveOrderPayload = {
+          ...(effectiveOrderPayload || {}),
+          itemType: 'WORKSHOPS_ADDON',
+          itemId: 'workshops-addon-monthly',
+          durationDays: WORKSHOPS_ADDON_DURATION_DAYS,
+          packageTitle: 'افزونه تخصصی دوره‌ها و ورکشاپ‌های آموزشی (ماهانه)',
         };
       } else if (resolvedPurpose === 'workshop_registration' && dbPoolForPricing) {
         const wsId =
@@ -5998,6 +6387,27 @@ export function createApiV1Router(
 
       // در درگاه زیبال: result=100 یعنی تایید موفق، result=201 یعنی قبلاً تایید شده
       const verified = data?.result === 100 || data?.result === 201;
+      const verifiedAmountToman =
+        typeof data?.amount === 'number' && data.amount > 0
+          ? Math.round(data.amount / 10)
+          : null;
+      if (
+        verified &&
+        storedOrder &&
+        storedOrder.amountToman > 0 &&
+        verifiedAmountToman !== null &&
+        Math.abs(verifiedAmountToman - storedOrder.amountToman) > 1
+      ) {
+        res.status(400).json({
+          ok: false,
+          verified: false,
+          errorCode: 'AMOUNT_MISMATCH',
+          trackId,
+          message:
+            'مبلغ تاییدشده توسط درگاه زیبال با مبلغ ثبت‌شده سفارش مطابقت ندارد و سفارش فعال نشد.',
+        });
+        return;
+      }
       const refNumStr = data?.refNumber ? String(data.refNumber) : trackId;
       let bookingSyncedOnServer = false;
       let persistedAppointment: AppointmentItem | null = null;
@@ -6008,8 +6418,8 @@ export function createApiV1Router(
       if (verified && storedOrder) {
         storedOrder.verifiedAt = new Date().toISOString();
         storedOrder.refNumber = refNumStr;
-        if (!storedOrder.amountToman && typeof data?.amount === 'number' && data.amount > 0) {
-          storedOrder.amountToman = Math.round(data.amount / 10);
+        if (!storedOrder.amountToman && verifiedAmountToman !== null) {
+          storedOrder.amountToman = verifiedAmountToman;
         }
         await saveOrderSyncState(storedOrder);
 
@@ -6082,7 +6492,16 @@ export function createApiV1Router(
                 const attendeeCleanPhone = normalizeIranMobile(
                   wRes.registration.attendeePhone
                 );
-                if (/^09\d{9}$/.test(attendeeCleanPhone)) {
+                const wsWelcomeTarget = resolvePatternDispatchTarget(
+                  effectiveSms,
+                  'workshopWelcome',
+                  config.nodeEnv
+                );
+                if (
+                  wsWelcomeTarget.enabled &&
+                  wsWelcomeTarget.bodyId &&
+                  /^09\d{9}$/.test(attendeeCleanPhone)
+                ) {
                   const custDel = await sendPatternSmsViaGateway({
                     phone: attendeeCleanPhone,
                     args: [
@@ -6092,8 +6511,8 @@ export function createApiV1Router(
                       wRes.workshop.timeLabel,
                     ],
                     fallbackSingleArg: `${wRes.registration.attendeeName} عزیز، ثبت‌نام شما در دوره «${wRes.workshop.title}» (${wRes.workshop.businessName || 'آکادمی'}) تایید شد. ورود به کلاس درس از بخش دوره‌های من در سایت تایم‌تو.`,
-                    customTemplateId:
-                      effectiveSms.bookingCustomerTemplate || undefined,
+                    customTemplateId: wsWelcomeTarget.bodyId,
+                    strictDedicatedPattern: true,
                     config: effectiveSms,
                     nodeEnv: config.nodeEnv,
                   }).catch(() => ({ sent: false }));
@@ -6107,18 +6526,26 @@ export function createApiV1Router(
                   }
                 }
                 const ownerCleanPhone = normalizeIranMobile(wRes.ownerPhone);
-                if (/^09\d{9}$/.test(ownerCleanPhone)) {
+                const ownerTarget = resolvePatternDispatchTarget(
+                  effectiveSms,
+                  'bookingOwner',
+                  config.nodeEnv
+                );
+                if (
+                  ownerTarget.enabled &&
+                  ownerTarget.bodyId &&
+                  /^09\d{9}$/.test(ownerCleanPhone)
+                ) {
                   const ownerDel = await sendPatternSmsViaGateway({
                     phone: ownerCleanPhone,
                     args: [
-                      wRes.registration.attendeeName,
-                      wRes.workshop.title,
+                      `${wRes.registration.attendeeName} (دوره ${wRes.workshop.title})`,
                       wRes.workshop.dateJalali,
                       wRes.workshop.timeLabel,
                     ],
                     fallbackSingleArg: `ثبت‌نام هنرجو جدید: ${wRes.registration.attendeeName} (${wRes.registration.attendeePhone}) در دوره «${wRes.workshop.title}»`,
-                    customTemplateId:
-                      effectiveSms.bookingOwnerTemplate || undefined,
+                    customTemplateId: ownerTarget.bodyId,
+                    strictDedicatedPattern: true,
                     config: effectiveSms,
                     nodeEnv: config.nodeEnv,
                   }).catch(() => ({ sent: false }));
@@ -6154,7 +6581,19 @@ export function createApiV1Router(
               const attendeeCleanPhone = normalizeIranMobile(
                 instRes.registration.attendeePhone
               );
+              const instPaidTarget = resolvePatternDispatchTarget(
+                effectiveSms,
+                'workshopInstallmentPaid',
+                config.nodeEnv
+              );
+              const matchedInstallment = instRes.registration.installments?.find(
+                (i) => i.installmentNumber === instRes.settledInstallmentNumber
+              );
+              const dueDateLabel =
+                matchedInstallment?.dueDateJalali || instRes.workshop.dateJalali;
               if (
+                instPaidTarget.enabled &&
+                instPaidTarget.bodyId &&
                 effectiveSms.provider !== 'disabled' &&
                 effectiveSms.apiKey &&
                 /^09\d{9}$/.test(attendeeCleanPhone)
@@ -6164,12 +6603,12 @@ export function createApiV1Router(
                   args: [
                     instRes.registration.attendeeName,
                     instRes.workshop.title,
-                    instRes.workshop.dateJalali,
+                    dueDateLabel,
                     `قسط ${instRes.settledInstallmentNumber || ''}`,
                   ],
                   fallbackSingleArg: `پرداخت قسط دوره «${instRes.workshop.title}» با کد رهگیری ZB-${refNumStr} تایید شد و دسترسی کلاس شما باز است.`,
-                  customTemplateId:
-                    effectiveSms.bookingCustomerTemplate || undefined,
+                  customTemplateId: instPaidTarget.bodyId,
+                  strictDedicatedPattern: true,
                   config: effectiveSms,
                   nodeEnv: config.nodeEnv,
                 }).catch(() => ({ sent: false }));
@@ -6560,10 +6999,18 @@ export function createApiV1Router(
         });
 
         let smsDispatched = false;
-        const inviteTemplateId = String(
-          process.env.SMS_AFFILIATION_INVITE_TEMPLATE || '607252'
-        ).trim();
+        const configForInvite = customEnv ?? loadServerEnv();
+        const effectiveSmsForInvite = customEnv
+          ? configForInvite.sms
+          : resolveEffectiveSmsConfig(configForInvite.sms);
+        const inviteTarget = resolvePatternDispatchTarget(
+          effectiveSmsForInvite,
+          'affiliationInvite',
+          configForInvite.nodeEnv
+        );
+        const inviteTemplateId = inviteTarget.bodyId || '';
         if (
+          inviteTarget.enabled &&
           direction === 'INVITED_BY_HOST' &&
           /^09\d{9}$/.test(item.specialistPhone) &&
           inviteTemplateId
@@ -6574,18 +7021,14 @@ export function createApiV1Router(
               [item.hostBusinessId]
             );
             const hostName = String(hostRow.rows[0]?.name || 'سالن / کلینیک زیبایی').trim();
-            const config = customEnv ?? loadServerEnv();
-            const effectiveSms = customEnv
-              ? config.sms
-              : resolveEffectiveSmsConfig(config.sms);
             const delivery = await sendPatternSmsViaGateway({
               phone: item.specialistPhone,
               args: [item.specialistName || 'همکار گرامی', hostName],
               fallbackSingleArg: `دعوت همکاری از طرف ${hostName} در تایم‌تو`,
               customTemplateId: inviteTemplateId,
               strictDedicatedPattern: true,
-              config: effectiveSms,
-              nodeEnv: config.nodeEnv,
+              config: effectiveSmsForInvite,
+              nodeEnv: configForInvite.nodeEnv,
             }).catch(() => ({ sent: false }));
             smsDispatched = Boolean(delivery.sent);
           } catch {
@@ -7318,35 +7761,15 @@ export function createApiV1Router(
             ? req.body.origin.trim()
             : process.env.APP_URL || 'https://timesi.ir';
         const offerUrl = buildFlashOfferPublicUrl(offer.token, appOrigin);
-        const countdownText = formatFlashCountdownPersian(
-          offer.expiresAtMs
-        ).humanLabel;
+        void formatFlashCountdownPersian(offer.expiresAtMs);
 
         const sentPhones: string[] = [];
         let failedCount = 0;
 
+        // ارسال آفر لحظه‌ای وقت خالی جزو پیامک‌های بازاریابی/صاحب سالن است؛
+        // از این پس دیگر به اشتباه از پترن تایید نوبت (579347) برای آن استفاده نمی‌شود.
         if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
-          for (const phone of uniquePhones) {
-            const delivery = await sendPatternSmsViaGateway({
-              phone,
-              args: [
-                offer.businessName,
-                offer.serviceTitle,
-                offer.dateJalali,
-                offer.timeSlot,
-              ],
-              fallbackSingleArg: `وقت خالی فوری در ${offer.businessName}: ${offer.serviceTitle} (${offer.dateJalali} ساعت ${offer.timeSlot}) - ${countdownText} - رزرو سریع: ${offerUrl}`,
-              customTemplateId:
-                effectiveSms.bookingCustomerTemplate || undefined,
-              config: effectiveSms,
-              nodeEnv: config.nodeEnv,
-            }).catch(() => ({ sent: false }));
-            if (delivery.sent) {
-              sentPhones.push(phone);
-            } else {
-              failedCount += 1;
-            }
-          }
+          failedCount = uniquePhones.length;
         } else {
           // اگر درگاه پیامک سرور در حالت توسعه غیرفعال است، به صورت واضح گزارش می‌دهیم
           res.status(200).json({
@@ -7575,7 +7998,14 @@ export function createApiV1Router(
           const attendeePhone = normalizeIranMobile(
             wRes.registration.attendeePhone
           );
+          const wsWelcomeTargetFree = resolvePatternDispatchTarget(
+            effectiveSms,
+            'workshopWelcome',
+            config.nodeEnv
+          );
           if (
+            wsWelcomeTargetFree.enabled &&
+            wsWelcomeTargetFree.bodyId &&
             effectiveSms.provider !== 'disabled' &&
             effectiveSms.apiKey &&
             /^09\d{9}$/.test(attendeePhone)
@@ -7589,8 +8019,8 @@ export function createApiV1Router(
                 ws.timeLabel,
               ],
               fallbackSingleArg: `${wRes.registration.attendeeName} عزیز، ثبت‌نام رایگان شما در دوره «${ws.title}» ثبت شد. دسترسی به کلاس در بخش دوره‌های من فعال است.`,
-              customTemplateId:
-                effectiveSms.bookingCustomerTemplate || undefined,
+              customTemplateId: wsWelcomeTargetFree.bodyId,
+              strictDedicatedPattern: true,
               config: effectiveSms,
               nodeEnv: config.nodeEnv,
             }).catch(() => ({ sent: false }));
@@ -7825,6 +8255,21 @@ export function createApiV1Router(
           return;
         }
 
+        const instReminderTarget = resolvePatternDispatchTarget(
+          effectiveSms,
+          'workshopInstallmentReminder',
+          config.nodeEnv
+        );
+        if (!instReminderTarget.enabled || !instReminderTarget.bodyId) {
+          res.status(200).json({
+            ok: true,
+            mode: 'real',
+            sent: false,
+            message:
+              'الگوی یادآور سررسید قسط (626466) در تنظیمات پیامک غیرفعال یا خالی است.',
+          });
+          return;
+        }
         const delivery = await sendPatternSmsViaGateway({
           phone,
           args: [
@@ -7834,7 +8279,8 @@ export function createApiV1Router(
             `${targetInst.amountToman} تومان`,
           ],
           fallbackSingleArg: `${registration.attendeeName} عزیز، یادآور سررسید ${targetInst.title} دوره «${workshop.title}» (${targetInst.dueDateJalali}). برای جلوگیری از قفل دسترسی کلاس، از بخش دوره‌های من در سایت تایم‌تو اقدام کنید.`,
-          customTemplateId: effectiveSms.bookingCustomerTemplate || undefined,
+          customTemplateId: instReminderTarget.bodyId,
+          strictDedicatedPattern: true,
           config: effectiveSms,
           nodeEnv: config.nodeEnv,
         });

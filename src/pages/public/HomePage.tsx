@@ -23,7 +23,10 @@ import {
   isExplicitLandingBypass,
   resolveHomeLandingRedirect,
 } from '../../utils/landingRedirectLogic';
-import { isBusinessOnboardingComplete } from '../../utils/businessResolution';
+import {
+  doesBusinessBelongToUser,
+  isBusinessOnboardingComplete,
+} from '../../utils/businessResolution';
 import { getSavedSessionToken } from '../../services/apiClient';
 import {
   FREE_TRIAL_BOOKING_QUOTA,
@@ -279,7 +282,9 @@ export const HomePage: React.FC = () => {
     authUser,
     ownedBusinessId,
     currentBusiness,
+    businesses,
     isLoadingInitialData,
+    isBusinessWorkspaceLoading,
   } = usePrototypeData();
   const navigate = useNavigate();
   const location = useLocation();
@@ -308,15 +313,25 @@ export const HomePage: React.FC = () => {
   const testimonialsRef = useRef<HTMLDivElement | null>(null);
   const kpiRef = useRef<HTMLDivElement | null>(null);
 
-  const ownedBusinessIsCompleted = isBusinessOnboardingComplete(currentBusiness);
+  const ownedBusinessIsCompleted =
+    isBusinessOnboardingComplete(currentBusiness) ||
+    (Boolean(authUser) &&
+      businesses.some(
+        (b) =>
+          doesBusinessBelongToUser(b, authUser!) &&
+          isBusinessOnboardingComplete(b)
+      ));
 
   const redirectTarget = resolveHomeLandingRedirect({
     pathname: location.pathname,
     search: location.search,
     authUser,
     ownedBusinessId,
-    isLoadingInitialData,
-    ownedBusinessIsCompleted,
+    isLoadingInitialData: isLoadingInitialData || isBusinessWorkspaceLoading,
+    ownedBusinessIsCompleted:
+      isLoadingInitialData || isBusinessWorkspaceLoading
+        ? null
+        : ownedBusinessIsCompleted,
   });
 
   useEffect(() => {
@@ -542,7 +557,7 @@ export const HomePage: React.FC = () => {
       isRealLoggedInUser &&
       (ownedBusinessId || authUser?.roles?.includes('BUSINESS_OWNER'))
     ) {
-      navigate(ownedBusinessIsCompleted ? '/app' : '/business/onboarding');
+      navigate('/app');
       return;
     }
     navigate('/business/register');

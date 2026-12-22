@@ -29,7 +29,6 @@ import { toPersianDigits } from '../../utils/formatters';
 import { useCustomerTheme } from '../../utils/customerTheme';
 import { realApiClient } from '../../services/apiClient';
 import {
-  doesBusinessBelongToUser,
   isBusinessOnboardingComplete,
   isSampleBusiness,
 } from '../../utils/businessResolution';
@@ -54,7 +53,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
   const {
     dataMode,
     authUser,
-    currentBusiness,
     businesses,
     customers,
     adminUsers,
@@ -229,18 +227,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
       return;
     }
 
-    const ownsCompletedBusiness =
-      isBusinessOnboardingComplete(currentBusiness) ||
-      businesses.some(
-        (b) =>
-          doesBusinessBelongToUser(b, authUser) &&
-          isBusinessOnboardingComplete(b)
-      );
-
-    if (isBizOwner && !isSuperAdmin && !ownsCompletedBusiness) {
-      navigate('/business/onboarding', { replace: true });
-      return;
-    }
     if (!isBizOwner && !isSuperAdmin) {
       navigate(
         inviteHostSlug
@@ -261,7 +247,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
   }, [
     authUser,
     businesses,
-    currentBusiness,
     isBusinessEntryIntent,
     safeRedirectPath,
     inviteHostSlug,
@@ -439,10 +424,6 @@ export const CustomerAuthFlowPage: React.FC = () => {
     }
 
     if (isBizAccount) {
-      if (!meta.hasCompletedOnboarding) {
-        navigate('/business/onboarding', { replace: true });
-        return;
-      }
       const dest =
         resolvePostAuthDestination({
           redirectTo: safeRedirectPath !== '/me' ? safeRedirectPath : undefined,

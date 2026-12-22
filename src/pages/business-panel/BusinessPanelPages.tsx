@@ -113,6 +113,12 @@ import {
   buildDefaultStaffWorkingHours,
   getStaffScheduleSummaryLabel,
 } from '../../utils/staffScheduleLogic';
+import {
+  buildAppointmentReminderText,
+  buildOwnerShareMessageLinks,
+  extractUniqueValidPhonesForCopy,
+  findOverdueOpenAppointments,
+} from '../../utils/customerAppointmentExtras';
 import { getBlockedIntervalsForDay } from '../../utils/timeBlockerLogic';
 import { SpecialistDashboardInviteBanner } from '../../components/business/SpecialistDashboardInviteBanner';
 import {
@@ -191,7 +197,6 @@ import {
 } from '../../components/business/ManualAppointmentModal';
 import { BusinessDashboardOverview } from '../../components/business/BusinessDashboardOverview';
 import {
-  computeAppointmentReminderSchedule,
   normalizeJalaliDateKey,
 } from '../../utils/manualBookingEngine';
 import {
@@ -696,6 +701,11 @@ export const BusinessDashboardPage: React.FC = () => {
     [currentBiz, customers, appointments]
   );
 
+  const overdueOpenAppointments = useMemo(
+    () => findOverdueOpenAppointments(bizAppointments),
+    [bizAppointments]
+  );
+
   const profileCompletion = computeBusinessProfileCompletion({
     business: currentBiz,
     services: bizServicesList,
@@ -817,11 +827,32 @@ export const BusinessDashboardPage: React.FC = () => {
         </div>
       ) : null}
 
+      {overdueOpenAppointments.length > 0 ? (
+        <Link
+          to="/app/appointments?overdue=1"
+          data-testid="dashboard-overdue-appointments-alert"
+          className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] px-4 py-3 text-xs transition-colors"
+        >
+          <span className="flex items-center gap-2 font-extrabold text-[#92400E] min-w-0">
+            <AlertCircle className="w-4 h-4 text-[#D97706] shrink-0" />
+            <span className="truncate">
+              {toPersianDigits(overdueOpenAppointments.length)} نوبت گذشته هنوز تعیین تکلیف نشده‌اند (تکمیل، غیبت یا لغو)
+            </span>
+          </span>
+          <span className="font-black text-[#B45309] whitespace-nowrap shrink-0">
+            بررسی نوبت‌ها ←
+          </span>
+        </Link>
+      ) : null}
+
       <BusinessDashboardOverview
         currentBiz={currentBiz}
         appointments={appointments}
         services={services}
         specialists={specialists}
+        affiliations={affiliations}
+        gallery={gallery}
+        plans={plans}
         customers={customers}
         dailyIncomeLogs={dailyIncomeLogs}
         discountCodes={discountCodes}
@@ -860,8 +891,8 @@ export const BusinessCalendarPage: React.FC = () => {
     businesses,
     updateAppointmentStatus,
     createManualAppointment,
-    sendSingleAppointmentReminder,
     settleAppointmentInPerson,
+    showToast,
   } = usePrototypeData();
   const currentBiz = currentBusiness;
   const [monthOffset, setMonthOffset] = useState(0);
@@ -1310,7 +1341,7 @@ export const BusinessCalendarPage: React.FC = () => {
                     {calendarConfirmStatus === AppointmentStatus.Cancelled
                       ? `آیا از لغو نوبت «${selectedApt.customerName}» و عودت کامل بیعانه به کیف پول مشتری مطمئن هستید؟`
                       : calendarConfirmStatus === AppointmentStatus.Confirmed
-                        ? `آیا از تایید نهایی نوبت «${selectedApt.customerName}» و ارسال پیامک مطمئن هستید؟`
+                        ? `آیا از تایید نهایی نوبت «${selectedApt.customerName}» مطمئن هستید؟`
                         : `آیا از ثبت وضعیت «انجام‌شده» برای نوبت «${selectedApt.customerName}» مطمئن هستید؟`}
                   </p>
                   <div className="flex items-center gap-2 shrink-0">
@@ -1357,7 +1388,7 @@ export const BusinessCalendarPage: React.FC = () => {
                       }
                     >
                       <Check className="w-3.5 h-3.5" />
-                      <span>تایید نوبت و ارسال پیامک</span>
+                      <span>تایید نهایی نوبت</span>
                     </Button>
                   ) : null}
                   {!selectedApt.inPersonSettled &&
@@ -1474,31 +1505,59 @@ export const BusinessCalendarPage: React.FC = () => {
               </span>
             </div>
             {(() => {
-              const remSched = computeAppointmentReminderSchedule({
+              const reminderText = buildAppointmentReminderText({
+                customerName: selectedApt.customerName,
+                businessName: currentBiz?.name,
+                serviceTitle: selectedApt.serviceTitle,
                 dateJalali: selectedApt.dateJalali,
                 timeSlot: selectedApt.timeSlot,
-                autoReminderEnabled: selectedApt.autoReminderEnabled,
-                reminderOffsetsHours: selectedApt.reminderOffsetsHours,
-                reminder24hSentAtMs: selectedApt.reminder24hSentAtMs,
-                reminder3hSentAtMs: selectedApt.reminder3hSentAtMs,
               });
+              const shareLinks = buildOwnerShareMessageLinks(
+                selectedApt.customerPhone || selectedApt.customerPhoneMasked,
+                reminderText
+              );
               return (
-                <div className="p-2.5 rounded-xl bg-[#F8FAFF] border border-[#BFDBFE] flex flex-wrap items-center justify-between gap-2">
+                <div className="p-2.5 rounded-xl bg-[#F8FAFF] border border-[#BFDBFE] space-y-2">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#1E40AF] min-w-0">
                     <BellRing className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
-                    <span className="truncate">{remSched.nextReminderLabel}</span>
+                    <span className="truncate">ارسال دستی یادآور از گوشی یا واتساپ شما</span>
                   </div>
                   {selectedApt.status !== AppointmentStatus.Cancelled &&
                   selectedApt.status !== AppointmentStatus.Completed ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void sendSingleAppointmentReminder(selectedApt.id)
-                      }
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#EFF6FF] border border-[#93C5FD] text-[10px] font-extrabold text-[#0057FF] cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      ارسال یادآور الان
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard
+                            ?.writeText(reminderText)
+                            .then(() => showToast('متن یادآوری نوبت کپی شد ✓'))
+                            .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#EFF6FF] border border-[#93C5FD] text-[10.5px] font-extrabold text-[#0057FF] cursor-pointer whitespace-nowrap"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>کپی متن یادآور</span>
+                      </button>
+                      {shareLinks.isValidMobile ? (
+                        <>
+                          <a
+                            href={shareLinks.smsHref}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0057FF] hover:bg-[#0044CC] text-[10.5px] font-extrabold text-white whitespace-nowrap"
+                          >
+                            <MessageSquare className="w-3 h-3" />
+                            <span>پیامک گوشی</span>
+                          </a>
+                          <a
+                            href={shareLinks.whatsappHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-[10.5px] font-extrabold text-white whitespace-nowrap"
+                          >
+                            <span>واتساپ</span>
+                          </a>
+                        </>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               );
@@ -1591,7 +1650,6 @@ export const BusinessAppointmentsPage: React.FC = () => {
     customers,
     updateAppointmentStatus,
     createManualAppointment,
-    sendSingleAppointmentReminder,
     settleAppointmentInPerson,
     dataMode,
     showToast,
@@ -1604,6 +1662,9 @@ export const BusinessAppointmentsPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<AppointmentStatus | 'ALL'>(
     'ALL'
   );
+  const [showOverdueOnly, setShowOverdueOnly] = useState<boolean>(
+    searchParams.get('overdue') === '1'
+  );
   const [staffFilter, setStaffFilter] = useState<string>('ALL');
   const [dateFilter, setDateFilter] = useState<string>(
     initialDateParam || 'ALL'
@@ -1612,6 +1673,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
   useEffect(() => {
     const param = normalizeJalaliDateKey(searchParams.get('date') || '');
     setDateFilter(param || 'ALL');
+    setShowOverdueOnly(searchParams.get('overdue') === '1');
   }, [searchParams]);
   const [detailApt, setDetailApt] = useState<AppointmentItem | null>(null);
   const [pendingDetailStatus, setPendingDetailStatus] = useState<{
@@ -1707,12 +1769,24 @@ export const BusinessAppointmentsPage: React.FC = () => {
     ];
   }, [specialists, currentBiz, activeHostAffs, businesses]);
 
+  const overdueAppointments = useMemo(
+    () => findOverdueOpenAppointments(bizAppointments),
+    [bizAppointments]
+  );
+  const overdueIdSet = useMemo(
+    () => new Set(overdueAppointments.map((a) => a.id)),
+    [overdueAppointments]
+  );
+
   const uniqueDates = Array.from(
     new Set(bizAppointments.map((a) => a.dateJalali).filter(Boolean))
   );
 
   const filtered = bizAppointments
     .filter((a) => {
+      if (showOverdueOnly && !overdueIdSet.has(a.id)) {
+        return false;
+      }
       const matchStatus = statusFilter === 'ALL' || a.status === statusFilter;
       const matchedSpec =
         staffFilter === 'ALL'
@@ -1780,7 +1854,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
       <PageHeader
         kicker="فعالیت روزانه · فهرست نوبت‌ها"
         title="مدیریت نوبت‌ها"
-        subtitle="بررسی، تایید یا لغو نوبت‌های ثبت‌شده مشتریان و ثبت نوبت دستی حضوری با یادآور خودکار"
+        subtitle="بررسی، تایید یا لغو نوبت‌های ثبت‌شده مشتریان و ثبت نوبت دستی حضوری با یادآور قابل ارسال از گوشی شما"
         routePattern="/app/appointments"
         breadcrumbs={[
           { label: 'پنل کسب‌وکار', href: '/app' },
@@ -1816,6 +1890,40 @@ export const BusinessAppointmentsPage: React.FC = () => {
           </div>
         }
       />
+
+      {overdueAppointments.length > 0 ? (
+        <div className="mb-4 rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <span className="inline-flex items-center gap-2 font-extrabold text-[#92400E]">
+            <AlertCircle className="w-4 h-4 text-[#D97706] shrink-0" />
+            <span>
+              {toPersianDigits(overdueAppointments.length)} نوبت گذشته هنوز در وضعیت باز مانده است — تکمیل، غیبت یا لغو آن را ثبت کنید.
+            </span>
+          </span>
+          <button
+            type="button"
+            data-testid="appointments-overdue-filter-btn"
+            onClick={() => {
+              const next = !showOverdueOnly;
+              setShowOverdueOnly(next);
+              if (next) {
+                setStatusFilter('ALL');
+                handleDateFilterChange('ALL');
+              }
+              const nextParams = new URLSearchParams(searchParams);
+              if (next) nextParams.set('overdue', '1');
+              else nextParams.delete('overdue');
+              setSearchParams(nextParams, { replace: true });
+            }}
+            className={`px-3 py-1.5 rounded-full text-[11px] font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+              showOverdueOnly
+                ? 'bg-[#B45309] text-white'
+                : 'bg-white border border-[#FCD34D] text-[#92400E] hover:bg-[#FEF3C7]'
+            }`}
+          >
+            {showOverdueOnly ? 'نمایش همه نوبت‌ها' : 'فیلتر نوبت‌های گذشته'}
+          </button>
+        </div>
+      ) : null}
 
       <Card className="mb-4 sm:mb-6 !p-3 sm:!p-5 space-y-2.5 sm:space-y-4">
         {/* نوار وضعیت سریع — تک‌خطی و اسکرول‌پذیر در موبایل */}
@@ -2092,33 +2200,59 @@ export const BusinessAppointmentsPage: React.FC = () => {
                     </div>
 
                     {(() => {
-                      const remSched = computeAppointmentReminderSchedule({
+                      const reminderText = buildAppointmentReminderText({
+                        customerName: r.customerName,
+                        businessName: currentBiz?.name,
+                        serviceTitle: r.serviceTitle,
                         dateJalali: r.dateJalali,
                         timeSlot: r.timeSlot,
-                        autoReminderEnabled: r.autoReminderEnabled,
-                        reminderOffsetsHours: r.reminderOffsetsHours,
-                        reminder24hSentAtMs: r.reminder24hSentAtMs,
-                        reminder3hSentAtMs: r.reminder3hSentAtMs,
                       });
+                      const shareLinks = buildOwnerShareMessageLinks(
+                        r.customerPhone || r.customerPhoneMasked,
+                        reminderText
+                      );
                       return (
-                        <div className="rounded-xl bg-[#F8FAFF] border border-[#DBEAFE] px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                        <div className="rounded-xl bg-[#F8FAFF] border border-[#DBEAFE] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="font-bold text-[#1E40AF] inline-flex items-center gap-1.5 min-w-0 truncate">
                             <BellRing className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
                             <span className="truncate">
-                              {remSched.nextReminderLabel}
+                              یادآوری دستی به مشتری
                             </span>
                           </span>
                           {r.status !== AppointmentStatus.Cancelled &&
                           r.status !== AppointmentStatus.Completed ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void sendSingleAppointmentReminder(r.id)
-                              }
-                              className="text-[10px] font-extrabold text-[#0057FF] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              ارسال یادآور
-                            </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard
+                                    ?.writeText(reminderText)
+                                    .then(() => showToast('متن یادآوری نوبت کپی شد ✓'))
+                                    .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                                }}
+                                className="text-[10.5px] font-extrabold text-[#0057FF] hover:underline whitespace-nowrap cursor-pointer"
+                              >
+                                کپی متن
+                              </button>
+                              {shareLinks.isValidMobile ? (
+                                <>
+                                  <a
+                                    href={shareLinks.smsHref}
+                                    className="text-[10.5px] font-extrabold text-[#0057FF] hover:underline whitespace-nowrap"
+                                  >
+                                    پیامک گوشی
+                                  </a>
+                                  <a
+                                    href={shareLinks.whatsappHref}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-[10.5px] font-extrabold text-[#059669] hover:underline whitespace-nowrap"
+                                  >
+                                    واتساپ
+                                  </a>
+                                </>
+                              ) : null}
+                            </div>
                           ) : null}
                         </div>
                       );
@@ -2229,7 +2363,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
         message={
           pendingRowAction?.nextStatus === AppointmentStatus.Cancelled
             ? `آیا از رد و لغو نوبت «${pendingRowAction.appointment.customerName}» مطمئن هستید؟ کل بیعانه پرداختی به کیف پول مشتری عودت داده می‌شود.`
-            : `آیا از تایید نهایی نوبت «${pendingRowAction?.appointment.customerName || ''}» و ارسال پیامک اطلاع‌رسانی مطمئن هستید؟`
+            : `آیا از تایید نهایی نوبت «${pendingRowAction?.appointment.customerName || ''}» مطمئن هستید؟`
         }
         confirmLabel={
           pendingRowAction?.nextStatus === AppointmentStatus.Cancelled
@@ -2335,6 +2469,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
                   { st: AppointmentStatus.Confirmed, label: 'تایید نهایی نوبت' },
                   { st: AppointmentStatus.Pending, label: 'در انتظار تایید' },
                   { st: AppointmentStatus.Completed, label: 'انجام‌شده' },
+                  { st: AppointmentStatus.NoShow, label: 'عدم حضور (غیبت)' },
                   { st: AppointmentStatus.Cancelled, label: 'لغو و عودت بیعانه' },
                 ].map((opt) => (
                   <Button
@@ -2379,7 +2514,7 @@ export const BusinessAppointmentsPage: React.FC = () => {
                   </p>
                   {pendingDetailStatus.status === AppointmentStatus.Cancelled ? (
                     <p className="text-[11px] font-semibold">
-                      در صورت تایید، نوبت لغو شده، پیامک لغو ارسال می‌گردد و کل بیعانه پرداختی مشتری به کیف پول او عودت داده می‌شود.
+                      در صورت تایید، نوبت لغو شده و کل بیعانه پرداختی مشتری به کیف پول او عودت داده می‌شود.
                     </p>
                   ) : null}
                   <div className="flex items-center gap-2">
@@ -5240,9 +5375,13 @@ export const BusinessStaffPage: React.FC = () => {
         setStaffLimitPromptOpen(true);
         return;
       }
+      if (!currentBiz?.id) {
+        showToast('اطلاعات سالن هنوز بارگذاری نشده است؛ لطفاً چند لحظه صبر کنید و دوباره تلاش کنید.', 'warning');
+        return;
+      }
       const createdSpec: SpecialistItem = {
         id: `temp-staff-${Date.now()}`,
-        businessId: currentBiz?.id ?? 'biz-1',
+        businessId: currentBiz.id,
         slug: `staff-${Date.now()}`,
         fullName: fullName.trim(),
         roleTitle: roleTitle.trim(),
@@ -5441,19 +5580,21 @@ export const BusinessStaffPage: React.FC = () => {
         />
       ) : null}
 
-      <EasyCheckoutModal
-        isOpen={Boolean(upgradeModalPlan)}
-        onClose={() => setUpgradeModalPlan(null)}
-        item={upgradeModalPlan}
-        businessId={currentBiz?.id || 'biz-1'}
-        businessName={currentBiz?.name || 'سالن زیبایی شما'}
-        onPaymentSuccess={() => {
-          if (upgradeModalPlan?.itemId) {
-            setActivePlanId(upgradeModalPlan.itemId);
-          }
-          setUpgradeModalPlan(null);
-        }}
-      />
+      {currentBiz?.id ? (
+        <EasyCheckoutModal
+          isOpen={Boolean(upgradeModalPlan)}
+          onClose={() => setUpgradeModalPlan(null)}
+          item={upgradeModalPlan}
+          businessId={currentBiz.id}
+          businessName={currentBiz.name || 'سالن زیبایی شما'}
+          onPaymentSuccess={() => {
+            if (upgradeModalPlan?.itemId) {
+              setActivePlanId(upgradeModalPlan.itemId);
+            }
+            setUpgradeModalPlan(null);
+          }}
+        />
+      ) : null}
 
       {/* مودال ارتقای پلن هنگام تکمیل ظرفیت متخصصین */}
       <Modal
@@ -6035,7 +6176,6 @@ export const BusinessCustomersPage: React.FC = () => {
     updateCustomer,
     deleteCustomer,
     createManualAppointment,
-    sendBusinessCustomerSms,
     showToast,
   } = usePrototypeData();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -6108,7 +6248,6 @@ export const BusinessCustomersPage: React.FC = () => {
   >('ALL');
   const [isTierSmsModalOpen, setIsTierSmsModalOpen] = useState(false);
   const [tierSmsText, setTierSmsText] = useState('');
-  const [isSendingTierSms, setIsSendingTierSms] = useState(false);
   const [manualBookingCustomerPrefill, setManualBookingCustomerPrefill] =
     useState<ManualAppointmentPrefill | null>(null);
 
@@ -6327,7 +6466,6 @@ export const BusinessCustomersPage: React.FC = () => {
 
   // ارسال پیامک سریع به مشتری داخل مودال پرونده
   const [quickSmsText, setQuickSmsText] = useState('');
-  const [isSendingQuickSms, setIsSendingQuickSms] = useState(false);
 
   // باز شدن خودکار مودال ثبت مشتری در صورت وجود ?add=1
   useEffect(() => {
@@ -7963,31 +8101,59 @@ export const BusinessCustomersPage: React.FC = () => {
                         placeholder="متن پیامک برای مشتری را بنویسید..."
                       />
 
-                      <div className="flex items-center justify-between gap-2 pt-1">
-                        <span className="text-[11px] text-[#64748B] tabular-nums">
-                          گیرنده: <strong dir="ltr">{displayPhone}</strong>
-                        </span>
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="sm"
-                          disabled={isSendingQuickSms || !quickSmsText.trim()}
-                          onClick={async () => {
-                            if (!selectedCustomer.phone) return;
-                            setIsSendingQuickSms(true);
-                            await sendBusinessCustomerSms({
-                              businessId: currentBiz?.id,
-                              recipientPhones: [selectedCustomer.phone],
-                              messageText: quickSmsText,
-                              templateTitle: `پیامک اختصاصی به ${selectedCustomer.fullName}`,
-                            });
-                            setIsSendingQuickSms(false);
-                          }}
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>ارسال پیامک</span>
-                        </Button>
-                      </div>
+                      <p className="text-[11px] leading-5 text-[#64748B]">
+                        پیامک خودکار پلتفرم فعلاً فعال نیست؛ متن را کپی کنید یا مستقیم از پیامک گوشی و واتساپ خودتان بفرستید.
+                      </p>
+
+                      {(() => {
+                        const directLinks = buildOwnerShareMessageLinks(
+                          selectedCustomer.phone,
+                          quickSmsText
+                        );
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] text-[#64748B] tabular-nums">
+                              گیرنده: <strong dir="ltr">{displayPhone}</strong>
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={!quickSmsText.trim()}
+                                onClick={() => {
+                                  void navigator.clipboard
+                                    ?.writeText(quickSmsText)
+                                    .then(() => showToast('متن پیام کپی شد ✓'))
+                                    .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                                }}
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>کپی متن</span>
+                              </Button>
+                              {directLinks.isValidMobile ? (
+                                <>
+                                  <a
+                                    href={directLinks.smsHref}
+                                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold transition-colors"
+                                  >
+                                    <MessageSquare className="w-3.5 h-3.5" />
+                                    <span>پیامک گوشی</span>
+                                  </a>
+                                  <a
+                                    href={directLinks.whatsappHref}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold transition-colors"
+                                  >
+                                    <span>واتساپ</span>
+                                  </a>
+                                </>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </>
                   ) : (
                     <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 py-6 text-center text-xs text-[#64748B]">
@@ -8023,30 +8189,18 @@ export const BusinessCustomersPage: React.FC = () => {
             0,
             tierCustomers.length - recipientPhones.length
           );
-          const remainingQuota = resolveBusinessSmsQuotaStatus({
-            business: currentBiz,
-            appointments,
-            activePlanId,
-          }).remainingSms;
-          const needsMoreQuota = recipientPhones.length > remainingQuota;
+          const cleanPhonesForCopy = extractUniqueValidPhonesForCopy(recipientPhones);
 
           return (
             <div className="space-y-4">
-              {/* خلاصه گیرندگان و وضعیت شارژ پیامک */}
+              {/* خلاصه گیرندگان برای کپی و ارسال دستی */}
               <div className="rounded-2xl border border-[#E6E0F5] bg-[#FAF8FF] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="font-extrabold text-[#061138]">
-                    {tierMeta.emoji} گیرندگان آماده ارسال:{' '}
+                    {tierMeta.emoji} شماره‌های آماده کپی:{' '}
                     <span className="text-[#0057FF] tabular-nums">
-                      {toPersianDigits(recipientPhones.length)} نفر
+                      {toPersianDigits(cleanPhonesForCopy.length)} نفر
                     </span>
-                  </span>
-                  <span
-                    className={`text-[11px] font-bold tabular-nums ${
-                      needsMoreQuota ? 'text-amber-700' : 'text-[#059669]'
-                    }`}
-                  >
-                    شارژ پیامک: {toPersianDigits(remainingQuota)}
                   </span>
                 </div>
 
@@ -8070,27 +8224,16 @@ export const BusinessCustomersPage: React.FC = () => {
 
                 {missingPhoneCount > 0 ? (
                   <p className="text-[11px] text-[#64748B]">
-                    {toPersianDigits(missingPhoneCount)} پرونده در این دسته شماره موبایل کامل ۱۱ رقمی ندارد و از ارسال حذف می‌شود.
+                    {toPersianDigits(missingPhoneCount)} پرونده در این دسته شماره موبایل کامل ۱۱ رقمی ندارد.
                   </p>
                 ) : null}
 
-                {needsMoreQuota ? (
-                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#E6E0F5]">
-                    <span className="text-[11px] font-bold text-amber-800">
-                      شارژ پیامک تبلیغاتی کافی نیست.
-                    </span>
-                    <Link
-                      to="/app/sms"
-                      onClick={() => setIsTierSmsModalOpen(false)}
-                      className="text-[11px] font-extrabold text-[#0057FF] hover:underline shrink-0"
-                    >
-                      خرید بسته پیامک ←
-                    </Link>
-                  </div>
-                ) : null}
+                <p className="text-[11px] leading-5 text-[#475569] pt-1 border-t border-[#E6E0F5]">
+                  ارسال خودکار گروهی هنوز فعال نشده است؛ متن و شماره‌ها را کپی کنید و از گوشی یا پنل پیامکی خودتان ارسال نمایید.
+                </p>
               </div>
 
-              {recipientPhones.length > 0 ? (
+              {cleanPhonesForCopy.length > 0 ? (
                 <>
                   {/* قالب‌های آماده متناسب با سطح وفاداری */}
                   <div className="space-y-1.5">
@@ -8125,7 +8268,7 @@ export const BusinessCustomersPage: React.FC = () => {
                         htmlFor="tier-bulk-sms-text"
                         className="text-xs font-extrabold text-[#061138]"
                       >
-                        متن پیامک
+                        متن پیام
                       </label>
                       <span className="text-[11px] font-bold text-[#64748B] tabular-nums">
                         {toPersianDigits(tierSmsText.length)} کاراکتر
@@ -8136,7 +8279,7 @@ export const BusinessCustomersPage: React.FC = () => {
                       rows={4}
                       value={tierSmsText}
                       onChange={(e) => setTierSmsText(e.target.value)}
-                      placeholder={`متن پیامک برای ${tierMeta.fullLabel} را بنویسید...`}
+                      placeholder={`متن پیام برای ${tierMeta.fullLabel} را بنویسید...`}
                     />
                   </div>
                 </>
@@ -8146,43 +8289,48 @@ export const BusinessCustomersPage: React.FC = () => {
                 </div>
               )}
 
-              <div className="grid grid-cols-[auto_1fr] sm:flex sm:items-center sm:justify-end gap-2 pt-3 border-t border-[#F0EBF9]">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#F0EBF9]">
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
                   onClick={() => setIsTierSmsModalOpen(false)}
                 >
-                  انصراف
+                  بستن
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={cleanPhonesForCopy.length === 0}
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(cleanPhonesForCopy.join('\n'))
+                      .then(() =>
+                        showToast(
+                          `${toPersianDigits(cleanPhonesForCopy.length)} شماره موبایل کپی شد ✓`
+                        )
+                      )
+                      .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>کپی شماره‌ها ({toPersianDigits(cleanPhonesForCopy.length)})</span>
                 </Button>
                 <Button
                   type="button"
                   variant="primary"
                   size="sm"
-                  disabled={
-                    isSendingTierSms ||
-                    recipientPhones.length === 0 ||
-                    !tierSmsText.trim()
-                  }
-                  onClick={async () => {
-                    setIsSendingTierSms(true);
-                    const ok = await sendBusinessCustomerSms({
-                      businessId: currentBiz?.id,
-                      recipientPhones,
-                      messageText: tierSmsText,
-                      templateTitle: `پیامک گروهی به ${tierMeta.fullLabel}`,
-                    });
-                    setIsSendingTierSms(false);
-                    if (ok) {
-                      setIsTierSmsModalOpen(false);
-                      setTierSmsText('');
-                    }
+                  disabled={!tierSmsText.trim()}
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(tierSmsText)
+                      .then(() => showToast('متن پیام کپی شد ✓'))
+                      .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
                   }}
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>
-                    ارسال پیامک ({toPersianDigits(recipientPhones.length)} نفر)
-                  </span>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>کپی متن پیام</span>
                 </Button>
               </div>
             </div>
@@ -10815,10 +10963,10 @@ export const BusinessMarketingPage: React.FC<{
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2 min-w-0">
               <h1 className="text-base sm:text-lg font-black text-[#061138] dark:text-white truncate">
-                پیامک‌ها و اعلان‌ها
+                پیام‌ها و اعلان‌ها
               </h1>
-              <span className="text-xs font-bold text-[#0057FF] tabular-nums whitespace-nowrap">
-                · {toPersianDigits(remainingSms)} پیامک باقی‌مانده
+              <span className="text-xs font-bold text-[#64748B] whitespace-nowrap">
+                · آماده کپی و ارسال دستی
               </span>
             </div>
 
@@ -10827,20 +10975,43 @@ export const BusinessMarketingPage: React.FC<{
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => void sendAppointmentReminders(currentBiz?.id)}
+                onClick={() => {
+                  const chosenPhones = extractUniqueValidPhonesForCopy([
+                    ...bizCustomers
+                      .filter((c) => selectedCustomerIds.includes(c.id))
+                      .map((c) => c.phone || c.phoneMasked),
+                    ...customRecipients.map((r) => r.phone),
+                  ]);
+                  if (chosenPhones.length === 0) {
+                    showToast('ابتدا حداقل یک مشتری با شماره معتبر انتخاب کنید.', 'info');
+                    return;
+                  }
+                  void navigator.clipboard
+                    ?.writeText(chosenPhones.join('\n'))
+                    .then(() =>
+                      showToast(
+                        `${toPersianDigits(chosenPhones.length)} شماره موبایل کپی شد ✓`
+                      )
+                    )
+                    .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                }}
               >
-                <Send className="w-3.5 h-3.5 text-[#0057FF]" />
-                <span>یادآور نوبت‌ها</span>
+                <Copy className="w-3.5 h-3.5 text-[#0057FF]" />
+                <span>کپی شماره‌های انتخابی</span>
               </Button>
               <Button
                 type="button"
                 variant="primary"
                 size="sm"
-                data-testid="open-sms-pack-picker-btn"
-                onClick={() => setSmsPackPickerOpen(true)}
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(smsMessageText)
+                    .then(() => showToast('متن پیام کپی شد ✓'))
+                    .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                }}
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>شارژ پیامک</span>
+                <Copy className="w-3.5 h-3.5" />
+                <span>کپی متن پیام</span>
               </Button>
             </div>
           </div>
@@ -10885,11 +11056,11 @@ export const BusinessMarketingPage: React.FC<{
                       پیامک‌های خودکار سیستم
                     </h2>
                     <p className="text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                      ارسال خودکار از خط خدماتی در رویدادهای مهم نوبت‌دهی
+                      پترن پیامکی هنوز متصل نشده است؛ تنظیمات دلخواه شما ذخیره می‌شود و فعلاً ارسال از گوشی شما انجام می‌گردد.
                     </p>
                   </div>
-                  <span className="text-[11px] font-extrabold text-[#059669] whitespace-nowrap shrink-0">
-                    خط خدماتی فعال
+                  <span className="text-[11px] font-extrabold text-[#B45309] whitespace-nowrap shrink-0">
+                    در انتظار اتصال درگاه
                   </span>
                 </div>
 
@@ -10978,67 +11149,11 @@ export const BusinessMarketingPage: React.FC<{
             </div>
           ) : (
             <>
-              {/* نوار تفکیک شفاف دوکیف‌پولی موجودی پیامک (سهمیه هدیه دوره + شارژ بدون انقضا) */}
-              <div
-                data-testid="sms-dual-wallet-summary"
-                className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
-              >
-                <div className="rounded-2xl border border-[#E2E8F0] bg-white px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-[#64748B]">
-                    {smsQuotaStatus.isFreeTrialSms
-                      ? 'هدیه دوره ۷ روزه'
-                      : 'سهمیه ماهانه پلن'}
-                  </span>
-                  <span className="text-xs font-black text-[#061138] tabular-nums">
-                    {toPersianDigits(planSmsRemaining)} از {toPersianDigits(planSmsQuota)}
-                  </span>
-                </div>
-                <div className="rounded-2xl border border-[#E2E8F0] bg-white px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-[#64748B]">
-                    شارژ خریداری‌شده (بدون انقضا)
-                  </span>
-                  <span className="text-xs font-black text-[#059669] tabular-nums">
-                    {toPersianDigits(extraSms)} پیامک
-                  </span>
-                </div>
-                <div className="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-extrabold text-[#1E3A8A]">
-                    کل موجودی قابل ارسال
-                  </span>
-                  <span className="text-xs font-black text-[#0057FF] tabular-nums">
-                    {toPersianDigits(remainingSms)} پیامک
-                  </span>
-                </div>
+              <div className="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-xs font-semibold text-[#1E3A8A] leading-5">
+                تا زمان تعریف پترن پیامکی رسمی، ارسال پیام از سمت شما انجام می‌شود: مخاطبان را انتخاب کنید، شماره‌ها و متن را کپی کنید یا در صورت انتخاب یک مخاطب، مستقیم با پیامک گوشی یا واتساپ بفرستید.
               </div>
 
-              {isSmsLocked ? (
-                <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <span className="font-bold text-[#92400E]">
-                    موجودی پیامک قابل ارسال شما به پایان رسیده است؛ برای ارسال گروهی، بسته پیامک بدون انقضا شارژ کنید یا پلن خود را ارتقا دهید.
-                  </span>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setSmsPackPickerOpen(true)}
-                      className="font-extrabold text-[#0057FF] hover:underline whitespace-nowrap cursor-pointer"
-                    >
-                      شارژ بسته پیامک ←
-                    </button>
-                    <Link
-                      to="/app/subscription?tab=plans"
-                      className="font-extrabold text-[#475569] hover:text-[#061138] whitespace-nowrap"
-                    >
-                      ارتقای پلن
-                    </Link>
-                  </div>
-                </div>
-              ) : null}
-
-              <div
-                className={`rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden ${
-                  isSmsLocked ? 'opacity-85' : ''
-                }`}
-              >
+              <div className="rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             {/* فرم اصلی ارسال پیامک */}
             <form
               onSubmit={handleSendCustomerSmsBatch}
@@ -11168,27 +11283,83 @@ export const BusinessMarketingPage: React.FC<{
                   />
                 </FormField>
 
-                <div className="pt-2 border-t border-[#F1F5F9] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                  <span className="text-xs text-[#64748B] tabular-nums">
-                    مصرف از سهمیه:{' '}
-                    <strong className="text-[#061138]">
-                      {toPersianDigits(totalSelectedRecipients)} پیامک
-                    </strong>
-                  </span>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    isLoading={isSendingSms}
-                    disabled={remainingSms <= 0}
-                    className="w-full sm:w-auto"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span className="tabular-nums">
-                      ارسال پیامک ({toPersianDigits(totalSelectedRecipients)} نفر)
-                    </span>
-                  </Button>
-                </div>
+                {(() => {
+                  const chosenPhones = extractUniqueValidPhonesForCopy([
+                    ...bizCustomers
+                      .filter((c) => selectedCustomerIds.includes(c.id))
+                      .map((c) => c.phone || c.phoneMasked),
+                    ...customRecipients.map((r) => r.phone),
+                  ]);
+                  const singleLinks =
+                    chosenPhones.length === 1
+                      ? buildOwnerShareMessageLinks(chosenPhones[0], smsMessageText)
+                      : null;
+                  return (
+                    <div className="pt-2 border-t border-[#F1F5F9] flex flex-wrap items-center justify-between gap-2.5">
+                      <span className="text-xs text-[#64748B] tabular-nums">
+                        شماره‌های معتبر انتخاب‌شده:{' '}
+                        <strong className="text-[#061138]">
+                          {toPersianDigits(chosenPhones.length)} نفر
+                        </strong>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={chosenPhones.length === 0}
+                          onClick={() => {
+                            void navigator.clipboard
+                              ?.writeText(chosenPhones.join('\n'))
+                              .then(() =>
+                                showToast(
+                                  `${toPersianDigits(chosenPhones.length)} شماره موبایل کپی شد ✓`
+                                )
+                              )
+                              .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                          }}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>کپی شماره‌ها</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={!smsMessageText.trim()}
+                          onClick={() => {
+                            void navigator.clipboard
+                              ?.writeText(smsMessageText)
+                              .then(() => showToast('متن پیام کپی شد ✓'))
+                              .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                          }}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>کپی متن پیام</span>
+                        </Button>
+                        {singleLinks?.isValidMobile ? (
+                          <>
+                            <a
+                              href={singleLinks.smsHref}
+                              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold transition-colors"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              <span>پیامک گوشی</span>
+                            </a>
+                            <a
+                              href={singleLinks.whatsappHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold transition-colors"
+                            >
+                              <span>واتساپ</span>
+                            </a>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </form>
 
@@ -11999,13 +12170,15 @@ export const BusinessMarketingPage: React.FC<{
         </div>
       </Modal>
 
-      <EasyCheckoutModal
-        isOpen={Boolean(checkoutItem)}
-        onClose={() => setCheckoutItem(null)}
-        item={checkoutItem}
-        businessId={currentBiz?.id || 'biz-1'}
-        businessName={currentBiz?.name || 'سالن زیبایی شما'}
-      />
+      {currentBiz?.id ? (
+        <EasyCheckoutModal
+          isOpen={Boolean(checkoutItem)}
+          onClose={() => setCheckoutItem(null)}
+          item={checkoutItem}
+          businessId={currentBiz.id}
+          businessName={currentBiz.name || 'سالن زیبایی شما'}
+        />
+      ) : null}
     </div>
   );
 };
@@ -13849,6 +14022,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
   const {
     currentBusiness,
     activePlanId,
+    plans,
     businesses,
     customers,
     adminUsers,
@@ -13985,9 +14159,6 @@ export const BusinessSubscriptionPage: React.FC = () => {
       bankShebaNumber: `IR${cleanShebaDigits}`,
       bankAccountHolder: bankAccountHolder.trim() || undefined,
       depositEnabled: true,
-      contractAccepted: true,
-      contractAcceptedAtJalali:
-        currentBiz.contractAcceptedAtJalali || '۱۴۰۵/۰۸/۲۴',
     };
 
     const isReadyNow = computeBusinessProfileCompletion({
@@ -14015,8 +14186,6 @@ export const BusinessSubscriptionPage: React.FC = () => {
         bankShebaNumber: updatedBizSnapshot.bankShebaNumber,
         bankAccountHolder: updatedBizSnapshot.bankAccountHolder,
         depositEnabled: true,
-        contractAccepted: true,
-        contractAcceptedAtJalali: updatedBizSnapshot.contractAcceptedAtJalali,
         ...trialStartFields,
       },
       { silentToast: true }
@@ -14208,9 +14377,9 @@ export const BusinessSubscriptionPage: React.FC = () => {
                       ? `مهلت اشتراک «${quotaStatus.planTitle}» به پایان رسید — لطفاً تمدید یا ارتقا دهید`
                       : `سهمیه نوبت «${quotaStatus.planTitle}» (${toPersianDigits(quotaStatus.quotaLimit)} نوبت) تکمیل شد — برای ادامه پلن را ارتقا یا تمدید کنید`
                   : quotaStatus.isFreeTrial
-                    ? `دوره هدیه فعال (امکانات کامل باز است): ${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت · ${
+                    ? `دوره هدیه فعال (امکانات کامل باز است): ${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(quotaStatus.quotaLimit)} نوبت · ${
                         quotaStatus.isTrialStarted
-                          ? `${toPersianDigits(quotaStatus.trialDaysRemaining)} از ${toPersianDigits(FREE_TRIAL_DAYS_QUOTA)} روز مانده`
+                          ? `${toPersianDigits(quotaStatus.trialDaysRemaining)} از ${toPersianDigits(quotaStatus.freeTrialDaysLimit)} روز مانده`
                           : '۷ روز از تکمیل پروفایل'
                       }`
                     : `پکیج فعال: ${quotaStatus.planTitle} (${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(quotaStatus.quotaLimit)} نوبت · ${toPersianDigits(quotaStatus.trialDaysRemaining)} روز مانده)`}
@@ -14411,16 +14580,37 @@ export const BusinessSubscriptionPage: React.FC = () => {
           ) : null}
 
           {(() => {
+            const effectiveMonthlyPackages = TIMETO_MONTHLY_PACKAGES.map((pkg) => {
+              const live = plans.find((p) => p.id === pkg.id);
+              if (!live) return pkg;
+              return {
+                ...pkg,
+                name: live.name || pkg.name,
+                audience: live.audience || pkg.audience,
+                monthlyPriceToman:
+                  typeof live.monthlyPriceToman === 'number' &&
+                  live.monthlyPriceToman >= 0
+                    ? live.monthlyPriceToman
+                    : pkg.monthlyPriceToman,
+                staffLimitLabel: live.staffLimit || pkg.staffLimitLabel,
+                freeMarketingSmsMonthly:
+                  typeof live.smsQuotaMonthly === 'number' &&
+                  live.smsQuotaMonthly >= 0
+                    ? live.smsQuotaMonthly
+                    : pkg.freeMarketingSmsMonthly,
+              };
+            });
             const planShortLabelMap: Record<string, string> = {
               'plan-independent': 'پایه',
               'plan-professional': 'حرفه‌ای',
               'plan-vip-brand': 'VIP',
             };
-            const planShortPriceMap: Record<string, string> = {
-              'plan-independent': '۶۹۰ هزار',
-              'plan-professional': '۱,۰۹۰ هزار',
-              'plan-vip-brand': '۱,۶۹۰ هزار',
-            };
+            const planShortPriceMap: Record<string, string> = Object.fromEntries(
+              effectiveMonthlyPackages.map((p) => [
+                p.id,
+                `${toPersianDigits(Math.round(p.monthlyPriceToman / 1000).toLocaleString('en-US'))} هزار`,
+              ])
+            );
             const planBadgeTextMap: Record<string, string> = {
               'plan-independent': 'متخصص مستقل',
               'plan-professional': 'پیشنهادی و پرفروش',
@@ -14696,9 +14886,9 @@ export const BusinessSubscriptionPage: React.FC = () => {
             };
 
             const activeMobilePkg =
-              TIMETO_MONTHLY_PACKAGES.find(
+              effectiveMonthlyPackages.find(
                 (p) => p.id === selectedMobilePlanId
-              ) || TIMETO_MONTHLY_PACKAGES[1];
+              ) || effectiveMonthlyPackages[1];
 
             const comparisonRows: Array<{
               label: string;
@@ -14716,7 +14906,21 @@ export const BusinessSubscriptionPage: React.FC = () => {
                 pro: 'افزونه ۳۹۰ هـ',
                 vip: 'رایگان ✓',
               },
-              { label: 'پیامک هدیه', basic: '—', pro: '۱۰۰', vip: '۳۰۰' },
+              {
+                label: 'پیامک هدیه',
+                basic:
+                  effectiveMonthlyPackages[0].freeMarketingSmsMonthly > 0
+                    ? toPersianDigits(effectiveMonthlyPackages[0].freeMarketingSmsMonthly)
+                    : '—',
+                pro:
+                  effectiveMonthlyPackages[1].freeMarketingSmsMonthly > 0
+                    ? toPersianDigits(effectiveMonthlyPackages[1].freeMarketingSmsMonthly)
+                    : '—',
+                vip:
+                  effectiveMonthlyPackages[2].freeMarketingSmsMonthly > 0
+                    ? toPersianDigits(effectiveMonthlyPackages[2].freeMarketingSmsMonthly)
+                    : '—',
+              },
               { label: 'تخفیف بنر', basic: '—', pro: '۱۵٪', vip: '۳۰٪' },
               { label: 'نشان اعتبار', basic: '—', pro: 'تایید ✓', vip: 'منتخب ★' },
             ];
@@ -14730,7 +14934,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
                     role="tablist"
                     aria-label="انتخاب پکیج برای مقایسه"
                   >
-                    {TIMETO_MONTHLY_PACKAGES.map((pkg) => {
+                    {effectiveMonthlyPackages.map((pkg) => {
                       const isSelected = activeMobilePkg.id === pkg.id;
                       const tabPricing = computeReferralFirstPlanPricing({
                         planPriceToman: pkg.monthlyPriceToman,
@@ -14783,7 +14987,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
 
                 {/* نمای دسکتاپ: هر ۳ کارت کنار هم */}
                 <div className="hidden lg:grid lg:grid-cols-3 gap-4 items-stretch">
-                  {TIMETO_MONTHLY_PACKAGES.map((pkg) => renderPlanCard(pkg))}
+                  {effectiveMonthlyPackages.map((pkg) => renderPlanCard(pkg))}
                 </div>
 
                 {/* جدول مقایسه سریع تفاوت‌ها (خوانا و بدون اسکرول افقی در موبایل و دسکتاپ) */}
@@ -14801,7 +15005,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
                     {/* ردیف سرستون */}
                     <div className="grid grid-cols-[1.35fr_1fr_1fr_1fr] bg-[#FCFBFF] font-black text-[#4C3B69]">
                       <div className="px-3 sm:px-4 py-2.5 text-right">ویژگی</div>
-                      {TIMETO_MONTHLY_PACKAGES.map((pkg) => {
+                      {effectiveMonthlyPackages.map((pkg) => {
                         const isColHighlighted = pkg.isRecommended;
                         return (
                           <button
@@ -14941,7 +15145,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
               </div>
               <span className="text-[11px] font-extrabold text-[#059669] tabular-nums">
                 {quotaStatus.isFreeTrial
-                  ? `${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(FREE_TRIAL_BOOKING_QUOTA)} نوبت مانده`
+                  ? `${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(quotaStatus.quotaLimit)} نوبت مانده`
                   : `${toPersianDigits(quotaStatus.remainingBookingsCount)} از ${toPersianDigits(quotaStatus.quotaLimit)} نوبت مانده`}
               </span>
             </div>

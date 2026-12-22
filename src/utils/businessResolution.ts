@@ -28,6 +28,8 @@ export function isBusinessOnboardingComplete(
         | 'name'
         | 'address'
         | 'workingHoursConfigured'
+        | 'workingHours'
+        | 'contractAccepted'
         | 'approvalStatus'
       >
     | null
@@ -42,7 +44,14 @@ export function isBusinessOnboardingComplete(
   const hasAddress = Boolean(
     business.address && business.address.trim().length > 0
   );
-  const hasHours = Boolean(business.workingHoursConfigured);
+  const hasSavedWorkingHours =
+    Array.isArray(business.workingHours) && business.workingHours.length > 0;
+  const hasHours =
+    Boolean(business.workingHoursConfigured) ||
+    Boolean(business.contractAccepted) ||
+    (business.workingHoursConfigured !== false &&
+      business.approvalStatus === 'APPROVED' &&
+      hasSavedWorkingHours);
   return hasName && hasAddress && hasHours;
 }
 
@@ -120,15 +129,6 @@ export function resolveCustomerProfileBusinessAction(params: {
     null;
 
   if (ownBusiness) {
-    const userPhone = cleanDigits(authUser.phone);
-    const progPhone = cleanDigits(onboardingProgress?.phone);
-    const hasMatchingPendingWizard =
-      onboardingProgress?.phase === 'ONBOARDING' &&
-      (!progPhone || !userPhone || progPhone === userPhone);
-
-    if (!isBusinessOnboardingComplete(ownBusiness) || hasMatchingPendingWizard) {
-      return 'RESUME_ONBOARDING';
-    }
     return 'ENTER_PANEL';
   }
 
@@ -147,7 +147,7 @@ export function resolveCustomerProfileBusinessAction(params: {
     authUser.businessMemberships.length > 0;
 
   if (hasBusinessRole || hasMemberships) {
-    return 'RESUME_ONBOARDING';
+    return 'ENTER_PANEL';
   }
 
   return 'UPGRADE';
@@ -356,10 +356,47 @@ export function evaluateBusinessOwnerRouteAccess(params: {
     return 'REDIRECT_CUSTOMER';
   }
 
-  if (!isStaffMemberOnly && !isCompleted) {
-    return 'REDIRECT_ONBOARDING';
-  }
-
   return 'ALLOW';
 }
 
+export const STAFF_ALLOWED_BUSINESS_PATHS = new Set<string>([
+  '/app',
+  '/app/calendar',
+  '/app/appointments',
+  '/app/time-blocker',
+  '/app/customers',
+]);
+
+/**
+ * تشخیص اینکه آیا کاربر جاری در کسب‌وکار فعال فقط نقش همکار/متخصص (STAFF) دارد
+ * تا منوی پنل روی «میز کار من» متمرکز شود و گزینه‌های مالی/اشتراک/تبلیغات مالک پنهان بماند.
+ */
+export function isStaffOnlyForBusiness(
+  authUser: AuthenticatedSessionUser | null | undefined,
+  business?: BusinessItem | null
+): boolean {
+  if (!authUser) return false;
+  const isSuperAdmin =
+    authUser.isPlatformAdmin && authUser.roles.includes('PLATFORM_ADMIN');
+  if (isSuperAdmin) return false;
+
+  const memberships = authUser.businessMemberships || [];
+  if (business) {
+    const activeMemberships = memberships.filter(
+      (m) => m.businessId === business.id || m.businessSlug === business.slug
+    );
+    if (activeMemberships.length > 0) {
+      const hasOwnerOrManager = activeMemberships.some(
+        (m) => m.memberRole === 'OWNER' || m.memberRole === 'MANAGER'
+      );
+      if (hasOwnerOrManager) return false;
+      const isDirectOwner =
+        Boolean(authUser.phone && business.ownerPhone) &&
+        cleanDigits(authUser.phone) === cleanDigits(business.ownerPhone);
+      if (isDirectOwner) return false;
+      return activeMemberships.some((m) => m.memberRole === 'STAFF');
+    }
+  }
+
+  return memberships.length > 0 && !authUser.roles.includes('BUSINESS_OWNER');
+}

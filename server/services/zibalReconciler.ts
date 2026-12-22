@@ -13,6 +13,7 @@ import {
 } from '../repositories/beautyhubRepository';
 import {
   resolveEffectiveSmsConfig,
+  resolvePatternDispatchTarget,
   sendPatternSmsViaGateway,
 } from './smsGateway';
 
@@ -285,22 +286,37 @@ export async function runZibalAutoReconcileCycle(params: {
             ensureRes.appointment?.timeSlot || draftObj.timeSlot || ''
           ).trim();
 
-          if (!ord.ownerSmsSent && /^09\d{9}$/.test(ownerPhone)) {
+          const ownerTarget = resolvePatternDispatchTarget(
+            effectiveSms,
+            'bookingOwner',
+            params.config.nodeEnv
+          );
+          if (
+            !ord.ownerSmsSent &&
+            ownerTarget.enabled &&
+            /^09\d{9}$/.test(ownerPhone)
+          ) {
             const ownerDel = await sendPatternSmsViaGateway({
               phone: ownerPhone,
-              args: [custLabel, srvLabel, dateStr, timeStr],
+              args: [custLabel, dateStr, timeStr],
               fallbackSingleArg: `نوبت جدید ${custLabel} (${srvLabel}) در تاریخ ${dateStr} ساعت ${timeStr} با پرداخت بیعانه ثبت شد`,
-              customTemplateId:
-                effectiveSms.bookingOwnerTemplate ||
-                process.env.SMS_BOOKING_OWNER_TEMPLATE ||
-                undefined,
+              customTemplateId: ownerTarget.bodyId || undefined,
               config: effectiveSms,
               nodeEnv: params.config.nodeEnv,
             }).catch(() => ({ sent: false }));
             ord.ownerSmsSent = Boolean(ownerDel.sent);
           }
 
-          if (!ord.customerSmsSent && /^09\d{9}$/.test(customerPhone)) {
+          const customerTarget = resolvePatternDispatchTarget(
+            effectiveSms,
+            'bookingCustomer',
+            params.config.nodeEnv
+          );
+          if (
+            !ord.customerSmsSent &&
+            customerTarget.enabled &&
+            /^09\d{9}$/.test(customerPhone)
+          ) {
             const custDel = await sendPatternSmsViaGateway({
               phone: customerPhone,
               args: [
@@ -310,10 +326,7 @@ export async function runZibalAutoReconcileCycle(params: {
                 timeStr,
               ],
               fallbackSingleArg: `بیعانه و درخواست نوبت شما در ${bizLabel} مورخ ${dateStr} ساعت ${timeStr} ثبت شد (کد: ZB-${refNumStr})`,
-              customTemplateId:
-                effectiveSms.bookingCustomerTemplate ||
-                process.env.SMS_BOOKING_CUSTOMER_TEMPLATE ||
-                undefined,
+              customTemplateId: customerTarget.bodyId || undefined,
               config: effectiveSms,
               nodeEnv: params.config.nodeEnv,
             }).catch(() => ({ sent: false }));

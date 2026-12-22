@@ -267,11 +267,32 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
   };
 
   const handleInitialGpsDetect = async () => {
-    const res = await requestGpsLocation({ autoSelectCity: true, businesses });
-    if (res.status === 'granted' && res.city) {
-      showToast(`شهر شما به‌صورت خودکار روی «${res.city}» تنظیم شد.`, 'success');
-    } else if (res.message) {
-      showToast(res.message, 'warning');
+    if (gpsStatus === 'loading') return;
+    try {
+      const res = await requestGpsLocation({ autoSelectCity: true, businesses });
+      if (res.status === 'granted') {
+        if (res.city) {
+          showToast(`شهر شما به‌صورت خودکار روی «${res.city}» تنظیم شد.`, 'success');
+        } else {
+          showToast('موقعیت مکانی شما دریافت و فعال شد.', 'success');
+        }
+        return;
+      }
+      if (res.message) {
+        showToast(res.message, 'warning');
+      } else {
+        showToast('تشخیص موقعیت انجام نشد؛ شهر خود را از لیست انتخاب کنید.', 'warning');
+      }
+      if (
+        res.status === 'denied' ||
+        res.status === 'unsupported' ||
+        res.status === 'outside_iran'
+      ) {
+        setCityPickerOpen(true);
+      }
+    } catch {
+      showToast('تشخیص موقعیت انجام نشد؛ شهر خود را از لیست انتخاب کنید.', 'warning');
+      setCityPickerOpen(true);
     }
   };
 
@@ -545,10 +566,12 @@ export const CustomerMinimalDashboardPage: React.FC = () => {
               />
               <button
                 type="button"
+                data-testid="customer-dashboard-gps-btn"
                 onClick={() => void handleInitialGpsDetect()}
                 disabled={gpsStatus === 'loading'}
+                aria-busy={gpsStatus === 'loading'}
                 aria-label="تشخیص خودکار موقعیت مکانی"
-                className={`h-10 px-3.5 rounded-full border text-[11.5px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all shrink-0 disabled:opacity-60 shadow-[0_3px_10px_-5px_rgba(6,17,56,0.12)] ${
+                className={`min-h-[42px] px-3.5 rounded-full border text-[11.5px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all shrink-0 touch-manipulation select-none active:scale-[0.97] disabled:opacity-60 shadow-[0_3px_10px_-5px_rgba(6,17,56,0.12)] ${
                   userCoords
                     ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 hover:border-emerald-300'
                     : 'bg-white dark:bg-slate-900 border-[#DCE5F2] dark:border-slate-700 hover:border-[#0057FF]/50 hover:bg-[#F8FAFF] dark:hover:bg-slate-800/80 text-[#334155] dark:text-slate-200'

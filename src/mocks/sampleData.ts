@@ -2275,7 +2275,7 @@ export const SAMPLE_SUBSCRIPTION_PLANS: SubscriptionPlanItem[] = [
       'ویژه متخصص‌های مستقل و تک‌نفره (فیشیال، ناخن، مژه، رنگ و لایت، پیرایش و تراپی مو) — پس از ۱۰ نوبت هدیه شروع',
     monthlyPriceToman: 690000,
     staffLimit: '۱ متخصص فعال (شخصی)',
-    smsQuotaMonthly: 150,
+    smsQuotaMonthly: 0,
     features: [
       'پذیرش تا ۵۰ نوبت آنلاین در ماه + پیامک تایید و یادآوری خودکار دوطرفه',
       'کارمزد ۰٪ از نوبت‌ها (واریز ۱۰۰٪ بیعانه به کیف پول و تسویه هفتگی شبا)',
@@ -2297,7 +2297,7 @@ export const SAMPLE_SUBSCRIPTION_PLANS: SubscriptionPlanItem[] = [
       'انتخاب اول متخصص‌های پرمشتری و تیم‌های زیبایی برای انتشار استوری، تیک آبی، تا ۱۳۰ نوبت و ۱۵٪ تخفیف خرید بنر',
     monthlyPriceToman: 1090000,
     staffLimit: 'تا ۳ متخصص با تقویم مجزا',
-    smsQuotaMonthly: 400,
+    smsQuotaMonthly: 100,
     features: [
       'پذیرش تا ۱۳۰ نوبت آنلاین در ماه + پیامک تایید و یادآوری خودکار دوطرفه',
       'کارمزد ۰٪ از نوبت‌ها (واریز ۱۰۰٪ بیعانه به کیف پول و تسویه هفتگی شبا)',
@@ -2321,7 +2321,7 @@ export const SAMPLE_SUBSCRIPTION_PLANS: SubscriptionPlanItem[] = [
       'ویژه سالن‌های زیبایی، کلینیک‌ها و مجموعه‌های چندنفره با نوبت‌دهی نامحدود، تا ۱۰ متخصص و ۳۰٪ تخفیف خرید بنر',
     monthlyPriceToman: 1690000,
     staffLimit: 'تا ۱۰ متخصص هم‌زمان',
-    smsQuotaMonthly: 1200,
+    smsQuotaMonthly: 300,
     features: [
       'نوبت‌دهی آنلاین نامحدود (تا ۴۰۰ نوبت در ماه) + پیامک خودکار دوطرفه',
       'کارمزد ۰٪ از نوبت‌ها (واریز ۱۰۰٪ بیعانه به کیف پول و تسویه هفتگی شبا)',

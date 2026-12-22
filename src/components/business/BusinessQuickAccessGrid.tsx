@@ -7,6 +7,7 @@ import {
   BusinessQuickTile3DIcon,
   QuickTileVisualKey,
 } from '../common/TimetoDashboard3DIcons';
+import type { ProfileCompletionStep } from './BusinessProfileCompletionWidget';
 
 export interface BusinessQuickAccessGridProps {
   currentBiz: BusinessItem | null | undefined;
@@ -17,6 +18,7 @@ export interface BusinessQuickAccessGridProps {
   pendingWorkshopRegsCount?: number;
   pendingAffiliationCount?: number;
   activeDiscountCount?: number;
+  incompleteStepIds?: ReadonlySet<ProfileCompletionStep['id']>;
   onOpenManualBooking: () => void;
   onShowToast: (message: string) => void;
   variant?: 'dashboard' | 'hub';
@@ -29,6 +31,7 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
   pendingAppointmentsCount = 0,
   pendingWorkshopRegsCount = 0,
   pendingAffiliationCount = 0,
+  incompleteStepIds,
   onOpenManualBooking,
   onShowToast,
 }) => {
@@ -59,6 +62,7 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
     onClick?: () => void;
     badgeCount?: number;
     highlightTag?: string;
+    needsSetupAttention?: boolean;
     disabled?: boolean;
   }
 
@@ -83,6 +87,7 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
       id: 'services',
       label: 'خدمات',
       to: '/app/services',
+      needsSetupAttention: incompleteStepIds?.has('services'),
     },
     {
       id: 'blockTime',
@@ -93,12 +98,14 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
       id: 'workingHours',
       label: 'ساعات کاری',
       to: '/app/working-hours',
+      needsSetupAttention: incompleteStepIds?.has('working_hours'),
     },
     {
       id: 'staff',
       label: 'پرسنل و همکار',
       to: '/app/staff',
       badgeCount: pendingAffiliationCount,
+      needsSetupAttention: incompleteStepIds?.has('specialists'),
     },
     {
       id: 'storyMaker',
@@ -159,7 +166,16 @@ export const BusinessQuickAccessGrid: React.FC<BusinessQuickAccessGridProps> = (
           const isDisabled = Boolean(tile.disabled);
           const inner = (
             <>
-              {tile.badgeCount && tile.badgeCount > 0 ? (
+              {tile.needsSetupAttention ? (
+                <span
+                  title="نیازمند تکمیل برای نمایش عمومی پروفایل"
+                  aria-label="نیازمند تکمیل"
+                  className="absolute top-2 left-2 flex h-3 w-3 z-10"
+                >
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#EF4444] opacity-80" />
+                  <span className="relative inline-flex rounded-full h-3 w-3 bg-[#DC2626] ring-2 ring-white" />
+                </span>
+              ) : tile.badgeCount && tile.badgeCount > 0 ? (
                 <span className="absolute top-2 left-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#EF4444] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                   {toPersianDigits(tile.badgeCount)}
                 </span>

@@ -28,6 +28,11 @@ import {
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../ui/TimetoLogo';
 import { isWorkshopsAddonActive } from '../../utils/workshopLogic';
+import {
+  isStaffOnlyForBusiness,
+  STAFF_ALLOWED_BUSINESS_PATHS,
+} from '../../utils/businessResolution';
+import { computeBusinessProfileCompletion } from '../business/BusinessProfileCompletionWidget';
 
 export interface BusinessSidebarItem {
   to: string;
@@ -172,11 +177,36 @@ export const BusinessSidebar: React.FC = () => {
   const navigate = useNavigate();
   const {
     isLoadingInitialData,
+    authUser,
     currentBusiness,
+    services,
+    specialists,
+    affiliations,
+    gallery,
+    plans,
     logoutUser,
   } = usePrototypeData();
   const isWaitingForBusiness = isLoadingInitialData && !currentBusiness;
-  const businessName = currentBusiness?.name || 'پنل مدیریت کسب‌وکار';
+  const isStaffOnly = isStaffOnlyForBusiness(authUser, currentBusiness);
+  const incompleteRoutePaths = React.useMemo(() => {
+    if (isStaffOnly || !currentBusiness) return new Set<string>();
+    const summary = computeBusinessProfileCompletion({
+      business: currentBusiness,
+      services,
+      specialists,
+      affiliations,
+      gallery,
+      plans,
+    });
+    return new Set(summary.incompleteSteps.map((s) => s.routePath));
+  }, [isStaffOnly, currentBusiness, services, specialists, affiliations, gallery, plans]);
+  const visibleNavItems = isStaffOnly
+    ? BUSINESS_NAV_ITEMS.filter((i) => STAFF_ALLOWED_BUSINESS_PATHS.has(i.to))
+    : BUSINESS_NAV_ITEMS;
+  const visibleNavGroups = BUSINESS_NAV_GROUPS.filter((g) =>
+    visibleNavItems.some((i) => i.group === g)
+  );
+  const businessName = currentBusiness?.name || (isStaffOnly ? 'میز کار متخصص' : 'پنل مدیریت کسب‌وکار');
   const businessSlug = currentBusiness?.slug || '';
   const workshopsActive = isWorkshopsAddonActive(currentBusiness);
 
@@ -189,7 +219,11 @@ export const BusinessSidebar: React.FC = () => {
       <div className="p-5 border-b border-[#CBD5E1] dark:border-slate-800 bg-[#061138] text-white">
         <div className="flex items-center justify-between gap-2">
           <Link to="/intro" className="min-w-0">
-            <TimetoLogo size="sm" theme="dark" subtitle="پنل مدیریت سالن" />
+            <TimetoLogo
+              size="sm"
+              theme="dark"
+              subtitle={isStaffOnly ? 'میز کار متخصص' : 'پنل مدیریت سالن'}
+            />
           </Link>
           {isWaitingForBusiness ? (
             <span className="h-5 w-14 rounded-full bg-white/15 animate-pulse shrink-0" />
@@ -227,8 +261,8 @@ export const BusinessSidebar: React.FC = () => {
 
       {/* آیتم‌های ناوبری کامل پیشخوان (از همان ابتدا بدون قفل در دسترس) */}
       <nav className="flex-1 p-3.5 space-y-4 overflow-y-auto">
-        {BUSINESS_NAV_GROUPS.map((groupName) => {
-          const groupItems = BUSINESS_NAV_ITEMS.filter(
+        {visibleNavGroups.map((groupName) => {
+          const groupItems = visibleNavItems.filter(
             (i) => i.group === groupName
           );
           return (
@@ -253,7 +287,16 @@ export const BusinessSidebar: React.FC = () => {
                     {item.icon}
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {item.to === '/app/workshops' && !workshopsActive ? (
+                  {incompleteRoutePaths.has(item.to) ? (
+                    <span
+                      title="نیازمند تکمیل برای نمایش عمومی پروفایل"
+                      aria-label="نیازمند تکمیل"
+                      className="relative flex h-2.5 w-2.5 shrink-0"
+                    >
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#EF4444] opacity-80" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#DC2626]" />
+                    </span>
+                  ) : item.to === '/app/workshops' && !workshopsActive ? (
                     <span className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-slate-500 dark:text-slate-400">
                       <Lock className="w-2.5 h-2.5" />
                       <span>افزونه</span>
@@ -268,13 +311,15 @@ export const BusinessSidebar: React.FC = () => {
 
       {/* دکمه‌های اقدام سریع و خروج از پیشخوان در پایین سایدبار */}
       <div className="p-4 border-t border-[#CBD5E1] dark:border-slate-800 bg-[#F3F6FC] dark:bg-slate-950/70 space-y-2 transition-colors">
-        <Link
-          to="/app/customers?add=1"
-          className="w-full py-2 px-3.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          <span>ثبت دستی / گروهی مشتری</span>
-        </Link>
+        {!isStaffOnly ? (
+          <Link
+            to="/app/customers?add=1"
+            className="w-full py-2 px-3.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            <span>ثبت دستی / گروهی مشتری</span>
+          </Link>
+        ) : null}
         <Link
           to="/app/calendar"
           className="w-full py-2.5 px-3.5 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-[0_6px_16px_-4px_rgba(0,87,255,0.38)]"

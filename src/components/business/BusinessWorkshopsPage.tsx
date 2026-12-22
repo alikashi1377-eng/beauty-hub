@@ -725,13 +725,13 @@ export const BusinessWorkshopsPage: React.FC = () => {
         if (blockedByUnlockGate) {
           showToast(
             hasPaidPublishAccess
-              ? 'تغییرات در حالت تست ذخیره شد؛ برای انتشار واقعی از حالت تست خارج شوید.'
+              ? 'پیش‌نویس دوره ذخیره شد؛ برای انتشار، از حالت پیش‌نمایش خارج شوید.'
               : 'پیش‌نویس دوره ذخیره شد؛ برای انتشار واقعی، افزونه یا پلن VIP را فعال کنید.',
             'info'
           );
           openPublishUnlockGate('publish');
         } else {
-          showToast('تغییرات دوره در حالت تست ذخیره شد ✓');
+          showToast('تغییرات پیش‌نویس دوره ذخیره شد ✓');
         }
       } else {
         const createdDemo: BusinessWorkshopItem = {
@@ -744,13 +744,13 @@ export const BusinessWorkshopsPage: React.FC = () => {
         if (blockedByUnlockGate) {
           showToast(
             hasPaidPublishAccess
-              ? 'دوره در حالت تست ذخیره شد؛ برای انتشار واقعی از حالت تست خارج شوید.'
-              : 'پیش‌نویس دوره آزمایشی ذخیره شد؛ برای انتشار و دریافت لینک، افزونه یا پلن VIP را فعال کنید.',
+              ? 'پیش‌نویس دوره ذخیره شد؛ برای انتشار، از حالت پیش‌نمایش خارج شوید.'
+              : 'پیش‌نویس دوره ذخیره شد؛ برای انتشار و دریافت لینک، افزونه یا پلن VIP را فعال کنید.',
             'info'
           );
           openPublishUnlockGate('publish');
         } else {
-          showToast('پیش‌نویس دوره آزمایشی ذخیره شد ✓');
+          showToast('پیش‌نویس دوره ذخیره شد ✓');
         }
       }
       setEditorOpen(false);
@@ -960,7 +960,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
               }
         )
       );
-      showToast('نتیجه بررسی تمرین در حالت تست ثبت شد ✓');
+      showToast('نتیجه بررسی تمرین در پیش‌نمایش ذخیره شد ✓');
       return;
     }
     await reviewWorkshopHomework(registrationId, homeworkId, input);
@@ -1048,7 +1048,7 @@ export const BusinessWorkshopsPage: React.FC = () => {
           return updated;
         })
       );
-      showToast('تغییرات هنرجو در حالت تست اعمال شد ✓');
+      showToast('تغییرات هنرجو در پیش‌نمایش اعمال شد ✓');
       return updated;
     }
     return updateWorkshopRegistrationAdmin(registrationId, patch);
@@ -1058,8 +1058,8 @@ export const BusinessWorkshopsPage: React.FC = () => {
     registrationId: string
   ): Promise<{ sent: boolean; message?: string }> => {
     if (isTestMode) {
-      showToast('در حالت واقعی، پیامک یادآور سررسید قسط برای هنرجو ارسال می‌شود ✓');
-      return { sent: true };
+      showToast('ارسال خودکار پیامک اقساط فعلاً فعال نیست؛ یادآوری را مستقیم به هنرجو اطلاع دهید.', 'info');
+      return { sent: false };
     }
     return sendWorkshopInstallmentReminderSms(registrationId);
   };

@@ -16,14 +16,14 @@
       "dateJalali": "۱۴۰۵/۰۹/۲۰",
       "timeSlot": "۱۰:۳۰"
     },
-    "createdAt": "2026-12-19T14:04:30.385Z",
-    "verifiedAt": "2026-12-19T14:04:30.394Z",
+    "createdAt": "2026-12-22T07:18:01.052Z",
+    "verifiedAt": "2026-12-22T07:18:01.073Z",
     "refNumber": "REF-4918368429",
     "bookingPersisted": false,
     "ownerSmsSent": false,
     "customerSmsSent": false,
     "lastPersistError": "ثبت نوبت در پایگاه داده تکمیل نشد (ممکن است اطلاعات کسب‌وکار یا زمان ناقص باشد).",
-    "lastReconcileAttemptAt": "2026-12-19T14:04:30.394Z"
+    "lastReconcileAttemptAt": "2026-12-22T07:18:01.074Z"
   },
   {
     "orderId": "ZBL-PL-1796546557497",
@@ -48,7 +48,7 @@
     "ownerSmsSent": false,
     "customerSmsSent": false,
     "lastPersistError": "ثبت نوبت در پایگاه داده تکمیل نشد (ممکن است اطلاعات کسب‌وکار یا زمان ناقص باشد).",
-    "lastReconcileAttemptAt": "2026-12-19T14:04:30.395Z"
+    "lastReconcileAttemptAt": "2026-12-22T07:18:01.074Z"
   },
   {
     "orderId": "ZBL-E2E-1",
@@ -69,13 +69,13 @@
       "dateJalali": "۱۴۰۵/۰۹/۲۰",
       "timeSlot": "۱۰:۳۰"
     },
-    "createdAt": "2026-12-19T14:04:30.713Z",
-    "verifiedAt": "2026-12-19T14:04:30.717Z",
+    "createdAt": "2026-12-22T07:18:01.373Z",
+    "verifiedAt": "2026-12-22T07:18:01.378Z",
     "refNumber": "99887766",
     "bookingPersisted": true,
     "persistedAppointmentId": "apt-uuid-zibal-1",
     "ownerSmsSent": true,
     "customerSmsSent": false,
-    "lastReconcileAttemptAt": "2026-12-19T14:04:30.723Z"
+    "lastReconcileAttemptAt": "2026-12-22T07:18:01.385Z"
   }
 ]

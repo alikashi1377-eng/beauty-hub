@@ -75,6 +75,13 @@ import {
   BusinessFinancialDossierTable,
   BusinessFullInspectModal,
 } from './AdminPages';
+import { AdminSmsPatternsPanel } from '../../components/admin/AdminSmsPatternsPanel';
+import {
+  SMS_PATTERN_DEFINITIONS,
+  type SmsPatternKey,
+  type SmsPatternRuntimeState,
+  resolveFullSmsPatternStateMap,
+} from '../../utils/smsPatterns';
 
 const isRealPlatformBusiness = (b: {
   id: string;
@@ -3688,7 +3695,11 @@ export const AdminSettingsPage: React.FC = () => {
     showToast,
   } = usePrototypeData();
 
-  const [activeTab, setActiveTab] = useState<SettingsWorkspaceTab>('account');
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<SettingsWorkspaceTab>(
+    initialTab === 'sms' || initialTab === 'system' ? initialTab : 'account'
+  );
 
   // مشخصات مدیر کل
   const [adminUsernameInput, setAdminUsernameInput] = useState(
@@ -3703,17 +3714,17 @@ export const AdminSettingsPage: React.FC = () => {
     adminNotificationSettings.adminPhone || '09138201042'
   );
 
-  // وضعیت درگاه ملی‌پیامک
+  // وضعیت درگاه ملی‌پیامک و تمام پترن‌ها
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [maskedSavedKey, setMaskedSavedKey] = useState<string | null>(null);
-  const [bodyIdInput, setBodyIdInput] = useState('');
-  const [bookingOwnerBodyIdInput, setBookingOwnerBodyIdInput] = useState('');
-  const [bookingCustomerBodyIdInput, setBookingCustomerBodyIdInput] =
-    useState('');
-  const [bookingCancelBodyIdInput, setBookingCancelBodyIdInput] = useState('');
+  const [bodyIdInput, setBodyIdInput] = useState('568061');
   const [senderInput, setSenderInput] = useState('');
   const [smsConfigured, setSmsConfigured] = useState(false);
   const [smsSaving, setSmsSaving] = useState(false);
+  const [patternsSaving, setPatternsSaving] = useState(false);
+  const [smsPatterns, setSmsPatterns] = useState<
+    Record<SmsPatternKey, SmsPatternRuntimeState>
+  >(() => resolveFullSmsPatternStateMap(undefined, undefined, true));
   const [smsStatusMessage, setSmsStatusMessage] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -3731,6 +3742,15 @@ export const AdminSettingsPage: React.FC = () => {
   const realBusinessesCount = useMemo(
     () => businesses.filter((b) => isRealPlatformBusiness(b)).length,
     [businesses]
+  );
+
+  const activeSmsPatternsCount = useMemo(
+    () =>
+      SMS_PATTERN_DEFINITIONS.filter((def) => {
+        const st = smsPatterns[def.key];
+        return Boolean(st?.bodyId && st?.enabled);
+      }).length,
+    [smsPatterns]
   );
 
   const buildAuthHeaders = (withJson = false): Record<string, string> => {
@@ -3752,16 +3772,10 @@ export const AdminSettingsPage: React.FC = () => {
       setSmsConfigured(Boolean(data.configured));
       setMaskedSavedKey(data.maskedApiKey ?? null);
       if (data.template) setBodyIdInput(String(data.template));
-      if (data.bookingOwnerTemplate !== undefined) {
-        setBookingOwnerBodyIdInput(String(data.bookingOwnerTemplate || ''));
-      }
-      if (data.bookingCustomerTemplate !== undefined) {
-        setBookingCustomerBodyIdInput(
-          String(data.bookingCustomerTemplate || '')
+      if (data.patterns && typeof data.patterns === 'object') {
+        setSmsPatterns(
+          resolveFullSmsPatternStateMap(data.patterns, undefined, true)
         );
-      }
-      if (data.bookingCancelTemplate !== undefined) {
-        setBookingCancelBodyIdInput(String(data.bookingCancelTemplate || ''));
       }
       if (data.sender) setSenderInput(String(data.sender));
     } catch {
@@ -3816,6 +3830,10 @@ export const AdminSettingsPage: React.FC = () => {
 
     setSmsSaving(true);
     try {
+      const syncedPatterns = {
+        ...smsPatterns,
+        otp: { ...smsPatterns.otp, bodyId: bodyIdInput.trim(), enabled: true },
+      };
       const res = await fetch('/api/v1/sms-gateway/configure', {
         method: 'POST',
         headers: buildAuthHeaders(true),
@@ -3824,9 +3842,11 @@ export const AdminSettingsPage: React.FC = () => {
           provider: 'melipayamak',
           apiKey: effectiveKeyToSend,
           template: bodyIdInput.trim(),
-          bookingOwnerTemplate: bookingOwnerBodyIdInput.trim(),
-          bookingCustomerTemplate: bookingCustomerBodyIdInput.trim(),
-          bookingCancelTemplate: bookingCancelBodyIdInput.trim(),
+          bookingOwnerTemplate: syncedPatterns.bookingOwner.bodyId,
+          bookingCustomerTemplate: syncedPatterns.bookingCustomer.bodyId,
+          bookingCancelTemplate: syncedPatterns.bookingCancel.bodyId,
+          reminderTemplate: syncedPatterns.reminder.bodyId,
+          patterns: syncedPatterns,
           sender: senderInput.trim(),
         }),
       });
@@ -3841,6 +3861,11 @@ export const AdminSettingsPage: React.FC = () => {
 
       setSmsConfigured(Boolean(data.configured));
       setMaskedSavedKey(data.maskedApiKey ?? null);
+      if (data.patterns && typeof data.patterns === 'object') {
+        setSmsPatterns(
+          resolveFullSmsPatternStateMap(data.patterns, undefined, true)
+        );
+      }
       setApiKeyInput('');
       setSmsStatusMessage({
         type: 'success',
@@ -3856,6 +3881,42 @@ export const AdminSettingsPage: React.FC = () => {
       });
     } finally {
       setSmsSaving(false);
+    }
+  };
+
+  const handleSavePatternsOnly = async (
+    nextPatterns: Record<SmsPatternKey, SmsPatternRuntimeState>
+  ) => {
+    setPatternsSaving(true);
+    setSmsStatusMessage(null);
+    try {
+      const res = await fetch('/api/v1/sms-gateway/patterns', {
+        method: 'POST',
+        headers: buildAuthHeaders(true),
+        credentials: 'include',
+        body: JSON.stringify({ patterns: nextPatterns }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        const msg = data?.message || 'خطا در ذخیره پترن‌های پیامک.';
+        setSmsStatusMessage({ type: 'error', text: msg });
+        showToast(msg);
+        return;
+      }
+      if (data.patterns && typeof data.patterns === 'object') {
+        const resolved = resolveFullSmsPatternStateMap(
+          data.patterns,
+          undefined,
+          true
+        );
+        setSmsPatterns(resolved);
+        if (resolved.otp.bodyId) setBodyIdInput(resolved.otp.bodyId);
+      }
+      showToast('تمام پترن‌های پیامک با موفقیت ذخیره و روی سرور اعمال شدند.');
+    } catch {
+      showToast('خطا در ارتباط با سرور هنگام ذخیره پترن‌ها.');
+    } finally {
+      setPatternsSaving(false);
     }
   };
 
@@ -3898,14 +3959,11 @@ export const AdminSettingsPage: React.FC = () => {
     }
   };
 
-  const envSnippet = `SMS_PROVIDER=melipayamak
-SMS_API_KEY=${apiKeyInput.trim() || 'YOUR_MELIPAYAMAK_SHARED_TOKEN'}
-SMS_OTP_TEMPLATE=${bodyIdInput.trim() || '123456'}
-SMS_SENDER=${senderInput.trim() || '50004001'}`;
-
   const activeAlertsCount =
     (adminNotificationSettings.smsOnNewBusiness ? 1 : 0) +
     (adminNotificationSettings.smsOnNewPaymentOrder ? 1 : 0);
+
+
 
   return (
     <div className="space-y-6">
@@ -3958,7 +4016,9 @@ SMS_SENDER=${senderInput.trim() || '50004001'}`;
           >
             {smsConfigured ? 'متصل و فعال' : 'در انتظار تنظیم'}
           </p>
-          <p className="text-[11px] text-slate-500">وب‌سرویس ملی‌پیامک</p>
+          <p className="text-[11px] text-slate-500 tabular-nums">
+            {toPersianDigits(activeSmsPatternsCount)} پترن فعال ملی‌پیامک
+          </p>
         </div>
 
         <div className="bg-white p-4 sm:p-5 space-y-1.5">
@@ -4009,7 +4069,10 @@ SMS_SENDER=${senderInput.trim() || '50004001'}`;
           {(
             [
               { id: 'account' as const, label: 'حساب مدیر و اعلان‌ها' },
-              { id: 'sms' as const, label: 'درگاه پیامک و یادآورها' },
+              {
+                id: 'sms' as const,
+                label: `درگاه پیامک و پترن‌ها (${toPersianDigits(activeSmsPatternsCount)})`,
+              },
               { id: 'system' as const, label: 'وضعیت سامانه' },
             ] as const
           ).map((tab) => {
@@ -4306,58 +4369,6 @@ SMS_SENDER=${senderInput.trim() || '50004001'}`;
                 </FormField>
               </div>
 
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <p className="text-xs font-extrabold text-[#061138]">
-                  الگوهای اختصاصی نوبت‌دهی (اختیاری)
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <FormField
-                    id="mp-booking-owner-id"
-                    label="الگوی نوبت جدید برای سالن‌دار"
-                  >
-                    <Input
-                      id="mp-booking-owner-id"
-                      dir="ltr"
-                      value={bookingOwnerBodyIdInput}
-                      onChange={(e) =>
-                        setBookingOwnerBodyIdInput(e.target.value)
-                      }
-                      placeholder="خالی = الگوی اصلی"
-                    />
-                  </FormField>
-
-                  <FormField
-                    id="mp-booking-customer-id"
-                    label="الگوی تایید نوبت برای مشتری"
-                  >
-                    <Input
-                      id="mp-booking-customer-id"
-                      dir="ltr"
-                      value={bookingCustomerBodyIdInput}
-                      onChange={(e) =>
-                        setBookingCustomerBodyIdInput(e.target.value)
-                      }
-                      placeholder="خالی = الگوی اصلی"
-                    />
-                  </FormField>
-
-                  <FormField
-                    id="mp-booking-cancel-id"
-                    label="الگوی لغو نوبت برای مشتری"
-                  >
-                    <Input
-                      id="mp-booking-cancel-id"
-                      dir="ltr"
-                      value={bookingCancelBodyIdInput}
-                      onChange={(e) =>
-                        setBookingCancelBodyIdInput(e.target.value)
-                      }
-                      placeholder="خالی = پیامک متنی لغو"
-                    />
-                  </FormField>
-                </div>
-              </div>
-
               {smsStatusMessage ? (
                 <div
                   className={`p-3 rounded-xl border flex items-start gap-2 text-xs font-bold ${
@@ -4431,36 +4442,20 @@ SMS_SENDER=${senderInput.trim() || '50004001'}`;
               ) : null}
             </div>
 
-            {/* متغیرهای محیطی لیارا به صورت بازشونده و کم‌جا */}
-            <details className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-              <summary className="text-xs font-extrabold text-[#061138] cursor-pointer select-none flex items-center justify-between">
-                <span>متغیرهای محیطی آماده برای استقرار در سرور (Liara)</span>
-                <span className="text-[11px] font-semibold text-slate-500">
-                  مشاهده / کپی
-                </span>
-              </summary>
-              <div className="mt-3 space-y-2">
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(envSnippet);
-                      showToast('متغیرهای محیطی کپی شد.');
-                    }}
-                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-[#061138] hover:border-[#0057FF] cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3" />
-                    <span>کپی متغیرها</span>
-                  </button>
-                </div>
-                <pre
-                  dir="ltr"
-                  className="p-3 rounded-xl bg-[#061138] text-emerald-300 text-[11px] font-mono overflow-x-auto leading-relaxed"
-                >
-                  {envSnippet}
-                </pre>
-              </div>
-            </details>
+            {/* مدیریت کامل تمام پترن‌های ملی‌پیامک (کد، فعال/خاموش، پیش‌نمایش، تست زنده، پترن اضافی و خروجی Liara) */}
+            <div className="pt-5 border-t border-slate-200">
+              <AdminSmsPatternsPanel
+                patterns={smsPatterns}
+                onChangePatterns={setSmsPatterns}
+                onSavePatterns={handleSavePatternsOnly}
+                saving={patternsSaving}
+                defaultTestPhone={authUser?.phone || notifyPhoneInput || '09138201042'}
+                apiKeyHint={apiKeyInput}
+                senderHint={senderInput}
+                buildAuthHeaders={buildAuthHeaders}
+                showToast={showToast}
+              />
+            </div>
           </div>
         ) : null}
 

@@ -15,12 +15,25 @@ import {
 import { checkDatabaseHealth, getOrCreatePool } from './db/pool';
 import { createApiV1Router } from './routes/apiV1';
 import {
+  getEffectiveSmsPatternStateMap,
+  hydrateRuntimeSmsPatterns,
   maskApiKeyForDisplay,
   resolveEffectiveSmsConfig,
   sendOtpSmsViaGateway,
+  sendPatternSmsViaGateway,
   setRuntimeSmsOverride,
+  setRuntimeSmsPatterns,
   SmsProviderType,
 } from './services/smsGateway';
+import {
+  SMS_PATTERN_MAP,
+  type SmsPatternKey,
+  normalizeSmsBodyId,
+  renderSmsPatternPreview,
+  sanitizeSmsPatternOverrideMap,
+} from '../src/utils/smsPatterns';
+
+const SMS_PATTERNS_KV_KEY = 'platform_sms_patterns_v1';
 
 export function createApiApp(
   customEnv?: ServerEnvConfig,
@@ -378,8 +391,62 @@ export function createApiApp(
     return true;
   };
 
+  const syncSmsPatternsFromDb = async (config: ServerEnvConfig) => {
+    if (config.dataMode !== 'real' || config.nodeEnv === 'test') return;
+    const pool = customPool ?? getOrCreatePool(config);
+    if (!pool) return;
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS platform_kv_store (
+          key TEXT PRIMARY KEY,
+          value_json JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      const res = await pool.query(
+        `SELECT value_json FROM platform_kv_store WHERE key = $1 LIMIT 1`,
+        [SMS_PATTERNS_KV_KEY]
+      );
+      if (res.rows[0]?.value_json) {
+        hydrateRuntimeSmsPatterns(
+          sanitizeSmsPatternOverrideMap(res.rows[0].value_json)
+        );
+      }
+    } catch {
+      // ignore DB hydration errors in fallback environments
+    }
+  };
+
+  const persistSmsPatternsToDb = async (
+    config: ServerEnvConfig,
+    patterns: ReturnType<typeof sanitizeSmsPatternOverrideMap>
+  ) => {
+    if (config.dataMode !== 'real' || config.nodeEnv === 'test') return;
+    const pool = customPool ?? getOrCreatePool(config);
+    if (!pool) return;
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS platform_kv_store (
+          key TEXT PRIMARY KEY,
+          value_json JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      await pool.query(
+        `
+        INSERT INTO platform_kv_store (key, value_json, updated_at)
+        VALUES ($1, $2::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+        `,
+        [SMS_PATTERNS_KV_KEY, JSON.stringify(patterns)]
+      );
+    } catch {
+      // ignore persistence error in minimal environments
+    }
+  };
+
   /**
-   * دریافت وضعیت فعلی درگاه پیامکی (ملی‌پیامک و سایر درگاه‌ها)
+   * دریافت وضعیت فعلی درگاه پیامکی و تمام پترن‌های تاییدشده (ملی‌پیامک و سایر درگاه‌ها)
    * GET /api/v1/sms-gateway/status
    */
   app.get('/api/v1/sms-gateway/status', async (req: Request, res: Response) => {
@@ -387,10 +454,15 @@ export function createApiApp(
     if (!allowed) return;
 
     const config = customEnv ?? loadServerEnv();
+    await syncSmsPatternsFromDb(config);
     const effective = resolveEffectiveSmsConfig(config.sms);
+    const patternStates = getEffectiveSmsPatternStateMap(
+      effective,
+      config.nodeEnv
+    );
     const isReady =
       effective.provider === 'melipayamak'
-        ? Boolean(effective.apiKey && effective.template)
+        ? Boolean(effective.apiKey && (patternStates.otp.bodyId || effective.template))
         : effective.provider !== 'disabled';
 
     res.status(200).json({
@@ -398,11 +470,22 @@ export function createApiApp(
       provider: effective.provider,
       configured: isReady,
       maskedApiKey: maskApiKeyForDisplay(effective.apiKey),
-      template: effective.template ?? '',
-      bookingOwnerTemplate: effective.bookingOwnerTemplate ?? '',
-      bookingCustomerTemplate: effective.bookingCustomerTemplate ?? '',
-      bookingCancelTemplate: effective.bookingCancelTemplate ?? '',
-      reminderTemplate: effective.reminderTemplate ?? '',
+      template: patternStates.otp.bodyId || effective.template || '',
+      bookingOwnerTemplate:
+        patternStates.bookingOwner.bodyId ||
+        effective.bookingOwnerTemplate ||
+        '',
+      bookingCustomerTemplate:
+        patternStates.bookingCustomer.bodyId ||
+        effective.bookingCustomerTemplate ||
+        '',
+      bookingCancelTemplate:
+        patternStates.bookingCancel.bodyId ||
+        effective.bookingCancelTemplate ||
+        '',
+      reminderTemplate:
+        patternStates.reminder.bodyId || effective.reminderTemplate || '',
+      patterns: patternStates,
       sender: effective.sender ?? '',
       apiUrl: effective.apiUrl ?? '',
     });
@@ -478,6 +561,7 @@ export function createApiApp(
         return;
       }
 
+      const incomingPatterns = sanitizeSmsPatternOverrideMap(req.body?.patterns);
       const updated = setRuntimeSmsOverride({
         provider: providerRaw,
         apiKey: finalApiKey,
@@ -486,22 +570,43 @@ export function createApiApp(
         bookingCustomerTemplate: finalBookingCustomerTemplate,
         bookingCancelTemplate: finalBookingCancelTemplate,
         reminderTemplate: finalReminderTemplate,
+        patterns: incomingPatterns,
         sender: senderRaw || currentEffective.sender || null,
       });
+
+      if (updated?.patterns) {
+        await persistSmsPatternsToDb(config, updated.patterns);
+      }
+      const nextEffective = resolveEffectiveSmsConfig(config.sms);
+      const patternStates = getEffectiveSmsPatternStateMap(
+        nextEffective,
+        config.nodeEnv
+      );
 
       res.status(200).json({
         ok: true,
         provider: updated?.provider ?? providerRaw,
         configured: Boolean(updated?.apiKey && updated?.template),
         maskedApiKey: maskApiKeyForDisplay(updated?.apiKey ?? null),
-        template: updated?.template ?? '',
-        bookingOwnerTemplate: updated?.bookingOwnerTemplate ?? '',
-        bookingCustomerTemplate: updated?.bookingCustomerTemplate ?? '',
-        bookingCancelTemplate: updated?.bookingCancelTemplate ?? '',
-        reminderTemplate: updated?.reminderTemplate ?? '',
+        template: patternStates.otp.bodyId || updated?.template || '',
+        bookingOwnerTemplate:
+          patternStates.bookingOwner.bodyId ||
+          updated?.bookingOwnerTemplate ||
+          '',
+        bookingCustomerTemplate:
+          patternStates.bookingCustomer.bodyId ||
+          updated?.bookingCustomerTemplate ||
+          '',
+        bookingCancelTemplate:
+          patternStates.bookingCancel.bodyId ||
+          updated?.bookingCancelTemplate ||
+          '',
+        reminderTemplate:
+          patternStates.reminder.bodyId || updated?.reminderTemplate || '',
+        patterns: patternStates,
         sender: updated?.sender ?? '',
         message:
-          'تنظیمات درگاه ملی‌پیامک با موفقیت ذخیره و به صورت آنی روی سرور فعال شد.',
+          'تنظیمات درگاه ملی‌پیامک و پترن‌ها با موفقیت ذخیره و به صورت آنی فعال شد.',
       });
     }
   );
@@ -565,6 +670,152 @@ export function createApiApp(
         provider: delivery.provider,
         providerMessageId: delivery.providerMessageId,
         message: `پیامک تست با موفقیت به شماره ${phone} ارسال شد (کد پیگیری ملی‌پیامک: ${delivery.providerMessageId ?? 'ثبت‌شده'}).`,
+      });
+    }
+  );
+
+  /**
+   * ذخیره و مدیریت کامل پترن‌های ملی‌پیامک (کد عددی، فعال/غیرفعال و متن مرجع)
+   * POST /api/v1/sms-gateway/patterns
+   */
+  app.post(
+    '/api/v1/sms-gateway/patterns',
+    async (req: Request, res: Response) => {
+      const allowed = await ensureSmsAdminAccess(req, res);
+      if (!allowed) return;
+
+      const cleanPatterns = sanitizeSmsPatternOverrideMap(req.body?.patterns);
+      if (Object.keys(cleanPatterns).length === 0) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'EMPTY_PATTERNS_PAYLOAD',
+          message: 'هیچ تغییری برای پترن‌ها ارسال نشده است.',
+        });
+        return;
+      }
+
+      // اطمینان از فعال ماندن پترن ورود (OTP) برای جلوگیری از قفل شدن ورود کاربران
+      if (cleanPatterns.otp) {
+        cleanPatterns.otp.enabled = true;
+      }
+
+      const config = customEnv ?? loadServerEnv();
+      const merged = setRuntimeSmsPatterns(cleanPatterns);
+      await persistSmsPatternsToDb(config, merged);
+      const effective = resolveEffectiveSmsConfig(config.sms);
+      const patternStates = getEffectiveSmsPatternStateMap(
+        effective,
+        config.nodeEnv
+      );
+
+      res.status(200).json({
+        ok: true,
+        patterns: patternStates,
+        message: 'تنظیمات پترن‌های پیامک با موفقیت ذخیره و روی سرور اعمال شد.',
+      });
+    }
+  );
+
+  /**
+   * تست زنده یا ارسال تکی هر پترن تاییدشده از داخل پنل مدیریت
+   * POST /api/v1/sms-gateway/test-pattern
+   */
+  app.post(
+    '/api/v1/sms-gateway/test-pattern',
+    async (req: Request, res: Response) => {
+      const allowed = await ensureSmsAdminAccess(req, res);
+      if (!allowed) return;
+
+      const patternKey = String(req.body?.patternKey ?? '').trim() as SmsPatternKey;
+      const definition = SMS_PATTERN_MAP[patternKey];
+      if (!definition) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_SMS_PATTERN_KEY',
+          message: 'شناسه پترن پیامک نامعتبر است.',
+        });
+        return;
+      }
+
+      const phone = String(req.body?.phone ?? '').trim();
+      if (!/^09\d{9}$/.test(phone)) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_IRAN_MOBILE_PHONE',
+          message: 'شماره موبایل گیرنده را به صورت ۱۱ رقمی صحیح (مثلاً 09138201042) وارد کنید.',
+        });
+        return;
+      }
+
+      const config = customEnv ?? loadServerEnv();
+      await syncSmsPatternsFromDb(config);
+      const effectiveSms = resolveEffectiveSmsConfig(config.sms);
+      const patternStates = getEffectiveSmsPatternStateMap(
+        effectiveSms,
+        config.nodeEnv
+      );
+      const currentState = patternStates[patternKey];
+      const overrideBodyId = normalizeSmsBodyId(req.body?.bodyId ?? '');
+      const targetBodyId = overrideBodyId || currentState.bodyId;
+
+      if (!targetBodyId) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'SMS_PATTERN_BODY_ID_MISSING',
+          message: `کد عددی (bodyId) برای پترن «${definition.title}» وارد نشده است.`,
+        });
+        return;
+      }
+
+      const rawArgs = Array.isArray(req.body?.args) ? req.body.args : [];
+      const finalArgs = definition.placeholders.map((_, idx) => {
+        const supplied = String(rawArgs[idx] ?? '').trim();
+        return supplied || definition.sampleArgs[idx] || '';
+      });
+      const previewText = renderSmsPatternPreview(currentState.text, finalArgs);
+
+      const delivery = await sendPatternSmsViaGateway({
+        phone,
+        args: finalArgs,
+        fallbackSingleArg: finalArgs[0] || previewText,
+        customTemplateId: targetBodyId,
+        strictDedicatedPattern: true,
+        config: effectiveSms,
+        nodeEnv:
+          effectiveSms.provider === 'melipayamak' ? 'production' : config.nodeEnv,
+      });
+
+      if (!delivery.sent) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          bodyId: targetBodyId,
+          previewText,
+          provider: delivery.provider,
+          errorCode: delivery.errorCode ?? 'SMS_DELIVERY_FAILED',
+          providerStatusText: delivery.providerStatusText ?? '',
+          message:
+            delivery.errorCode === 'SMS_GATEWAY_NOT_CONFIGURED'
+              ? 'کلید وب‌سرویس ملی‌پیامک هنوز تنظیم نشده است.'
+              : delivery.errorCode === 'SMS_ARGS_MISMATCH'
+                ? `تعداد متغیرهای ارسالی (${finalArgs.length}) با متن تاییدشده پترن ${targetBodyId} در ملی‌پیامک هم‌خوان نیست.`
+                : delivery.errorCode === 'SMS_TEMPLATE_INVALID_OR_UNAPPROVED'
+                  ? `کد پترن ${targetBodyId} در ملی‌پیامک تایید نشده یا نامعتبر است.`
+                  : delivery.errorCode === 'SMS_INSUFFICIENT_CREDIT'
+                    ? 'اعتبار حساب ملی‌پیامک کافی نیست.'
+                    : `ارسال پترن ${targetBodyId} انجام نشد (${delivery.errorCode ?? 'خطای وب‌سرویس'}). ${delivery.providerStatusText || ''}`,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        sent: true,
+        bodyId: targetBodyId,
+        previewText,
+        provider: delivery.provider,
+        providerMessageId: delivery.providerMessageId,
+        message: `پترن «${definition.title}» (${targetBodyId}) با موفقیت به ${phone} ارسال شد${delivery.providerMessageId ? ` (کد پیگیری: ${delivery.providerMessageId})` : ''}.`,
       });
     }
   );

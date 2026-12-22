@@ -29,6 +29,7 @@ import {
 } from '../../utils/financialEngine';
 import { AppointmentStatus } from '../../types';
 import { ThemeToggleIconButton } from '../ui/ThemeToggleIconButton';
+import { isStaffOnlyForBusiness } from '../../utils/businessResolution';
 
 export interface BusinessSubTabItem {
   to: string;
@@ -250,7 +251,6 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
     authUser,
     currentBusiness,
     appointments,
-    activePlanId,
     logoutUser,
     showToast,
   } = usePrototypeData();
@@ -263,7 +263,6 @@ export const BusinessAvatarProfileMenu: React.FC = () => {
   const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
     business: biz,
     appointments,
-    activePlanId,
   });
   const remainingPercent = Math.min(
     100,
@@ -742,7 +741,8 @@ export const BusinessCategorySubTabs: React.FC = () => {
  */
 export const BusinessStickyBottomNav: React.FC = () => {
   const location = useLocation();
-  const { appointments, isBusinessServicesOverview } = usePrototypeData();
+  const { authUser, currentBusiness, appointments, isBusinessServicesOverview } =
+    usePrototypeData();
 
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/app';
   if (
@@ -751,28 +751,60 @@ export const BusinessStickyBottomNav: React.FC = () => {
     return null;
   }
 
+  const isStaffOnly = isStaffOnlyForBusiness(authUser, currentBusiness);
   const activeGroup = resolveActiveBusinessGroup(normalizedPath);
 
   const pendingCount = appointments.filter(
     (a) => a.status === AppointmentStatus.Pending
   ).length;
 
-  const dockGroups = [
-    BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'dashboard')!,
-    BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'bookings')!,
-    BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'services')!,
-    BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'more')!,
-  ];
+  const dockGroups: BusinessPrimaryNavGroup[] = isStaffOnly
+    ? [
+        BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'dashboard')!,
+        BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'bookings')!,
+        {
+          id: 'services',
+          label: 'بستن ساعت',
+          defaultPath: '/app/time-blocker',
+          matchPaths: ['/app/time-blocker'],
+          icon: <CalendarDays className="w-5 h-5" />,
+          subTabs: [],
+        },
+        {
+          id: 'customers',
+          label: 'مشتریان',
+          defaultPath: '/app/customers',
+          matchPaths: ['/app/customers'],
+          icon: <Users className="w-5 h-5" />,
+          subTabs: [],
+        },
+      ]
+    : [
+        BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'dashboard')!,
+        BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'bookings')!,
+        BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'services')!,
+        BUSINESS_PRIMARY_NAV_GROUPS.find((g) => g.id === 'more')!,
+      ];
 
   const activeIndex = Math.max(
     0,
-    dockGroups.findIndex((g) => g.id === activeGroup.id)
+    isStaffOnly
+      ? dockGroups.findIndex((g) =>
+          g.id === 'dashboard'
+            ? normalizedPath === '/app'
+            : g.matchPaths.some((p) => normalizedPath.startsWith(p))
+        )
+      : dockGroups.findIndex((g) => g.id === activeGroup.id)
   );
 
   const renderGroupItem = (group: BusinessPrimaryNavGroup) => {
-    const isCurrentGroup = activeGroup.id === group.id;
+    const isCurrentGroup = isStaffOnly
+      ? group.id === 'dashboard'
+        ? normalizedPath === '/app'
+        : group.matchPaths.some((p) => normalizedPath.startsWith(p))
+      : activeGroup.id === group.id;
     const targetHref =
-      group.id === 'more' && normalizedPath !== '/app/more'
+      !isStaffOnly && group.id === 'more' && normalizedPath !== '/app/more'
         ? '/app/more'
         : isCurrentGroup
           ? normalizedPath

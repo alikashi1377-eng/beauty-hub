@@ -25,7 +25,6 @@ export const BusinessStoriesBar: React.FC = () => {
     appointments,
     services,
     specialists,
-    activePlanId,
     businessStories,
     addBusinessStory,
     deleteBusinessStory,
@@ -48,7 +47,6 @@ export const BusinessStoriesBar: React.FC = () => {
   const quotaStatus = resolveBusinessSubscriptionQuotaStatus({
     business: currentBusiness,
     appointments,
-    activePlanId,
   });
 
   const bizStories = currentBusiness

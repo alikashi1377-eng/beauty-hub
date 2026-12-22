@@ -28,10 +28,6 @@ import {
   toPersianDigits,
 } from '../../utils/formatters';
 import {
-  doesBusinessBelongToUser,
-  isBusinessOnboardingComplete,
-} from '../../utils/businessResolution';
-import {
   AccountRoleChoice,
   applyOtpDigitChange,
   AuthFlowScreen,
@@ -94,7 +90,6 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
     authUser,
     adminUsers,
     businesses,
-    isUserBusinessOnboardingCompleted,
     customers,
     requestOtpLogin,
     verifyOtpLogin,
@@ -628,19 +623,11 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
         (user.isPlatformAdmin && user.roles.includes('PLATFORM_ADMIN')) ||
         normalizedPhone === '09138201042';
       const isBizOwner = user.roles.includes('BUSINESS_OWNER');
-      let dest = resolvePostAuthDestination({
+      const dest = resolvePostAuthDestination({
         redirectTo,
         isPlatformAdmin: isSuperAdmin,
         isBusinessOwner: isBizOwner,
       });
-      if (
-        isBizOwner &&
-        !isSuperAdmin &&
-        (!dest || dest.startsWith('/app')) &&
-        !isUserBusinessOnboardingCompleted(user)
-      ) {
-        dest = '/business/onboarding';
-      }
       finishWithWelcomeRedirect(dest);
     } catch (err) {
       setError(
@@ -874,20 +861,11 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
           return;
         }
 
-        let dest = resolvePostAuthDestination({
+        const dest = resolvePostAuthDestination({
           redirectTo,
           isPlatformAdmin: roleChoice === 'CUSTOMER' ? false : isSuperAdmin,
           isBusinessOwner: roleChoice === 'CUSTOMER' ? false : isBiz,
         });
-        if (
-          isBiz &&
-          roleChoice !== 'CUSTOMER' &&
-          !isSuperAdmin &&
-          (!dest || dest.startsWith('/app')) &&
-          !isUserBusinessOnboardingCompleted(user)
-        ) {
-          dest = '/business/onboarding';
-        }
         finishWithWelcomeRedirect(dest);
         return;
       }
@@ -1064,14 +1042,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
           neighborhood: salonNeighborhood.trim(),
         },
       });
-      const alreadyCompletedOwner = businesses.some(
-        (b) =>
-          doesBusinessBelongToUser(b, registeredUser) &&
-          isBusinessOnboardingComplete(b)
-      );
-      finishWithWelcomeRedirect(
-        alreadyCompletedOwner ? '/app' : '/business/onboarding'
-      );
+      finishWithWelcomeRedirect('/app');
     } finally {
       setIsSubmitting(false);
     }

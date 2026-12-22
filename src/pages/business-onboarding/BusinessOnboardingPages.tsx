@@ -129,6 +129,8 @@ export const BusinessRegisterPage: React.FC = () => {
   const {
     dataMode,
     authUser,
+    isLoadingInitialData,
+    isBusinessWorkspaceLoading,
     businesses,
     customers,
     adminUsers,
@@ -184,8 +186,15 @@ export const BusinessRegisterPage: React.FC = () => {
   }, [searchParams]);
 
   const ownedBusinessIsCompleted = useMemo(
-    () => isBusinessOnboardingComplete(currentBusiness),
-    [currentBusiness]
+    () =>
+      isBusinessOnboardingComplete(currentBusiness) ||
+      (Boolean(authUser) &&
+        businesses.some(
+          (b) =>
+            doesBusinessBelongToUser(b, authUser!) &&
+            isBusinessOnboardingComplete(b)
+        )),
+    [currentBusiness, businesses, authUser]
   );
 
   const [step, setStep] = useState<RegisterStepId>(() => {
@@ -279,6 +288,9 @@ export const BusinessRegisterPage: React.FC = () => {
     if (isMidRegisterFlowRef.current || step === 'INTRO' || step === 'OTP') {
       return;
     }
+    if (isLoadingInitialData || isBusinessWorkspaceLoading) {
+      return;
+    }
     if (
       isBusinessAccountUser(authUser, currentBusiness?.id) &&
       ownedBusinessIsCompleted &&
@@ -293,11 +305,12 @@ export const BusinessRegisterPage: React.FC = () => {
       savedProgress?.phase === 'ONBOARDING' &&
       isBusinessAccountUser(authUser, currentBusiness?.id)
     ) {
+      clearOnboardingProgressStorage();
       if (navigationType === 'POP') {
         navigate('/intro', { replace: true });
         return;
       }
-      navigate('/business/onboarding', { replace: true });
+      navigate('/app', { replace: true });
       return;
     }
     if (
@@ -310,12 +323,12 @@ export const BusinessRegisterPage: React.FC = () => {
         navigate('/intro', { replace: true });
         return;
       }
-      navigate(ownedBusinessIsCompleted ? '/app' : '/business/onboarding', {
-        replace: true,
-      });
+      navigate('/app', { replace: true });
     }
   }, [
     authUser,
+    isLoadingInitialData,
+    isBusinessWorkspaceLoading,
     currentBusiness?.id,
     ownedBusinessIsCompleted,
     inviteHostSlug,
@@ -509,10 +522,7 @@ export const BusinessRegisterPage: React.FC = () => {
       (user.businessMemberships || []).length > 0;
     if (isBiz) {
       clearOnboardingProgressStorage();
-      navigate(
-        meta?.hasCompletedOnboarding ? '/app' : '/business/onboarding',
-        { replace: true }
-      );
+      navigate('/app', { replace: true });
       return;
     }
 
@@ -948,15 +958,9 @@ export const BusinessRegisterPage: React.FC = () => {
       setIsSubmitting(false);
     }
 
-    saveOnboardingProgressToStorage({
-      phase: 'ONBOARDING',
-      registerStep: 'INTRO',
-      wizardStage: 'WELCOME',
-      phone: effectivePhone,
-      selectedPillId,
-    });
-    showToast('پنل اولیه شما ساخته شد! حالا در ۶ گام کوتاه راه‌اندازی را کامل کنید.');
-    navigate('/business/onboarding', { replace: true });
+    clearOnboardingProgressStorage();
+    showToast('پنل شما ساخته شد! موارد باقی‌مانده با هشدار داخل پیشخوان مشخص شده‌اند تا آن‌ها را تکمیل کنید.');
+    navigate('/app', { replace: true });
   };
 
   const formatCountdown = (sec: number) => {
@@ -1854,6 +1858,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
 
   useEffect(() => {
     if (shouldRedirectCompletedOwnerToApp) {
+      clearOnboardingProgressStorage();
       navigate('/app', { replace: true });
     }
   }, [shouldRedirectCompletedOwnerToApp, navigate]);

@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   evaluateBusinessOwnerRouteAccess,
+  isBusinessOnboardingComplete,
+  isStaffOnlyForBusiness,
   resolveCurrentUserBusiness,
+  resolveCustomerProfileBusinessAction,
 } from './businessResolution';
 import { BusinessItem, BusinessType, SubscriptionStatus } from '../types';
 import { AuthenticatedSessionUser } from '../services/apiClient';
@@ -219,7 +222,7 @@ test('evaluateBusinessOwnerRouteAccess waits with LOADING instead of kicking own
     isLoggingOut: false,
     dataMode: 'real',
   });
-  assert.equal(decisionAfterLoadStillIncomplete, 'REDIRECT_ONBOARDING');
+  assert.equal(decisionAfterLoadStillIncomplete, 'ALLOW');
 });
 
 test('evaluateBusinessOwnerRouteAccess allows owner into /app if any owned business has completed onboarding', () => {
@@ -313,8 +316,111 @@ test('evaluateBusinessOwnerRouteAccess waits with LOADING when stale cached busi
     isLoggingOut: false,
     dataMode: 'real',
   });
-  assert.equal(decisionAfterSyncComplete, 'REDIRECT_ONBOARDING');
+  assert.equal(decisionAfterSyncComplete, 'ALLOW');
 });
 
+test('isBusinessOnboardingComplete treats approved real businesses with name, address, and saved workingHours (or contractAccepted) as completed even if workingHoursConfigured flag is missing', () => {
+  const legacyApprovedBiz: BusinessItem = {
+    ...otherOwnerBusiness,
+    id: 'biz-legacy-approved',
+    approvalStatus: 'APPROVED',
+    address: 'اصفهان، خیابان نظر میانی',
+    workingHoursConfigured: undefined,
+    workingHours: fallbackHours,
+  };
+  assert.equal(isBusinessOnboardingComplete(legacyApprovedBiz), true);
 
+  const contractAcceptedBiz: BusinessItem = {
+    ...otherOwnerBusiness,
+    id: 'biz-contract-accepted',
+    approvalStatus: 'PENDING_REVIEW',
+    address: 'تهران، زعفرانیه',
+    workingHoursConfigured: false,
+    contractAccepted: true,
+  };
+  assert.equal(isBusinessOnboardingComplete(contractAcceptedBiz), true);
 
+  const explicitPendingIncomplete: BusinessItem = {
+    ...legacyApprovedBiz,
+    approvalStatus: 'PENDING_INCOMPLETE' as unknown as BusinessItem['approvalStatus'],
+  };
+  assert.equal(isBusinessOnboardingComplete(explicitPendingIncomplete), false);
+
+  const emptyAddressBiz: BusinessItem = {
+    ...legacyApprovedBiz,
+    address: '',
+  };
+  assert.equal(isBusinessOnboardingComplete(emptyAddressBiz), false);
+});
+
+test('resolveCustomerProfileBusinessAction ignores stale localStorage ONBOARDING progress when business is already completed', () => {
+  const ownerUser: AuthenticatedSessionUser = {
+    sessionId: 'sess-owner-done',
+    userId: 'user-owner-done',
+    fullName: 'سارا محمدی',
+    phone: '09131112233',
+    defaultCity: 'اصفهان',
+    roles: ['CUSTOMER', 'BUSINESS_OWNER'],
+    isPlatformAdmin: false,
+    businessMemberships: [],
+  };
+
+  const action = resolveCustomerProfileBusinessAction({
+    authUser: ownerUser,
+    ownedBusinessId: otherOwnerBusiness.id,
+    businesses: [otherOwnerBusiness],
+    onboardingProgress: {
+      phase: 'ONBOARDING',
+      phone: '09131112233',
+    },
+  });
+
+  assert.equal(action, 'ENTER_PANEL');
+});
+
+test('isStaffOnlyForBusiness isolates staff members while keeping owners and admins unrestricted', () => {
+  const staffUser: AuthenticatedSessionUser = {
+    sessionId: 'sess-staff',
+    userId: 'user-staff',
+    fullName: 'متخصص همکار',
+    phone: '09139990001',
+    defaultCity: 'اصفهان',
+    roles: ['CUSTOMER'],
+    isPlatformAdmin: false,
+    businessMemberships: [
+      {
+        businessUuid: 'uuid-other-1',
+        businessId: otherOwnerBusiness.id,
+        businessSlug: otherOwnerBusiness.slug,
+        memberRole: 'STAFF',
+      },
+    ],
+  };
+
+  const ownerUser: AuthenticatedSessionUser = {
+    ...staffUser,
+    userId: 'user-owner',
+    phone: otherOwnerBusiness.ownerPhone || '09131112233',
+    roles: ['CUSTOMER', 'BUSINESS_OWNER'],
+    businessMemberships: [
+      {
+        businessUuid: 'uuid-other-1',
+        businessId: otherOwnerBusiness.id,
+        businessSlug: otherOwnerBusiness.slug,
+        memberRole: 'OWNER',
+      },
+    ],
+  };
+
+  const adminUser: AuthenticatedSessionUser = {
+    ...staffUser,
+    userId: 'user-admin',
+    roles: ['PLATFORM_ADMIN'],
+    isPlatformAdmin: true,
+  };
+
+  assert.equal(isStaffOnlyForBusiness(staffUser, otherOwnerBusiness), true);
+  assert.equal(isStaffOnlyForBusiness(ownerUser, otherOwnerBusiness), false);
+  assert.equal(isStaffOnlyForBusiness(adminUser, otherOwnerBusiness), false);
+  assert.equal(isStaffOnlyForBusiness(null, otherOwnerBusiness), false);
+});

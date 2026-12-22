@@ -4,12 +4,11 @@ import { Download, Headphones, Instagram } from 'lucide-react';
 import { TimetoLogo } from '../ui/TimetoLogo';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { isAutoPreviewDemoUser } from '../../utils/landingRedirectLogic';
-import { isBusinessOnboardingComplete } from '../../utils/businessResolution';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { PWAInstallGuideModal } from '../ui/PWAInstallPrompt';
 
 export const LandingFooter: React.FC = () => {
-  const { authUser, ownedBusinessId, currentBusiness } = usePrototypeData();
+  const { authUser, ownedBusinessId } = usePrototypeData();
   const { isStandalone, install, confirmInstalled } = usePWAInstall();
   const [pwaGuideOpen, setPwaGuideOpen] = useState(false);
   const navigate = useNavigate();
@@ -18,7 +17,6 @@ export const LandingFooter: React.FC = () => {
   const isRealLoggedInUser = Boolean(
     authUser && !isAutoPreviewDemoUser(authUser)
   );
-  const ownedBusinessIsCompleted = isBusinessOnboardingComplete(currentBusiness);
   const isOnIntroPage =
     location.pathname === '/' || location.pathname === '/intro';
 
@@ -27,7 +25,7 @@ export const LandingFooter: React.FC = () => {
       isRealLoggedInUser &&
       (ownedBusinessId || authUser?.roles?.includes('BUSINESS_OWNER'))
     ) {
-      navigate(ownedBusinessIsCompleted ? '/app' : '/business/onboarding');
+      navigate('/app');
       return;
     }
     navigate('/business/register');

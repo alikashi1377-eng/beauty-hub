@@ -101,7 +101,7 @@ describe('Business Panel Isolation & Onboarding Completion Guard', () => {
     assert.equal(action, 'UPGRADE');
   });
 
-  it('routes incomplete business owners to RESUME_ONBOARDING instead of ENTER_PANEL', () => {
+  it('routes incomplete business owners straight to ENTER_PANEL so they finish setup inside dashboard', () => {
     const action = resolveCustomerProfileBusinessAction({
       authUser: {
         sessionId: 'sess-owner-2',
@@ -116,7 +116,7 @@ describe('Business Panel Isolation & Onboarding Completion Guard', () => {
       ownedBusinessId: realIncompleteBiz.id,
       businesses: [realIncompleteBiz],
     });
-    assert.equal(action, 'RESUME_ONBOARDING');
+    assert.equal(action, 'ENTER_PANEL');
   });
 
   it('routes verified completed owners to ENTER_PANEL', () => {
@@ -137,7 +137,7 @@ describe('Business Panel Isolation & Onboarding Completion Guard', () => {
     assert.equal(action, 'ENTER_PANEL');
   });
 
-  it('redirects incomplete business owner away from / to /business/onboarding even without draft', () => {
+  it('routes incomplete business owner directly to /app instead of trapping on /business/onboarding', () => {
     const dest = resolveHomeLandingRedirect({
       pathname: '/',
       search: '',
@@ -151,7 +151,7 @@ describe('Business Panel Isolation & Onboarding Completion Guard', () => {
       ownedBusinessIsCompleted: false,
       isLoadingInitialData: false,
     });
-    assert.equal(dest, '/business/onboarding');
+    assert.equal(dest, '/app');
   });
 });
 

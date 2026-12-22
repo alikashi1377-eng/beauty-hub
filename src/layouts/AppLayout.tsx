@@ -26,6 +26,7 @@ import {
 import { shouldShowAiStudioPreviewBar } from '../utils/appointmentSync';
 import { AppointmentStatus } from '../types';
 import { computeBusinessProfileCompletion } from '../components/business/BusinessProfileCompletionWidget';
+import { isStaffOnlyForBusiness } from '../utils/businessResolution';
 
 import { BusinessSidebar } from '../components/navigation/BusinessSidebar';
 import { AdminSidebar } from '../components/navigation/AdminSidebar';
@@ -317,8 +318,18 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const unreadAdminNotices = relevantAdminNotices.filter(
     (n) => !n.readByBusinessIds.includes(currentBizId)
   );
+  const isStaffOnlyBusinessMember = isStaffOnlyForBusiness(
+    authUser,
+    currentBusiness
+  );
+  const incompleteSetupSteps =
+    isBusinessPanel && !isStaffOnlyBusinessMember && currentBusiness
+      ? businessProfileCompletion.incompleteSteps
+      : [];
   const pendingCount =
-    pendingBusinessAppointments.length + unreadAdminNotices.length;
+    pendingBusinessAppointments.length +
+    unreadAdminNotices.length +
+    incompleteSetupSteps.length;
 
   const shouldShowPublicFooter =
     pathname === '/' ||
@@ -421,7 +432,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                   { to: '/3d-icons', label: '🧊 گالری آیکون‌های ۳بعدی' },
                   { to: '/intro', label: '🏠 صفحه اصلی سایت' },
                   { to: '/business/register', label: '🚀 ثبت‌نام کسب‌وکار (جدید)' },
-                  { to: '/business/onboarding', label: '✨ ویزارد ۶ مرحله‌ای پنل' },
                   { to: '/login', label: '✨ ورود/ثبت‌نام مشتری' },
                   { to: '/me', label: '📱 داشبورد مشتری' },
                   {
@@ -545,7 +555,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                   >
                     <Bell className="w-4 h-4" />
                     {pendingCount > 0 ? (
-                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#EF4444] text-white text-[10px] font-black flex items-center justify-center tabular-nums border-2 border-white dark:border-slate-900">
+                      <span
+                        className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#EF4444] text-white text-[10px] font-black flex items-center justify-center tabular-nums border-2 border-white dark:border-slate-900 ${
+                          incompleteSetupSteps.length > 0 ? 'animate-pulse' : ''
+                        }`}
+                      >
                         {toPersianDigits(pendingCount)}
                       </span>
                     ) : null}
@@ -775,6 +789,58 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             onShowToast={showToast}
             compact
           />
+          {/* بخش ۰: موارد باقی‌مانده از تکمیل پروفایل کسب‌وکار */}
+          {incompleteSetupSteps.length > 0 ? (
+            <div
+              data-testid="notif-incomplete-setup-section"
+              className="space-y-2 pb-3 border-b border-[#E2E8F0] dark:border-slate-800"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-extrabold text-[#B45309] dark:text-amber-300 flex items-center gap-2">
+                  <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#F59E0B] opacity-80" />
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#D97706]" />
+                  </span>
+                  <span>
+                    موارد باقی‌مانده برای نمایش پروفایل ({toPersianDigits(incompleteSetupSteps.length)})
+                  </span>
+                </p>
+                <span className="text-[11px] font-black text-[#92400E] dark:text-amber-400 tabular-nums">
+                  {toPersianDigits(businessProfileCompletion.totalPercent)}٪
+                </span>
+              </div>
+              <p className="text-[11px] leading-5 text-[#64748B] dark:text-slate-400">
+                تا تکمیل این موارد، پروفایل کسب‌وکار شما در لیست عمومی مشتریان نمایش داده نمی‌شود.
+              </p>
+              <div className="space-y-1.5">
+                {incompleteSetupSteps.map((step) => (
+                  <Link
+                    key={step.id}
+                    to={step.routePath}
+                    onClick={() => {
+                      setPendingNotifAction(null);
+                      setNotificationsOpen(false);
+                    }}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-[#FCD34D] dark:border-amber-700/60 bg-[#FFFBEB] dark:bg-amber-950/35 hover:bg-[#FEF3C7] px-3.5 py-2.5 transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#EF4444] opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-[#DC2626]" />
+                      </span>
+                      <span className="font-extrabold text-[#061138] dark:text-white truncate">
+                        {step.cleanTitle}
+                      </span>
+                    </span>
+                    <span className="font-black text-[#B45309] dark:text-amber-300 shrink-0 whitespace-nowrap">
+                      تکمیل ←
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
           {/* بخش ۱: پیام‌های خوانده‌نشده مدیریت و سیستم (بلافاصله پس از کلیک روی «خواندم» حذف می‌شوند) */}
           {unreadAdminNotices.length > 0 ? (
             <div className="space-y-2.5 pb-3 border-b border-[#E2E8F0] dark:border-slate-800">
@@ -869,7 +935,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           ) : null}
 
           {pendingBusinessAppointments.length === 0 &&
-          unreadAdminNotices.length === 0 ? (
+          unreadAdminNotices.length === 0 &&
+          incompleteSetupSteps.length === 0 ? (
             <div className="py-6 text-center space-y-1">
               <p className="font-extrabold text-[#061138] dark:text-white">
                 همه اعلان‌ها بررسی شده‌اند ✓

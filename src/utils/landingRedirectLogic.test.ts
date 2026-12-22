@@ -249,7 +249,7 @@ test('logged-in regular customer on / always goes to /me even if stale business 
   assert.equal(target, '/me');
 });
 
-test('logged-in business owner mid-onboarding resumes /business/onboarding on / but can freely view /intro', () => {
+test('logged-in business owner mid-onboarding enters /app directly on / and can freely view /intro', () => {
   const rootTarget = resolveHomeLandingRedirect({
     pathname: '/',
     search: '',
@@ -270,7 +270,7 @@ test('logged-in business owner mid-onboarding resumes /business/onboarding on / 
       updatedAtMs: 3000,
     },
   });
-  assert.equal(rootTarget, '/business/onboarding');
+  assert.equal(rootTarget, '/app');
 
   const introTarget = resolveHomeLandingRedirect({
     pathname: '/intro',

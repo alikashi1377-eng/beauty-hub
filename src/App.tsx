@@ -125,11 +125,6 @@ const BlogArticlePage = lazyWithRetry(() =>
     default: m.BlogArticlePage,
   }))
 );
-const Icons3DShowcasePage = lazyWithRetry(() =>
-  import('./pages/public/Icons3DShowcasePage').then((m) => ({
-    default: m.Icons3DShowcasePage,
-  }))
-);
 
 const BookingConfirmPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
@@ -210,11 +205,6 @@ const FlashSlotOfferLandingPage = lazyWithRetry(() =>
 const BusinessRegisterPage = lazyWithRetry(() =>
   import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
     default: m.BusinessRegisterPage,
-  }))
-);
-const BusinessOnboardingStepPage = lazyWithRetry(() =>
-  import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
-    default: m.BusinessOnboardingStepPage,
   }))
 );
 const BusinessPreviewStepPage = lazyWithRetry(() =>
@@ -557,10 +547,6 @@ const RequireBusinessOwner: React.FC<{ children: React.ReactNode }> = ({
     return <Navigate to="/me" replace />;
   }
 
-  if (decision === 'REDIRECT_ONBOARDING') {
-    return <Navigate to="/business/onboarding" replace />;
-  }
-
   return <>{children}</>;
 };
 
@@ -696,7 +682,7 @@ export default function App() {
               <Route path="/blog/:slug" element={<BlogArticlePage />} />
               <Route path="/guides" element={<GuidesIndexPage />} />
               <Route path="/guides/:slug" element={<GuideDetailPage />} />
-              <Route path="/3d-icons" element={<Icons3DShowcasePage />} />
+              <Route path="/3d-icons" element={<Navigate to="/" replace />} />
 
             {/* ۲. انتقال خودکار آدرس‌های قدیمی پروفایل کسب‌وکار به ظاهر جدید /me/book/:slug */}
             <Route path="/salon/:slug" element={<LegacyBusinessRedirect />} />
@@ -706,7 +692,7 @@ export default function App() {
             <Route path="/business/register" element={<BusinessRegisterPage />} />
             <Route
               path="/business/onboarding"
-              element={<BusinessOnboardingStepPage />}
+              element={<Navigate to="/app" replace />}
             />
             <Route
               path="/business/preview"

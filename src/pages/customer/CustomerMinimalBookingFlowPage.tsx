@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   Award,
   Calendar,
+  CalendarPlus,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -80,6 +81,7 @@ import {
   resolveHostVisibleSpecialists,
 } from '../../utils/clinicAffiliationLogic';
 import { resolveEffectiveSpecialistWorkingHours } from '../../utils/staffScheduleLogic';
+import { downloadAppointmentIcs } from '../../utils/customerAppointmentExtras';
 import {
   findBlockedSlotViolation,
   getBlockedIntervalsForDay,
@@ -418,6 +420,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     Record<string, TimeSlotAvailabilityItem[]>
   >({});
   const [isLoadingSlots, setIsLoadingSlots] = useState(false);
+  const [slotsLoadError, setSlotsLoadError] = useState<string | null>(null);
   const [slotHoldToken, setSlotHoldToken] = useState<string>(
     bookingDraft.holdToken || ''
   );
@@ -1235,6 +1238,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
     }
     let cancelled = false;
     setIsLoadingSlots(true);
+    setSlotsLoadError(null);
     const selectedCacheKey = `${activeScheduleBusiness.slug}|${normalizeJalaliDateKey(
       bookingDraft.dateJalali
     )}|${selectedServiceIdsKey}|${
@@ -1252,6 +1256,7 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
       })
       .then((res) => {
         if (cancelled) return;
+        setSlotsLoadError(null);
         if (res.data?.slots) {
           const slots = res.data.slots;
           setRealSlots(slots);
@@ -1269,7 +1274,10 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
         }
       })
       .catch(() => {
-        if (!cancelled) setRealSlots([]);
+        if (!cancelled) {
+          setSlotsLoadError('خطا در دریافت ساعت‌های آزاد. لطفاً اتصال اینترنت را بررسی کنید و دوباره تلاش کنید.');
+          setRealSlots([]);
+        }
       })
       .finally(() => {
         if (!cancelled) setIsLoadingSlots(false);
@@ -4029,6 +4037,23 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 <div className="py-6 text-center text-xs text-[#64748B]">
                   در حال بارگذاری ساعت‌های آزاد...
                 </div>
+              ) : slotsLoadError ? (
+                <div
+                  role="alert"
+                  data-testid="minimal-slots-load-error"
+                  className="rounded-xl bg-[#FEF2F2] dark:bg-red-950/35 border border-[#FECACA] dark:border-red-900/60 px-3.5 py-4 text-center space-y-2.5"
+                >
+                  <p className="text-xs font-bold text-[#991B1B] dark:text-red-300 leading-5">
+                    {slotsLoadError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSlotsRefreshTick((t) => t + 1)}
+                    className="inline-flex items-center justify-center min-h-[40px] px-4 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-extrabold cursor-pointer transition-colors"
+                  >
+                    تلاش مجدد
+                  </button>
+                </div>
               ) : !effectiveDayWorkingHour?.isOpen ? (
                 <div className="py-6 text-center text-xs font-bold text-[#94A3B8]">
                   این روز تعطیل است؛ لطفاً روز دیگری را انتخاب کنید.
@@ -4342,9 +4367,13 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                   {formatPriceToman(remainingInSalonToman)}
                 </span>
               </div>
-              <p className="text-[10.5px] leading-relaxed text-[#64748B] dark:text-slate-400 pt-1">
-                {cancelPolicySummary.summaryText}
-              </p>
+              <div className="mt-1 rounded-xl bg-[#F4F7FE] dark:bg-slate-800/70 border border-[#DBEAFE] dark:border-slate-700 px-3 py-2 flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#0057FF] dark:text-[#60A5FA] shrink-0 mt-0.5" />
+                <p className="text-[11px] leading-relaxed text-[#334155] dark:text-slate-300 font-semibold">
+                  {cancelPolicySummary.summaryText}{' '}
+                  در صورت لغو از سمت سالن، کل مبلغ پرداختی به کیف پول شما برمی‌گردد.
+                </p>
+              </div>
             </div>
 
             {/* انتخاب روش پرداخت: درگاه زیبال یا کیف پول */}
@@ -4503,8 +4532,8 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
                 </h2>
                 <p className="text-xs text-[#64748B] dark:text-slate-400 leading-6">
                   {receipt.status === AppointmentStatus.Confirmed
-                    ? 'جزئیات نوبت در بخش «رزروهای قبلی» نیز همیشه در دسترس شماست.'
-                    : 'نوبت شما پس از تایید صاحب سالن تکمیل می‌شود و پیامک تایید برایتان ارسال خواهد شد.'}
+                    ? 'جزئیات نوبت در بخش «نوبت‌های من» همیشه در دسترس شماست.'
+                    : 'نوبت شما ثبت شد؛ وضعیت پس از تایید صاحب سالن در بخش «نوبت‌های من» به‌روزرسانی می‌شود.'}
                 </p>
               </div>
 
@@ -4548,6 +4577,30 @@ export const CustomerMinimalBookingFlowPage: React.FC = () => {
               </div>
 
               <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="minimal-receipt-add-calendar-btn"
+                  onClick={() => {
+                    const ok = downloadAppointmentIcs({
+                      referenceCode: receipt.referenceCode,
+                      businessName: receipt.businessName,
+                      serviceTitle: receipt.serviceTitle,
+                      dateJalali: receipt.dateJalali,
+                      timeSlot: receipt.timeSlot,
+                      durationMinutes: totalSelectedDurationMinutes || 60,
+                      location: business?.address || receipt.businessName,
+                    });
+                    if (ok) {
+                      showToast('فایل یادآور تقویم دانلود شد ✓');
+                    } else {
+                      showToast('امکان ساخت فایل تقویم برای این تاریخ وجود نداشت.', 'info');
+                    }
+                  }}
+                  className="w-full h-11 rounded-full bg-[#EFF6FF] dark:bg-blue-950/50 border border-[#BFDBFE] dark:border-blue-800/70 hover:bg-[#DBEAFE] text-[#0057FF] dark:text-[#60A5FA] text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <CalendarPlus className="w-4 h-4" />
+                  <span>افزودن به تقویم گوشی</span>
+                </button>
                 <Link
                   to="/me/appointments"
                   data-testid="minimal-receipt-appointments-link"
