@@ -126,6 +126,11 @@ const BlogArticlePage = lazyWithRetry(() =>
     default: m.BlogArticlePage,
   }))
 );
+const ForBusinessPitchPage = lazyWithRetry(() =>
+  import('./pages/public/ForBusinessPitchPage').then((m) => ({
+    default: m.ForBusinessPitchPage,
+  }))
+);
 
 const BookingConfirmPage = lazyWithRetry(() =>
   import('./pages/customer/CustomerPages').then((m) => ({
@@ -206,6 +211,11 @@ const FlashSlotOfferLandingPage = lazyWithRetry(() =>
 const BusinessRegisterPage = lazyWithRetry(() =>
   import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
     default: m.BusinessRegisterPage,
+  }))
+);
+const BusinessOnboardingStepPage = lazyWithRetry(() =>
+  import('./pages/business-onboarding/BusinessOnboardingPages').then((m) => ({
+    default: m.BusinessOnboardingStepPage,
   }))
 );
 const BusinessPreviewStepPage = lazyWithRetry(() =>
@@ -684,6 +694,11 @@ export default function App() {
               <Route path="/blog/:slug" element={<BlogArticlePage />} />
               <Route path="/guides" element={<GuidesIndexPage />} />
               <Route path="/guides/:slug" element={<GuideDetailPage />} />
+              <Route path="/for-business" element={<ForBusinessPitchPage />} />
+              <Route
+                path="/why-timeto"
+                element={<Navigate to="/for-business" replace />}
+              />
               <Route path="/3d-icons" element={<Navigate to="/" replace />} />
 
             {/* ۲. انتقال خودکار آدرس‌های قدیمی پروفایل کسب‌وکار به ظاهر جدید /me/book/:slug */}
@@ -694,7 +709,7 @@ export default function App() {
             <Route path="/business/register" element={<BusinessRegisterPage />} />
             <Route
               path="/business/onboarding"
-              element={<Navigate to="/app" replace />}
+              element={<BusinessOnboardingStepPage />}
             />
             <Route
               path="/business/preview"

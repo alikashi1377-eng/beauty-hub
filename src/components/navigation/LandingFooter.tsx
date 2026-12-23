@@ -146,6 +146,15 @@ export const LandingFooter: React.FC = () => {
                 </button>
               </li>
               <li>
+                <Link
+                  to="/for-business"
+                  data-testid="footer-for-business-link"
+                  className="hover:text-white transition-colors"
+                >
+                  چرا تایم تو؟
+                </Link>
+              </li>
+              <li>
                 <button
                   type="button"
                   onClick={() => handleIntroAnchor('pricing')}

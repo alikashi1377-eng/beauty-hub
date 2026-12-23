@@ -98,6 +98,8 @@ export function isLightweightMarketingRoute(pathname: string): boolean {
     clean.startsWith('/blog/') ||
     clean === '/guides' ||
     clean.startsWith('/guides/') ||
+    clean === '/for-business' ||
+    clean === '/why-timeto' ||
     clean === '/3d-icons'
   );
 }

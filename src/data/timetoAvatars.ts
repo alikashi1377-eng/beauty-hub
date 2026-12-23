@@ -1,3 +1,7 @@
+import {
+  registerCustomerPresetAvatarUrls,
+  sanitizeBusinessAvatarUrlPure,
+} from '../utils/businessResolution';
 import avatarF1 from '../assets/images/timeto_avatar_f1_1796738948788.webp?inline';
 import avatarF2 from '../assets/images/timeto_avatar_f2_1796738945196.webp?inline';
 import avatarF3 from '../assets/images/timeto_avatar_f3_1796738950008.webp?inline';
@@ -162,6 +166,25 @@ export function findCustomerAvatarByUrlOrId(
     return TIMETO_CUSTOMER_AVATARS.find((a) => a.id === idFromParam);
   }
   return undefined;
+}
+
+registerCustomerPresetAvatarUrls(TIMETO_CUSTOMER_AVATARS.map((a) => a.src));
+
+export function isCustomerPresetAvatarUrl(avatarUrl?: string | null): boolean {
+  const clean = String(avatarUrl || '').trim();
+  if (!clean) return false;
+  return Boolean(findCustomerAvatarByUrlOrId(clean));
+}
+
+export function sanitizeBusinessAvatarUrl(
+  avatarUrl?: string | null
+): string | undefined {
+  const clean = String(avatarUrl || '').trim();
+  if (!clean) return undefined;
+  if (findCustomerAvatarByUrlOrId(clean)) {
+    return undefined;
+  }
+  return sanitizeBusinessAvatarUrlPure(clean);
 }
 
 export function resolveCustomerAvatarSrc(params: {

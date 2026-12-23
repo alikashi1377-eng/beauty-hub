@@ -32,6 +32,7 @@ import { shouldShowAiStudioPreviewBar } from '../utils/appointmentSync';
 import { AppointmentStatus } from '../types';
 import { computeBusinessProfileCompletion } from '../components/business/BusinessProfileCompletionWidget';
 import { isStaffOnlyForBusiness } from '../utils/businessResolution';
+import { sanitizeBusinessAvatarUrl } from '../data/timetoAvatars';
 
 import { BusinessSidebar } from '../components/navigation/BusinessSidebar';
 import { AdminSidebar } from '../components/navigation/AdminSidebar';
@@ -143,7 +144,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     pathname.startsWith('/guides/') ||
     pathname === '/help' ||
     pathname === '/about' ||
-    pathname === '/pricing';
+    pathname === '/pricing' ||
+    pathname === '/for-business' ||
+    pathname === '/why-timeto';
   const isCustomerMinimalShell =
     pathname === '/login' ||
     pathname === '/me' ||
@@ -182,7 +185,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   );
 
   const headerAvatarUrl =
-    currentBusiness?.avatarUrl || authUser?.avatarUrl || '';
+    sanitizeBusinessAvatarUrl(currentBusiness?.avatarUrl) || '';
   const headerDisplayName =
     authUser?.fullName || currentBusiness?.name || 'پروفایل کاربر';
   const headerAvatarInitial = headerDisplayName.trim().slice(0, 1) || 'ت';

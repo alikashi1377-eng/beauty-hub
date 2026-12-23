@@ -24,6 +24,7 @@ import {
 import { toPersianDigits } from '../../utils/formatters';
 import { isBusinessPubliclyVisible } from '../../utils/panelBusinessLogic';
 import { hasValidIranianSheba } from '../../utils/clinicAffiliationLogic';
+import { sanitizeBusinessAvatarUrlPure } from '../../utils/businessResolution';
 import { GpuProgressBar } from '../ui/MotionPrimitives';
 
 export interface ProfileCompletionStep {
@@ -153,12 +154,25 @@ export function computeBusinessProfileCompletion(params: {
   const inactiveSpecialistsCount = allBizSpecialists.length - bizSpecialists.length;
   const openDays = (Array.isArray(business.workingHours) ? business.workingHours : []).filter((h) => h.isOpen);
 
-  // ۱. مشخصات پایه و نشانی دقیق (۲۰٪)
-  const hasBasicAndLocation = Boolean(
-    business.name?.trim() &&
-      business.address?.trim() &&
-      business.address.trim().length >= 4
+  // ۱. مشخصات پایه، عکس پروفایل کسب‌وکار و نشانی دقیق (۲۰٪)
+  const hasBusinessAvatar = Boolean(
+    sanitizeBusinessAvatarUrlPure(business.avatarUrl)
   );
+  const hasValidAddress = Boolean(
+    business.address?.trim() && business.address.trim().length >= 4
+  );
+  const hasBasicAndLocation = Boolean(
+    business.name?.trim() && hasValidAddress && hasBusinessAvatar
+  );
+  const basicLocationShortNote = !hasBasicAndLocation
+    ? !hasBusinessAvatar && !hasValidAddress
+      ? 'عکس پروفایل و نشانی ثبت نشده'
+      : !hasBusinessAvatar
+        ? 'عکس پروفایل کسب‌وکار ثبت نشده'
+        : !hasValidAddress
+          ? 'نشانی دقیق ثبت نشده'
+          : 'نام کسب‌وکار ثبت نشده'
+    : undefined;
 
   // ۲. تعریف خدمات قابل رزرو و تعرفه‌ها (۲۵٪)
   const hasServices = bizServices.length >= 1;
@@ -193,12 +207,15 @@ export function computeBusinessProfileCompletion(params: {
       stepNumber: 1,
       routePath: '/app/profile',
       title: 'مشخصات سالن، عکس پروفایل و نشانی دقیق',
-      cleanTitle: 'مشخصات و نشانی دقیق',
-      shortLabel: 'مشخصات و نشانی',
+      cleanTitle: 'مشخصات، عکس و نشانی',
+      shortLabel: 'مشخصات، عکس و نشانی',
       weightPercent: 20,
       completed: hasBasicAndLocation,
       href: '/app/profile?from=setup',
-      statusHint: 'نام مجموعه، نشانی دقیق و عکس پروفایل برای نمایش به مشتریان',
+      statusHint: !hasBusinessAvatar
+        ? 'برای نمایش به مشتریان، عکس واقعی یا لوگوی کسب‌وکار خود را بارگذاری کنید'
+        : 'نام مجموعه، نشانی دقیق و عکس پروفایل برای نمایش به مشتریان',
+      shortStatusNote: basicLocationShortNote,
     },
     {
       id: 'services',

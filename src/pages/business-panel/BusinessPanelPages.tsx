@@ -181,6 +181,10 @@ import {
   CheckoutItemPayload,
 } from '../../components/ui/EasyCheckoutModal';
 import { computeBusinessProfileCompletion } from '../../components/business/BusinessProfileCompletionWidget';
+import {
+  markBusinessOnboardingPassed,
+  sanitizeBusinessAvatarUrlPure,
+} from '../../utils/businessResolution';
 import { BusinessStoriesBar } from '../../components/business/BusinessStoriesBar';
 import {
   DEFAULT_STORY_COVER_URL,
@@ -639,6 +643,7 @@ const InPersonSettlementModal: React.FC<{
 export const BusinessDashboardPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
+    authUser,
     isLoadingInitialData,
     currentBusiness,
     affiliations,
@@ -722,6 +727,15 @@ export const BusinessDashboardPage: React.FC = () => {
   const trialInitAttemptedBizIdsRef = React.useRef<Set<string>>(new Set());
   const updateBusinessProfileRef = React.useRef(updateBusinessProfile);
   updateBusinessProfileRef.current = updateBusinessProfile;
+
+  useEffect(() => {
+    if (!currentBiz || currentBiz.isSampleShowcase) return;
+    markBusinessOnboardingPassed({
+      businessId: currentBiz.id,
+      slug: currentBiz.slug,
+      phone: currentBiz.ownerPhone || authUser?.phone,
+    });
+  }, [currentBiz?.id, currentBiz?.slug, currentBiz?.ownerPhone, currentBiz?.isSampleShowcase, authUser?.phone]);
 
   useEffect(() => {
     if (!readinessCacheKey || typeof window === 'undefined') return;
@@ -8961,7 +8975,9 @@ export const BusinessProfileEditPage: React.FC = () => {
   const [medicalLicenseNumber, setMedicalLicenseNumber] = useState(
     currentBiz?.medicalLicenseNumber ?? ''
   );
-  const [avatarUrl, setAvatarUrl] = useState(currentBiz?.avatarUrl ?? '');
+  const [avatarUrl, setAvatarUrl] = useState(
+    () => sanitizeBusinessAvatarUrlPure(currentBiz?.avatarUrl) ?? ''
+  );
   const [coverUrl, setCoverUrl] = useState(currentBiz?.coverUrl ?? '');
   const [targetGender, setTargetGender] = useState<'FEMALE' | 'MALE' | 'BOTH'>(
     currentBiz?.targetGender ?? 'FEMALE'
@@ -9130,7 +9146,7 @@ export const BusinessProfileEditPage: React.FC = () => {
     setBusinessType(currentBiz.type ?? BusinessType.WomenSalon);
     setSelectedCategorySlugs(getBusinessAllCategorySlugs(currentBiz));
     setMedicalLicenseNumber(currentBiz.medicalLicenseNumber ?? '');
-    setAvatarUrl(currentBiz.avatarUrl ?? '');
+    setAvatarUrl(sanitizeBusinessAvatarUrlPure(currentBiz.avatarUrl) ?? '');
     setCoverUrl(currentBiz.coverUrl ?? '');
     setTargetGender(currentBiz.targetGender ?? 'FEMALE');
     setInstagramHandle(currentBiz.instagramHandle ?? '');
@@ -9297,7 +9313,7 @@ export const BusinessProfileEditPage: React.FC = () => {
         businessType === BusinessType.BeautyClinic
           ? medicalLicenseNumber.trim() || undefined
           : undefined,
-      avatarUrl: avatarUrl || undefined,
+      avatarUrl: sanitizeBusinessAvatarUrlPure(avatarUrl),
       coverUrl: coverUrl || undefined,
       targetGender,
       instagramHandle: cleanedInsta,

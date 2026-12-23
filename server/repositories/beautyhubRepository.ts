@@ -5060,19 +5060,21 @@ function mergeBusinessRowWithExtra(
     type: resolvedType,
     workingHours: mergedWorkingHours,
     workingHoursConfigured:
-      extra.workingHoursConfigured === true
-        ? true
-        : extraWorkingHoursRaw.length > 0
+      extra.workingHoursConfigured === false
+        ? false
+        : extra.workingHoursConfigured === true
           ? true
-          : base.workingHoursConfigured === true
+          : extraWorkingHoursRaw.length > 0
             ? true
-            : extra.workingHoursConfigured === false
-              ? false
+            : base.workingHoursConfigured === true
+              ? true
               : base.approvalStatus === 'APPROVED' &&
                   String(base.address || '').trim().length > 0 &&
                   mergedWorkingHours.length > 0
                 ? true
                 : base.workingHoursConfigured,
+    onboardingPassed:
+      extra.onboardingPassed === true ? true : base.onboardingPassed,
     cancellationDeadlineHours: resolvedCancellationDeadlineHours,
     lateCancellationPenaltyPercent: resolvedLateCancellationPenaltyPercent,
     minAdvanceNoticeMinutes: resolvedMinAdvanceNoticeMinutes,
@@ -10668,7 +10670,7 @@ export async function onboardBusinessInDb(
   const businessName = (draft.businessName ?? '').trim();
   const city = (draft.city ?? 'اصفهان').trim();
   const address = (draft.address ?? '').trim();
-  if (!businessName || !city || !address) {
+  if (!businessName || !city) {
     throw new Error('INVALID_INPUT_PAYLOAD');
   }
 
@@ -10933,10 +10935,20 @@ export async function onboardBusinessInDb(
       .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
       .replace(/\D/g, '');
 
+    const rawDraftAvatar = String(draft.avatarUrl || '').trim();
+    const safeBusinessAvatarUrl =
+      rawDraftAvatar &&
+      !/timeto[_-]avatar[_-][fm][1-4]/i.test(rawDraftAvatar) &&
+      !/^timeto-[fm][1-4]$/i.test(rawDraftAvatar)
+        ? rawDraftAvatar
+        : undefined;
+    const resolvedWorkingHoursConfigured =
+      draft.workingHoursConfigured !== false;
+
     const extraMeta = {
       ownerName: ownerNameClean,
       ownerPhone: toPersianDigitsServer(normalizedPhone),
-      avatarUrl: draft.avatarUrl || undefined,
+      avatarUrl: safeBusinessAvatarUrl,
       coverUrl: draft.coverUrl || undefined,
       bankShebaNumber:
         cleanShebaDigits.length === 24 ? `IR${cleanShebaDigits}` : undefined,
@@ -10974,8 +10986,9 @@ export async function onboardBusinessInDb(
       extraSmsBalance: 0,
       smsSentCount: 0,
       isSampleShowcase: false,
-      workingHoursConfigured: true,
-      ...(hasCustomWorkingHours
+      onboardingPassed: true,
+      workingHoursConfigured: resolvedWorkingHoursConfigured,
+      ...(resolvedWorkingHoursConfigured && hasCustomWorkingHours
         ? {
             workingHours: draft.workingHours,
           }
@@ -11114,8 +11127,11 @@ export async function onboardBusinessInDb(
           : ownerNameClean,
       roleTitle: typeLabelMap[draft.businessType] || 'متخصص و مدیر مرکز',
     };
-    const staff =
-      draft.teamEnvironment === 'TEAM'
+    const shouldSkipDefaultOwnerSpecialist =
+      draft.staffStepSkipped === true && rawInternalStaff.length === 0;
+    const staff = shouldSkipDefaultOwnerSpecialist
+      ? []
+      : draft.teamEnvironment === 'TEAM'
         ? [
             ...(shouldIncludeOwner ? [ownerDefaultEntry] : []),
             ...rawInternalStaff,

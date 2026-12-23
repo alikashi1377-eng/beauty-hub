@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePrototypeData } from '../../context/PrototypeDataContext';
+import { saveOnboardingProgressToStorage } from '../../utils/businessOnboardingCatalog';
 import { BusinessType } from '../../types';
 import {
   isValidIranMobile,
@@ -96,6 +97,7 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
     loginWithPassword,
     resetPasswordWithOtp,
     completeUnifiedAuthSession,
+    updateOnboardingDraft,
     showToast,
   } = usePrototypeData();
 
@@ -1003,24 +1005,27 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
                   : [specialistSpecialty.categorySlug || 'hair-color'];
       const primarySlug = resolvedSlugs[0] || 'hair-color';
 
-      const registeredUser = await completeUnifiedAuthSession({
+      const resolvedBusinessType = isIndependentSpec
+        ? BusinessType.IndependentSpecialist
+        : salonType;
+      const resolvedOwnerFullName =
+        profileCheck.fullName ||
+        salonName.trim() ||
+        (isIndependentSpec ? 'متخصص زیبایی' : 'مدیر مجموعه');
+
+      await completeUnifiedAuthSession({
         phone: normalizedPhone,
         password: regPassword || loginPassword || suggestedPassword,
         firstName: firstName.trim() || salonName.trim(),
         lastName: lastName.trim(),
-        fullName:
-          profileCheck.fullName ||
-          salonName.trim() ||
-          (isIndependentSpec ? 'متخصص زیبایی' : 'مدیر مجموعه'),
+        fullName: resolvedOwnerFullName,
         gender: userGender,
         role: 'BUSINESS_OWNER',
-        // عکس پروفایل سالن‌دار/متخصص در گام اول پیشخوان (/app/profile) انتخاب می‌شود
+        // عکس پروفایل کسب‌وکار نباید از آواتار مشتری به ارث برسد و باید در مراحل تکمیل بارگذاری شود
         avatarUrl: undefined,
         salonInfo: {
           businessName: salonName.trim(),
-          businessType: isIndependentSpec
-            ? BusinessType.IndependentSpecialist
-            : salonType,
+          businessType: resolvedBusinessType,
           categorySlug: primarySlug,
           categorySlugs: resolvedSlugs,
           medicalLicenseNumber:
@@ -1042,7 +1047,33 @@ export const TimetoUnifiedAuthCard: React.FC<TimetoUnifiedAuthCardProps> = ({
           neighborhood: salonNeighborhood.trim(),
         },
       });
-      finishWithWelcomeRedirect('/app');
+      updateOnboardingDraft({
+        ownerName: resolvedOwnerFullName,
+        phone: normalizedPhone,
+        businessName: salonName.trim(),
+        businessType: resolvedBusinessType,
+        categorySlug: primarySlug,
+        categorySlugs: resolvedSlugs,
+        city: salonCity,
+        neighborhood: salonNeighborhood.trim(),
+        address: '',
+        avatarUrl: '',
+        coverUrl: '',
+        services: [],
+        staff: [],
+        workingHoursConfigured: false,
+        staffStepSkipped: false,
+        bankShebaNumber: '',
+        bankCardNumber: '',
+        bankAccountHolder: '',
+        teamEnvironment: isIndependentSpec ? 'SOLO' : 'TEAM',
+      });
+      saveOnboardingProgressToStorage({
+        phase: 'ONBOARDING',
+        wizardStage: 'WELCOME',
+        phone: normalizedPhone,
+      });
+      finishWithWelcomeRedirect('/business/onboarding');
     } finally {
       setIsSubmitting(false);
     }

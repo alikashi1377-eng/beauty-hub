@@ -388,4 +388,45 @@ test('pending invited affiliation and inactive specialist keep step 4 incomplete
   assert.match(inactiveStep?.shortStatusNote || '', /غیرفعال/);
 });
 
+test('missing business photo or inherited customer preset avatar keeps step 1 incomplete until real business photo is set', () => {
+  const withoutPhoto = computeBusinessProfileCompletion({
+    business: {
+      ...baseBusiness,
+      avatarUrl: '',
+      workingHoursConfigured: true,
+    },
+    services: [],
+    specialists: [],
+  });
+  const stepNoPhoto = withoutPhoto.steps.find((s) => s.id === 'basic_location');
+  assert.equal(stepNoPhoto?.completed, false);
+  assert.match(stepNoPhoto?.shortStatusNote || '', /عکس پروفایل/);
 
+  const withCustomerPresetAvatar = computeBusinessProfileCompletion({
+    business: {
+      ...baseBusiness,
+      avatarUrl: '/assets/timeto_avatar_f1_1796738948788.webp',
+      workingHoursConfigured: true,
+    },
+    services: [],
+    specialists: [],
+  });
+  const stepCustomerAvatar = withCustomerPresetAvatar.steps.find(
+    (s) => s.id === 'basic_location'
+  );
+  assert.equal(stepCustomerAvatar?.completed, false);
+  assert.match(stepCustomerAvatar?.shortStatusNote || '', /عکس پروفایل/);
+
+  const withRealPhoto = computeBusinessProfileCompletion({
+    business: {
+      ...baseBusiness,
+      avatarUrl: 'data:image/jpeg;base64,/9j/real-salon-logo',
+      workingHoursConfigured: true,
+    },
+    services: [],
+    specialists: [],
+  });
+  const stepRealPhoto = withRealPhoto.steps.find((s) => s.id === 'basic_location');
+  assert.equal(stepRealPhoto?.completed, true);
+  assert.equal(stepRealPhoto?.shortStatusNote, undefined);
+});

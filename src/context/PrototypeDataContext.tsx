@@ -197,8 +197,10 @@ import {
 import {
   doesBusinessBelongToUser,
   isBusinessOnboardingComplete,
+  markBusinessOnboardingPassed,
   resolveCurrentUserBusiness,
 } from '../utils/businessResolution';
+import { sanitizeBusinessAvatarUrl } from '../data/timetoAvatars';
 import {
   computeAppointmentReminderSchedule,
   findDueAppointmentReminders,
@@ -790,7 +792,9 @@ interface PrototypeDataContextValue {
   setActivePlanId: (planId: string) => void;
   onboardingDraft: OnboardingDraft;
   updateOnboardingDraft: (patch: Partial<OnboardingDraft>) => void;
-  submitBusinessOnboarding: () => Promise<boolean>;
+  submitBusinessOnboarding: (
+    overridePatch?: Partial<OnboardingDraft>
+  ) => Promise<boolean>;
   bookingDraft: BookingDraft;
   updateBookingDraft: (patch: Partial<BookingDraft>) => void;
   completeSimulatedBooking: (
@@ -1353,6 +1357,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         const rawMerged: BusinessItem = {
           ...b,
           ...safeOv,
+          avatarUrl: sanitizeBusinessAvatarUrl(
+            safeOv.avatarUrl !== undefined ? safeOv.avatarUrl : b.avatarUrl
+          ),
+          onboardingPassed:
+            safeOv.onboardingPassed === true || b.onboardingPassed === true
+              ? true
+              : b.onboardingPassed,
           categorySlug: mergedCategoryNorm.primaryCategorySlug,
           categorySlugs: mergedCategoryNorm.categorySlugs,
           medicalLicenseNumber:
@@ -1395,8 +1406,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                 : undefined,
           name: safeMergedName || 'سالن زیبایی',
           city: safeOv.city || b.city || 'اصفهان',
-          neighborhood: safeOv.neighborhood || b.neighborhood || 'چهارباغ بالا',
-          address: safeMergedAddress || 'اصفهان',
+          neighborhood: safeOv.neighborhood || b.neighborhood || '',
+          address: safeMergedAddress || '',
           ownerName: safeOv.ownerName || b.ownerName,
           ownerPhone: safeOv.ownerPhone || b.ownerPhone || b.phoneDisplay,
           shortDescription:
@@ -4782,7 +4793,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           visualTheme: 'violet',
           featured: false,
           isSampleShowcase: false,
-          avatarUrl: payload.avatarUrl,
+          avatarUrl: sanitizeBusinessAvatarUrl(payload.avatarUrl),
           businessReferralCode: generateBusinessReferralCode(payload.phone || newBizId),
           referralCode: refMatch?.valid
             ? refMatch.owner?.code
@@ -4870,7 +4881,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             reviewCount: 0,
             specialties: normalizedCategorySlugs,
             bio: '',
-            avatarUrl: payload.avatarUrl,
+            avatarUrl: sanitizeBusinessAvatarUrl(payload.avatarUrl),
             isIndependent: true,
             isActive: true,
             linkedSpecialistBusinessId: newBizId,
@@ -12478,52 +12489,64 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     return true;
   };
 
-  const submitBusinessOnboarding = async (): Promise<boolean> => {
-    if (onboardingDraft.selectedPlanId) {
-      setActivePlanId(onboardingDraft.selectedPlanId);
+  const submitBusinessOnboarding = async (
+    overridePatch?: Partial<OnboardingDraft>
+  ): Promise<boolean> => {
+    const mergedDraft: OnboardingDraft = overridePatch
+      ? { ...onboardingDraft, ...overridePatch }
+      : onboardingDraft;
+    if (overridePatch) {
+      setOnboardingDraft(mergedDraft);
+    }
+    if (mergedDraft.selectedPlanId) {
+      setActivePlanId(mergedDraft.selectedPlanId);
     }
 
     const chosenPlan =
-      plans.find((p) => p.id === onboardingDraft.selectedPlanId) ?? plans[0];
+      plans.find((p) => p.id === mergedDraft.selectedPlanId) ?? plans[0];
     const isFreePlan =
-      !onboardingDraft.selectedPlanId ||
-      onboardingDraft.selectedPlanId === 'plan-free' ||
-      onboardingDraft.selectedPlanId === 'plan-free-start';
+      !mergedDraft.selectedPlanId ||
+      mergedDraft.selectedPlanId === 'plan-free' ||
+      mergedDraft.selectedPlanId === 'plan-free-start';
 
     const fallbackBiz =
       currentBusiness && !currentBusiness.isSampleShowcase
         ? currentBusiness
         : null;
+    const isHoursConfigured = mergedDraft.workingHoursConfigured !== false;
+    const safeDraftAvatarUrl = sanitizeBusinessAvatarUrl(
+      mergedDraft.avatarUrl || fallbackBiz?.avatarUrl
+    );
     const effectiveOnboardingDraft: OnboardingDraft = {
-      ...onboardingDraft,
+      ...mergedDraft,
+      avatarUrl: safeDraftAvatarUrl || '',
       businessName:
-        onboardingDraft.businessName?.trim() ||
+        mergedDraft.businessName?.trim() ||
         fallbackBiz?.name?.trim() ||
         'سالن زیبایی جدید',
       ownerName:
-        onboardingDraft.ownerName?.trim() ||
+        mergedDraft.ownerName?.trim() ||
         fallbackBiz?.ownerName?.trim() ||
         authUser?.fullName?.trim() ||
         'مدیر سالن',
       phone:
-        onboardingDraft.phone?.trim() ||
+        mergedDraft.phone?.trim() ||
         fallbackBiz?.ownerPhone?.trim() ||
         authUser?.phone?.trim() ||
         '09131234567',
       city:
-        onboardingDraft.city?.trim() ||
+        mergedDraft.city?.trim() ||
         fallbackBiz?.city?.trim() ||
         authUser?.defaultCity?.trim() ||
         'اصفهان',
       address:
-        onboardingDraft.address?.trim() ||
-        fallbackBiz?.address?.trim() ||
-        'اصفهان، مرکز شهر',
-      slug: onboardingDraft.slug?.trim() || fallbackBiz?.slug || '',
+        mergedDraft.address?.trim() || fallbackBiz?.address?.trim() || '',
+      slug: mergedDraft.slug?.trim() || fallbackBiz?.slug || '',
+      workingHoursConfigured: isHoursConfigured,
       workingHours:
-        Array.isArray(onboardingDraft.workingHours) &&
-        onboardingDraft.workingHours.length > 0
-          ? onboardingDraft.workingHours
+        Array.isArray(mergedDraft.workingHours) &&
+        mergedDraft.workingHours.length > 0
+          ? mergedDraft.workingHours
           : fallbackBiz?.workingHours && fallbackBiz.workingHours.length > 0
             ? fallbackBiz.workingHours
             : INITIAL_ONBOARDING_DRAFT.workingHours,
@@ -12535,13 +12558,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       extraAddress?: string,
       extraName?: string
     ) => {
+      markBusinessOnboardingPassed({
+        businessId: bizIdKey,
+        slug: bizSlugKey,
+        phone: effectiveOnboardingDraft.phone,
+      });
       try {
         const overridesRaw =
           window.localStorage.getItem('timeto_biz_overrides_v2') || '{}';
         const overrides = JSON.parse(overridesRaw);
         const ovPatch: Partial<BusinessItem> = {
-          workingHoursConfigured: true,
-          ...(Array.isArray(effectiveOnboardingDraft.workingHours) &&
+          onboardingPassed: true,
+          workingHoursConfigured: isHoursConfigured,
+          ...(isHoursConfigured &&
+          Array.isArray(effectiveOnboardingDraft.workingHours) &&
           effectiveOnboardingDraft.workingHours.length > 0
             ? { workingHours: effectiveOnboardingDraft.workingHours }
             : {}),
@@ -12549,6 +12579,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             ? { address: extraAddress.trim() }
             : {}),
           ...(extraName && extraName.trim() ? { name: extraName.trim() } : {}),
+          ...(safeDraftAvatarUrl ? { avatarUrl: safeDraftAvatarUrl } : {}),
         };
         if (bizIdKey) {
           overrides[bizIdKey] = { ...(overrides[bizIdKey] || {}), ...ovPatch };
@@ -12568,6 +12599,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (
+        !isHoursConfigured ||
         !Array.isArray(effectiveOnboardingDraft.workingHours) ||
         effectiveOnboardingDraft.workingHours.length === 0
       ) {
@@ -12633,7 +12665,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           b.id === res.businessId || (res.slug && b.slug === res.slug)
             ? {
                 ...b,
-                workingHoursConfigured: true,
+                onboardingPassed: true,
+                workingHoursConfigured: isHoursConfigured,
+                avatarUrl: sanitizeBusinessAvatarUrl(
+                  b.avatarUrl || safeDraftAvatarUrl
+                ),
                 address: b.address?.trim()
                   ? b.address
                   : effectiveOnboardingDraft.address,
@@ -12713,7 +12749,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   ? SubscriptionStatus.Trial
                   : SubscriptionStatus.Active,
                 workingHours: effectiveOnboardingDraft.workingHours,
-                workingHoursConfigured: true,
+                workingHoursConfigured: isHoursConfigured,
+                onboardingPassed: true,
+                avatarUrl: safeDraftAvatarUrl,
                 visualTheme: fallbackBiz?.visualTheme ?? 'violet',
                 featured: fallbackBiz?.featured ?? false,
                 isSampleShowcase: false,
@@ -12839,7 +12877,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               address: effectiveOnboardingDraft.address,
               shortDescription: effectiveOnboardingDraft.shortDescription,
               workingHours: effectiveOnboardingDraft.workingHours,
-              workingHoursConfigured: true,
+              workingHoursConfigured: isHoursConfigured,
               depositPercent: effectiveOnboardingDraft.depositPercent,
               cancellationDeadlineHours:
                 effectiveOnboardingDraft.cancellationDeadlineHours,
@@ -12882,25 +12920,25 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const newBizId = targetExistingBiz?.id || `biz-onb-${Date.now()}`;
     const minServicePrice =
-      onboardingDraft.services.length > 0
-        ? Math.min(...onboardingDraft.services.map((s) => s.priceToman))
+      mergedDraft.services.length > 0
+        ? Math.min(...mergedDraft.services.map((s) => s.priceToman))
         : 450000;
 
     const cleanSlug =
-      onboardingDraft.slug?.trim().toLowerCase().replace(/[^a-z0-9-]/g, '') ||
+      mergedDraft.slug?.trim().toLowerCase().replace(/[^a-z0-9-]/g, '') ||
       targetExistingBiz?.slug ||
       `salon-${Math.floor(100 + Math.random() * 899)}`;
 
     const effectiveDepositPercent =
-      typeof onboardingDraft.depositPercent === 'number'
-        ? onboardingDraft.depositPercent
+      typeof mergedDraft.depositPercent === 'number'
+        ? mergedDraft.depositPercent
         : targetExistingBiz?.depositPercent ?? 20;
 
     const cleanDraftShebaDigits = toEnglishDigitsClient(
-      onboardingDraft.bankShebaNumber || ''
+      mergedDraft.bankShebaNumber || ''
     ).replace(/\D/g, '');
     const cleanDraftCardDigits = toEnglishDigitsClient(
-      onboardingDraft.bankCardNumber || ''
+      mergedDraft.bankCardNumber || ''
     ).replace(/\D/g, '');
     const normalizedDraftSheba =
       cleanDraftShebaDigits.length === 24
@@ -12911,7 +12949,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         ? cleanDraftCardDigits
         : targetExistingBiz?.bankCardNumber;
     const normalizedDraftHolder =
-      (onboardingDraft.bankAccountHolder || '').trim() ||
+      (mergedDraft.bankAccountHolder || '').trim() ||
       targetExistingBiz?.bankAccountHolder;
 
     const newBiz: BusinessItem = {
@@ -12919,44 +12957,44 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       id: newBizId,
       slug: cleanSlug,
       name:
-        onboardingDraft.businessName?.trim() ||
+        mergedDraft.businessName?.trim() ||
         targetExistingBiz?.name ||
         'سالن زیبایی جدید',
-      type: onboardingDraft.businessType || targetExistingBiz?.type || BusinessType.WomenSalon,
+      type: mergedDraft.businessType || targetExistingBiz?.type || BusinessType.WomenSalon,
       typeLabel:
-        onboardingDraft.businessType === BusinessType.MenBarbershop
+        mergedDraft.businessType === BusinessType.MenBarbershop
           ? 'آرایشگاه مردانه'
-          : onboardingDraft.businessType === BusinessType.IndependentSpecialist
+          : mergedDraft.businessType === BusinessType.IndependentSpecialist
             ? 'متخصص مستقل زیبایی'
-            : onboardingDraft.businessType === BusinessType.BeautyClinic
+            : mergedDraft.businessType === BusinessType.BeautyClinic
               ? 'کلینیک زیبایی و لیزر'
               : 'سالن زیبایی زنانه',
       categorySlug:
-        onboardingDraft.categorySlug ||
+        mergedDraft.categorySlug ||
         targetExistingBiz?.categorySlug ||
         'hair-color',
       categorySlugs: Array.from(
         new Set([
-          onboardingDraft.categorySlug ||
+          mergedDraft.categorySlug ||
             targetExistingBiz?.categorySlug ||
             'hair-color',
-          ...(onboardingDraft.categorySlugs || []),
+          ...(mergedDraft.categorySlugs || []),
           ...(targetExistingBiz?.categorySlugs || []),
-          ...onboardingDraft.services
+          ...mergedDraft.services
             .map((s) => s.categorySlug)
             .filter((slug): slug is string => Boolean(slug && slug.trim())),
         ])
       ),
-      city: onboardingDraft.city || targetExistingBiz?.city || 'اصفهان',
+      city: mergedDraft.city || targetExistingBiz?.city || 'اصفهان',
       neighborhood:
-        onboardingDraft.neighborhood || targetExistingBiz?.neighborhood || 'چهارباغ بالا',
-      address: onboardingDraft.address || targetExistingBiz?.address || 'اصفهان',
+        mergedDraft.neighborhood || targetExistingBiz?.neighborhood || '',
+      address: mergedDraft.address || targetExistingBiz?.address || '',
       phoneDisplay:
-        onboardingDraft.phone || targetExistingBiz?.phoneDisplay || '09131234567',
+        mergedDraft.phone || targetExistingBiz?.phoneDisplay || '09131234567',
       ownerName:
-        onboardingDraft.ownerName || targetExistingBiz?.ownerName || 'مدیر سالن',
+        mergedDraft.ownerName || targetExistingBiz?.ownerName || 'مدیر سالن',
       ownerPhone:
-        onboardingDraft.phone || targetExistingBiz?.ownerPhone || '09131234567',
+        mergedDraft.phone || targetExistingBiz?.ownerPhone || '09131234567',
       createdAtJalali:
         targetExistingBiz?.createdAtJalali ||
         getUpcomingJalaliDays(1)[0]?.dateJalali ||
@@ -12965,11 +13003,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       reviewCount: targetExistingBiz?.reviewCount ?? 0,
       startingPriceToman: minServicePrice,
       shortDescription:
-        onboardingDraft.shortDescription ||
+        mergedDraft.shortDescription ||
         targetExistingBiz?.shortDescription ||
         'مرکز تخصصی زیبایی و مراقبت با نوبت‌دهی آنلاین در تایم تو.',
       aboutText:
-        onboardingDraft.shortDescription ||
+        mergedDraft.shortDescription ||
         targetExistingBiz?.aboutText ||
         'پذیرش منظم آنلاین با کادر مجرب و رعایت کامل استانداردهای بهداشتی.',
       verifiedBadge: targetExistingBiz?.verifiedBadge ?? false,
@@ -12989,10 +13027,10 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       businessReferralCode:
         targetExistingBiz?.businessReferralCode ||
         generateBusinessReferralCode(
-          onboardingDraft.phone || targetExistingBiz?.ownerPhone || newBizId
+          mergedDraft.phone || targetExistingBiz?.ownerPhone || newBizId
         ),
       referralCode:
-        onboardingDraft.referralCode || targetExistingBiz?.referralCode,
+        mergedDraft.referralCode || targetExistingBiz?.referralCode,
       referredByCode: targetExistingBiz?.referredByCode,
       referredByName: targetExistingBiz?.referredByName,
       referredByType: targetExistingBiz?.referredByType,
@@ -13002,38 +13040,39 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         targetExistingBiz?.referralDiscountRedeemed ?? false,
       extraSmsBalance: targetExistingBiz?.extraSmsBalance ?? 0,
       smsSentCount: targetExistingBiz?.smsSentCount ?? 0,
-      workingHours: onboardingDraft.workingHours,
-      workingHoursConfigured: true,
+      workingHours: effectiveOnboardingDraft.workingHours,
+      workingHoursConfigured: isHoursConfigured,
+      onboardingPassed: true,
       depositEnabled: effectiveDepositPercent > 0,
       depositPercent: effectiveDepositPercent,
       cancellationDeadlineHours:
-        onboardingDraft.cancellationDeadlineHours ??
+        mergedDraft.cancellationDeadlineHours ??
         targetExistingBiz?.cancellationDeadlineHours ??
         24,
       lateCancellationPenaltyPercent:
-        onboardingDraft.lateCancellationPenaltyPercent ??
+        mergedDraft.lateCancellationPenaltyPercent ??
         targetExistingBiz?.lateCancellationPenaltyPercent ??
         30,
       minAdvanceNoticeMinutes:
-        onboardingDraft.minAdvanceNoticeMinutes ??
+        mergedDraft.minAdvanceNoticeMinutes ??
         targetExistingBiz?.minAdvanceNoticeMinutes ??
         60,
       maxFutureBookingDays:
-        onboardingDraft.maxFutureBookingDays ??
+        mergedDraft.maxFutureBookingDays ??
         targetExistingBiz?.maxFutureBookingDays ??
         30,
       workshopsAddonUnlocked:
-        Boolean(onboardingDraft.enableWorkshopBooking) ||
+        Boolean(mergedDraft.enableWorkshopBooking) ||
         Boolean(targetExistingBiz?.workshopsAddonUnlocked),
       visualTheme: targetExistingBiz?.visualTheme ?? 'violet',
       featured: targetExistingBiz?.featured ?? false,
       isSampleShowcase: false,
       instagramHandle:
-        onboardingDraft.instagramHandle || targetExistingBiz?.instagramHandle,
-      mapLat: onboardingDraft.mapLat ?? targetExistingBiz?.mapLat,
-      mapLng: onboardingDraft.mapLng ?? targetExistingBiz?.mapLng,
-      avatarUrl: onboardingDraft.avatarUrl || targetExistingBiz?.avatarUrl,
-      coverUrl: onboardingDraft.coverUrl || targetExistingBiz?.coverUrl,
+        mergedDraft.instagramHandle || targetExistingBiz?.instagramHandle,
+      mapLat: mergedDraft.mapLat ?? targetExistingBiz?.mapLat,
+      mapLng: mergedDraft.mapLng ?? targetExistingBiz?.mapLng,
+      avatarUrl: safeDraftAvatarUrl,
+      coverUrl: mergedDraft.coverUrl || targetExistingBiz?.coverUrl,
       bankShebaNumber: normalizedDraftSheba,
       bankCardNumber: normalizedDraftCard,
       bankAccountHolder: normalizedDraftHolder,
@@ -13063,8 +13102,8 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       newBiz.name
     );
 
-    if (onboardingDraft.services.length > 0) {
-      for (const draftSrv of onboardingDraft.services) {
+    if (mergedDraft.services.length > 0) {
+      for (const draftSrv of mergedDraft.services) {
         addService({
           businessId: newBizId,
           categorySlug:
@@ -13089,29 +13128,32 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     }
 
-    const rawInternalDrafts = (onboardingDraft.staff || []).filter(
+    const rawInternalDrafts = (mergedDraft.staff || []).filter(
       (stf) =>
         stf &&
         stf.staffKind !== 'AFFILIATED_INVITE' &&
         stf.fullName.trim().length > 0
     );
     const shouldIncludeOwnerInTeam =
-      onboardingDraft.teamEnvironment !== 'TEAM' ||
-      onboardingDraft.includeOwnerAsSpecialist !== false ||
+      mergedDraft.teamEnvironment !== 'TEAM' ||
+      mergedDraft.includeOwnerAsSpecialist !== false ||
       rawInternalDrafts.length === 0;
     const ownerStaffName =
-      onboardingDraft.businessType === BusinessType.IndependentSpecialist
+      mergedDraft.businessType === BusinessType.IndependentSpecialist
         ? newBiz.name
         : newBiz.ownerName || newBiz.name;
     const ownerRoleTitle = newBiz.typeLabel || 'متخصص و مدیر مرکز';
 
+    const shouldSkipDefaultOwnerStaff =
+      mergedDraft.staffStepSkipped === true && rawInternalDrafts.length === 0;
     const internalStaffToPersist: Array<{
       fullName: string;
       roleTitle: string;
       specialtySlugs?: string[];
       isOwner?: boolean;
-    }> =
-      onboardingDraft.teamEnvironment === 'TEAM'
+    }> = shouldSkipDefaultOwnerStaff
+      ? []
+      : mergedDraft.teamEnvironment === 'TEAM'
         ? [
             ...(shouldIncludeOwnerInTeam
               ? [

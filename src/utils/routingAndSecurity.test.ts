@@ -5,8 +5,12 @@ import {
   mapLegacyCategorySlugToMinimalCat,
 } from './customerPortalLogic.ts';
 import {
+  hasPassedBusinessOnboarding,
   isBusinessOnboardingComplete,
+  markBusinessOnboardingPassed,
+  registerCustomerPresetAvatarUrls,
   resolveCustomerProfileBusinessAction,
+  sanitizeBusinessAvatarUrlPure,
 } from './businessResolution.ts';
 import { resolveHomeLandingRedirect } from './landingRedirectLogic.ts';
 import {
@@ -152,6 +156,59 @@ describe('Business Panel Isolation & Onboarding Completion Guard', () => {
       isLoadingInitialData: false,
     });
     assert.equal(dest, '/app');
+  });
+
+  it('rejects inherited customer preset avatars and keeps real business photos intact', () => {
+    const fakeInlinePreset = 'data:image/webp;base64,CUSTOMER_PRESET_F1_TEST';
+    registerCustomerPresetAvatarUrls([fakeInlinePreset]);
+
+    assert.equal(sanitizeBusinessAvatarUrlPure('timeto-f1'), undefined);
+    assert.equal(
+      sanitizeBusinessAvatarUrlPure('/assets/timeto_avatar_m3_1796739158681.webp'),
+      undefined
+    );
+    assert.equal(sanitizeBusinessAvatarUrlPure(fakeInlinePreset), undefined);
+    assert.equal(
+      sanitizeBusinessAvatarUrlPure('https://cdn.timeto24.ir/salons/sara-logo.webp'),
+      'https://cdn.timeto24.ir/salons/sara-logo.webp'
+    );
+    assert.equal(
+      sanitizeBusinessAvatarUrlPure('data:image/jpeg;base64,/9j/custom-salon-photo'),
+      'data:image/jpeg;base64,/9j/custom-salon-photo'
+    );
+  });
+
+  it('marks onboarding as passed once completed or skipped to dashboard so onboarding never re-triggers', () => {
+    const map = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+
+    // Brand-new business has NOT passed onboarding yet
+    assert.equal(hasPassedBusinessOnboarding(realIncompleteBiz, mockStorage), false);
+
+    // Passing onboarding with some remaining items sets passed marker
+    markBusinessOnboardingPassed(
+      {
+        businessId: realIncompleteBiz.id,
+        slug: realIncompleteBiz.slug,
+        phone: realIncompleteBiz.ownerPhone,
+      },
+      mockStorage
+    );
+    assert.equal(hasPassedBusinessOnboarding(realIncompleteBiz, mockStorage), true);
+
+    // Server-persisted onboardingPassed flag also prevents re-triggering on fresh device/PWA
+    assert.equal(
+      hasPassedBusinessOnboarding(
+        { ...realIncompleteBiz, onboardingPassed: true },
+        { getItem: () => null }
+      ),
+      true
+    );
   });
 });
 

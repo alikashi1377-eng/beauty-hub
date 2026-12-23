@@ -13,6 +13,127 @@ function cleanDigits(raw?: string | null): string {
   return toEnglishDigitsClient(String(raw || '')).replace(/\D/g, '');
 }
 
+export const BUSINESS_ONBOARDING_PASSED_STORAGE_KEY =
+  'timeto_business_onboarding_passed_v1';
+
+const registeredCustomerPresetAvatarUrls = new Set<string>();
+
+export function registerCustomerPresetAvatarUrls(
+  urls: ReadonlyArray<string | null | undefined>
+): void {
+  for (const raw of urls) {
+    const clean = String(raw || '').trim();
+    if (clean) {
+      registeredCustomerPresetAvatarUrls.add(clean);
+    }
+  }
+}
+
+/**
+ * تشخیص اینکه آیا آدرس تصویر متعلق به آواتارهای کارتونی/پیش‌فرض بخش مشتری است یا خیر.
+ * کسب‌وکارها هرگز نباید آواتار پیش‌فرض مشتری را به عنوان عکس پروفایل سالن/کلینیک به ارث ببرند.
+ */
+export function isCustomerPresetAvatarUrlPure(
+  avatarUrl?: string | null,
+  extraKnownPresetUrls?: ReadonlyArray<string>
+): boolean {
+  const clean = String(avatarUrl || '').trim();
+  if (!clean) return false;
+  if (registeredCustomerPresetAvatarUrls.has(clean)) {
+    return true;
+  }
+  if (extraKnownPresetUrls?.some((u) => String(u || '').trim() === clean)) {
+    return true;
+  }
+  if (
+    /timeto[_-]avatar[_-][fm][1-4]/i.test(clean) ||
+    /^timeto-[fm][1-4]$/i.test(clean)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * پاک‌سازی عکس پروفایل کسب‌وکار: اگر خالی باشد یا آواتار پیش‌فرض مشتری باشد undefined برمی‌گرداند.
+ */
+export function sanitizeBusinessAvatarUrlPure(
+  avatarUrl?: string | null,
+  extraKnownPresetUrls?: ReadonlyArray<string>
+): string | undefined {
+  const clean = String(avatarUrl || '').trim();
+  if (!clean) return undefined;
+  if (isCustomerPresetAvatarUrlPure(clean, extraKnownPresetUrls)) {
+    return undefined;
+  }
+  return clean;
+}
+
+function buildOnboardingPassedKeys(identifiers: {
+  businessId?: string | null;
+  slug?: string | null;
+  phone?: string | null;
+}): string[] {
+  const keys: string[] = [];
+  const bid = String(identifiers.businessId || '').trim();
+  if (bid) keys.push(`id:${bid}`);
+  const slug = String(identifiers.slug || '').trim().toLowerCase();
+  if (slug) keys.push(`slug:${slug}`);
+  const phone = cleanDigits(identifiers.phone);
+  if (phone) keys.push(`phone:${phone}`);
+  return keys;
+}
+
+export function markBusinessOnboardingPassed(
+  identifiers: {
+    businessId?: string | null;
+    slug?: string | null;
+    phone?: string | null;
+  },
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null
+): void {
+  const keys = buildOnboardingPassedKeys(identifiers);
+  if (keys.length === 0) return;
+  try {
+    const store =
+      storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return;
+    const raw = store.getItem(BUSINESS_ONBOARDING_PASSED_STORAGE_KEY);
+    const existing: string[] = raw ? JSON.parse(raw) : [];
+    const merged = Array.from(new Set([...(Array.isArray(existing) ? existing : []), ...keys]));
+    store.setItem(
+      BUSINESS_ONBOARDING_PASSED_STORAGE_KEY,
+      JSON.stringify(merged)
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasLocalBusinessOnboardingPassed(
+  identifiers: {
+    businessId?: string | null;
+    slug?: string | null;
+    phone?: string | null;
+  },
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  const keys = buildOnboardingPassedKeys(identifiers);
+  if (keys.length === 0) return false;
+  try {
+    const store =
+      storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return false;
+    const raw = store.getItem(BUSINESS_ONBOARDING_PASSED_STORAGE_KEY);
+    if (!raw) return false;
+    const list: unknown = JSON.parse(raw);
+    if (!Array.isArray(list)) return false;
+    return keys.some((k) => list.includes(k));
+  } catch {
+    return false;
+  }
+}
+
 export function isSampleBusiness(
   b: Pick<BusinessItem, 'id' | 'isSampleShowcase'>
 ): boolean {
@@ -31,6 +152,7 @@ export function isBusinessOnboardingComplete(
         | 'workingHours'
         | 'contractAccepted'
         | 'approvalStatus'
+        | 'onboardingPassed'
       >
     | null
     | undefined
@@ -53,6 +175,45 @@ export function isBusinessOnboardingComplete(
       business.approvalStatus === 'APPROVED' &&
       hasSavedWorkingHours);
   return hasName && hasAddress && hasHours;
+}
+
+/**
+ * آیا صاحب کسب‌وکار مراحل راه‌اندازی اولیه (/business/onboarding) را قبلاً گذرانده است؟
+ * اگر کاربر یک‌بار مراحل را تکمیل کرده یا با برخی موارد ناقص وارد پیشخوان شده باشد،
+ * دیگر نباید مجدداً به صفحه مراحل راه‌اندازی هدایت شود و مستقیم وارد پیشخوان می‌شود.
+ */
+export function hasPassedBusinessOnboarding(
+  business:
+    | Pick<
+        BusinessItem,
+        | 'id'
+        | 'slug'
+        | 'ownerPhone'
+        | 'phoneDisplay'
+        | 'isSampleShowcase'
+        | 'name'
+        | 'address'
+        | 'workingHoursConfigured'
+        | 'workingHours'
+        | 'contractAccepted'
+        | 'approvalStatus'
+        | 'onboardingPassed'
+      >
+    | null
+    | undefined,
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  if (!business || isSampleBusiness(business)) return false;
+  if (business.onboardingPassed === true) return true;
+  if (isBusinessOnboardingComplete(business)) return true;
+  return hasLocalBusinessOnboardingPassed(
+    {
+      businessId: business.id,
+      slug: business.slug,
+      phone: business.ownerPhone || business.phoneDisplay,
+    },
+    storage
+  );
 }
 
 export function doesBusinessBelongToUser(

@@ -5,8 +5,8 @@ import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
 import {
   ArrowLeft,
-  BookOpen,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Gift,
@@ -20,12 +20,13 @@ import { usePrototypeData } from '../../context/PrototypeDataContext';
 import { TimetoLogo } from '../../components/ui/TimetoLogo';
 import {
   isAutoPreviewDemoUser,
+  isBusinessAccountUser,
   isExplicitLandingBypass,
   resolveHomeLandingRedirect,
 } from '../../utils/landingRedirectLogic';
 import {
   doesBusinessBelongToUser,
-  isBusinessOnboardingComplete,
+  hasPassedBusinessOnboarding,
 } from '../../utils/businessResolution';
 import { getSavedSessionToken } from '../../services/apiClient';
 import {
@@ -45,11 +46,8 @@ import {
   BlogLoopGrid,
   BlogLoopLayoutMode,
 } from '../../components/public/BlogLoopGrid';
-import {
-  BookingFlowDualShowcase,
-  HeroPlatformShowcase,
-} from '../../components/public/IntroMotionShowcases';
-import bookingCalendar3DIcon from '../../assets/images/timeto_booking_calendar_96.webp';
+import { BookingFlowDualShowcase } from '../../components/public/IntroMotionShowcases';
+import homeHeroSalonImg from '../../assets/images/for_business_hero_1798031383281.jpg';
 import reviewZahraPhoto from '../../assets/images/review_zahra_featured_1797702729892.jpg';
 import reviewMohsenAvatar from '../../assets/images/review_mohsen_avatar_1797702729743.jpg';
 import reviewSaraAvatar from '../../assets/images/review_sara_avatar_1797702729829.jpg';
@@ -314,20 +312,27 @@ export const HomePage: React.FC = () => {
   const kpiRef = useRef<HTMLDivElement | null>(null);
 
   const ownedBusinessIsCompleted =
-    isBusinessOnboardingComplete(currentBusiness) ||
+    hasPassedBusinessOnboarding(currentBusiness) ||
     (Boolean(authUser) &&
       businesses.some(
         (b) =>
           doesBusinessBelongToUser(b, authUser!) &&
-          isBusinessOnboardingComplete(b)
+          hasPassedBusinessOnboarding(b)
       ));
+
+  const isKnownBusinessSession = isBusinessAccountUser(
+    authUser,
+    ownedBusinessId
+  );
 
   const redirectTarget = resolveHomeLandingRedirect({
     pathname: location.pathname,
     search: location.search,
     authUser,
     ownedBusinessId,
-    isLoadingInitialData: isLoadingInitialData || isBusinessWorkspaceLoading,
+    isLoadingInitialData: isKnownBusinessSession
+      ? false
+      : isLoadingInitialData || isBusinessWorkspaceLoading,
     ownedBusinessIsCompleted:
       isLoadingInitialData || isBusinessWorkspaceLoading
         ? null
@@ -349,7 +354,7 @@ export const HomePage: React.FC = () => {
   const hasPendingSessionRestore = Boolean(
     isRootPath &&
       !wantsExplicitLanding &&
-      isLoadingInitialData &&
+      (isLoadingInitialData || isBusinessWorkspaceLoading) &&
       ((authUser && !isAutoPreviewDemoUser(authUser)) ||
         getSavedSessionToken())
   );
@@ -400,66 +405,46 @@ export const HomePage: React.FC = () => {
         );
       }
 
-      const heroShowcase = container.querySelector('[data-gsap="hero-showcase"]');
-      if (heroShowcase) {
+      const heroMedia = container.querySelector('[data-gsap="hero-media"]');
+      if (heroMedia) {
         gsap.fromTo(
-          heroShowcase,
-          { y: 28, opacity: 0 },
+          heroMedia,
+          { scale: 0.985, opacity: 0 },
           {
-            y: 0,
+            scale: 1,
             opacity: 1,
             duration: 0.8,
-            delay: 0.16,
+            delay: 0.12,
             ease: 'power3.out',
             clearProps: 'opacity,transform',
           }
         );
       }
 
-      // Desktop-only subtle parallax scrub on phone mockups
+      // Desktop-only subtle parallax scrub on hero photo & booking mockups
       const mm = gsap.matchMedia();
       mm.add('(min-width: 768px)', () => {
-        const rightPhone = container.querySelector('[data-gsap="hero-phone-right"]');
-        const leftPhone = container.querySelector('[data-gsap="hero-phone-left"]');
-        const centerPhone = container.querySelector('[data-gsap="hero-phone-center"]');
+        const heroImg = container.querySelector('[data-gsap="hero-img"]');
+        const heroSection = container.querySelector('[data-gsap="hero-section"]');
         const dualFront = container.querySelector('[data-gsap="dual-phone-front"]');
         const dualSide = container.querySelector('[data-gsap="dual-phone-side"]');
 
-        if (rightPhone && heroShowcase) {
-          gsap.to(rightPhone, {
-            y: -18,
-            ease: 'none',
-            scrollTrigger: {
-              trigger: heroShowcase,
-              start: 'top bottom',
-              end: 'bottom top',
-              scrub: 1.0,
-            },
-          });
-        }
-        if (leftPhone && heroShowcase) {
-          gsap.to(leftPhone, {
-            y: -26,
-            ease: 'none',
-            scrollTrigger: {
-              trigger: heroShowcase,
-              start: 'top bottom',
-              end: 'bottom top',
-              scrub: 1.0,
-            },
-          });
-        }
-        if (centerPhone && heroShowcase) {
-          gsap.to(centerPhone, {
-            y: -10,
-            ease: 'none',
-            scrollTrigger: {
-              trigger: heroShowcase,
-              start: 'top bottom',
-              end: 'bottom top',
-              scrub: 1.0,
-            },
-          });
+        if (heroImg && heroSection) {
+          gsap.fromTo(
+            heroImg,
+            { yPercent: -3, scale: 1.05 },
+            {
+              yPercent: 4,
+              scale: 1.05,
+              ease: 'none',
+              scrollTrigger: {
+                trigger: heroSection,
+                start: 'top top',
+                end: 'bottom top',
+                scrub: 0.7,
+              },
+            }
+          );
         }
         if (dualFront) {
           gsap.to(dualFront, {
@@ -609,104 +594,138 @@ export const HomePage: React.FC = () => {
       ref={rootRef}
       className="w-full bg-white text-[#061138] overflow-x-clip"
     >
-      {/* ۱. بخش هیرو (Hero) — تمیز، مینیمال، خلوت در موبایل با پیش‌نمایش متحرک تایم تو */}
-      <section className="pt-5 pb-12 sm:pt-11 sm:pb-20 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-5xl mx-auto text-center">
-          <h1
-            data-gsap="hero-enter"
-            className="text-[28px] sm:text-[44px] lg:text-[50px] font-black text-[#061138] leading-[1.3] sm:leading-[1.26] tracking-tight"
-          >
-            تایم تو: پلتفرم
-            <br />
-            رزرو آنلاین نوبت
-            <br />
-            برای هر خدمت‌دهنده
-          </h1>
-
-          <p
-            data-gsap="hero-enter"
-            className="mt-3 sm:mt-4 max-w-sm sm:max-w-xl mx-auto text-[13px] sm:text-[15.5px] leading-6 sm:leading-7 text-[#475569] font-medium"
-          >
-            لینک رزروت رو بذار تا مشتری‌هات بدون تماس و دایرکت، خودشون وقت خالی
-            رو ببینن و نوبت بگیرن.
-          </p>
-
-          {/* دو دکمه اصلی هیرو — چیدمان جمع‌وجور در موبایل */}
-          <div
-            data-gsap="hero-enter"
-            className="mt-5 sm:mt-6 flex items-center justify-center gap-2.5 sm:gap-3"
-          >
-            <button
-              type="button"
-              onClick={handleBusinessStart}
-              data-testid="hero-quick-start-btn"
-              className="px-5 sm:px-6 py-2.5 rounded-[10px] bg-[#061138] hover:bg-[#0057FF] text-white text-[13px] sm:text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap shadow-[0_10px_24px_-8px_rgba(6,17,56,0.35)]"
-            >
-              راه‌اندازی سریع!
-            </button>
-            <a
-              href="tel:09138201042"
-              data-testid="hero-consult-btn"
-              className="inline-flex items-center justify-center px-4 sm:px-5 py-2.5 rounded-[10px] bg-white hover:bg-[#F3F6FC] text-[#061138] border border-[#D8E1EE] text-[13px] sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <span className="sm:hidden">مشاوره فوری</span>
-              <span className="hidden sm:inline">درخواست مشاوره فوری</span>
-            </a>
-          </div>
-
-          {/* باکس فشرده و شفاف ورود مشتری‌ها */}
-          <div
-            data-gsap="hero-enter"
-            className="mt-4 sm:mt-6 max-w-[360px] sm:max-w-[430px] mx-auto bg-[#F8FAFC] border border-[#E6EDF7] rounded-[14px] px-3 sm:px-3.5 py-2 sm:py-2.5 flex items-center justify-between gap-2.5 sm:gap-3 text-right"
-          >
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-              <img
-                src={bookingCalendar3DIcon}
-                alt="رزرو آنلاین مشتری تایم تو"
-                width={38}
-                height={38}
-                fetchPriority="high"
-                decoding="async"
-                className="w-9 h-9 sm:w-10 sm:h-10 rounded-[10px] object-cover shrink-0 border border-[#E2E8F0]"
-              />
-              <div className="min-w-0">
-                <p className="text-[12.5px] sm:text-[13px] font-extrabold text-[#061138] leading-snug">
-                  می‌خوای نوبت بگیری؟
+      {/* ۱. هیرو تمام‌صفحه (100vh) — چیدمان محبوب قبلی با شعار «وقت تو، زیبایی تو، به انتخاب تو» به فونت شیک Markazi Text */}
+      <section
+        data-gsap="hero-section"
+        className="w-full min-h-[calc(100svh-4rem)] lg:h-[calc(100vh-4rem)] lg:min-h-[600px] lg:max-h-[960px] flex flex-col justify-between bg-white border-b border-[#DCE3EE]"
+      >
+        <div className="max-w-6xl mx-auto w-full flex-1 flex items-center px-4 sm:px-6 lg:px-8 py-8 sm:py-10 lg:py-0">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center w-full">
+            {/* ستون متن، شعار و دکمه‌ها (راست در RTL) */}
+            <div className="lg:col-span-6 flex flex-col justify-center space-y-5 sm:space-y-6 text-right">
+              <div className="space-y-3.5">
+                <p
+                  data-gsap="hero-enter"
+                  className="font-['Markazi_Text','Estedad',serif] text-[clamp(1.45rem,2.4vw,2rem)] font-semibold tracking-normal text-[#0B5FFF] leading-[1.4]"
+                >
+                  وقت تو، زیبایی تو، به انتخاب تو
                 </p>
-                <p className="hidden sm:block text-[11px] font-medium text-[#475569] leading-5">
-                  خدمت‌دهنده‌ت رو پیدا کن و رزرو کن
+
+                <h1
+                  data-gsap="hero-enter"
+                  className="text-[clamp(1.85rem,3.1vw,2.75rem)] font-black leading-[1.28] tracking-tight text-[#1B2A44]"
+                  style={{ textWrap: 'balance' }}
+                >
+                  نوبت‌دهی ساده و شفاف؛
+                  <br />
+                  هم برای گرفتن وقت، هم
+                  <br />
+                  برای مدیریت حرفه‌ای سالن
+                </h1>
+
+                <p
+                  data-gsap="hero-enter"
+                  className="text-[15px] sm:text-base text-[#3B4B64] leading-[1.7] max-w-[46ch]"
+                >
+                  رزرو آنلاین ۲۴ ساعته برای مشتری‌ها، مدیریت بی‌دردسر برای سالن‌ها.
                 </p>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleCustomerEnter}
-              data-testid="hero-customer-login-btn"
-              className="px-3.5 py-2 rounded-[9px] bg-[#061138] hover:bg-[#0057FF] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              ورود مشتری
-            </button>
-          </div>
 
-          {/* لینک مستقیم و آرام به بلاگ سئوشده تایم تو — فقط دسکتاپ/تبلت برای خلوتی موبایل */}
-          <div
-            data-gsap="hero-enter"
-            className="mt-4 hidden sm:flex items-center justify-center"
-          >
-            <Link
-              to="/blog"
-              data-testid="hero-blog-link"
-              className="group inline-flex items-center gap-2 text-xs sm:text-[13px] font-bold text-[#475569] hover:text-[#0057FF] transition-colors"
-            >
-              <BookOpen className="w-3.5 h-3.5 text-[#0057FF] shrink-0" />
-              <span>وبلاگ تایم تو: راهنمای رشد سالن و رزرو آنلاین</span>
-              <ArrowLeft className="w-3.5 h-3.5 text-[#0057FF] transition-transform group-hover:-translate-x-0.5 shrink-0" />
-            </Link>
+              <div
+                data-gsap="hero-enter"
+                className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 pt-1"
+              >
+                <button
+                  type="button"
+                  onClick={handleBusinessStart}
+                  data-testid="hero-quick-start-btn"
+                  className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0B5FFF] hover:bg-[#084FD6] text-white text-sm font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  <span>من صاحب کسب‌وکار هستم</span>
+                  <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCustomerEnter}
+                  data-testid="hero-customer-login-btn"
+                  className="inline-flex items-center justify-center min-h-[48px] px-5 py-3 rounded-xl bg-[#EDF2F8] hover:bg-[#E2EAF4] text-[#1B2A44] text-sm font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  دنبال نوبت آنلاین هستم
+                </button>
+              </div>
+
+              <div
+                data-gsap="hero-enter"
+                className="flex flex-col items-start gap-2.5 pt-1"
+              >
+                <Link
+                  to="/for-business"
+                  data-testid="hero-why-timeto-link"
+                  className="group inline-flex items-center gap-1.5 text-sm font-bold text-[#1B2A44] hover:text-[#0B5FFF] transition-colors"
+                >
+                  <span className="border-b border-[#1B2A44]/25 group-hover:border-[#0B5FFF]/50 pb-0.5 transition-colors">
+                    چرا تایم تو؟ آشنایی سریع با مزایا و امکانات
+                  </span>
+                  <ArrowLeft
+                    className="w-4 h-4 text-[#0B5FFF] transition-transform group-hover:-translate-x-1 shrink-0"
+                    aria-hidden="true"
+                  />
+                </Link>
+              </div>
+            </div>
+
+            {/* ستون تصویر سالن آرام و مدرن (چپ در RTL) */}
+            <div className="lg:col-span-6">
+              <div
+                data-gsap="hero-media"
+                className="relative w-full overflow-hidden rounded-2xl border border-[#DCE3EE] bg-[#EDF2F8] aspect-[16/10] lg:aspect-[5/4] max-h-[540px]"
+              >
+                <img
+                  data-gsap="hero-img"
+                  src={homeHeroSalonImg}
+                  alt="محیط آرام و مدرن یک سالن زیبایی مجهز به تقویم آنلاین تایم تو"
+                  loading="eager"
+                  fetchPriority="high"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#152544]/80 via-[#152544]/35 to-transparent p-5 sm:p-6">
+                  <p className="text-xs font-medium text-white/85">
+                    تجربه‌ای آرام برای هر دو طرف
+                  </p>
+                  <p className="text-sm sm:text-base font-bold text-white mt-1">
+                    پیدا کردن سریع سالن، بیعانه آنلاین و پیامک یادآوری دوطرفه
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* پیش‌نمایش متحرک شبیه گیف زنده از ۳ بخش واقعی پلتفرم تایم تو */}
-        <HeroPlatformShowcase />
+        {/* دعوت آرام به اسکرول در دسکتاپ */}
+        <div className="hidden lg:flex items-center justify-center pb-5">
+          <a
+            href="#business-types"
+            onClick={(e) => {
+              e.preventDefault();
+              const target = document.getElementById('business-types');
+              if (target) {
+                if (lenisRef.current) {
+                  lenisRef.current.scrollTo(target, { offset: -64 });
+                } else {
+                  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+              }
+            }}
+            aria-label="مشاهده بخش بعدی"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#56657D] hover:text-[#1B2A44] transition-colors"
+          >
+            <span>آشنایی با دسته‌بندی‌ها</span>
+            <ChevronDown className="w-4 h-4" aria-hidden="true" />
+          </a>
+        </div>
       </section>
 
       {/* ۲. رزرو آنلاین برای هر خدمتی — ۴ کارت دسته‌بندی با عکاسی واقعی */}

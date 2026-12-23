@@ -558,6 +558,20 @@ export function buildPageSeoMetadata(input: ResolveSeoInput): PageSeoMetadata {
     };
   }
 
+  // ۲.۵. صفحه آشنایی با تایم تو (ویژه مشتریان و صاحبان کسب‌وکار)
+  if (pathname === '/for-business' || pathname === '/why-timeto') {
+    return {
+      title: 'چرا تایم تو؟ راهنمای سریع برای مشتریان و صاحبان کسب‌وکار',
+      description:
+        'ببینید تایم تو چطور برای مشتریان رزرو ۲۴ ساعته نزدیک‌ترین و بهترین سالن‌ها را ساده می‌کند و برای صاحبان کسب‌وکار با بیعانه آنلاین، پیامک یادآوری، کد تخفیف هوشمند، باشگاه مشتریان و مدیریت ورکشاپ نظم و آرامش می‌سازد.',
+      canonicalPath: '/for-business',
+      robots: 'index, follow',
+      ogType: 'website',
+      ogImage: resolveAbsoluteUrl(baseUrl, SEO_DEFAULT_OG_IMAGE),
+      jsonLd: [buildOrganizationSchema(baseUrl)],
+    };
+  }
+
   // ۳. صفحه جست‌وجو (پویا بر اساس دسته‌بندی و محله/عبارت)
   if (pathname === '/search') {
     const catSlug = (searchParams.get('category') || '').trim();

@@ -111,11 +111,17 @@ import {
   WizardStageId,
   wizardStageToQueryParam,
 } from '../../utils/businessOnboardingCatalog';
-import { isBusinessAccountUser } from '../../utils/landingRedirectLogic';
+import {
+  isAutoPreviewDemoUser,
+  isBusinessAccountUser,
+} from '../../utils/landingRedirectLogic';
 import {
   doesBusinessBelongToUser,
+  hasPassedBusinessOnboarding,
   isBusinessOnboardingComplete,
   isSampleBusiness,
+  markBusinessOnboardingPassed,
+  sanitizeBusinessAvatarUrlPure,
 } from '../../utils/businessResolution';
 
 /**
@@ -187,12 +193,12 @@ export const BusinessRegisterPage: React.FC = () => {
 
   const ownedBusinessIsCompleted = useMemo(
     () =>
-      isBusinessOnboardingComplete(currentBusiness) ||
+      hasPassedBusinessOnboarding(currentBusiness) ||
       (Boolean(authUser) &&
         businesses.some(
           (b) =>
             doesBusinessBelongToUser(b, authUser!) &&
-            isBusinessOnboardingComplete(b)
+            hasPassedBusinessOnboarding(b)
         )),
     [currentBusiness, businesses, authUser]
   );
@@ -203,6 +209,7 @@ export const BusinessRegisterPage: React.FC = () => {
     return savedProgress?.phase === 'REGISTER' ? savedProgress.registerStep : 'PHONE';
   });
   const isMidRegisterFlowRef = useRef(false);
+  const hasAutoAdvancedCustomerRef = useRef(false);
   const pushedRegisterHistoryRef = useRef<RegisterStepId[]>([step]);
   const hasSyncedInitialRegUrlRef = useRef(false);
 
@@ -324,6 +331,42 @@ export const BusinessRegisterPage: React.FC = () => {
         return;
       }
       navigate('/app', { replace: true });
+      return;
+    }
+
+    // مشتری فعلی احرازهویت‌شده که هنوز کسب‌وکاری ثبت نکرده، بدون نیاز به وارد کردن مجدد شماره و کد پیامکی،
+    // مستقیم وارد مرحله انتخاب مدل کسب‌وکار و معرفی سالن/تخصص می‌شود
+    if (
+      !hasAutoAdvancedCustomerRef.current &&
+      step === 'PHONE' &&
+      !searchParams.get('regStep') &&
+      searchParams.get('restart') !== '1' &&
+      authUser &&
+      !isAutoPreviewDemoUser(authUser) &&
+      !isBusinessAccountUser(authUser, currentBusiness?.id) &&
+      !authUser.isPlatformAdmin
+    ) {
+      const cleanPhone = normalizeIranMobileInput(authUser.phone || '');
+      if (isValidIranMobile(cleanPhone)) {
+        hasAutoAdvancedCustomerRef.current = true;
+        isMidRegisterFlowRef.current = true;
+        const cleanName = (authUser.fullName || '').trim();
+        setPhoneInput(cleanPhone);
+        if (cleanName && !ownerName.trim()) {
+          setOwnerName(cleanName);
+        }
+        updateOnboardingDraft({
+          phone: cleanPhone,
+          ...(cleanName ? { ownerName: cleanName } : {}),
+        });
+        saveOnboardingProgressToStorage({
+          phase: 'REGISTER',
+          registerStep: 'INTRO',
+          phone: cleanPhone,
+          selectedPillId,
+        });
+        goToRegisterStep('INTRO', { replaceHistory: true });
+      }
     }
   }, [
     authUser,
@@ -930,6 +973,16 @@ export const BusinessRegisterPage: React.FC = () => {
       categorySlug: activePill.defaultCategorySlug,
       slug: finalSlug,
       referralCode: normalizedRefCode || undefined,
+      avatarUrl: '',
+      coverUrl: '',
+      address: '',
+      services: [],
+      staff: [],
+      workingHoursConfigured: false,
+      staffStepSkipped: false,
+      bankShebaNumber: '',
+      bankCardNumber: '',
+      bankAccountHolder: '',
       teamEnvironment:
         activePill.businessType === BusinessType.IndependentSpecialist
           ? 'SOLO'
@@ -941,6 +994,7 @@ export const BusinessRegisterPage: React.FC = () => {
         phone: effectivePhone,
         fullName: cleanedOwnerName,
         role: 'BUSINESS_OWNER',
+        avatarUrl: undefined,
         salonInfo: {
           businessName: businessName.trim(),
           businessType: activePill.businessType,
@@ -953,14 +1007,17 @@ export const BusinessRegisterPage: React.FC = () => {
         },
       });
     } catch {
-      // ادامه به ویزارد ۶ مرحله‌ای
+      // ادامه به ویزارد مراحل تکمیل کسب‌وکار
     } finally {
       setIsSubmitting(false);
     }
 
-    clearOnboardingProgressStorage();
-    showToast('پنل شما ساخته شد! موارد باقی‌مانده با هشدار داخل پیشخوان مشخص شده‌اند تا آن‌ها را تکمیل کنید.');
-    navigate('/app', { replace: true });
+    saveOnboardingProgressToStorage({
+      phase: 'ONBOARDING',
+      wizardStage: 'WELCOME',
+      phone: effectivePhone,
+    });
+    navigate('/business/onboarding', { replace: true });
   };
 
   const formatCountdown = (sec: number) => {
@@ -1741,12 +1798,12 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   const [isFinishingWizard, setIsFinishingWizard] = useState(false);
   const isBusinessAlreadyCompleted = useMemo(
     () =>
-      isBusinessOnboardingComplete(currentBusiness) ||
+      hasPassedBusinessOnboarding(currentBusiness) ||
       (Boolean(authUser) &&
         businesses.some(
           (b) =>
             doesBusinessBelongToUser(b, authUser!) &&
-            isBusinessOnboardingComplete(b)
+            hasPassedBusinessOnboarding(b)
         )),
     [currentBusiness, businesses, authUser]
   );
@@ -1910,20 +1967,6 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     }
 
     if (fromQuery !== stage) {
-      // جلوگیری از ورود به مراحل بعد بدون انتخاب خدمت
-      if (
-        (fromQuery === 'STEP_TEAM_STAFF' ||
-          fromQuery === 'STEP_4_HOURS' ||
-          fromQuery === 'STEP_5_RULES' ||
-          fromQuery === 'STEP_6_PROFILE') &&
-        onboardingDraft.services.length === 0
-      ) {
-        setStage('STEP_2_SERVICES');
-        const nextParams = new URLSearchParams(searchParams);
-        nextParams.set('stage', 'step2');
-        setSearchParams(nextParams, { replace: true });
-        return;
-      }
       if (fromQuery === 'STEP_TEAM_STAFF' && !isTeamMode) {
         setStage('STEP_2_SERVICES');
         const nextParams = new URLSearchParams(searchParams);
@@ -1955,20 +1998,9 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     }
   }, [rawWizardStageParam, shouldRedirectCompletedOwnerToApp]);
 
-  // اگر کاربر در حالت تک‌نفره قرار گرفت یا هنوز خدمتی انتخاب نکرده، به مرحله مجاز هدایت شود
+  // اگر کاربر در حالت تک‌نفره قرار گرفت، به مرحله مجاز هدایت شود
   useEffect(() => {
     if (shouldRedirectCompletedOwnerToApp || stage === 'CELEBRATION') {
-      return;
-    }
-    if (
-      (stage === 'STEP_TEAM_STAFF' ||
-        stage === 'STEP_4_HOURS' ||
-        stage === 'STEP_5_RULES' ||
-        stage === 'STEP_6_PROFILE') &&
-      onboardingDraft.services.length === 0
-    ) {
-      setServicesValidationError(true);
-      goToWizardStage('STEP_2_SERVICES', { replaceHistory: true });
       return;
     }
     if (stage === 'STEP_TEAM_STAFF' && !isTeamMode) {
@@ -1977,7 +2009,6 @@ export const BusinessOnboardingStepPage: React.FC = () => {
   }, [
     stage,
     isTeamMode,
-    onboardingDraft.services.length,
     shouldRedirectCompletedOwnerToApp,
   ]);
 
@@ -2744,33 +2775,42 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     }
   };
 
-  const handleFinishWizard = async () => {
+  const handleFinishWizard = async (options?: {
+    allowIncomplete?: boolean;
+    goDirectlyToDashboard?: boolean;
+    draftOverride?: Partial<typeof onboardingDraft>;
+  }) => {
     if (isFinishingWizardRef.current) return;
 
+    const allowIncomplete = Boolean(options?.allowIncomplete);
+    const goDirectlyToDashboard = Boolean(options?.goDirectlyToDashboard);
+    const sanitizedDraftAvatar = sanitizeBusinessAvatarUrlPure(
+      options?.draftOverride?.avatarUrl ?? onboardingDraft.avatarUrl
+    );
     const hasCover = Boolean(
-      onboardingDraft.coverUrl && onboardingDraft.coverUrl.trim()
+      (options?.draftOverride?.coverUrl ?? onboardingDraft.coverUrl)?.trim()
     );
-    const hasAvatar = Boolean(
-      onboardingDraft.avatarUrl && onboardingDraft.avatarUrl.trim()
-    );
-    const trimmedAddress = String(onboardingDraft.address || '').trim();
+    const hasAvatar = Boolean(sanitizedDraftAvatar);
+    const trimmedAddress = String(
+      options?.draftOverride?.address ?? onboardingDraft.address ?? ''
+    ).trim();
     const addressWords = trimmedAddress.split(/\s+/).filter(Boolean);
     const hasExactAddress =
       trimmedAddress.length >= 10 && addressWords.length >= 2;
 
-    if (!hasCover || !hasAvatar || !hasExactAddress) {
+    if (!allowIncomplete && (!hasCover || !hasAvatar || !hasExactAddress)) {
       setProfileMediaValidationAttempted(true);
       if (!hasCover && !hasAvatar) {
         showToast(
-          'برای رفتن به مرحله بعد، انتخاب تصویر کاور و عکس پروفایل الزامی است.',
+          'برای تکمیل این مرحله، انتخاب تصویر کاور و عکس پروفایل کسب‌وکار لازم است (یا می‌توانید با گزینه «ورود به پیشخوان و تکمیل بعدی» ادامه دهید).',
           'warning'
         );
       } else if (!hasCover) {
-        showToast('لطفاً تصویر کاور کسب‌وکار را انتخاب کنید.', 'warning');
+        showToast('لطفاً تصویر کاور کسب‌وکار را انتخاب کنید یا بعداً در پیشخوان تکمیل نمایید.', 'warning');
       } else if (!hasAvatar) {
-        showToast('لطفاً عکس پروفایل کسب‌وکار را انتخاب کنید.', 'warning');
+        showToast('لطفاً عکس پروفایل واقعی کسب‌وکار را انتخاب کنید یا بعداً در پیشخوان تکمیل نمایید.', 'warning');
       } else if (!trimmedAddress) {
-        showToast('لطفاً آدرس دقیق کسب‌وکار را وارد کنید.', 'warning');
+        showToast('لطفاً آدرس دقیق کسب‌وکار را وارد کنید یا بعداً در پیشخوان تکمیل نمایید.', 'warning');
         document.getElementById('wiz-address')?.focus();
       } else {
         showToast(
@@ -2782,43 +2822,38 @@ export const BusinessOnboardingStepPage: React.FC = () => {
       return;
     }
 
-    // اگر هیچ خدمتی انتخاب نشده بود، ۱ خدمت پیش‌فرض متناسب با دسته اضافه شود تا صفحه خالی نماند
-    if (onboardingDraft.services.length === 0) {
-      const defaultCat =
-        ONBOARDING_SERVICE_CATEGORIES.find(
-          (c) => c.categorySlug === onboardingDraft.categorySlug
-        ) || ONBOARDING_SERVICE_CATEGORIES[0];
-      const firstSub = defaultCat.items[0];
-      if (firstSub) {
-        updateOnboardingDraft({
-          services: [
-            {
-              id: `onb-auto-${Date.now()}`,
-              title: firstSub.title,
-              category: firstSub.categoryTitle,
-              categorySlug: firstSub.categorySlug,
-              durationMinutes: firstSub.durationMinutes,
-              priceToman: firstSub.priceToman,
-              addons: firstSub.addons,
-            },
-          ],
-        });
-      }
-    }
-
     // علامت‌گذاری پیش از شروع ثبت تا تغییر state کسب‌وکار وسط ذخیره باعث ریدایرکت زودهنگام به /app قبل از صفحه جشن نشود
     isFinishingWizardRef.current = true;
     setIsFinishingWizard(true);
     completedInThisSessionRef.current = true;
 
     try {
-      const ok = await submitBusinessOnboarding();
+      const ok = await submitBusinessOnboarding({
+        ...(options?.draftOverride || {}),
+        avatarUrl: sanitizedDraftAvatar || '',
+      });
       if (!ok) {
         completedInThisSessionRef.current = false;
         showToast(
           'ثبت نهایی با خطا مواجه شد. لطفاً یک‌بار دیگر تلاش کنید.',
           'danger'
         );
+        return;
+      }
+      markBusinessOnboardingPassed({
+        businessId: currentBusiness?.id,
+        slug: currentBusiness?.slug || onboardingDraft.slug,
+        phone:
+          authUser?.phone ||
+          onboardingDraft.phone ||
+          currentBusiness?.ownerPhone,
+      });
+      if (goDirectlyToDashboard) {
+        clearOnboardingProgressStorage();
+        showToast(
+          'اطلاعات ثبت‌شده ذخیره شد؛ موارد باقی‌مانده در بالای پیشخوان با هشدار مشخص شده‌اند.'
+        );
+        navigate('/app', { replace: true });
         return;
       }
       saveOnboardingProgressToStorage({
@@ -2855,17 +2890,17 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     currentBusiness?.name ||
     'سالن زیبایی شما';
 
+  const safeDraftAvatarUrl =
+    sanitizeBusinessAvatarUrlPure(onboardingDraft.avatarUrl) || '';
   const hasSelectedCover = Boolean(
     onboardingDraft.coverUrl && onboardingDraft.coverUrl.trim()
   );
-  const hasSelectedAvatar = Boolean(
-    onboardingDraft.avatarUrl && onboardingDraft.avatarUrl.trim()
-  );
+  const hasSelectedAvatar = Boolean(safeDraftAvatarUrl);
   const canEditUploadedCover = Boolean(
     rawCoverSourceUrl || onboardingDraft.coverUrl?.startsWith('data:')
   );
   const canEditUploadedAvatar = Boolean(
-    rawAvatarSourceUrl || onboardingDraft.avatarUrl?.startsWith('data:')
+    rawAvatarSourceUrl || safeDraftAvatarUrl.startsWith('data:')
   );
 
   const effectiveCoverUrl =
@@ -2874,8 +2909,8 @@ export const BusinessOnboardingStepPage: React.FC = () => {
     ONBOARDING_COVER_PRESETS[0].url;
 
   const effectiveAvatarUrl =
-    onboardingDraft.avatarUrl ||
-    currentBusiness?.avatarUrl ||
+    safeDraftAvatarUrl ||
+    sanitizeBusinessAvatarUrlPure(currentBusiness?.avatarUrl) ||
     TIMETO_3D_CATEGORY_ICONS.hairBeauty;
 
   if (shouldRedirectCompletedOwnerToApp) {
@@ -2992,7 +3027,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="w-full max-w-[440px] mx-auto">
+        <div className="w-full max-w-[440px] mx-auto space-y-2.5">
           <button
             type="button"
             data-testid="onboarding-start-btn"
@@ -3000,6 +3035,24 @@ export const BusinessOnboardingStepPage: React.FC = () => {
             className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black shadow-sm transition-all cursor-pointer"
           >
             شروع
+          </button>
+          <button
+            type="button"
+            data-testid="onboarding-skip-to-dashboard-btn"
+            disabled={isFinishingWizard}
+            onClick={() =>
+              void handleFinishWizard({
+                allowIncomplete: true,
+                goDirectlyToDashboard: true,
+                draftOverride: {
+                  workingHoursConfigured: false,
+                  staffStepSkipped: true,
+                },
+              })
+            }
+            className="w-full rounded-2xl border border-[#E2E8F0] hover:border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#475569] py-2.5 px-4 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60"
+          >
+            بعداً در پیشخوان تکمیل می‌کنم
           </button>
         </div>
       </div>
@@ -3058,14 +3111,29 @@ export const BusinessOnboardingStepPage: React.FC = () => {
           />
 
           {/* پیام تبریک و لینک اختصاصی */}
-          <div className="text-center space-y-2.5 px-2">
-            <h1 className="text-xl sm:text-2xl font-black text-[#061138]">
-              کسب و کارت آنلاین شد!
-            </h1>
-            <p className="text-xs sm:text-sm font-semibold text-[#64748B] leading-relaxed">
-              لینک اختصاصی برندتو کپی کن، بذار تو بیو اینستاگرامت و به دست مشتریات برسون!
-            </p>
-          </div>
+          {(() => {
+            const hasSkippedAnyCoreItem =
+              onboardingDraft.services.length === 0 ||
+              onboardingDraft.workingHoursConfigured === false ||
+              onboardingDraft.staffStepSkipped === true ||
+              !hasValidIranianSheba(onboardingDraft.bankShebaNumber) ||
+              !hasSelectedAvatar ||
+              String(onboardingDraft.address || '').trim().length < 4;
+            return (
+              <div className="text-center space-y-2.5 px-2">
+                <h1 className="text-xl sm:text-2xl font-black text-[#061138]">
+                  {hasSkippedAnyCoreItem
+                    ? 'پنل کسب‌وکار شما آماده شد!'
+                    : 'کسب و کارت آنلاین شد!'}
+                </h1>
+                <p className="text-xs sm:text-sm font-semibold text-[#64748B] leading-relaxed">
+                  {hasSkippedAnyCoreItem
+                    ? 'مواردی که هنوز ثبت نشده‌اند در بالای پیشخوان با اعلان مشخص شده‌اند تا هر زمان خواستید تکمیل کنید و پروفایل شما برای مشتریان نمایش داده شود.'
+                    : 'لینک اختصاصی برندتو کپی کن، بذار تو بیو اینستاگرامت و به دست مشتریات برسون!'}
+                </p>
+              </div>
+            );
+          })()}
 
           {/* کادر کپی ۱-کلیکی لینک */}
           <div
@@ -3099,19 +3167,20 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               type="button"
               data-testid="onboarding-enter-dashboard-btn"
               onClick={() => {
-                saveOnboardingProgressToStorage({
-                  phase: 'COMPLETED',
-                  wizardStage: 'CELEBRATION',
+                markBusinessOnboardingPassed({
+                  businessId: currentBusiness?.id,
+                  slug: currentBusiness?.slug || onboardingDraft.slug,
                   phone:
+                    authUser?.phone ||
                     onboardingDraft.phone ||
-                    currentBusiness?.ownerPhone ||
-                    undefined,
+                    currentBusiness?.ownerPhone,
                 });
+                clearOnboardingProgressStorage();
                 navigate('/app', { replace: true });
               }}
               className="rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-4 text-xs sm:text-sm font-black inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-sm"
             >
-              <span>متوجه شدم</span>
+              <span>ورود به پیشخوان</span>
             </button>
           </div>
 
@@ -3119,14 +3188,15 @@ export const BusinessOnboardingStepPage: React.FC = () => {
             <Link
               to={publicPath}
               onClick={() => {
-                saveOnboardingProgressToStorage({
-                  phase: 'COMPLETED',
-                  wizardStage: 'CELEBRATION',
+                markBusinessOnboardingPassed({
+                  businessId: currentBusiness?.id,
+                  slug: currentBusiness?.slug || onboardingDraft.slug,
                   phone:
+                    authUser?.phone ||
                     onboardingDraft.phone ||
-                    currentBusiness?.ownerPhone ||
-                    undefined,
+                    currentBusiness?.ownerPhone,
                 });
+                clearOnboardingProgressStorage();
               }}
               className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0057FF] hover:underline"
             >
@@ -3454,12 +3524,11 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               <button
                 type="button"
                 data-testid="wizard-step-2-next"
-                aria-disabled={onboardingDraft.services.length === 0}
                 onClick={() => {
                   if (onboardingDraft.services.length === 0) {
                     setServicesValidationError(true);
                     showToast(
-                      'لطفاً ابتدا حداقل یک خدمت را انتخاب یا اضافه کنید.',
+                      'حداقل یک خدمت انتخاب کنید یا از دکمه «رد کردن این مرحله» برای ثبت بعدی در پیشخوان استفاده کنید.',
                       'warning'
                     );
                     return;
@@ -3480,6 +3549,22 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                   ? ` (${toPersianDigits(onboardingDraft.services.length)} خدمت)`
                   : ' (حداقل ۱ خدمت)'}
               </button>
+
+              {onboardingDraft.services.length === 0 ? (
+                <button
+                  type="button"
+                  data-testid="wizard-step-2-skip"
+                  onClick={() => {
+                    setServicesValidationError(false);
+                    goToWizardStage(
+                      isTeamMode ? 'STEP_TEAM_STAFF' : 'STEP_4_HOURS'
+                    );
+                  }}
+                  className="w-full rounded-2xl border border-[#E2E8F0] hover:border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#475569] py-2.5 px-4 text-xs font-extrabold transition-colors cursor-pointer"
+                >
+                  رد کردن این مرحله (افزودن بعدی در پیشخوان)
+                </button>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -3703,7 +3788,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#E2E8F0]">
+            <div className="pt-4 border-t border-[#E2E8F0] space-y-2.5">
               <button
                 type="button"
                 data-testid="wizard-step-team-next"
@@ -3712,11 +3797,12 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                     onboardingDraft.includeOwnerAsSpecialist ?? true;
                   if (!includeOwner && onboardingDraft.staff.length === 0) {
                     showToast(
-                      'حداقل یک متخصص (خودتان یا یکی از اعضای تیم) باید فعال باشد.',
+                      'حداقل یک متخصص انتخاب کنید یا از دکمه «رد کردن این مرحله» استفاده کنید.',
                       'warning'
                     );
                     return;
                   }
+                  updateOnboardingDraft({ staffStepSkipped: false });
                   goToWizardStage('STEP_4_HOURS');
                 }}
                 className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
@@ -3728,6 +3814,20 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                         (onboardingDraft.includeOwnerAsSpecialist ?? true ? 1 : 0)
                     )} متخصص)`
                   : ''}
+              </button>
+              <button
+                type="button"
+                data-testid="wizard-step-team-skip"
+                onClick={() => {
+                  updateOnboardingDraft({
+                    staffStepSkipped: true,
+                    includeOwnerAsSpecialist: false,
+                  });
+                  goToWizardStage('STEP_4_HOURS');
+                }}
+                className="w-full rounded-2xl border border-[#E2E8F0] hover:border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#475569] py-2.5 px-4 text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                رد کردن این مرحله (معرفی بعدی در پیشخوان)
               </button>
             </div>
           </div>
@@ -4071,11 +4171,23 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                       }
                     }
                   }
+                  updateOnboardingDraft({ workingHoursConfigured: true });
                   goToWizardStage('STEP_5_RULES');
                 }}
                 className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
               >
                 ادامه
+              </button>
+              <button
+                type="button"
+                data-testid="wizard-step-4-skip"
+                onClick={() => {
+                  updateOnboardingDraft({ workingHoursConfigured: false });
+                  goToWizardStage('STEP_5_RULES');
+                }}
+                className="w-full mt-2.5 rounded-2xl border border-[#E2E8F0] hover:border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#475569] py-2.5 px-4 text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                رد کردن این مرحله (تنظیم بعدی در پیشخوان)
               </button>
             </div>
           </div>
@@ -4567,7 +4679,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#E2E8F0]">
+            <div className="pt-4 border-t border-[#E2E8F0] space-y-2.5">
               <button
                 type="button"
                 data-testid="wizard-step-5-next"
@@ -4575,6 +4687,17 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                 className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer"
               >
                 ادامه
+              </button>
+              <button
+                type="button"
+                data-testid="wizard-step-5-skip"
+                onClick={() => {
+                  setBankValidationAttempted(false);
+                  goToWizardStage('STEP_6_PROFILE');
+                }}
+                className="w-full rounded-2xl border border-[#E2E8F0] hover:border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#475569] py-2.5 px-4 text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                رد کردن این مرحله (ثبت شبا در پیشخوان)
               </button>
             </div>
           </div>
@@ -4653,7 +4776,7 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                     {hasSelectedAvatar ? (
                       <>
                         <img
-                          src={onboardingDraft.avatarUrl}
+                          src={safeDraftAvatarUrl}
                           alt="عکس پروفایل کسب‌وکار"
                           className="w-full h-full object-cover rounded-full"
                         />
@@ -4893,12 +5016,12 @@ export const BusinessOnboardingStepPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#E2E8F0]">
+            <div className="pt-4 border-t border-[#E2E8F0] space-y-2.5">
               <button
                 type="button"
                 data-testid="wizard-step-6-finish"
                 disabled={isFinishingWizard}
-                onClick={() => void handleFinishWizard()}
+                onClick={() => void handleFinishWizard({ allowIncomplete: false })}
                 className="w-full rounded-2xl bg-[#061138] hover:bg-[#0B1E5B] disabled:opacity-75 disabled:cursor-wait text-white py-3.5 px-6 text-sm font-black transition-all cursor-pointer shadow-sm inline-flex items-center justify-center gap-2"
               >
                 {isFinishingWizard ? (
@@ -4912,6 +5035,20 @@ export const BusinessOnboardingStepPage: React.FC = () => {
                 ) : (
                   'ادامه و آنلاین کردن کسب‌وکار'
                 )}
+              </button>
+              <button
+                type="button"
+                data-testid="wizard-step-6-skip-to-dashboard"
+                disabled={isFinishingWizard}
+                onClick={() =>
+                  void handleFinishWizard({
+                    allowIncomplete: true,
+                    goDirectlyToDashboard: true,
+                  })
+                }
+                className="w-full rounded-2xl border border-[#E2E8F0] hover:border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#475569] py-2.5 px-4 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60"
+              >
+                ورود به پیشخوان و تکمیل بعدی موارد باقی‌مانده
               </button>
             </div>
           </div>

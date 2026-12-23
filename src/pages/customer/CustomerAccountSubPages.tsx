@@ -28,7 +28,6 @@ import {
   ReceiptText,
   Send,
   Share2,
-  Sparkles,
   Star,
   Store,
   Ticket,
@@ -226,7 +225,6 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
     showToast,
   } = usePrototypeData();
 
-  const [providerSheetOpen, setProviderSheetOpen] = useState(false);
   const customerNotifKey = authUser?.phone || authUser?.userId || null;
   const [notifStatus, setNotifStatus] = useState(() =>
     getCustomerNotificationUiStatus(customerNotifKey)
@@ -319,15 +317,6 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
     matchAppointmentOwnedByCustomer(a, authUser, bookingDraft)
   );
   const loyaltyPoints = myAppointments.length * 150;
-
-  const handleOpenUpgradeModal = (providerSubType: 'SALON' | 'SPECIALIST') => {
-    setProviderSheetOpen(false);
-    navigate(
-      providerSubType === 'SPECIALIST'
-        ? '/business/register?type=specialist'
-        : '/business/register'
-    );
-  };
 
   const handleLogout = () => {
     navigate('/', { replace: true });
@@ -586,9 +575,8 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
             <ChevronLeft className="w-4 h-4 text-white/80" />
           </Link>
         ) : canUpgrade ? (
-          <button
-            type="button"
-            onClick={() => setProviderSheetOpen(true)}
+          <Link
+            to="/business/register"
             data-testid="hub-become-provider-btn"
             className="w-full px-4 py-3.5 min-h-[54px] rounded-[20px] bg-[#061138] dark:bg-[#0057FF] hover:bg-[#0B1E5B] text-white flex items-center justify-between text-xs sm:text-[13px] font-black shadow-[0_10px_24px_-12px_rgba(6,17,56,0.35)] transition-colors cursor-pointer"
           >
@@ -597,7 +585,7 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
               <span>خدمت‌دهنده شوید!</span>
             </span>
             <ChevronLeft className="w-4 h-4 text-white/80" />
-          </button>
+          </Link>
         ) : null}
 
         {/* دکمه خروج یا ورود برای کاربر مهمان */}
@@ -629,78 +617,6 @@ export const CustomerMinimalAccountHubPage: React.FC = () => {
           )}
         </div>
       </div>
-
-      {/* مودال انتخاب نوع خدمت‌دهنده برای ارتقا */}
-      {providerSheetOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="ثبت سالن یا فعالیت به عنوان متخصص"
-          onClick={() => setProviderSheetOpen(false)}
-          className="fixed inset-0 z-[80] bg-[#061138]/55 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[400px] bg-white dark:bg-slate-900 rounded-[24px] border border-[#E8EEF6] dark:border-slate-800 p-5 space-y-4 shadow-2xl"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-black text-[#061138] dark:text-white">
-                صاحب سالن هستید یا متخصص مستقل؟
-              </h3>
-              <button
-                type="button"
-                onClick={() => setProviderSheetOpen(false)}
-                aria-label="بستن"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[#64748B] hover:bg-[#F1F5F9] dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">
-              با همین شماره موبایل، صفحه اختصاصی نوبت‌دهی خود را بسازید و وارد مراحل تکمیل پیشخوان شوید.
-            </p>
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => handleOpenUpgradeModal('SALON')}
-                className="w-full p-3.5 rounded-2xl bg-[#0057FF] hover:bg-[#0044CC] text-white flex items-center justify-between text-right transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Store className="w-5 h-5 shrink-0" />
-                  <span>
-                    <span className="block text-xs font-black">
-                      ثبت سالن زیبایی / مرکز
-                    </span>
-                    <span className="block text-[11px] text-white/80">
-                      مدیریت خدمات، پرسنل و نوبت‌دهی آنلاین
-                    </span>
-                  </span>
-                </span>
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleOpenUpgradeModal('SPECIALIST')}
-                className="w-full p-3.5 rounded-2xl bg-[#F3F6FC] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 text-[#061138] dark:text-white flex items-center justify-between text-right transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Sparkles className="w-5 h-5 text-[#0057FF] dark:text-[#38BDF8] shrink-0" />
-                  <span>
-                    <span className="block text-xs font-black">
-                      ثبت‌نام به عنوان متخصص مستقل
-                    </span>
-                    <span className="block text-[11px] text-[#64748B] dark:text-slate-400">
-                      ویترین تخصصی شخصی و تقویم رزرو مستقیم
-                    </span>
-                  </span>
-                </span>
-                <ChevronLeft className="w-4 h-4 text-[#0057FF] dark:text-[#38BDF8]" />
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
 
       <CustomerMinimalBottomNav />
     </div>

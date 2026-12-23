@@ -204,6 +204,8 @@ export interface BusinessItem {
   coverUrl?: string;
   isSampleShowcase?: boolean;
   workingHoursConfigured?: boolean;
+  /** آیا کاربر مراحل راه‌اندازی اولیه کسب‌وکار را گذرانده است (حتی اگر برخی موارد را برای تکمیل در پیشخوان گذاشته باشد) */
+  onboardingPassed?: boolean;
   bankCardNumber?: string;
   bankShebaNumber?: string;
   bankAccountHolder?: string;
@@ -743,6 +745,8 @@ export interface OnboardingDraft {
     commissionPercent?: number;
   }>;
   workingHours: WorkingHourItem[];
+  workingHoursConfigured?: boolean;
+  staffStepSkipped?: boolean;
   licenseCode: string;
   nationalIdNumber: string;
   selectedPlanId?: string;
