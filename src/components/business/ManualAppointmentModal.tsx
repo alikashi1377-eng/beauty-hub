@@ -37,7 +37,11 @@ import {
   normalizeJalaliDateKey,
 } from '../../utils/manualBookingEngine';
 import { resolveBusinessSubscriptionQuotaStatus } from '../../utils/financialEngine';
-import { extractCustomerMobile11 } from '../../utils/panelBusinessLogic';
+import {
+  canCreateManualBookingForCustomer,
+  extractCustomerMobile11,
+  validateManualBookingPhoneInput,
+} from '../../utils/panelBusinessLogic';
 import { getBlockedIntervalsForDay } from '../../utils/timeBlockerLogic';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
@@ -86,6 +90,7 @@ interface ManualAppointmentModalProps {
     reminderOffsetsHours?: number[];
     sendConfirmationSmsNow?: boolean;
     allowOutsideHours?: boolean;
+    overwriteExistingCustomerName?: boolean;
   }) => Promise<{ ok: boolean; appointment?: AppointmentItem; error?: string }>;
   onSuccess?: (appointment: AppointmentItem) => void;
 }
@@ -265,7 +270,13 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
     setSelectedTimeSlot(
       currentPrefill?.timeSlot ? toPersianDigits(currentPrefill.timeSlot) : ''
     );
+    userSelectedCustomServiceRef.current = false;
+    setOverwriteExistingCustomerName(false);
   }, [isOpen, prefillKey, upcomingDays]);
+
+  const userSelectedCustomServiceRef = useRef(false);
+  const [overwriteExistingCustomerName, setOverwriteExistingCustomerName] =
+    useState(false);
 
   // اگر لیست خدمات یا متخصصان با تاخیر لود شد و هنوز انتخابی نشده بود، بدون دست زدن به اطلاعات تایپ‌شده مقدار پیش‌فرض بگذار
   useEffect(() => {
@@ -277,6 +288,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (userSelectedCustomServiceRef.current) return;
     if (
       selectedServiceId === 'CUSTOM' &&
       !customServiceTitle.trim() &&
@@ -531,9 +543,11 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
   const handleSelectService = (val: string) => {
     setSelectedServiceId(val);
     if (val === 'CUSTOM') {
+      userSelectedCustomServiceRef.current = true;
       setCustomServiceTitle('');
       return;
     }
+    userSelectedCustomServiceRef.current = false;
     const srv = activeServices.find((s) => s.id === val);
     if (srv) {
       setCustomServiceTitle(srv.title);
@@ -553,13 +567,25 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
       return;
     }
 
-    const cleanPhone = normalizeIranMobileInput(customerPhone);
-    if (
-      (autoReminderEnabled || sendConfirmationSmsNow) &&
-      !isValidIranMobile(cleanPhone)
-    ) {
+    const phoneValidation = validateManualBookingPhoneInput({
+      rawPhone: customerPhone,
+      smsEnabled: autoReminderEnabled || sendConfirmationSmsNow,
+    });
+    if (!phoneValidation.valid) {
       setFormError(
-        'برای ارسال پیامک یادآور خودکار، شماره موبایل معتبر ۱۱ رقمی (مثلاً ۰۹۱۳۱۲۳۴۵۶۷) وارد کنید یا پیامک را غیرفعال نمایید.'
+        phoneValidation.error || 'شماره موبایل واردشده معتبر نیست.'
+      );
+      return;
+    }
+    const cleanPhone = phoneValidation.cleanPhone;
+
+    const blockedCheck = canCreateManualBookingForCustomer(
+      matchedCustomerByPhone
+    );
+    if (!blockedCheck.allowed) {
+      setFormError(
+        blockedCheck.reason ||
+          'این مشتری مسدود شده است و امکان ثبت نوبت برای او وجود ندارد.'
       );
       return;
     }
@@ -604,6 +630,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
         sendConfirmationSmsNow:
           sendConfirmationSmsNow && isValidIranMobile(cleanPhone),
         allowOutsideHours,
+        overwriteExistingCustomerName,
       });
 
       if (!res.ok) {
@@ -902,19 +929,72 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
           </div>
 
           {matchedCustomerByPhone ? (
-            <p
-              data-testid="manual-apt-existing-customer-match"
-              className="flex items-center gap-1.5 text-[11px] font-bold text-[#059669] dark:text-emerald-400"
-            >
-              <Check className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                متصل به پرونده قبلی «{matchedCustomerByPhone.fullName}» ·{' '}
-                <span className="tabular-nums">
-                  {toPersianDigits(matchedCustomerByPhone.totalVisits || 1)} مراجعه قبلی
-                </span>{' '}
-                (بدون ثبت مشتری تکراری)
-              </span>
-            </p>
+            <div className="space-y-2">
+              {matchedCustomerByPhone.isBlocked ? (
+                <div
+                  role="alert"
+                  data-testid="manual-apt-blocked-customer-warning"
+                  className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3 py-2 text-[11px] font-extrabold text-[#B91C1C] flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    مشتری «{matchedCustomerByPhone.fullName}» مسدود شده است و امکان ثبت نوبت تا زمان رفع مسدودیت از بخش مشتریان وجود ندارد.
+                  </span>
+                </div>
+              ) : (
+                <p
+                  data-testid="manual-apt-existing-customer-match"
+                  className="flex items-center gap-1.5 text-[11px] font-bold text-[#059669] dark:text-emerald-400"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    متصل به پرونده قبلی «{matchedCustomerByPhone.fullName}» ·{' '}
+                    <span className="tabular-nums">
+                      {toPersianDigits(matchedCustomerByPhone.totalVisits || 1)} مراجعه قبلی
+                    </span>{' '}
+                    (بدون ثبت مشتری تکراری)
+                  </span>
+                </p>
+              )}
+
+              {customerName.trim().length >= 2 &&
+              matchedCustomerByPhone.fullName.trim() &&
+              customerName.trim() !== matchedCustomerByPhone.fullName.trim() ? (
+                <div
+                  data-testid="manual-apt-name-mismatch-warning"
+                  className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] px-3 py-2.5 space-y-2 text-[11px] text-[#92400E]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold">
+                      این شماره قبلاً با نام «{matchedCustomerByPhone.fullName}» ثبت شده است.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomerName(matchedCustomerByPhone.fullName);
+                        setOverwriteExistingCustomerName(false);
+                      }}
+                      className="px-2 py-0.5 rounded-lg bg-white border border-[#F59E0B] text-[10px] font-black text-[#92400E] hover:bg-[#FEF3C7] cursor-pointer"
+                    >
+                      استفاده از نام ثبت‌شده
+                    </button>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={overwriteExistingCustomerName}
+                      onChange={(e) =>
+                        setOverwriteExistingCustomerName(e.target.checked)
+                      }
+                      className="w-3.5 h-3.5 rounded border-[#D97706] text-[#0057FF]"
+                    />
+                    <span className="font-bold text-[#78350F]">
+                      نام پرونده مشتری در باشگاه مشتریان به «{customerName.trim()}» تغییر یابد (در غیر این صورت نام قبلی حفظ می‌شود)
+                    </span>
+                  </label>
+                </div>
+              ) : null}
+            </div>
           ) : suggestedCustomers.length > 0 ? (
             <div
               data-no-swipe="true"

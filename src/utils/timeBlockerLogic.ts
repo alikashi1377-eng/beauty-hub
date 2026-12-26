@@ -316,3 +316,80 @@ export function validateBlockedTimeSlotInput(
     normalizedEnd: formatMinutesToPersianTime(endMin),
   };
 }
+
+export interface ConflictingAppointmentCandidate {
+  id: string;
+  businessId?: string;
+  businessSlug?: string;
+  customerName: string;
+  serviceId?: string;
+  serviceTitle: string;
+  dateJalali: string;
+  timeSlot: string;
+  durationMinutes?: number;
+  status: string;
+}
+
+/**
+ * شناسایی نوبت‌های فعال (CONFIRMED / PENDING / IN_PROGRESS) که با بازه پیشنهادی مسدودسازی ساعت تداخل دارند
+ */
+export function findAppointmentsConflictingWithTimeBlock(params: {
+  businessId: string;
+  businessSlug?: string;
+  appointments: ReadonlyArray<ConflictingAppointmentCandidate>;
+  candidateBlock: {
+    mode: BlockedTimeMode;
+    dateJalali?: string;
+    weekdays?: string[];
+    startTime: string;
+    endTime: string;
+    scope: 'ALL' | 'SPECIFIC_SERVICES';
+    serviceIds?: string[];
+  };
+  dateToDayName?: (dateJalali: string) => string | undefined;
+}): ConflictingAppointmentCandidate[] {
+  const { businessId, businessSlug, appointments, candidateBlock, dateToDayName } = params;
+  const blockStart = parseTimeToMinutes(candidateBlock.startTime);
+  const blockEnd = parseTimeToMinutes(candidateBlock.endTime);
+  if (blockStart < 0 || blockEnd <= blockStart) return [];
+
+  const ACTIVE_STATUSES = new Set(['CONFIRMED', 'PENDING', 'IN_PROGRESS']);
+  const tempBlock: BlockedTimeSlotItem = {
+    id: 'candidate-preview',
+    title: 'preview',
+    mode: candidateBlock.mode,
+    dateJalali: candidateBlock.dateJalali,
+    weekdays: candidateBlock.weekdays,
+    startTime: candidateBlock.startTime,
+    endTime: candidateBlock.endTime,
+    scope: candidateBlock.scope,
+    serviceIds: candidateBlock.serviceIds,
+    isActive: true,
+    createdAtMs: 0,
+  };
+
+  return appointments.filter((apt) => {
+    const belongs =
+      apt.businessId === businessId ||
+      (Boolean(businessSlug) && apt.businessSlug === businessSlug);
+    if (!belongs) return false;
+    if (!ACTIVE_STATUSES.has(String(apt.status || '').toUpperCase())) {
+      return false;
+    }
+
+    const aptStart = parseTimeToMinutes(apt.timeSlot);
+    if (aptStart < 0) return false;
+    const aptDur = Math.max(15, Number(apt.durationMinutes) || 45);
+    const aptEnd = aptStart + aptDur;
+
+    // بررسی تداخل بازه ساعتی
+    if (!(aptStart < blockEnd && aptEnd > blockStart)) return false;
+
+    const resolvedDayName = dateToDayName ? dateToDayName(apt.dateJalali) : undefined;
+    return doesBlockedSlotApplyToDay(tempBlock, {
+      dateJalali: apt.dateJalali,
+      dayName: resolvedDayName,
+      serviceId: apt.serviceId,
+    });
+  });
+}

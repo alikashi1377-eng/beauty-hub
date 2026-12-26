@@ -175,14 +175,23 @@ function toEnglishDigitsLocal(raw?: string): string {
 }
 
 /**
- * نرمال‌سازی کد تخفیف: تبدیل اعداد فارسی به انگلیسی، حروف بزرگ و حذف فاصله‌های اضافه
+ * تشخیص وجود کاراکتر غیرانگلیسی (مثل حروف فارسی/عربی یا نمادهای نامجاز) در کد تخفیف
+ */
+export function hasNonEnglishDiscountCodeChars(raw: string): boolean {
+  const digitsNormalized = toEnglishDigitsLocal(raw).trim().replace(/\s+/g, '');
+  if (!digitsNormalized) return false;
+  return /[^A-Za-z0-9_-]/.test(digitsNormalized);
+}
+
+/**
+ * نرمال‌سازی کد تخفیف: تبدیل اعداد فارسی به انگلیسی، حروف بزرگ و پذیرش منحصراً حروف انگلیسی و اعداد
  */
 export function normalizeDiscountCode(raw: string): string {
   return toEnglishDigitsLocal(raw)
     .trim()
     .toUpperCase()
     .replace(/\s+/g, '')
-    .replace(/[^A-Z0-9\u0600-\u06FF_-]/g, '')
+    .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 32);
 }
 

@@ -436,6 +436,93 @@ export function calculateCancellationRefundForAppointment(
   };
 }
 
+export interface ResolvedAppointmentCancellationRefund {
+  actualPaidDepositToman: number;
+  isLateCustomerCancel: boolean;
+  refundToCustomerWalletToman: number;
+  salonPenaltyCreditToman: number;
+}
+
+/**
+ * محاسبه امن و واقعی استرداد بیعانه هنگام لغو نوبت:
+ * - برای نوبت‌های دستی یا نوبت‌های با بیعانه ۰ هرگز مبلغ صوری از قیمت خدمت ساخته نمی‌شود.
+ * - برای لغو توسط مشتری، دیرهنگام بودن بر اساس زمان واقعی نوبت و مهلت لغو سالن محاسبه شده
+ *   و امکان دستکاری مبلغ بازگشتی از سمت کلاینت وجود ندارد.
+ */
+export function resolveAppointmentCancellationRefund(params: {
+  bookingSource?: 'ONLINE' | 'MANUAL';
+  depositPaidToman?: number;
+  priceToman?: number;
+  depositPercent?: number;
+  cancelledByRole: 'CUSTOMER' | 'BUSINESS_OWNER';
+  appointmentAtMs?: number | null;
+  nowMs?: number;
+  cancellationDeadlineHours?: number | null;
+  lateCancellationPenaltyPercent?: number | null;
+  customRefundAmountToman?: number;
+}): ResolvedAppointmentCancellationRefund {
+  const hasExplicitDeposit =
+    typeof params.depositPaidToman === 'number' &&
+    Number.isFinite(params.depositPaidToman);
+  const actualPaidDepositToman = hasExplicitDeposit
+    ? Math.max(0, Math.round(params.depositPaidToman!))
+    : params.bookingSource === 'MANUAL'
+      ? 0
+      : Math.max(
+          0,
+          Math.round(
+            (Number(params.priceToman) || 0) *
+              (Math.max(0, Math.min(100, Number(params.depositPercent) || 0)) /
+                100)
+          )
+        );
+
+  if (actualPaidDepositToman <= 0) {
+    return {
+      actualPaidDepositToman: 0,
+      isLateCustomerCancel: false,
+      refundToCustomerWalletToman: 0,
+      salonPenaltyCreditToman: 0,
+    };
+  }
+
+  const deadlineHours =
+    typeof params.cancellationDeadlineHours === 'number' &&
+    Number.isFinite(params.cancellationDeadlineHours) &&
+    params.cancellationDeadlineHours >= 0
+      ? params.cancellationDeadlineHours
+      : 24;
+
+  const nowMs = params.nowMs ?? Date.now();
+  const isLateCustomerCancel =
+    params.cancelledByRole === 'CUSTOMER' &&
+    typeof params.appointmentAtMs === 'number' &&
+    Number.isFinite(params.appointmentAtMs) &&
+    params.appointmentAtMs - nowMs < deadlineHours * 3_600_000;
+
+  const calc = calculateCancellationRefundForAppointment({
+    depositPaidToman: actualPaidDepositToman,
+    cancelledByRole: params.cancelledByRole,
+    isLateCustomerCancel,
+    lateCancellationPenaltyPercent:
+      typeof params.lateCancellationPenaltyPercent === 'number' &&
+      Number.isFinite(params.lateCancellationPenaltyPercent)
+        ? params.lateCancellationPenaltyPercent
+        : 30,
+    customRefundAmountToman:
+      params.cancelledByRole === 'BUSINESS_OWNER'
+        ? params.customRefundAmountToman
+        : undefined,
+  });
+
+  return {
+    actualPaidDepositToman,
+    isLateCustomerCancel,
+    refundToCustomerWalletToman: calc.refundToCustomerWalletToman,
+    salonPenaltyCreditToman: calc.salonPenaltyCreditToman,
+  };
+}
+
 export interface AppointmentCancellationPolicySummary {
   deadlineHours: number;
   latePenaltyPercent: number;
@@ -756,9 +843,23 @@ export function buildUnifiedSalonCustomers<
   business: (DashboardBusinessRef & { city?: string }) | null | undefined;
   customers: TCustomer[];
   appointments: TApt[];
+  deletedCustomerKeys?: ReadonlyArray<string> | ReadonlySet<string>;
 }): UnifiedSalonCustomerItem[] {
-  const { business, customers, appointments } = params;
+  const { business, customers, appointments, deletedCustomerKeys } = params;
   if (!business) return [];
+
+  const deletedSet = new Set<string>(
+    deletedCustomerKeys ? Array.from(deletedCustomerKeys) : []
+  );
+  const isDeletedCustomer = (id?: string, phone11?: string): boolean => {
+    if (id && deletedSet.has(id)) return true;
+    if (phone11 && /^09\d{9}$/.test(phone11)) {
+      if (deletedSet.has(`phone:${phone11}`) || deletedSet.has(phone11)) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const byKey = new Map<string, UnifiedSalonCustomerItem>();
   const manualKeys = new Set<string>();
@@ -785,6 +886,9 @@ export function buildUnifiedSalonCustomers<
   for (const c of ownBusinessCustomers) {
     const full11 = extractCustomerMobile11(c.phone, c.phoneMasked);
     const hasFull11 = /^09\d{9}$/.test(full11);
+    if (isDeletedCustomer(c.id, hasFull11 ? full11 : undefined)) {
+      continue;
+    }
     const key = hasFull11 ? `phone:${full11}` : `manual:${c.id}`;
     manualKeys.add(key);
 
@@ -846,11 +950,17 @@ export function buildUnifiedSalonCustomers<
       apt.customerPhone,
       apt.customerPhoneMasked
     );
-    const hasFull11 = /^09\d{9}$/.test(full11);
-    const fallbackDisplay =
+    const hasFull11 = /^09\d{9}$/.test(full11) && full11 !== '09000000000';
+    const derivedId = `cust-apt-${apt.id}`;
+    if (isDeletedCustomer(derivedId, hasFull11 ? full11 : undefined)) {
+      continue;
+    }
+    const rawFallback =
       apt.customerPhone && !apt.customerPhone.includes('*')
         ? apt.customerPhone.trim()
         : (apt.customerPhoneMasked || '').trim();
+    const fallbackDisplay =
+      normalizeIranPhone11(rawFallback) === '09000000000' ? '' : rawFallback;
     const key = hasFull11 ? `phone:${full11}` : `apt:${apt.id}`;
 
     const isActiveBooking = apt.status !== 'CANCELLED';
@@ -921,6 +1031,8 @@ export function upsertCustomerOnManualBooking<
   dateJalali: string;
   notes?: string;
   nowMs: number;
+  /** آیا در صورت تطابق شماره موبایل با مشتری قبلی، نام پرونده با نام جدید جایگزین شود؟ (پیش‌فرض: false برای حفظ نام ثبت‌شده) */
+  overwriteExistingName?: boolean;
 }): TCustomer[] {
   const {
     prevCustomers,
@@ -934,10 +1046,11 @@ export function upsertCustomerOnManualBooking<
     dateJalali,
     notes,
     nowMs,
+    overwriteExistingName = false,
   } = params;
 
   const cleanName = customerName.trim();
-  const hasValidPhone = /^09\d{9}$/.test(cleanPhone);
+  const hasValidPhone = /^09\d{9}$/.test(cleanPhone) && cleanPhone !== '09000000000';
 
   if (hasValidPhone) {
     const matchingIndices: number[] = [];
@@ -965,10 +1078,20 @@ export function upsertCustomerOnManualBooking<
         0
       );
 
+      const existingNameClean = String(primary.fullName || '').trim();
+      const isGenericExistingName =
+        !existingNameClean ||
+        existingNameClean === 'مشتری نوبت آنلاین' ||
+        existingNameClean === 'مشتری حضوری';
+      const resolvedFullName =
+        overwriteExistingName || isGenericExistingName
+          ? cleanName || existingNameClean
+          : existingNameClean;
+
       const updatedPrimary: TCustomer = {
         ...primary,
         businessId,
-        fullName: cleanName || primary.fullName,
+        fullName: resolvedFullName,
         phone: cleanPhone,
         phoneMasked: toPersianDigitsLocal(cleanPhone),
         totalVisits: mergedMaxVisits + 1,
@@ -1007,6 +1130,151 @@ export function upsertCustomerOnManualBooking<
   };
 
   return [newCustomer as TCustomer, ...prevCustomers];
+}
+
+export interface GuidedServiceCategoryGroupLike {
+  id: string;
+  title: string;
+  categorySlug: string;
+  items: ReadonlyArray<{ title: string }>;
+}
+
+/**
+ * تشخیص دقیق تعلق یک خدمت به گروه راهنمای خدمات بدون هم‌پوشانی بین زیرشاخه‌های هم‌اسلاگ (مثل کوتاهی مو و رنگ و لایت)
+ */
+export function doesServiceBelongToGuidedGroup(
+  srv: { title: string; category: string; categorySlug: string },
+  group: GuidedServiceCategoryGroupLike,
+  allGroups?: ReadonlyArray<GuidedServiceCategoryGroupLike>
+): boolean {
+  const srvCat = String(srv.category || '').trim();
+  const groupTitle = String(group.title || '').trim();
+  if (srvCat && srvCat === groupTitle) return true;
+
+  // اگر عنوان دسته خدمت صراحتاً متعلق به یک گروه شناخته‌شده دیگر است، هرگز نباید از طریق اسلاگ مشترک به گروه همسایه نشت کند
+  if (
+    srvCat &&
+    Array.isArray(allGroups) &&
+    allGroups.some(
+      (other) => other.id !== group.id && String(other.title || '').trim() === srvCat
+    )
+  ) {
+    return false;
+  }
+
+  if (srv.categorySlug === group.id) return true;
+  if (group.id.startsWith('custom-') || group.id.startsWith('custom:')) {
+    if (srv.categorySlug === group.categorySlug) return true;
+  }
+
+  const cleanTitle = String(srv.title || '').trim();
+  if (
+    cleanTitle &&
+    group.items.some((item) => String(item.title || '').trim() === cleanTitle)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * اعتبارسنجی شماره موبایل در نوبت دستی:
+ * - اگر فیلد موبایل پر شده باشد، در هر حالتی (حتی بدون پیامک) باید شماره معتبر ۱۱ رقمی ایران باشد (رد ورودی‌هایی مثل «123»)
+ * - اگر فیلد موبایل کاملاً خالی باشد، فقط در صورت غیرفعال بودن پیامک (مراجع حضوری) مجاز است
+ */
+export function validateManualBookingPhoneInput(params: {
+  rawPhone?: string | null;
+  smsEnabled: boolean;
+}): { valid: boolean; cleanPhone: string; error?: string } {
+  const trimmed = String(params.rawPhone || '').trim();
+  const normalized = normalizeIranPhone11(trimmed);
+  const isValidMobile =
+    /^09\d{9}$/.test(normalized) && normalized !== '09000000000';
+
+  if (trimmed.length > 0) {
+    if (!isValidMobile) {
+      return {
+        valid: false,
+        cleanPhone: '',
+        error:
+          'شماره موبایل واردشده معتبر نیست. شماره ۱۱ رقمی با شروع ۰۹ (مثلاً ۰۹۱۳۱۲۳۴۵۶۷) وارد کنید یا برای مشتری حضوری بدون شماره، این فیلد را خالی بگذارید.',
+      };
+    }
+    return { valid: true, cleanPhone: normalized };
+  }
+
+  if (params.smsEnabled) {
+    return {
+      valid: false,
+      cleanPhone: '',
+      error:
+        'برای ارسال پیامک تایید یا یادآور خودکار، شماره موبایل معتبر ۱۱ رقمی (مثلاً ۰۹۱۳۱۲۳۴۵۶۷) وارد کنید یا ارسال پیامک را غیرفعال نمایید.',
+    };
+  }
+
+  return { valid: true, cleanPhone: '' };
+}
+
+/**
+ * بررسی آمادگی واقعی گام‌های ویزارد ثبت خدمات (جلوگیری از تیک سبز و فعال‌سازی با ۰ خدمت قیمت‌گذاری‌شده)
+ */
+export function resolveGuidedWizardReadiness(params: {
+  wizardStep: 1 | 2 | 3 | 4;
+  selectedCount: number;
+  configuredCount: number;
+}): {
+  step1Done: boolean;
+  step2Done: boolean;
+  step2NeedsAttention: boolean;
+  step3Done: boolean;
+  canActivate: boolean;
+} {
+  const { wizardStep, selectedCount, configuredCount } = params;
+  const hasSelected = selectedCount > 0;
+  const hasPriced = configuredCount > 0;
+  return {
+    step1Done: wizardStep > 1 && hasSelected,
+    step2Done: wizardStep > 2 && hasPriced,
+    step2NeedsAttention: wizardStep > 2 && !hasPriced,
+    step3Done: wizardStep > 3 && hasPriced,
+    canActivate: hasPriced,
+  };
+}
+
+/**
+ * کنترل سازگاری قوانین رزرو (حداقل زمان پیش‌ازنوبت باید اکیداً کمتر از حداکثر بازه رزرو آینده باشد)
+ */
+export function validateBookingRulesConsistency(params: {
+  minAdvanceNoticeMinutes: number;
+  maxFutureBookingDays: number;
+}): { valid: boolean; error?: string } {
+  const minNotice = Math.max(0, Math.round(Number(params.minAdvanceNoticeMinutes) || 0));
+  const maxDays = Math.max(1, Math.round(Number(params.maxFutureBookingDays) || 1));
+  const maxWindowMinutes = maxDays * 24 * 60;
+
+  if (minNotice >= maxWindowMinutes) {
+    const noticeDays = (minNotice / 1440).toFixed(minNotice % 1440 === 0 ? 0 : 1);
+    return {
+      valid: false,
+      error: `قوانین رزرو با هم تناقض دارند: حداقل فاصله پیش‌ازنوبت (${toPersianDigitsLocal(noticeDays)} روز) نمی‌تواند بیشتر یا برابر با سقف رزرو آینده (${toPersianDigitsLocal(String(maxDays))} روز) باشد، زیرا هیچ ساعتی برای رزرو باقی نمی‌ماند.`,
+    };
+  }
+  return { valid: true };
+}
+
+/**
+ * بررسی مجاز بودن ثبت نوبت دستی برای یک مشتری (جلوگیری از ثبت نوبت برای مشتری مسدودشده)
+ */
+export function canCreateManualBookingForCustomer(
+  customer: { isBlocked?: boolean; fullName?: string } | null | undefined
+): { allowed: boolean; reason?: string } {
+  if (customer?.isBlocked) {
+    return {
+      allowed: false,
+      reason: `مشتری «${customer.fullName || 'انتخاب‌شده'}» مسدود شده است؛ برای ثبت نوبت جدید ابتدا از بخش مشتریان رفع مسدودیت کنید.`,
+    };
+  }
+  return { allowed: true };
 }
 
 export interface DashboardIncomeLogLike {

@@ -59,6 +59,12 @@ import {
   resolveBusinessRatingDisplay,
 } from '../../utils/customerPortalLogic';
 import {
+  formatAppointmentCancellationPolicySummary,
+  resolveAppointmentCancellationRefund,
+} from '../../utils/panelBusinessLogic';
+import { jalaliDateTimeToTimestampMs } from '../../utils/manualBookingEngine';
+import { normalizeDepositPercent } from '../../utils/financialEngine';
+import {
   computeWorkshopCapacityStats,
   formatRemainingSeatsPersian,
   getPublicVisibleWorkshopsForBusiness,
@@ -74,7 +80,7 @@ import {
 } from '../../utils/customerNotifications';
 import { CUSTOMER_TOUR_PENDING_KEY } from './CustomerAuthFlowPage';
 import { formatPriceToman, toPersianDigits } from '../../utils/formatters';
-import { AppointmentStatus } from '../../types';
+import { AppointmentItem, AppointmentStatus } from '../../types';
 import { matchAppointmentOwnedByCustomer } from '../../utils/appointmentSync';
 import { isAutoPreviewDemoUser } from '../../utils/landingRedirectLogic';
 import { useUserLocation } from '../../hooks/useUserLocation';
@@ -1556,6 +1562,8 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
   const [activeClassroomRegId, setActiveClassroomRegId] = useState<
     string | null
   >(searchParams.get('openClassroom') || null);
+  const [cancelTargetApt, setCancelTargetApt] =
+    useState<AppointmentItem | null>(null);
 
   useEffect(() => {
     setSectionMode(
@@ -2033,12 +2041,7 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
                         {activeTab === 'active' ? (
                           <button
                             type="button"
-                            onClick={() =>
-                              updateAppointmentStatus(
-                                apt.id,
-                                AppointmentStatus.Cancelled
-                              )
-                            }
+                            onClick={() => setCancelTargetApt(apt)}
                             className="min-h-[42px] px-3.5 py-2 rounded-[10px] bg-[#FEF2F2] dark:bg-red-950/40 hover:bg-[#FEE2E2] text-[#DC2626] dark:text-red-400 text-xs font-bold transition-colors cursor-pointer"
                           >
                             لغو نوبت
@@ -2415,6 +2418,152 @@ export const CustomerMinimalBookingsPage: React.FC = () => {
           />
         );
       })()}
+
+      {/* دیالوگ تایید لغو نوبت مشتری با نمایش دقیق قانون کنسلی و مبلغ بازگشتی به کیف پول */}
+      {cancelTargetApt
+        ? (() => {
+            const matchedBiz = businesses.find(
+              (b) =>
+                b.id === cancelTargetApt.businessId ||
+                (cancelTargetApt.businessSlug &&
+                  b.slug === cancelTargetApt.businessSlug) ||
+                b.name === cancelTargetApt.businessName
+            );
+            const policy = formatAppointmentCancellationPolicySummary(
+              matchedBiz?.cancellationDeadlineHours,
+              matchedBiz?.lateCancellationPenaltyPercent
+            );
+            const aptAtMs = jalaliDateTimeToTimestampMs(
+              cancelTargetApt.dateJalali,
+              cancelTargetApt.timeSlot
+            );
+            const refundPlan = resolveAppointmentCancellationRefund({
+              bookingSource: cancelTargetApt.bookingSource,
+              depositPaidToman: cancelTargetApt.depositPaidToman,
+              priceToman: cancelTargetApt.priceToman,
+              depositPercent: normalizeDepositPercent(matchedBiz?.depositPercent),
+              cancelledByRole: 'CUSTOMER',
+              appointmentAtMs: aptAtMs,
+              cancellationDeadlineHours: matchedBiz?.cancellationDeadlineHours,
+              lateCancellationPenaltyPercent:
+                matchedBiz?.lateCancellationPenaltyPercent,
+            });
+            return (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="minimal-cancel-apt-title"
+                className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#061138]/55 backdrop-blur-xs p-3 sm:p-4"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setCancelTargetApt(null);
+                }}
+              >
+                <div className="w-full max-w-[410px] rounded-[24px] bg-white dark:bg-slate-900 border border-[#E8EEF6] dark:border-slate-800 p-5 shadow-2xl space-y-4 text-right">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2
+                        id="minimal-cancel-apt-title"
+                        className="text-sm font-black text-[#061138] dark:text-white"
+                      >
+                        تایید لغو نوبت
+                      </h2>
+                      <p className="text-[11.5px] text-[#64748B] dark:text-slate-400 mt-0.5">
+                        {cancelTargetApt.businessName} ·{' '}
+                        {cancelTargetApt.serviceTitle}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCancelTargetApt(null)}
+                      aria-label="بستن"
+                      className="w-9 h-9 rounded-full text-[#64748B] hover:bg-[#F1F5F9] dark:hover:bg-slate-800 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/80 border border-[#E2E8F0] dark:border-slate-700 p-3.5 space-y-2 text-xs tabular-nums">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#64748B] dark:text-slate-400">
+                        زمان نوبت
+                      </span>
+                      <span className="font-extrabold text-[#061138] dark:text-white">
+                        {cancelTargetApt.dateJalali} ساعت{' '}
+                        {toPersianDigits(cancelTargetApt.timeSlot)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#64748B] dark:text-slate-400">
+                        مهلت لغو رایگان سالن
+                      </span>
+                      <span className="font-bold text-[#061138] dark:text-white">
+                        تا {toPersianDigits(policy.deadlineHours)} ساعت قبل
+                      </span>
+                    </div>
+                    {refundPlan.actualPaidDepositToman > 0 ? (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#64748B] dark:text-slate-400">
+                            بیعانه پرداخت‌شده
+                          </span>
+                          <span className="font-bold text-[#061138] dark:text-white">
+                            {formatPriceToman(refundPlan.actualPaidDepositToman)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-[#E2E8F0] dark:border-slate-700">
+                          <span className="font-extrabold text-[#059669] dark:text-emerald-400">
+                            بازگشت به کیف پول
+                          </span>
+                          <span className="font-black text-[#059669] dark:text-emerald-400">
+                            {formatPriceToman(
+                              refundPlan.refundToCustomerWalletToman
+                            )}
+                          </span>
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {refundPlan.isLateCustomerCancel &&
+                  refundPlan.salonPenaltyCreditToman > 0 ? (
+                    <p className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/40 border border-[#FDE68A] dark:border-amber-800/60 px-3 py-2 text-[11px] font-bold text-[#B45309] dark:text-amber-300 leading-5">
+                      کمتر از {toPersianDigits(policy.deadlineHours)} ساعت تا
+                      موعد نوبت باقی مانده است؛ مطابق قانون سالن،{' '}
+                      {toPersianDigits(policy.latePenaltyPercent)}٪ از بیعانه (
+                      {formatPriceToman(refundPlan.salonPenaltyCreditToman)}) به
+                      عنوان جریمه لغو دیرهنگام کسر می‌شود.
+                    </p>
+                  ) : null}
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setCancelTargetApt(null)}
+                      className="flex-1 min-h-[42px] rounded-xl border border-[#CBD5E1] dark:border-slate-700 text-xs font-extrabold text-[#334155] dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      انصراف
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const aptId = cancelTargetApt.id;
+                        setCancelTargetApt(null);
+                        updateAppointmentStatus(
+                          aptId,
+                          AppointmentStatus.Cancelled,
+                          'CUSTOMER'
+                        );
+                      }}
+                      className="flex-1 min-h-[42px] rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      بله، نوبت لغو شود
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()
+        : null}
 
       <CustomerMinimalBottomNav />
     </div>

@@ -21,6 +21,7 @@ import {
   areServiceLineSlugsEquivalent,
   buildBusinessServiceLineOptions,
   createCustomServiceLineSlug,
+  filterHostInternalSpecialistsForAssignment,
   getServiceLineLabel,
   resolveInternalSpecialistMatchedLineSlugs,
 } from '../../utils/clinicAffiliationLogic';
@@ -110,14 +111,11 @@ export const ServiceLineAssignmentCard: React.FC<
       });
     }
 
-    const hostInternal = (internalSpecialists || []).filter(
-      (sp) =>
-        (sp.businessId === business.id ||
-          (Boolean(business.slug) && sp.businessId === business.slug)) &&
-        sp.isActive !== false &&
-        (!sp.linkedSpecialistBusinessId ||
-          !seenAffBizIds.has(sp.linkedSpecialistBusinessId))
-    );
+    const hostInternal = filterHostInternalSpecialistsForAssignment({
+      business,
+      internalSpecialists,
+      seenAffiliatedBusinessIds: seenAffBizIds,
+    });
 
     for (const sp of hostInternal) {
       list.push({

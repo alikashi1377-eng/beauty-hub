@@ -23,6 +23,7 @@ import {
 import {
   computeNextBusinessMetaForOrder,
   BusinessOrderPurpose,
+  validateBookingRulesConsistency,
 } from '../../src/utils/panelBusinessLogic';
 import {
   AdminPromoCodeItem,
@@ -64,12 +65,15 @@ import {
   WorkshopRegistrationItem,
 } from '../../src/types';
 import {
+  hasValidIranianBankCard,
+  hasValidIranianSheba,
   normalizeBusinessCategorySlugs,
   resolveAffiliationFinancialUpdate,
   resolveSettlementProposalDecision,
   validateAffiliationTransition,
 } from '../../src/utils/clinicAffiliationLogic';
 import {
+  hasNonEnglishDiscountCodeChars,
   normalizeDiscountCode,
   validateAndCalculateDiscount,
 } from '../../src/utils/discountCodeLogic';
@@ -4649,12 +4653,10 @@ export async function ensureAppointmentFromNotifyBookingInDb(
 
     let startsAtDate: Date;
     try {
-      startsAtDate = jalaliSlotToTimestamptz(dateJalaliRaw, timeSlotRaw);
+      const normalizedDateForParse = dateJalaliRaw.replace(/-/g, '/').trim();
+      startsAtDate = jalaliSlotToTimestamptz(normalizedDateForParse, timeSlotRaw);
     } catch {
-      startsAtDate = jalaliSlotToTimestamptz(
-        formatDateToJalaliServer(new Date()),
-        '10:00'
-      );
+      return { persisted: false, error: 'INVALID_BOOKING_DATE_OR_TIME' };
     }
 
     const durationMins = Math.max(
@@ -4785,7 +4787,11 @@ export async function ensureAppointmentFromNotifyBookingInDb(
         ON CONFLICT (business_id, phone)
         DO UPDATE SET
           user_id = COALESCE(business_customers.user_id, EXCLUDED.user_id),
-          full_name = COALESCE(NULLIF(EXCLUDED.full_name, ''), business_customers.full_name),
+          full_name = CASE
+            WHEN COALESCE(NULLIF(TRIM(business_customers.full_name), ''), '') IN ('', 'مشتری نوبت آنلاین', 'مشتری حضوری')
+            THEN COALESCE(NULLIF(EXCLUDED.full_name, ''), business_customers.full_name)
+            ELSE business_customers.full_name
+          END,
           total_visits = business_customers.total_visits + 1,
           total_spent_toman = business_customers.total_spent_toman + EXCLUDED.total_spent_toman,
           last_visit_jalali = EXCLUDED.last_visit_jalali,
@@ -6671,6 +6677,13 @@ export async function createServiceInDb(
       throw new Error('INVALID_SERVICE_PRICE_TOO_LOW');
     }
 
+    const rawDuration =
+      input.durationMinutes !== undefined ? Number(input.durationMinutes) : 45;
+    if (!Number.isFinite(rawDuration) || rawDuration < 5 || rawDuration > 600) {
+      throw new Error('INVALID_SERVICE_DURATION');
+    }
+    const safeDurationMinutes = Math.round(rawDuration);
+
     const res = await client.query(
       `
       INSERT INTO services (
@@ -6704,7 +6717,7 @@ export async function createServiceInDb(
         safeCategoryLabel,
         title,
         (input.description || '').trim(),
-        Math.max(5, Math.min(600, Number(input.durationMinutes) || 45)),
+        safeDurationMinutes,
         Math.min(100000000000, safePriceToman),
         Boolean(input.isPopular),
       ]
@@ -6848,6 +6861,17 @@ export async function updateServiceInDb(
       Math.min(100000000000, nextRawPrice)
     );
 
+    if (input.durationMinutes !== undefined) {
+      const parsedDur = Number(input.durationMinutes);
+      if (!Number.isFinite(parsedDur) || parsedDur < 5 || parsedDur > 600) {
+        throw new Error('INVALID_SERVICE_DURATION');
+      }
+    }
+    const safeUpdatedDurationMinutes =
+      input.durationMinutes !== undefined
+        ? Math.round(Number(input.durationMinutes))
+        : Math.max(5, Math.min(600, Number(current.duration_minutes) || 45));
+
     const updatedRes = await client.query(
       `
       UPDATE services
@@ -6880,13 +6904,7 @@ export async function updateServiceInDb(
         safeCategoryLabel,
         safeTitle,
         (input.description ?? String(current.description)).trim(),
-        Math.max(
-          5,
-          Math.min(
-            600,
-            Number(input.durationMinutes ?? current.duration_minutes) || 45
-          )
-        ),
+        safeUpdatedDurationMinutes,
         safeUpdatedPriceToman,
         input.isPopular !== undefined
           ? Boolean(input.isPopular)
@@ -7297,6 +7315,104 @@ export async function updateSpecialistInDb(
       ['OWNER', 'MANAGER']
     );
 
+    // جلوگیری از دور زدن سقف متخصص پلن هنگام فعال‌سازی مجدد متخصص غیرفعال
+    if (
+      patch.isActive === true &&
+      !Boolean(current.is_active) &&
+      !actorUser.roles.includes('PLATFORM_ADMIN')
+    ) {
+      try {
+        await ensureExtendedMetaTables(client);
+        const quotaQuery = await client.query(
+          `
+          SELECT
+            b.id::text AS id,
+            b.slug,
+            b.name,
+            b.subscription_plan,
+            b.subscription_status,
+            b.created_at,
+            m.extra_json,
+            (SELECT COUNT(*)::int FROM specialists s WHERE s.business_id = b.id AND COALESCE(s.is_active, TRUE) = TRUE) AS active_staff_count
+          FROM businesses b
+          LEFT JOIN business_meta_ext m ON m.business_id = b.id
+          WHERE b.id = $1
+          LIMIT 1
+          `,
+          [current.business_id]
+        );
+        const qRow = quotaQuery.rows?.[0];
+        if (qRow && typeof qRow.active_staff_count === 'number') {
+          const extra =
+            qRow.extra_json &&
+            typeof qRow.extra_json === 'object' &&
+            !Array.isArray(qRow.extra_json)
+              ? (qRow.extra_json as Record<string, unknown>)
+              : {};
+          const subStatusRaw = String(
+            extra.subscriptionStatus || qRow.subscription_status || 'TRIAL'
+          ).toUpperCase();
+          const subStatus =
+            subStatusRaw === 'ACTIVE'
+              ? SubscriptionStatus.Active
+              : subStatusRaw === 'EXPIRED'
+                ? SubscriptionStatus.Expired
+                : SubscriptionStatus.Trial;
+          const createdMs = qRow.created_at ? Date.parse(String(qRow.created_at)) : undefined;
+          const quota = resolveBusinessSubscriptionQuotaStatus({
+            business: {
+              id: String(qRow.id),
+              slug: String(qRow.slug || ''),
+              name: String(qRow.name || ''),
+              subscriptionPlan: String(
+                (typeof extra.subscriptionPlan === 'string' && extra.subscriptionPlan) ||
+                  qRow.subscription_plan ||
+                  'شروع رایگان'
+              ),
+              subscriptionStatus: subStatus,
+              trialDaysRemaining:
+                typeof extra.trialDaysRemaining === 'number'
+                  ? extra.trialDaysRemaining
+                  : undefined,
+              freeTrialStartedAtMs:
+                typeof extra.freeTrialStartedAtMs === 'number'
+                  ? extra.freeTrialStartedAtMs
+                  : undefined,
+              freeTrialDurationDays:
+                typeof extra.freeTrialDurationDays === 'number'
+                  ? extra.freeTrialDurationDays
+                  : undefined,
+              createdAtMs:
+                typeof extra.createdAtMs === 'number'
+                  ? extra.createdAtMs
+                  : Number.isFinite(createdMs)
+                    ? createdMs
+                    : undefined,
+              planCycleStartedAtMs:
+                typeof extra.planCycleStartedAtMs === 'number'
+                  ? extra.planCycleStartedAtMs
+                  : undefined,
+              planExpiresAtMs:
+                typeof extra.planExpiresAtMs === 'number'
+                  ? extra.planExpiresAtMs
+                  : undefined,
+            },
+            appointments: [],
+          });
+          if (qRow.active_staff_count >= quota.staffLimitCount) {
+            throw new Error('PLAN_STAFF_LIMIT_REACHED');
+          }
+        }
+      } catch (quotaErr) {
+        if (
+          quotaErr instanceof Error &&
+          quotaErr.message === 'PLAN_STAFF_LIMIT_REACHED'
+        ) {
+          throw quotaErr;
+        }
+      }
+    }
+
     const updatedRes = await client.query(
       `
       UPDATE specialists
@@ -7452,6 +7568,191 @@ export async function updateSpecialistInDb(
 }
 
 /**
+ * حذف ایمن متخصص داخلی کسب‌وکار (فقط برای OWNER یا MANAGER همان کسب‌وکار):
+ * - در صورت وجود نوبت فعال (PENDING/CONFIRMED/IN_PROGRESS)، خطای SPECIALIST_HAS_ACTIVE_APPOINTMENTS می‌دهد.
+ * - در صورت نبود نوبت تاریخی، رکورد به‌طور کامل حذف می‌شود.
+ * - در صورت وجود سوابق تاریخی، متخصص غیرفعال و در فهرست deletedSpecialistIds آرشیو می‌شود تا سوابق مالی و نوبت‌ها حفظ شوند.
+ */
+export async function deleteSpecialistInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  specialistIdOrLegacy: string
+): Promise<{ deleted: boolean; archived?: boolean; id: string }> {
+  const client = await pool.connect();
+  try {
+    const existingRes = await client.query(
+      `
+      SELECT
+        sp.id,
+        sp.business_id,
+        COALESCE(sp.legacy_demo_id, sp.id::text) AS external_id,
+        COALESCE(b.legacy_demo_id, b.id::text) AS business_external_id
+      FROM specialists sp
+      JOIN businesses b ON b.id = sp.business_id
+      WHERE sp.id::text = $1 OR sp.legacy_demo_id = $1
+      LIMIT 1
+      `,
+      [specialistIdOrLegacy]
+    );
+    if (!existingRes.rowCount || !existingRes.rows[0]) {
+      throw new Error('SPECIALIST_NOT_FOUND');
+    }
+
+    const current = existingRes.rows[0];
+    await assertUserHasBusinessAccess(
+      client,
+      actorUser,
+      String(current.business_id),
+      ['OWNER', 'MANAGER']
+    );
+
+    const aptCountsRes = await client.query(
+      `
+      SELECT
+        COUNT(*) FILTER (WHERE status IN ('PENDING', 'CONFIRMED', 'IN_PROGRESS'))::int AS active_count,
+        COUNT(*)::int AS total_count
+      FROM appointments
+      WHERE specialist_id = $1
+      `,
+      [current.id]
+    );
+    const activeCount = Number(aptCountsRes.rows?.[0]?.active_count ?? 0);
+    const totalCount = Number(aptCountsRes.rows?.[0]?.total_count ?? 0);
+
+    if (activeCount > 0) {
+      throw new Error('SPECIALIST_HAS_ACTIVE_APPOINTMENTS');
+    }
+
+    const extId = String(current.external_id);
+
+    try {
+      await client.query(
+        `DELETE FROM appointment_slot_holds WHERE specialist_id = $1`,
+        [current.id]
+      );
+    } catch {
+      // ignore if table absent in minimal mock pools
+    }
+
+    if (totalCount === 0) {
+      try {
+        await client.query(
+          `DELETE FROM specialist_services WHERE specialist_id = $1`,
+          [current.id]
+        );
+      } catch {
+        // ignore if table absent
+      }
+      await client.query(`DELETE FROM specialists WHERE id = $1`, [current.id]);
+      return { deleted: true, id: extId };
+    }
+
+    await client.query(
+      `UPDATE specialists SET is_active = FALSE WHERE id = $1`,
+      [current.id]
+    );
+    try {
+      await ensureExtendedMetaTables(client);
+      await client.query(
+        `
+        INSERT INTO business_meta_ext (business_id, extra_json, updated_at)
+        VALUES ($1, jsonb_build_object('deletedSpecialistIds', to_jsonb(ARRAY[$2::text])), NOW())
+        ON CONFLICT (business_id) DO UPDATE
+        SET extra_json = jsonb_set(
+              COALESCE(business_meta_ext.extra_json, '{}'::jsonb),
+              '{deletedSpecialistIds}',
+              COALESCE(business_meta_ext.extra_json->'deletedSpecialistIds', '[]'::jsonb) || to_jsonb($2::text),
+              true
+            ),
+            updated_at = NOW()
+        `,
+        [current.business_id, extId]
+      );
+    } catch {
+      // ignore in minimal mock pools
+    }
+    return { deleted: true, archived: true, id: extId };
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * حذف پرونده مشتری از CRM کسب‌وکار (با بررسی مالکیت)
+ */
+export async function deleteBusinessCustomerInDb(
+  pool: Pool,
+  actorUser: AuthenticatedUser,
+  customerIdOrKey: string,
+  options?: { businessId?: string; phone?: string }
+): Promise<{ deleted: boolean }> {
+  const cleanId = String(customerIdOrKey || '').trim();
+  const cleanPhone = normalizeIranMobileStrictServer(options?.phone || '');
+  const client = await pool.connect();
+  try {
+    let targetBusinessUuid: string | null = null;
+    if (options?.businessId) {
+      const biz = await resolveBusinessUuid(client, options.businessId);
+      await assertUserHasBusinessAccess(client, actorUser, biz.id, [
+        'OWNER',
+        'MANAGER',
+      ]);
+      targetBusinessUuid = biz.id;
+    } else if (cleanId && !cleanId.startsWith('cust-apt-')) {
+      const rowRes = await client.query(
+        `
+        SELECT business_id
+        FROM business_customers
+        WHERE id::text = $1 OR legacy_demo_id = $1
+        LIMIT 1
+        `,
+        [cleanId]
+      );
+      if (rowRes.rowCount && rowRes.rows[0]?.business_id) {
+        const bId = String(rowRes.rows[0].business_id);
+        await assertUserHasBusinessAccess(client, actorUser, bId, [
+          'OWNER',
+          'MANAGER',
+        ]);
+        targetBusinessUuid = bId;
+      }
+    }
+
+    if (!targetBusinessUuid) {
+      return { deleted: true };
+    }
+
+    if (cleanPhone && /^09\d{9}$/.test(cleanPhone)) {
+      await client.query(
+        `
+        DELETE FROM business_customers
+        WHERE business_id = $1
+          AND (
+            id::text = $2
+            OR legacy_demo_id = $2
+            OR regexp_replace(translate(COALESCE(phone, ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'), '\\D', '', 'g') = $3
+          )
+        `,
+        [targetBusinessUuid, cleanId, cleanPhone]
+      );
+    } else if (cleanId) {
+      await client.query(
+        `
+        DELETE FROM business_customers
+        WHERE business_id = $1
+          AND (id::text = $2 OR legacy_demo_id = $2)
+        `,
+        [targetBusinessUuid, cleanId]
+      );
+    }
+
+    return { deleted: true };
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * بروزرسانی مشخصات پروفایل کسب‌وکار و مختصات نقشه (فقط برای OWNER یا MANAGER همان کسب‌وکار)
  */
 export async function updateBusinessProfileInDb(
@@ -7582,6 +7883,64 @@ export async function updateBusinessProfileInDb(
       [biz.id]
     );
     const current = currentRes.rows[0];
+
+    // اعتبارسنجی سرور برای اطلاعات بانکی (شبا ISO-7064 Mod-97 و کارت شتاب Luhn+BIN)
+    if (
+      patch.bankShebaNumber !== undefined &&
+      String(patch.bankShebaNumber || '').trim().length > 0 &&
+      !hasValidIranianSheba(patch.bankShebaNumber)
+    ) {
+      throw new Error('INVALID_BANK_SHEBA');
+    }
+    if (
+      patch.bankCardNumber !== undefined &&
+      String(patch.bankCardNumber || '').trim().length > 0 &&
+      !hasValidIranianBankCard(patch.bankCardNumber)
+    ) {
+      throw new Error('INVALID_BANK_CARD');
+    }
+
+    // کنترل سازگاری قوانین رزرو (حداقل زمان پیش‌ازنوبت نباید بیشتر یا برابر با سقف رزرو آینده باشد)
+    if (
+      patch.minAdvanceNoticeMinutes !== undefined ||
+      patch.maxFutureBookingDays !== undefined
+    ) {
+      let existingMinNotice = 0;
+      let existingMaxDays = 60;
+      try {
+        const metaRow = await client.query(
+          `SELECT extra_json FROM business_meta_ext WHERE business_id = $1 LIMIT 1`,
+          [biz.id]
+        );
+        const rawExtra = metaRow.rows?.[0]?.extra_json;
+        if (rawExtra && typeof rawExtra === 'object') {
+          const rec = rawExtra as Record<string, unknown>;
+          if (typeof rec.minAdvanceNoticeMinutes === 'number') {
+            existingMinNotice = rec.minAdvanceNoticeMinutes;
+          }
+          if (typeof rec.maxFutureBookingDays === 'number') {
+            existingMaxDays = rec.maxFutureBookingDays;
+          }
+        }
+      } catch {
+        // ignore in minimal mock pools
+      }
+      const nextMinNotice =
+        patch.minAdvanceNoticeMinutes !== undefined
+          ? Number(patch.minAdvanceNoticeMinutes)
+          : existingMinNotice;
+      const nextMaxDays =
+        patch.maxFutureBookingDays !== undefined
+          ? Number(patch.maxFutureBookingDays)
+          : existingMaxDays;
+      const ruleCheck = validateBookingRulesConsistency({
+        minAdvanceNoticeMinutes: nextMinNotice,
+        maxFutureBookingDays: nextMaxDays,
+      });
+      if (!ruleCheck.valid) {
+        throw new Error('INVALID_BOOKING_RULES');
+      }
+    }
 
     const nextLat =
       patch.mapLat !== undefined
@@ -7807,10 +8166,50 @@ export async function updateBusinessProfileInDb(
       'lateCancellationPenaltyPercent',
       'minAdvanceNoticeMinutes',
       'maxFutureBookingDays',
+      'autoConfirmAppointments',
+      'smsReminder24h',
       'blockedTimeSlots',
       'workshopsAddonUnlocked',
       'workshopsAddonExpiresAtMs',
     ];
+    if (
+      patch.smsReminder24h !== undefined ||
+      patch.autoConfirmAppointments !== undefined
+    ) {
+      try {
+        await client.query(
+          `
+          INSERT INTO business_settings (
+            business_id,
+            sms_reminder_24h,
+            auto_confirm_bookings
+          )
+          VALUES (
+            $1,
+            COALESCE($2::boolean, TRUE),
+            COALESCE($3::boolean, FALSE)
+          )
+          ON CONFLICT (business_id) DO UPDATE
+          SET
+            sms_reminder_24h = COALESCE($2::boolean, business_settings.sms_reminder_24h),
+            auto_confirm_bookings = COALESCE($3::boolean, business_settings.auto_confirm_bookings),
+            updated_at = NOW()
+          `,
+          [
+            biz.id,
+            patch.smsReminder24h !== undefined
+              ? Boolean(patch.smsReminder24h)
+              : null,
+            patch.autoConfirmAppointments !== undefined
+              ? Boolean(patch.autoConfirmAppointments)
+              : null,
+          ]
+        );
+      } catch {
+        // ignore on minimal unit test mock pools without business_settings
+      }
+    }
+
     const isPlatformAdmin = actorUser.roles.includes('PLATFORM_ADMIN');
     const adminOnlyExtKeys = new Set<keyof BusinessItem>([
       'freeTrialBonusBookings',
@@ -8687,6 +9086,7 @@ export async function createAppointmentInDb(
     flashOfferToken?: string;
     clientRequestId?: string;
     holdToken?: string;
+    overwriteExistingCustomerName?: boolean;
   }
 ): Promise<AppointmentItem> {
   const serviceIdRaw = (input.serviceId ?? '').trim();
@@ -8717,12 +9117,20 @@ export async function createAppointmentInDb(
   const parsedExplicitPhone = rawCustomerPhoneInput
     ? normalizeIranMobileStrictServer(rawCustomerPhoneInput)
     : '';
+  // اگر شماره موبایل وارد شده باشد (حتی در نوبت دستی)، باید شماره معتبر ۱۱ رقمی ایران باشد (رد ورودی نامعتبر مثل «123»)
+  if (
+    rawCustomerPhoneInput.length > 0 &&
+    (!/^09\d{9}$/.test(parsedExplicitPhone) || parsedExplicitPhone === '09000000000')
+  ) {
+    throw new Error('INVALID_IRAN_MOBILE_PHONE');
+  }
   const fallbackActorPhone =
     !input.isManualBooking && !rawCustomerPhoneInput
       ? normalizeIranMobileStrictServer(actorUser.phone) || actorUser.phone
       : '';
   const candidatePhone = parsedExplicitPhone || fallbackActorPhone;
-  const hasRealIranMobile = /^09\d{9}$/.test(candidatePhone);
+  const hasRealIranMobile =
+    /^09\d{9}$/.test(candidatePhone) && candidatePhone !== '09000000000';
   if (!hasRealIranMobile && !input.isManualBooking) {
     throw new Error('INVALID_IRAN_MOBILE_PHONE');
   }
@@ -9865,9 +10273,38 @@ export async function createAppointmentInDb(
       }
     }
 
-    const initialAppointmentStatus: AppointmentStatus = isVerifiedManualBooking
-      ? AppointmentStatus.Confirmed
-      : AppointmentStatus.Pending;
+    let autoConfirmEnabled = false;
+    if (!isVerifiedManualBooking) {
+      try {
+        const autoRes = await client.query(
+          `
+          SELECT
+            COALESCE(bs.auto_confirm_bookings, FALSE) AS bs_auto_confirm,
+            m.extra_json
+          FROM businesses b
+          LEFT JOIN business_settings bs ON bs.business_id = b.id
+          LEFT JOIN business_meta_ext m ON m.business_id = b.id
+          WHERE b.id = $1
+          LIMIT 1
+          `,
+          [biz.id]
+        );
+        const aRow = autoRes.rows?.[0];
+        const aExtra =
+          aRow?.extra_json && typeof aRow.extra_json === 'object'
+            ? (aRow.extra_json as Record<string, unknown>)
+            : {};
+        autoConfirmEnabled =
+          aExtra.autoConfirmAppointments === true || aRow?.bs_auto_confirm === true;
+      } catch {
+        autoConfirmEnabled = false;
+      }
+    }
+
+    const initialAppointmentStatus: AppointmentStatus =
+      isVerifiedManualBooking || autoConfirmEnabled
+        ? AppointmentStatus.Confirmed
+        : AppointmentStatus.Pending;
 
     const insertRes = await client.query(
       `
@@ -9972,6 +10409,13 @@ export async function createAppointmentInDb(
     );
 
     if (hasRealIranMobile) {
+      const fullNameUpdateExpr = input.overwriteExistingCustomerName
+        ? `COALESCE(NULLIF(EXCLUDED.full_name, ''), business_customers.full_name)`
+        : `CASE
+            WHEN COALESCE(NULLIF(TRIM(business_customers.full_name), ''), '') IN ('', 'مشتری نوبت آنلاین', 'مشتری حضوری')
+            THEN COALESCE(NULLIF(EXCLUDED.full_name, ''), business_customers.full_name)
+            ELSE business_customers.full_name
+          END`;
       await client.query(
         `
         INSERT INTO business_customers (
@@ -9991,7 +10435,7 @@ export async function createAppointmentInDb(
         ON CONFLICT (business_id, phone) DO UPDATE
         SET
           user_id = COALESCE(business_customers.user_id, EXCLUDED.user_id),
-          full_name = EXCLUDED.full_name,
+          full_name = ${fullNameUpdateExpr},
           total_visits = business_customers.total_visits + 1,
           last_visit_jalali = EXCLUDED.last_visit_jalali,
           total_spent_toman = business_customers.total_spent_toman + EXCLUDED.total_spent_toman,
@@ -10225,16 +10669,21 @@ export async function updateAppointmentStatusInDb(
       [businessUuid, actorUser.userId]
     );
     const isBusinessMember = Boolean(memberRes.rowCount && memberRes.rows[0]);
+    const isAdminActor = Boolean(
+      actorUser.isPlatformAdmin || actorUser.roles?.includes('PLATFORM_ADMIN')
+    );
 
+    const normCustPhone = normalizeIranMobileStrictServer(customerPhone) || customerPhone;
+    const normActorPhone = normalizeIranMobileStrictServer(actorUser.phone) || actorUser.phone;
     const isAppointmentCustomer =
       customerUserId === actorUser.userId ||
-      (customerPhone && customerPhone === actorUser.phone);
+      (Boolean(normCustPhone) && normCustPhone === normActorPhone);
 
-    if (!isBusinessMember && !isAppointmentCustomer) {
+    if (!isAdminActor && !isBusinessMember && !isAppointmentCustomer) {
       throw new Error('APPOINTMENT_ACCESS_DENIED');
     }
 
-    if (!isBusinessMember && isAppointmentCustomer) {
+    if (!isAdminActor && !isBusinessMember && isAppointmentCustomer) {
       if (newStatus !== AppointmentStatus.Cancelled) {
         throw new Error('CUSTOMER_CAN_ONLY_CANCEL_OWN_APPOINTMENT');
       }
@@ -11325,10 +11774,18 @@ export async function getCustomerPrivatePayloadInDb(
         specialistId: String(r.specialist_external_id),
         specialistName: String(r.specialist_name_snapshot),
         customerName: String(r.customer_name),
-        customerPhone: r.customer_phone
-          ? toPersianDigitsServer(String(r.customer_phone))
-          : undefined,
-        customerPhoneMasked: String(r.customer_phone_masked),
+        customerPhone:
+          r.customer_phone &&
+          toEnglishDigits(String(r.customer_phone)).replace(/\D/g, '') !==
+            '09000000000'
+            ? toPersianDigitsServer(String(r.customer_phone))
+            : undefined,
+        customerPhoneMasked:
+          r.customer_phone &&
+          toEnglishDigits(String(r.customer_phone)).replace(/\D/g, '') ===
+            '09000000000'
+            ? 'ثبت حضوری'
+            : String(r.customer_phone_masked),
         dateJalali: String(r.date_jalali),
         timeSlot: String(r.time_slot_label),
         durationMinutes: Number(r.duration_minutes_snapshot),
@@ -11730,7 +12187,18 @@ export async function getBusinessWorkspacePayloadInDb(
         ? (bizExtraObj.galleryImages as Record<string, string>)
         : {};
 
-    const specialists: SpecialistItem[] = spcRes.rows.map((row) => {
+    const deletedSpecialistIdSet = new Set<string>(
+      Array.isArray(bizExtraObj.deletedSpecialistIds)
+        ? bizExtraObj.deletedSpecialistIds.map(String)
+        : []
+    );
+
+    const specialists: SpecialistItem[] = spcRes.rows
+      .filter((row) => {
+        const spId = String(row.external_id);
+        return !deletedSpecialistIdSet.has(spId);
+      })
+      .map((row) => {
       const spId = String(row.external_id);
       const spSlug = String(row.slug);
       const customSpAvatar =
@@ -11794,12 +12262,20 @@ export async function getBusinessWorkspacePayloadInDb(
         specialistId: String(row.specialist_external_id),
         specialistName: String(row.specialist_name_snapshot),
         customerName: String(row.customer_name),
-        customerPhone: row.customer_phone
-          ? toPersianDigitsServer(String(row.customer_phone))
-          : undefined,
-        customerPhoneMasked: toPersianDigitsServer(
-          String(row.customer_phone || row.customer_phone_masked || '')
-        ),
+        customerPhone:
+          row.customer_phone &&
+          toEnglishDigits(String(row.customer_phone)).replace(/\D/g, '') !==
+            '09000000000'
+            ? toPersianDigitsServer(String(row.customer_phone))
+            : undefined,
+        customerPhoneMasked:
+          row.customer_phone &&
+          toEnglishDigits(String(row.customer_phone)).replace(/\D/g, '') ===
+            '09000000000'
+            ? 'ثبت حضوری'
+            : toPersianDigitsServer(
+                String(row.customer_phone || row.customer_phone_masked || '')
+              ),
         dateJalali: String(row.date_jalali),
         timeSlot: String(row.time_slot_label),
         durationMinutes: Number(row.duration_minutes_snapshot),
@@ -12198,10 +12674,18 @@ export async function getAdminOverviewPayloadInDb(
         specialistId: String(r.specialist_external_id),
         specialistName: String(r.specialist_name_snapshot),
         customerName: String(r.customer_name),
-        customerPhone: r.customer_phone
-          ? toPersianDigitsServer(String(r.customer_phone))
-          : undefined,
-        customerPhoneMasked: String(r.customer_phone_masked),
+        customerPhone:
+          r.customer_phone &&
+          toEnglishDigits(String(r.customer_phone)).replace(/\D/g, '') !==
+            '09000000000'
+            ? toPersianDigitsServer(String(r.customer_phone))
+            : undefined,
+        customerPhoneMasked:
+          r.customer_phone &&
+          toEnglishDigits(String(r.customer_phone)).replace(/\D/g, '') ===
+            '09000000000'
+            ? 'ثبت حضوری'
+            : String(r.customer_phone_masked),
         dateJalali: String(r.date_jalali),
         timeSlot: String(r.time_slot_label),
         durationMinutes: Number(r.duration_minutes_snapshot),
@@ -14591,6 +15075,92 @@ export async function recordCustomerWalletTransactionInDb(
       throw new Error('INSUFFICIENT_WALLET_BALANCE');
     }
 
+    // جلوگیری از اعتباردهی جعلی کیف پول توسط کاربران عادی بدون تاییدیه سرور/زیبال/نوبت لغوشده
+    if (!actorUser.isPlatformAdmin) {
+      if (input.type === 'TOPUP') {
+        const cleanTrack = String(input.trackingCode || '').trim();
+        let verifiedTopupFound = false;
+        if (cleanTrack) {
+          try {
+            const kvRes = await client.query(
+              `SELECT value_json FROM platform_kv_store WHERE key = 'zibal_gateway_orders_v1' LIMIT 1`
+            );
+            const ordersArr = Array.isArray(kvRes.rows?.[0]?.value_json)
+              ? (kvRes.rows[0].value_json as Array<Record<string, unknown>>)
+              : [];
+            verifiedTopupFound = ordersArr.some((ord) => {
+              if (!ord || ord.purpose !== 'wallet_topup' || !ord.verifiedAt) {
+                return false;
+              }
+              const ordRef = String(ord.refNumber || '').trim();
+              const ordTrack = String(ord.trackId || '').trim();
+              const matchesRef =
+                (ordRef && ordRef === cleanTrack) ||
+                (ordTrack &&
+                  (ordTrack === cleanTrack || `ZBL-${ordTrack}` === cleanTrack));
+              const ordAmt = Math.round(Number(ord.amountToman || 0));
+              return matchesRef && ordAmt > 0 && ordAmt === input.amountToman;
+            });
+          } catch {
+            verifiedTopupFound = false;
+          }
+        }
+        if (!verifiedTopupFound) {
+          await client.query('ROLLBACK');
+          throw new Error('WALLET_CREDIT_UNVERIFIED');
+        }
+      } else if (input.type === 'REFUND_CANCEL') {
+        let verifiedRefund = false;
+        // حالت ۱: بازگشت خودکار یک پرداخت کیف‌پولی که ثبت نوبتش ناموفق بوده (RF-<trackingCode>)
+        if (input.trackingCode && input.trackingCode.startsWith('RF-')) {
+          const origTrack = input.trackingCode.slice(3);
+          const matchedDebit = existingTxs.find(
+            (tx) =>
+              tx.type === 'BOOKING_PAYMENT' &&
+              tx.trackingCode === origTrack &&
+              tx.amountToman >= input.amountToman
+          );
+          if (matchedDebit) {
+            verifiedRefund = true;
+          }
+        }
+        // حالت ۲: استرداد بیعانه برای یک نوبت واقعاً لغوشده در پایگاه داده
+        if (!verifiedRefund && input.appointmentReferenceCode) {
+          const aptVerifyRes = await client.query(
+            `
+            SELECT id, business_id, customer_user_id, customer_phone, status, service_price_toman_snapshot
+            FROM appointments
+            WHERE reference_code = $1 OR id::text = $1 OR legacy_demo_id = $1
+            LIMIT 1
+            `,
+            [input.appointmentReferenceCode]
+          );
+          const aptRow = aptVerifyRes.rows?.[0];
+          if (aptRow && String(aptRow.status || '').toUpperCase() === 'CANCELLED') {
+            const aptPhone = normalizeWalletPhone(String(aptRow.customer_phone || ''));
+            const ownedByActorBiz = actorUser.businessMemberships.some(
+              (m) => m.businessUuid === String(aptRow.business_id)
+            );
+            const belongsToTarget =
+              aptPhone === targetPhone ||
+              String(aptRow.customer_user_id || '') === actorUser.userId ||
+              ownedByActorBiz;
+            const maxAllowedPrice = Number(aptRow.service_price_toman_snapshot || 0);
+            if (
+              belongsToTarget &&
+              (maxAllowedPrice <= 0 || input.amountToman <= maxAllowedPrice)
+            ) {
+              verifiedRefund = true;
+            }
+          }
+        }
+        if (!verifiedRefund) {
+          await client.query('ROLLBACK');
+          throw new Error('WALLET_REFUND_UNVERIFIED');
+        }
+      }
+    }
+
     const txId = `cwtx-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
     const createdAtMs = Date.now();
     const cleanTracking =
@@ -15683,7 +16253,11 @@ export async function createDiscountCodeInDb(
   actorUser: AuthenticatedUser,
   input: Omit<DiscountCodeItem, 'id' | 'usedCount' | 'createdAtMs'>
 ): Promise<DiscountCodeItem> {
-  const cleanCode = normalizeDiscountCode(String(input.code || ''));
+  const rawCode = String(input.code || '');
+  if (hasNonEnglishDiscountCodeChars(rawCode)) {
+    throw new Error('INVALID_DISCOUNT_CODE_FORMAT');
+  }
+  const cleanCode = normalizeDiscountCode(rawCode);
   const cleanTitle = String(input.title || '').trim().slice(0, 140);
   const discountType: DiscountCodeType =
     input.discountType === 'FIXED' ? 'FIXED' : 'PERCENT';
@@ -17656,11 +18230,51 @@ export async function acquireAppointmentSlotHoldInDb(
       `,
       [biz.id, specialistIdRaw]
     );
-    if (!spcRes.rowCount || !spcRes.rows[0]) {
+    let spcRow = spcRes.rows[0];
+    if (
+      !spcRow &&
+      (specialistIdRaw.startsWith('spec-ind-') ||
+        specialistIdRaw === 'owner-default-col')
+    ) {
+      const anySpcRes = await client.query(
+        `
+        SELECT id, COALESCE(legacy_demo_id, id::text) AS external_id
+        FROM specialists
+        WHERE business_id = $1 AND is_active = TRUE
+        ORDER BY created_at ASC
+        LIMIT 1
+        `,
+        [biz.id]
+      );
+      if (anySpcRes.rowCount && anySpcRes.rows[0]) {
+        spcRow = anySpcRes.rows[0];
+      } else {
+        const autoSlug = `spc-owner-${crypto.randomBytes(3).toString('hex')}`;
+        const createdSpcRes = await client.query(
+          `
+          INSERT INTO specialists (
+            business_id, slug, full_name, role_title, experience_years,
+            specialties, bio, is_independent, is_active, city, starting_price_toman
+          )
+          VALUES ($1, $2, $3, 'متخصص و مدیر مرکز', 5, ARRAY['خدمات تخصصی زیبایی'], $4, FALSE, TRUE, $5, 350000)
+          RETURNING id, id::text AS external_id
+          `,
+          [
+            biz.id,
+            autoSlug,
+            biz.name || 'متخصص مرکز',
+            `متخصص ارشد در ${biz.name}`,
+            biz.city || 'اصفهان',
+          ]
+        );
+        spcRow = createdSpcRes.rows[0];
+      }
+    }
+    if (!spcRow) {
       throw new Error('SPECIALIST_NOT_FOUND_FOR_BUSINESS');
     }
-    const spcUuid = String(spcRes.rows[0].id);
-    const spcExternalId = String(spcRes.rows[0].external_id);
+    const spcUuid = String(spcRow.id);
+    const spcExternalId = String(spcRow.external_id);
 
     // قفل اتمی تراکنشی روی سطح متخصص برای سریال‌سازی قطعی درخواست‌های هم‌زمان
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [

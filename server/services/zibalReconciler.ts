@@ -127,10 +127,14 @@ export async function runZibalAutoReconcileCycle(params: {
     const ord = raw as unknown as ReconcileZibalOrderRecord;
     if (!ord?.trackId) continue;
 
-    // حالت ۱: تایید شده ولی نوبت ثبت نشده است (بازیابی حتی تا ۲۴ ساعت)
+    // حالت ۱: تایید شده ولی نوبت ثبت نشده است (بازیابی صرفاً تا ۲۴ ساعت با تاریخ ساخت معتبر)
     if (ord.verifiedAt && ord.purpose === 'booking' && ord.bookingPersisted !== true) {
       const createdMs = Date.parse(ord.createdAt || '');
-      if (!Number.isFinite(createdMs) || nowMs - createdMs <= 24 * 60 * 60 * 1000) {
+      if (
+        Number.isFinite(createdMs) &&
+        nowMs - createdMs >= 0 &&
+        nowMs - createdMs <= 24 * 60 * 60 * 1000
+      ) {
         candidates.push({ ...ord });
       }
       continue;
@@ -263,7 +267,10 @@ export async function runZibalAutoReconcileCycle(params: {
         recoveredCount += 1;
         recoveredOrderIds.push(ord.orderId);
 
-        if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
+        // اگر نوبت از قبل در پایگاه داده ثبت شده بود، هرگز پیامک تکراری ارسال نکن
+        if (ensureRes.alreadyExisted) {
+          ord.ownerSmsSent = ord.ownerSmsSent ?? true;
+        } else if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
           const ownerPhone = normalizeIranMobileLocal(
             ensureRes.ownerPhone || draftObj.ownerPhone
           );
@@ -307,25 +314,23 @@ export async function runZibalAutoReconcileCycle(params: {
             ord.ownerSmsSent = Boolean(ownerDel.sent);
           }
 
+          // پیامک تایید مشتری (پترن ۵۷۹۳۴۷) فقط در صورتی ارسال می‌شود که وضعیت نوبت واقعاً CONFIRMED باشد
+          const isConfirmedApt = ensureRes.appointment?.status === 'CONFIRMED';
           const customerTarget = resolvePatternDispatchTarget(
             effectiveSms,
             'bookingCustomer',
             params.config.nodeEnv
           );
           if (
+            isConfirmedApt &&
             !ord.customerSmsSent &&
             customerTarget.enabled &&
             /^09\d{9}$/.test(customerPhone)
           ) {
             const custDel = await sendPatternSmsViaGateway({
               phone: customerPhone,
-              args: [
-                custLabel,
-                `${bizLabel} (ثبت شد - در انتظار تایید)`,
-                dateStr,
-                timeStr,
-              ],
-              fallbackSingleArg: `بیعانه و درخواست نوبت شما در ${bizLabel} مورخ ${dateStr} ساعت ${timeStr} ثبت شد (کد: ZB-${refNumStr})`,
+              args: [custLabel, bizLabel, dateStr, timeStr],
+              fallbackSingleArg: `نوبت شما در ${bizLabel} مورخ ${dateStr} ساعت ${timeStr} تایید شد`,
               customTemplateId: customerTarget.bodyId || undefined,
               config: effectiveSms,
               nodeEnv: params.config.nodeEnv,

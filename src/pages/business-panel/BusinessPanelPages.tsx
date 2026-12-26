@@ -65,11 +65,13 @@ import {
   CLINIC_SERVICE_LINE_OPTIONS,
   computeNextSpecialtiesForLineToggle,
   computeSpecialistFinancialSync,
+  countActiveInternalSpecialistsForQuota,
   createCustomServiceLineSlug,
   getBusinessAllCategorySlugs,
   getBusinessTypeDisplayLabel,
   getProfileServiceLineOptions,
   getServiceLineLabel,
+  hasValidIranianBankCard,
   hasValidIranianSheba,
   isCustomServiceLineSlug,
   isHostCenterBusiness,
@@ -214,9 +216,11 @@ import {
 } from '../../utils/businessOnboardingCatalog';
 import {
   buildUnifiedSalonCustomers,
+  canCreateManualBookingForCustomer,
   extractCustomerMobile11,
   normalizeIranPhone11,
   resolveOnboardingGateState,
+  validateBookingRulesConsistency,
 } from '../../utils/panelBusinessLogic';
 import {
   ALLOWED_DEPOSIT_PERCENTS,
@@ -3327,7 +3331,9 @@ export const BusinessServicesPage: React.FC = () => {
     e.preventDefault();
     const numericPrice = parseNumericInput(priceToman);
     const numericMaxPrice = parseNumericInput(maxPriceToman);
-    const numericDuration = parseNumericInput(durationMinutes) || 60;
+    const rawDurationTrimmed = String(durationMinutes ?? '').trim();
+    const numericDuration =
+      rawDurationTrimmed.length > 0 ? parseNumericInput(rawDurationTrimmed) : 0;
     const finalCategory = (
       category.trim() || activeKitCategory || detectedPrimaryCategory
     ).trim();
@@ -4835,6 +4841,9 @@ export const BusinessServicesPage: React.FC = () => {
                         id="srv-form-dur"
                         dir="ltr"
                         type="number"
+                        min={10}
+                        max={600}
+                        hasError={Boolean(formErrors.durationMinutes)}
                         value={durationMinutes}
                         onChange={(e) => setDurationMinutes(e.target.value)}
                       />
@@ -4876,6 +4885,9 @@ export const BusinessServicesPage: React.FC = () => {
                         id="srv-form-dur"
                         dir="ltr"
                         type="number"
+                        min={10}
+                        max={600}
+                        hasError={Boolean(formErrors.durationMinutes)}
                         value={durationMinutes}
                         onChange={(e) => setDurationMinutes(e.target.value)}
                       />
@@ -5150,6 +5162,7 @@ export const BusinessStaffPage: React.FC = () => {
     setActivePlanId,
     addSpecialist,
     updateSpecialist,
+    deleteSpecialist,
     updateService,
     updateAffiliationSettings,
     updateBusinessProfile,
@@ -5209,6 +5222,8 @@ export const BusinessStaffPage: React.FC = () => {
   const [inviteSpecialistModalOpen, setInviteSpecialistModalOpen] =
     useState(false);
   const [editingStaff, setEditingStaff] = useState<SpecialistItem | null>(null);
+  const [staffDeleteTarget, setStaffDeleteTarget] =
+    useState<SpecialistItem | null>(null);
   const [fullName, setFullName] = useState('');
   const [roleTitle, setRoleTitle] = useState('');
   const [specialtiesText, setSpecialtiesText] = useState('');
@@ -5264,11 +5279,12 @@ export const BusinessStaffPage: React.FC = () => {
       )
     : [];
   const effectiveStaffList = bizSpecialistsList;
-  const activeInternalStaffCount = effectiveStaffList.filter(
-    (s) => s.isActive !== false
-  ).length;
-  const isLimitReached = effectiveStaffList.length >= staffLimitCount;
-  const isOverPlanStaffLimit = effectiveStaffList.length > staffLimitCount;
+  const activeInternalStaffCount = countActiveInternalSpecialistsForQuota(
+    currentBiz,
+    specialists
+  );
+  const isLimitReached = activeInternalStaffCount >= staffLimitCount;
+  const isOverPlanStaffLimit = activeInternalStaffCount > staffLimitCount;
 
   const openAdd = (prefillName?: string, prefillLineSlug?: string) => {
     if (isLimitReached) {
@@ -5538,7 +5554,7 @@ export const BusinessStaffPage: React.FC = () => {
           defaultCollapsed
           business={currentBiz}
           services={services.filter((s) => s.businessId === currentBiz.id)}
-          internalSpecialists={specialists}
+          internalSpecialists={effectiveStaffList}
           affiliations={affiliations}
           allBusinesses={businesses}
           onOpenAddStaffForLine={(lineSlug) => {
@@ -5732,12 +5748,12 @@ export const BusinessStaffPage: React.FC = () => {
           >
             <span className="font-bold tabular-nums">
               {isOverPlanStaffLimit
-                ? `تعداد متخصصین فعلی (${toPersianDigits(effectiveStaffList.length)} نفر) بیش از سقف پلن فعلی (${toPersianDigits(staffLimitCount)} متخصص) است — متخصصین قبلی حفظ شده‌اند؛ برای افزودن جدید پلن را ارتقا دهید.`
+                ? `تعداد متخصصین فعال (${toPersianDigits(activeInternalStaffCount)} نفر) بیش از سقف پلن فعلی (${toPersianDigits(staffLimitCount)} متخصص) است — متخصصین قبلی حفظ شده‌اند؛ برای افزودن جدید پلن را ارتقا دهید.`
                 : isLimitReached
-                  ? `ظرفیت متخصصین ${staffQuotaStatus.isFreeTrial ? 'دوره هدیه' : staffQuotaStatus.planTitle} (${toPersianDigits(effectiveStaffList.length)} از ${toPersianDigits(staffLimitCount)} متخصص) تکمیل است`
+                  ? `ظرفیت متخصصین فعال ${staffQuotaStatus.isFreeTrial ? 'دوره هدیه' : staffQuotaStatus.planTitle} (${toPersianDigits(activeInternalStaffCount)} از ${toPersianDigits(staffLimitCount)} متخصص فعال) تکمیل است`
                   : staffQuotaStatus.isFreeTrial
-                    ? `دوره هدیه ۷ روزه فعال: ${toPersianDigits(effectiveStaffList.length)} از ${toPersianDigits(staffLimitCount)} متخصص (${toPersianDigits(FREE_TRIAL_STAFF_LIMIT)} متخصص در دوره هدیه باز است)`
-                    : `سهمیه ${staffQuotaStatus.planTitle}: ${toPersianDigits(effectiveStaffList.length)} از ${toPersianDigits(staffLimitCount)} متخصص`}
+                    ? `دوره هدیه ۷ روزه فعال: ${toPersianDigits(activeInternalStaffCount)} از ${toPersianDigits(staffLimitCount)} متخصص فعال (${toPersianDigits(FREE_TRIAL_STAFF_LIMIT)} متخصص در دوره هدیه باز است)`
+                    : `سهمیه ${staffQuotaStatus.planTitle}: ${toPersianDigits(activeInternalStaffCount)} از ${toPersianDigits(staffLimitCount)} متخصص فعال`}
             </span>
             {isLimitReached ? (
               <button
@@ -5882,11 +5898,15 @@ export const BusinessStaffPage: React.FC = () => {
                     <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          if (!isActive && isLimitReached) {
+                            setStaffLimitPromptOpen(true);
+                            return;
+                          }
                           updateSpecialist(sp.id, {
                             isActive: !isActive,
-                          })
-                        }
+                          });
+                        }}
                         className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
                           isActive
                             ? 'border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70'
@@ -5904,6 +5924,18 @@ export const BusinessStaffPage: React.FC = () => {
                         <Edit3 className="w-3.5 h-3.5" />
                         <span>ویرایش</span>
                       </Button>
+
+                      <button
+                        type="button"
+                        data-testid={`delete-staff-btn-${sp.id}`}
+                        title={`حذف ${sp.fullName}`}
+                        aria-label={`حذف ${sp.fullName}`}
+                        onClick={() => setStaffDeleteTarget(sp)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-200 bg-white text-[11px] font-bold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف</span>
+                      </button>
                     </div>
                   </div>
                 );
@@ -6175,20 +6207,50 @@ export const BusinessStaffPage: React.FC = () => {
             ) : null}
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setModalOpen(false)}
-            >
-              انصراف
-            </Button>
-            <Button type="submit" variant="primary" size="sm">
-              ذخیره اطلاعات
-            </Button>
+          <div className="flex items-center justify-between gap-2 pt-2">
+            {editingStaff ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setStaffDeleteTarget(editingStaff);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50/60 text-xs font-bold text-rose-600 hover:bg-rose-100 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>حذف متخصص</span>
+              </button>
+            ) : (
+              <span />
+            )}
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setModalOpen(false)}
+              >
+                انصراف
+              </Button>
+              <Button type="submit" variant="primary" size="sm">
+                ذخیره اطلاعات
+              </Button>
+            </div>
           </div>
         </form>
       </Modal>
+
+      <ConfirmationDialog
+        isOpen={Boolean(staffDeleteTarget)}
+        onClose={() => setStaffDeleteTarget(null)}
+        onConfirm={() => {
+          if (staffDeleteTarget) {
+            void deleteSpecialist(staffDeleteTarget.id);
+          }
+          setStaffDeleteTarget(null);
+        }}
+        title="تایید حذف متخصص"
+        message={`آیا از حذف «${staffDeleteTarget?.fullName ?? ''}» از لیست پرسنل سالن اطمینان دارید؟ (در صورت داشتن نوبت فعال، ابتدا باید نوبت‌ها لغو یا منتقل شوند)`}
+      />
     </div>
   );
 };
@@ -6207,6 +6269,7 @@ export const BusinessCustomersPage: React.FC = () => {
     addCustomersBulk,
     updateCustomer,
     deleteCustomer,
+    deletedCustomerKeys,
     createManualAppointment,
     showToast,
   } = usePrototypeData();
@@ -6284,6 +6347,15 @@ export const BusinessCustomersPage: React.FC = () => {
     useState<ManualAppointmentPrefill | null>(null);
 
   const openManualBookingForCustomer = (r: CustomerRecord) => {
+    const check = canCreateManualBookingForCustomer(r);
+    if (!check.allowed) {
+      showToast(
+        check.reason ||
+          'این مشتری مسدود شده است؛ ابتدا از لیست مشتریان رفع مسدودیت کنید.',
+        'warning'
+      );
+      return;
+    }
     const cleanPhone11 = extractCustomerMobile11(r.phone, r.phoneMasked);
     setManualBookingCustomerPrefill({
       customerName: r.fullName,
@@ -6299,8 +6371,9 @@ export const BusinessCustomersPage: React.FC = () => {
         business: currentBiz,
         customers,
         appointments,
+        deletedCustomerKeys,
       }),
-    [customers, appointments, currentBiz]
+    [customers, appointments, currentBiz, deletedCustomerKeys]
   );
 
   // مودال افزودن / ویرایش تکی مشتری
@@ -7259,13 +7332,28 @@ export const BusinessCustomersPage: React.FC = () => {
                   <button
                     type="button"
                     data-testid={`customer-quick-book-${r.id}`}
-                    title={`ثبت نوبت جدید برای ${r.fullName}`}
-                    aria-label={`ثبت نوبت جدید برای ${r.fullName}`}
+                    disabled={Boolean(r.isBlocked)}
+                    title={
+                      r.isBlocked
+                        ? 'این مشتری مسدود شده است؛ ابتدا رفع مسدودیت کنید'
+                        : `ثبت نوبت جدید برای ${r.fullName}`
+                    }
+                    aria-label={
+                      r.isBlocked
+                        ? `امکان ثبت نوبت برای ${r.fullName} مسدود است`
+                        : `ثبت نوبت جدید برای ${r.fullName}`
+                    }
                     onClick={() => openManualBookingForCustomer(r)}
-                    className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#0057FF] text-[#0057FF] hover:text-white hover:border-[#0057FF] text-[11px] font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    className={`shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                      r.isBlocked
+                        ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                        : 'border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#0057FF] text-[#0057FF] hover:text-white hover:border-[#0057FF] cursor-pointer'
+                    }`}
                   >
                     <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden sm:inline">ثبت نوبت</span>
+                    <span className="hidden sm:inline">
+                      {r.isBlocked ? 'مسدود شده' : 'ثبت نوبت'}
+                    </span>
                   </button>
                 </div>
 
@@ -7341,10 +7429,16 @@ export const BusinessCustomersPage: React.FC = () => {
                       <Button
                         variant="primary"
                         size="sm"
+                        disabled={Boolean(r.isBlocked)}
+                        title={
+                          r.isBlocked
+                            ? 'این مشتری مسدود شده است؛ ابتدا رفع مسدودیت کنید'
+                            : undefined
+                        }
                         onClick={() => openManualBookingForCustomer(r)}
                       >
                         <CalendarPlus className="w-3.5 h-3.5" />
-                        <span>ثبت نوبت</span>
+                        <span>{r.isBlocked ? 'مسدود (ثبت نوبت غیرفعال)' : 'ثبت نوبت'}</span>
                       </Button>
                       <Button
                         variant="outline"
@@ -7388,7 +7482,9 @@ export const BusinessCustomersPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => deleteCustomer(r.id)}
+                        onClick={() =>
+                          deleteCustomer(r.id, r.phone || r.phoneMasked)
+                        }
                         title="حذف پرونده مشتری"
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-200 bg-white text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer"
                       >
@@ -10515,6 +10611,7 @@ export const BusinessMarketingPage: React.FC<{
     services,
     appointments,
     customers,
+    deletedCustomerKeys,
     categories,
     activePlanId,
     campaigns,
@@ -10608,19 +10705,20 @@ export const BusinessMarketingPage: React.FC<{
     if (typeof window === 'undefined') return;
     try {
       const raw = window.localStorage.getItem(autoSmsStorageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        setAutoSmsPrefs({
-          onBookingConfirm: Boolean(parsed.onBookingConfirm ?? true),
-          reminder24h: Boolean(parsed.reminder24h ?? true),
-          ownerNewBookingAlert: Boolean(parsed.ownerNewBookingAlert ?? true),
-          thankYouAfterService: Boolean(parsed.thankYouAfterService ?? false),
-        });
-      }
+      const parsed = raw ? JSON.parse(raw) : {};
+      setAutoSmsPrefs({
+        onBookingConfirm: Boolean(parsed.onBookingConfirm ?? true),
+        reminder24h:
+          currentBiz?.smsReminder24h !== undefined
+            ? Boolean(currentBiz.smsReminder24h)
+            : Boolean(parsed.reminder24h ?? true),
+        ownerNewBookingAlert: Boolean(parsed.ownerNewBookingAlert ?? true),
+        thankYouAfterService: Boolean(parsed.thankYouAfterService ?? false),
+      });
     } catch {
       // ignore storage errors
     }
-  }, [autoSmsStorageKey]);
+  }, [autoSmsStorageKey, currentBiz?.smsReminder24h]);
 
   const handleToggleAutoSmsPref = (
     key: keyof typeof autoSmsPrefs,
@@ -10635,6 +10733,9 @@ export const BusinessMarketingPage: React.FC<{
       }
       return updated;
     });
+    if (key === 'reminder24h' && currentBiz?.id) {
+      updateBusinessProfile(currentBiz.id, { smsReminder24h: nextVal });
+    }
   };
 
   const initialDiscountPreset = (() => {
@@ -10683,28 +10784,32 @@ export const BusinessMarketingPage: React.FC<{
 
   const bizCustomers = React.useMemo(() => {
     if (!currentBiz) return customers;
-    const isJaziniBiz =
-      currentBiz.id === 'biz-real-jazini' ||
-      currentBiz.slug === 'amirhossein-jazini-barber' ||
-      (currentBiz.name || '').includes('جزینی');
-    return customers.filter((c) => {
-      if (
-        !isJaziniBiz &&
-        (c.fullName.includes('معید پناهی') || c.businessId === 'biz-real-jazini')
-      ) {
-        return false;
-      }
-      return !c.businessId || c.businessId === currentBiz.id;
-    });
-  }, [customers, currentBiz]);
+    return buildUnifiedSalonCustomers({
+      business: currentBiz,
+      customers,
+      appointments,
+      deletedCustomerKeys,
+    }) as CustomerRecord[];
+  }, [customers, appointments, currentBiz, deletedCustomerKeys]);
 
-  // استیت پنل ارسال پیامک مستقیم به مشتریان سالن
+  // استیت پنل ارسال پیامک مستقیم به مشتریان سالن (همگام کامل با باشگاه مشتریان)
   const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>(() =>
     bizCustomers.slice(0, 2).map((c) => c.id)
   );
   React.useEffect(() => {
     setSelectedCustomerIds(bizCustomers.slice(0, 2).map((c) => c.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentBiz?.id]);
+  React.useEffect(() => {
+    const validIds = new Set(bizCustomers.map((c) => c.id));
+    setSelectedCustomerIds((prev) => {
+      const kept = prev.filter((id) => validIds.has(id));
+      if (kept.length > 0 || bizCustomers.length === 0) {
+        return kept.length === prev.length ? prev : kept;
+      }
+      return bizCustomers.slice(0, 2).map((c) => c.id);
+    });
+  }, [bizCustomers]);
   const [customPhoneInput, setCustomPhoneInput] = useState('');
   const [customRecipients, setCustomRecipients] = useState<
     Array<{ name: string; phone: string }>
@@ -10900,13 +11005,19 @@ export const BusinessMarketingPage: React.FC<{
   const handleCreateCampaign = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    if (!currentBiz?.id) {
+      showToast('اطلاعات کسب‌وکار هنوز بارگذاری نشده است.', 'warning');
+      return;
+    }
+    const todayJalali = getUpcomingJalaliDays(1)[0]?.dateJalali || '۱۴۰۵/۱۰/۰۱';
     addCampaign({
+      businessId: currentBiz.id,
       title: title.trim(),
       targetSegment: segment,
       discountPercent: Number(discount) || 10,
       channel: 'کمپین پیامکی مشتریان',
       statusLabel: 'فعال',
-      createdAtJalali: '۱۴۰۵/۰۸/۰۳',
+      createdAtJalali: todayJalali,
     });
     setTitle('');
   };
@@ -11090,11 +11201,11 @@ export const BusinessMarketingPage: React.FC<{
                       پیامک‌های خودکار سیستم
                     </h2>
                     <p className="text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                      پترن پیامکی هنوز متصل نشده است؛ تنظیمات دلخواه شما ذخیره می‌شود و فعلاً ارسال از گوشی شما انجام می‌گردد.
+                      پیامک اطلاع رزرو به مدیر، تایید نهایی نوبت مشتری و یادآورهای ۲۴ و ۳ ساعت قبل (فقط برای نوبت‌های تاییدشده) به‌صورت خودکار توسط سامانه ارسال می‌شوند.
                     </p>
                   </div>
-                  <span className="text-[11px] font-extrabold text-[#B45309] whitespace-nowrap shrink-0">
-                    در انتظار اتصال درگاه
+                  <span className="text-[11px] font-extrabold text-[#059669] whitespace-nowrap shrink-0">
+                    متصل و فعال ✓
                   </span>
                 </div>
 
@@ -11172,6 +11283,11 @@ export const BusinessMarketingPage: React.FC<{
                         );
                       } catch {
                         // ignore
+                      }
+                      if (currentBiz?.id) {
+                        updateBusinessProfile(currentBiz.id, {
+                          smsReminder24h: autoSmsPrefs.reminder24h,
+                        });
                       }
                       showToast('تنظیمات پیامک‌های خودکار ذخیره شد ✓');
                     }}
@@ -11270,110 +11386,6 @@ export const BusinessMarketingPage: React.FC<{
                   />
                   <Button
                     type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleAddCustomPhone}
-                  >
-                    + افزودن
-                  </Button>
-                </div>
-
-                {customRecipients.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#475569]">
-                    {customRecipients.map((r) => (
-                      <span
-                        key={r.phone}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#F1F5F9] px-2 py-1 text-[11px] font-bold text-[#061138]"
-                      >
-                        <span dir="ltr" className="tabular-nums">
-                          {toPersianDigits(r.phone)}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`حذف شماره ${r.phone}`}
-                          onClick={() =>
-                            setCustomRecipients((prev) =>
-                              prev.filter((item) => item.phone !== r.phone)
-                            )
-                          }
-                          className="text-[#DC2626] hover:text-[#991B1B] cursor-pointer leading-none"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-
-              {/* متن پیامک و ارسال */}
-              <div className="lg:col-span-7 space-y-3">
-                <FormField id="sms-msg-body" label="متن پیامک ارسالی" required>
-                  <Textarea
-                    id="sms-msg-body"
-                    rows={4}
-                    value={smsMessageText}
-                    onChange={(e) => setSmsMessageText(e.target.value)}
-                  />
-                </FormField>
-
-                {(() => {
-                  const chosenPhones = extractUniqueValidPhonesForCopy([
-                    ...bizCustomers
-                      .filter((c) => selectedCustomerIds.includes(c.id))
-                      .map((c) => c.phone || c.phoneMasked),
-                    ...customRecipients.map((r) => r.phone),
-                  ]);
-                  const singleLinks =
-                    chosenPhones.length === 1
-                      ? buildOwnerShareMessageLinks(chosenPhones[0], smsMessageText)
-                      : null;
-                  return (
-                    <div className="pt-2 border-t border-[#F1F5F9] flex flex-wrap items-center justify-between gap-2.5">
-                      <span className="text-xs text-[#64748B] tabular-nums">
-                        شماره‌های معتبر انتخاب‌شده:{' '}
-                        <strong className="text-[#061138]">
-                          {toPersianDigits(chosenPhones.length)} نفر
-                        </strong>
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={chosenPhones.length === 0}
-                          onClick={() => {
-                            void navigator.clipboard
-                              ?.writeText(chosenPhones.join('\n'))
-                              .then(() =>
-                                showToast(
-                                  `${toPersianDigits(chosenPhones.length)} شماره موبایل کپی شد ✓`
-                                )
-                              )
-                              .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
-                          }}
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>کپی شماره‌ها</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="sm"
-                          disabled={!smsMessageText.trim()}
-                          onClick={() => {
-                            void navigator.clipboard
-                              ?.writeText(smsMessageText)
-                              .then(() => showToast('متن پیام کپی شد ✓'))
-                              .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
-                          }}
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>کپی متن پیام</span>
-                        </Button>
-                        {singleLinks?.isValidMobile ? (
-                          <>
-                            <a
                               href={singleLinks.smsHref}
                               className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold transition-colors"
                             >
@@ -14129,6 +14141,18 @@ export const BusinessSubscriptionPage: React.FC = () => {
   const isShebaValid = hasValidIranianSheba(bankShebaNumber);
   const isBankSetupDone = isShebaValid && Boolean(bankAccountHolder.trim());
 
+  const savedCardDigits = toEnglishDigitsClient(
+    currentBiz.bankCardNumber || ''
+  ).replace(/\D/g, '');
+  const savedShebaDigits = toEnglishDigitsClient(
+    currentBiz.bankShebaNumber || ''
+  ).replace(/\D/g, '');
+  const savedAccountHolder = (currentBiz.bankAccountHolder || '').trim();
+  const hasBankChanges =
+    cleanShebaDigits !== savedShebaDigits ||
+    cleanCardDigits !== savedCardDigits ||
+    bankAccountHolder.trim() !== savedAccountHolder;
+
   const bizNonCancelledApts = appointments.filter(
     (a) =>
       (a.businessId === currentBiz.id ||
@@ -14146,19 +14170,19 @@ export const BusinessSubscriptionPage: React.FC = () => {
     appointments: bizNonCancelledApts,
     activePlanId,
   });
-  const subActiveStaffCount = specialists.filter(
-    (s) =>
-      (s.businessId === currentBiz.id ||
-        (Boolean(currentBiz.slug) && s.businessId === currentBiz.slug)) &&
-      !(
-        s.id === `spec-ind-${currentBiz.id}` &&
-        currentBiz.type !== BusinessType.IndependentSpecialist
-      )
-  ).length;
+  const subActiveStaffCount = countActiveInternalSpecialistsForQuota(
+    currentBiz,
+    specialists
+  );
 
   const handleSaveFinancialSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationError('');
+
+    if (!hasBankChanges) {
+      showToast('تغییری در اطلاعات بانکی ایجاد نشده است.', 'info');
+      return;
+    }
 
     if (cleanShebaDigits.length === 0) {
       const msg =
@@ -14173,8 +14197,22 @@ export const BusinessSubscriptionPage: React.FC = () => {
       showToast(msg, 'warning');
       return;
     }
+    if (!hasValidIranianSheba(`IR${cleanShebaDigits}`)) {
+      const msg =
+        'شماره شبا واردشده نامعتبر است (رقم کنترلی ISO-7064 صحیح نیست یا ارقام تکراری وارد شده). لطفاً شماره شبای صحیح بانکی خود را وارد کنید.';
+      setValidationError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
     if (cleanCardDigits.length > 0 && cleanCardDigits.length !== 16) {
       const msg = `شماره کارت بانکی باید ۱۶ رقم باشد (الان ${toPersianDigits(cleanCardDigits.length)} رقم وارد شده است).`;
+      setValidationError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+    if (cleanCardDigits.length === 16 && !hasValidIranianBankCard(cleanCardDigits)) {
+      const msg =
+        'شماره کارت بانکی واردشده معتبر نیست (الگوریتم شتاب/Luhn یا پیش‌شماره بانک تایید نشد). لطفاً شماره کارت واقعی عضو شتاب وارد کنید.';
       setValidationError(msg);
       showToast(msg, 'warning');
       return;
@@ -15246,7 +15284,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
                         e.target.value.replace(/[^\d-]/g, '').slice(0, 19)
                       )
                     }
-                    placeholder="6037997512345678"
+                    placeholder="6037991812345670"
                   />
                 </FormField>
 
@@ -15274,7 +15312,7 @@ export const BusinessSubscriptionPage: React.FC = () => {
                   maxLength={40}
                   value={bankShebaNumber}
                   onChange={(e) => setBankShebaNumber(e.target.value)}
-                  placeholder="IR120170000000123456789012"
+                  placeholder="IR050170000000123456789012"
                 />
               </FormField>
             </div>
@@ -15282,20 +15320,25 @@ export const BusinessSubscriptionPage: React.FC = () => {
             {/* دکمه ذخیره */}
             <div
               className={`px-4 sm:px-6 py-4 border-t border-[#F0EBF9] bg-[#FCFBFF] rounded-b-3xl flex flex-col sm:flex-row sm:items-center gap-3 ${
-                savedNotice ? 'justify-between' : 'justify-end'
+                savedNotice || !hasBankChanges ? 'justify-between' : 'justify-end'
               }`}
             >
               {savedNotice ? (
                 <span className="text-xs font-extrabold text-[#059669]">
                   ✓ اطلاعات بانکی ذخیره شد
                 </span>
+              ) : !hasBankChanges && isBankSetupDone ? (
+                <span className="text-[11px] font-bold text-[#64748B]">
+                  اطلاعات بانکی فعلی ذخیره شده است (بدون تغییر جدید)
+                </span>
               ) : null}
               <Button
                 type="submit"
                 variant="primary"
+                disabled={!hasBankChanges}
                 className="w-full sm:w-auto"
               >
-                ذخیره اطلاعات بانکی
+                {hasBankChanges ? 'ذخیره اطلاعات بانکی' : 'تغییری ایجاد نشده'}
               </Button>
             </div>
           </form>
@@ -15426,6 +15469,15 @@ export const BusinessSettingsPage: React.FC = () => {
       (opt) => opt.value === lateCancellationPenaltyPercent
     ) ?? LATE_CANCEL_PENALTY_OPTIONS[1];
 
+  const bookingRulesValidation = useMemo(
+    () =>
+      validateBookingRulesConsistency({
+        minAdvanceNoticeMinutes,
+        maxFutureBookingDays,
+      }),
+    [minAdvanceNoticeMinutes, maxFutureBookingDays]
+  );
+
   const handleSaveBookingRules = async () => {
     if (isSavingRules) return;
     const safeMinNotice = Math.max(
@@ -15436,6 +15488,18 @@ export const BusinessSettingsPage: React.FC = () => {
       1,
       Math.min(365, Math.round(Number(maxFutureBookingDays) || 30))
     );
+    const ruleCheck = validateBookingRulesConsistency({
+      minAdvanceNoticeMinutes: safeMinNotice,
+      maxFutureBookingDays: safeMaxDays,
+    });
+    if (!ruleCheck.valid) {
+      showToast(
+        ruleCheck.error ||
+          'حداقل فاصله پیش‌ازنوبت نمی‌تواند بیشتر یا برابر با سقف رزرو آینده باشد.',
+        'warning'
+      );
+      return;
+    }
     const safeCancelHours = Math.max(
       0,
       Math.min(168, Math.round(Number(cancellationDeadlineHours) || 0))
@@ -15839,6 +15903,20 @@ export const BusinessSettingsPage: React.FC = () => {
             </div>
           </div>
 
+          {/* هشدار تناقض قوانین رزرو */}
+          {!bookingRulesValidation.valid ? (
+            <div className="px-4 py-3 sm:px-6 bg-[#FEF2F2] border-t border-[#FECACA]">
+              <div
+                role="alert"
+                data-testid="booking-rules-conflict-error"
+                className="flex items-start gap-2 text-xs font-bold text-[#B91C1C]"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
+                <span>{bookingRulesValidation.error}</span>
+              </div>
+            </div>
+          ) : null}
+
           {/* نوار ذخیره */}
           <div className="px-4 py-3.5 sm:px-6 bg-[#F8FAFC] dark:bg-slate-900/60 rounded-b-2xl flex items-center justify-between gap-3">
             <span className="text-xs font-bold text-[#B45309] dark:text-amber-400">
@@ -15848,7 +15926,7 @@ export const BusinessSettingsPage: React.FC = () => {
               type="button"
               variant="primary"
               isLoading={isSavingRules}
-              disabled={isSavingRules}
+              disabled={isSavingRules || !bookingRulesValidation.valid}
               onClick={handleSaveBookingRules}
               className="whitespace-nowrap shrink-0"
             >

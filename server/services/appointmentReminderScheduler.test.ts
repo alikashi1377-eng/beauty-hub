@@ -299,3 +299,121 @@ test('runDueAppointmentRemindersCycle sends pattern 579348 once per stage and re
   assert.equal(sentPayloads[2]?.phone, '09129998877');
   assert.equal(deliveries.get(`${aptIdFail}:3H`)?.messageId, '999888777');
 });
+
+test('runDueAppointmentRemindersCycle queries CONFIRMED appointments only (never PENDING) and respects patterns.reminder.enabled=false', async () => {
+  resetReminderTableEnsuredForTests();
+  const nowMs = Date.parse('2026-06-10T10:00:00.000Z');
+  let capturedSql = '';
+
+  const fakePool = {
+    query: async (sql: string) => {
+      if (sql.includes('FROM appointments a')) {
+        capturedSql = sql;
+        return {
+          rows: [
+            {
+              appointment_id: '33333333-3333-4333-8333-333333333333',
+              customer_name: 'سارا',
+              customer_phone: '09121112233',
+              business_name: 'سالن رز',
+              date_jalali: '۱۴۰۵/۰۳/۲۱',
+              time_slot_label: '۱۱:۰۰',
+              service_starts_at: new Date(nowMs + 12 * 3_600_000),
+              created_at: new Date(nowMs - 5 * 3_600_000),
+              sms_reminder_24h: true,
+              sent_24h: false,
+              sent_3h: false,
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  // 1) Disabled pattern must skip without sending or querying
+  let sendCount = 0;
+  const disabledSummary = await runDueAppointmentRemindersCycle({
+    pool: fakePool as never,
+    smsConfig: {
+      provider: 'melipayamak',
+      apiKey: 'secret-token',
+      sender: null,
+      template: '330111',
+      reminderTemplate: '579348',
+      patterns: { reminder: { enabled: false, bodyId: '579348' } },
+      apiUrl: null,
+    },
+    nodeEnv: 'production',
+    nowMs,
+    smsSender: async () => {
+      sendCount += 1;
+      return { sent: true, provider: 'melipayamak', providerMessageId: '111222' };
+    },
+  });
+  assert.equal(disabledSummary.sentCount, 0);
+  assert.equal(sendCount, 0);
+
+  // 2) Enabled pattern must query ONLY CONFIRMED appointments (never PENDING)
+  await runDueAppointmentRemindersCycle({
+    pool: fakePool as never,
+    smsConfig: {
+      provider: 'melipayamak',
+      apiKey: 'secret-token',
+      sender: null,
+      template: '330111',
+      reminderTemplate: '579348',
+      patterns: { reminder: { enabled: true, bodyId: '579348' } },
+      apiUrl: null,
+    },
+    nodeEnv: 'production',
+    nowMs,
+    smsSender: async () => ({
+      sent: true,
+      provider: 'melipayamak',
+      providerMessageId: '111222',
+    }),
+  });
+  assert.equal(
+    capturedSql.includes("'PENDING'"),
+    false,
+    'Reminder scheduler must NOT include PENDING appointments'
+  );
+  assert.equal(
+    capturedSql.includes("a.status = 'CONFIRMED'"),
+    true,
+    'Reminder scheduler must strictly filter a.status = CONFIRMED'
+  );
+});
+
+test('resolveDueReminderStage skips immediate 24H reminder when appointment was just booked (<2h ago) while still allowing 3H', () => {
+  const nowMs = Date.parse('2026-06-10T10:00:00.000Z');
+  const hour = 3_600_000;
+
+  // Booked 10 minutes ago for 20 hours from now -> do NOT spam 24H reminder right after booking
+  assert.equal(
+    resolveDueReminderStage({
+      serviceStartsAtMs: nowMs + 20 * hour,
+      nowMs,
+      sent24h: false,
+      sent3h: false,
+      smsReminder24h: true,
+      createdAtMs: nowMs - 10 * 60_000,
+    }),
+    null
+  );
+
+  // Booked 3 hours ago for 20 hours from now -> DO send 24H reminder
+  assert.equal(
+    resolveDueReminderStage({
+      serviceStartsAtMs: nowMs + 20 * hour,
+      nowMs,
+      sent24h: false,
+      sent3h: false,
+      smsReminder24h: true,
+      createdAtMs: nowMs - 3 * hour,
+    }),
+    '24H'
+  );
+});

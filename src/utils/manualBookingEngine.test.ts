@@ -268,3 +268,29 @@ test('resolveAppointmentFinancialBreakdown keeps 0 online deposit for manual app
   assert.equal(fin.salonNetDepositCreditedToman, 0);
   assert.equal(fin.remainingInSalonToman, 800000);
 });
+
+test('findDueAppointmentReminders only fires for CONFIRMED appointments (never PENDING) and ignores past appointments', () => {
+  const days = getUpcomingJalaliDays(3);
+  const tomorrow = days[1];
+  const tomorrowMs = jalaliDateTimeToTimestampMs(tomorrow.dateJalali, '۱۴:۰۰')!;
+  const checkNowMs = tomorrowMs - 10 * 60 * 60 * 1000;
+
+  const pendingApt = makeApt({
+    id: 'apt-pending-tomorrow',
+    status: AppointmentStatus.Pending,
+    dateJalali: tomorrow.dateJalali,
+    timeSlot: '۱۴:۰۰',
+    autoReminderEnabled: true,
+  });
+  const confirmedApt = makeApt({
+    id: 'apt-confirmed-tomorrow',
+    status: AppointmentStatus.Confirmed,
+    dateJalali: tomorrow.dateJalali,
+    timeSlot: '۱۴:۰۰',
+    autoReminderEnabled: true,
+  });
+
+  const due = findDueAppointmentReminders([pendingApt, confirmedApt], checkNowMs);
+  assert.equal(due.length, 1);
+  assert.equal(due[0].appointment.id, 'apt-confirmed-tomorrow');
+});

@@ -45,6 +45,7 @@ export interface StoryPosterPayload {
   featuredServices: ServiceItem[];
   emptySlotsDayLabel: string;
   emptySlots: string[];
+  emptySlotsIsClosedDay?: boolean;
   shortDisplayUrl: string;
   showTicketNotches?: boolean;
 }
@@ -500,23 +501,44 @@ export async function exportStoryPosterToPngDataUrl(
       const slots =
         payload.emptySlots.length > 0
           ? payload.emptySlots
-          : ['۱۱:۰۰', '۱۳:۳۰', '۱۶:۰۰', '۱۸:۳۰'];
-      slots.slice(0, 6).forEach((slot, i) => {
-        const col = i % 2;
-        const row = Math.floor(i / 2);
-        const bx = col === 0 ? 560 : 155;
-        const by = cardY + 255 + row * 122;
-        drawRoundedRect(ctx, bx, by, 365, 96, 28);
-        ctx.fillStyle = '#F8FAFC';
+          : payload.business
+            ? []
+            : ['۱۱:۰۰', '۱۳:۳۰', '۱۶:۰۰', '۱۸:۳۰'];
+      if (slots.length === 0) {
+        drawRoundedRect(ctx, 155, cardY + 295, 770, 150, 32);
+        ctx.fillStyle = payload.emptySlotsIsClosedDay ? '#FEF2F2' : '#FFFBEB';
         ctx.fill();
         ctx.lineWidth = 2;
-        ctx.strokeStyle = theme.cardBorder;
+        ctx.strokeStyle = payload.emptySlotsIsClosedDay ? '#FECACA' : '#FDE68A';
         ctx.stroke();
 
-        ctx.fillStyle = theme.posterTitleColor;
-        ctx.font = '900 44px Estedad, system-ui, sans-serif';
-        ctx.fillText(slot, bx + 182, by + 62);
-      });
+        ctx.fillStyle = payload.emptySlotsIsClosedDay ? '#B91C1C' : '#92400E';
+        ctx.font = '900 40px Estedad, system-ui, sans-serif';
+        ctx.fillText(
+          payload.emptySlotsIsClosedDay
+            ? 'سالن در این روز تعطیل است'
+            : 'ظرفیت نوبت‌های این روز تکمیل شده است',
+          540,
+          cardY + 382
+        );
+      } else {
+        slots.slice(0, 6).forEach((slot, i) => {
+          const col = i % 2;
+          const row = Math.floor(i / 2);
+          const bx = col === 0 ? 560 : 155;
+          const by = cardY + 255 + row * 122;
+          drawRoundedRect(ctx, bx, by, 365, 96, 28);
+          ctx.fillStyle = '#F8FAFC';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = theme.cardBorder;
+          ctx.stroke();
+
+          ctx.fillStyle = theme.posterTitleColor;
+          ctx.font = '900 44px Estedad, system-ui, sans-serif';
+          ctx.fillText(slot, bx + 182, by + 62);
+        });
+      }
     } else {
       // SERVICE_MENU
       drawRoundedRect(ctx, 290, cardY + 46, 500, 76, 38);
@@ -1017,27 +1039,50 @@ export const StoryLivePosterCard: React.FC<{
                 >
                   {payload.emptySlotsDayLabel}
                 </p>
-                <div className="w-full grid grid-cols-2 gap-1 pt-0.5">
-                  {(payload.emptySlots.length > 0
-                    ? payload.emptySlots
-                    : ['۱۱:۰۰', '۱۳:۳۰', '۱۶:۰۰', '۱۸:۳۰']
-                  )
-                    .slice(0, compactThumbnail ? 4 : 6)
-                    .map((slot) => (
-                      <span
-                        key={slot}
-                        className={`rounded-lg bg-[#F8FAFC] border font-black tabular-nums ${
-                          compactThumbnail ? 'py-0.5 text-[7.5px]' : 'py-1 text-[11px]'
-                        }`}
-                        style={{
-                          borderColor: theme.cardBorder,
-                          color: theme.posterTitleColor,
-                        }}
+                {(() => {
+                  const previewSlots =
+                    payload.emptySlots.length > 0
+                      ? payload.emptySlots
+                      : payload.business
+                        ? []
+                        : ['۱۱:۰۰', '۱۳:۳۰', '۱۶:۰۰', '۱۸:۳۰'];
+                  if (previewSlots.length === 0) {
+                    return (
+                      <div
+                        data-testid="story-empty-slots-closed-notice"
+                        className={`w-full rounded-xl border text-center font-extrabold ${
+                          payload.emptySlotsIsClosedDay
+                            ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                            : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+                        } ${compactThumbnail ? 'px-1.5 py-1 text-[7px]' : 'px-2.5 py-2 text-[11px]'}`}
                       >
-                        {slot}
-                      </span>
-                    ))}
-                </div>
+                        {payload.emptySlotsIsClosedDay
+                          ? 'سالن در این روز تعطیل است'
+                          : 'ظرفیت این روز تکمیل شده است'}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="w-full grid grid-cols-2 gap-1 pt-0.5">
+                      {previewSlots
+                        .slice(0, compactThumbnail ? 4 : 6)
+                        .map((slot) => (
+                          <span
+                            key={slot}
+                            className={`rounded-lg bg-[#F8FAFC] border font-black tabular-nums ${
+                              compactThumbnail ? 'py-0.5 text-[7.5px]' : 'py-1 text-[11px]'
+                            }`}
+                            style={{
+                              borderColor: theme.cardBorder,
+                              color: theme.posterTitleColor,
+                            }}
+                          >
+                            {slot}
+                          </span>
+                        ))}
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               /* SERVICE_MENU */

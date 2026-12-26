@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import * as panelLogic from './panelBusinessLogic';
 import {
   computeNextBusinessMetaForOrder,
   normalizeIranPhone11,
@@ -323,6 +324,85 @@ describe('Cancellation Deposit Refund Computation', () => {
     });
     assert.equal(res.refundToCustomerWalletToman, 100000);
     assert.equal(res.salonPenaltyCreditToman, 20000);
+  });
+
+  it('resolveAppointmentCancellationRefund returns 0 for unpaid manual bookings and computes real late penalty from appointment timestamp', () => {
+    const resolver = (
+      panelLogic as unknown as {
+        resolveAppointmentCancellationRefund?: (params: {
+          bookingSource?: 'ONLINE' | 'MANUAL';
+          depositPaidToman?: number;
+          priceToman?: number;
+          depositPercent?: number;
+          cancelledByRole: 'CUSTOMER' | 'BUSINESS_OWNER';
+          appointmentAtMs?: number | null;
+          nowMs?: number;
+          cancellationDeadlineHours?: number | null;
+          lateCancellationPenaltyPercent?: number | null;
+          customRefundAmountToman?: number;
+        }) => {
+          actualPaidDepositToman: number;
+          isLateCustomerCancel: boolean;
+          refundToCustomerWalletToman: number;
+          salonPenaltyCreditToman: number;
+        };
+      }
+    ).resolveAppointmentCancellationRefund;
+
+    assert.equal(typeof resolver, 'function', 'resolveAppointmentCancellationRefund must exist');
+
+    // 1. Manual appointment with 0 deposit MUST refund 0 (never fabricate price * depositPercent)
+    const manualZero = resolver!({
+      bookingSource: 'MANUAL',
+      depositPaidToman: 0,
+      priceToman: 1_000_000,
+      depositPercent: 30,
+      cancelledByRole: 'BUSINESS_OWNER',
+    });
+    assert.equal(manualZero.actualPaidDepositToman, 0);
+    assert.equal(manualZero.refundToCustomerWalletToman, 0);
+
+    // 2. Online 0-deposit / 100%-discount booking MUST refund 0
+    const onlineZero = resolver!({
+      bookingSource: 'ONLINE',
+      depositPaidToman: 0,
+      priceToman: 800_000,
+      depositPercent: 25,
+      cancelledByRole: 'CUSTOMER',
+    });
+    assert.equal(onlineZero.refundToCustomerWalletToman, 0);
+
+    // 3. Customer cancelling 2h before appointment when deadline is 24h & penalty 50% -> late penalty enforced (ignores forged customRefundAmountToman!)
+    const nowMs = Date.parse('2026-12-26T10:00:00.000Z');
+    const lateCancel = resolver!({
+      bookingSource: 'ONLINE',
+      depositPaidToman: 200_000,
+      priceToman: 1_000_000,
+      depositPercent: 20,
+      cancelledByRole: 'CUSTOMER',
+      appointmentAtMs: nowMs + 2 * 3_600_000,
+      nowMs,
+      cancellationDeadlineHours: 24,
+      lateCancellationPenaltyPercent: 50,
+      customRefundAmountToman: 200_000,
+    });
+    assert.equal(lateCancel.isLateCustomerCancel, true);
+    assert.equal(lateCancel.refundToCustomerWalletToman, 100_000);
+    assert.equal(lateCancel.salonPenaltyCreditToman, 100_000);
+
+    // 4. Customer cancelling 30h before appointment when deadline is 24h -> 100% refund
+    const timelyCancel = resolver!({
+      bookingSource: 'ONLINE',
+      depositPaidToman: 200_000,
+      cancelledByRole: 'CUSTOMER',
+      appointmentAtMs: nowMs + 30 * 3_600_000,
+      nowMs,
+      cancellationDeadlineHours: 24,
+      lateCancellationPenaltyPercent: 50,
+    });
+    assert.equal(timelyCancel.isLateCustomerCancel, false);
+    assert.equal(timelyCancel.refundToCustomerWalletToman, 200_000);
+    assert.equal(timelyCancel.salonPenaltyCreditToman, 0);
   });
 });
 
@@ -1048,7 +1128,7 @@ describe('Super Admin Executive Overview (buildAdminExecutiveMetrics, ranking & 
           business: {
             id: 'biz-a',
             approvalStatus: 'APPROVED',
-            bankShebaNumber: 'IR123456789012345678901234',
+            bankShebaNumber: 'IR050170000000123456789012',
           },
           bookingsCount: 12,
           cancelledBookingsCount: 1,
@@ -1240,7 +1320,7 @@ describe('Super Admin Businesses Directory & Grant Actions', () => {
         isVipPartner: false,
         isSponsored: true,
         sponsoredDaysRemaining: 10,
-        bankShebaNumber: 'IR120000000000000000000001',
+        bankShebaNumber: 'IR820540102680020817909002',
       },
       bookingsCount: 4,
       netPayableToman: 320000,

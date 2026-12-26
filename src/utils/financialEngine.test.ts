@@ -276,7 +276,8 @@ test('computePlatformAdminSummary matches sum of per-business dossiers with zero
 
   // Zero double-counting check: paid Sheba settlements MUST NOT inflate platform revenue or turnover
   assert.equal(summary.platformNetRevenueToman, 1_090_000);
-  assert.equal(summary.grossOnlineTurnoverToman, 400_000 + 1_090_000);
+  // Gross online turnover includes active deposits (400k) + cancelled gateway deposit (270k) + approved orders (1,090k)
+  assert.equal(summary.grossOnlineTurnoverToman, 400_000 + 270_000 + 1_090_000);
   assert.equal(summary.pendingOrdersToman, 450_000);
   assert.equal(summary.pendingOrdersCount, 1);
 

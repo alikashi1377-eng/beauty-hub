@@ -730,6 +730,35 @@ export const realApiClient = {
     );
   },
 
+  async deleteSpecialist(
+    id: string
+  ): Promise<{ deleted: boolean; archived?: boolean; id: string }> {
+    return requestJson<{
+      ok: boolean;
+      deleted: boolean;
+      archived?: boolean;
+      id: string;
+    }>(`/api/v1/specialists/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async deleteCustomer(
+    id: string,
+    options?: { businessId?: string; phone?: string }
+  ): Promise<{ deleted: boolean }> {
+    const qs = new URLSearchParams();
+    if (options?.businessId) qs.set('businessId', options.businessId);
+    if (options?.phone) qs.set('phone', options.phone);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<{ ok: boolean; deleted: boolean }>(
+      `/api/v1/customers/${encodeURIComponent(id)}${suffix}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
   async updateBusinessProfile(
     businessId: string,
     patch: Partial<BusinessItem>
@@ -810,6 +839,7 @@ export const realApiClient = {
     flashOfferToken?: string;
     holdToken?: string;
     clientRequestId?: string;
+    overwriteExistingCustomerName?: boolean;
   }): Promise<{ item: AppointmentItem }> {
     return requestJson<{ ok: boolean; item: AppointmentItem }>(
       '/api/v1/appointments',
@@ -834,6 +864,13 @@ export const realApiClient = {
       inPersonSettledAmountToman?: number;
       inPersonSettledAtJalali?: string;
       priceToman?: number;
+      ownerPhone?: string;
+      customerName?: string;
+      customerPhone?: string;
+      businessName?: string;
+      serviceTitle?: string;
+      dateJalali?: string;
+      timeSlot?: string;
     }
   ): Promise<void> {
     await requestJson(`/api/v1/appointments/${encodeURIComponent(id)}/status`, {

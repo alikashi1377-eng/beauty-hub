@@ -498,6 +498,7 @@ export function buildCampaignAndDiscountPayloads(
       : 0;
 
   const campaignPayload: Omit<MarketingCampaignItem, 'id'> = {
+    businessId: input.businessId,
     title: cleanTitle,
     targetSegment: `${
       input.applyToAllServices
@@ -552,6 +553,7 @@ export function extractAvailableStorySlotsForBusiness(params: {
   dayLabel: string;
   dateJalali: string;
   slots: string[];
+  isClosedDay: boolean;
 } {
   const days = getUpcomingJalaliDays(Math.max(2, (params.dayOffset ?? 0) + 1));
   const targetDay = days[params.dayOffset ?? 0] ?? days[0];
@@ -568,6 +570,7 @@ export function extractAvailableStorySlotsForBusiness(params: {
       dayLabel,
       dateJalali,
       slots: ['۱۱:۰۰', '۱۳:۳۰', '۱۶:۰۰', '۱۸:۳۰'],
+      isClosedDay: false,
     };
   }
 
@@ -575,6 +578,14 @@ export function extractAvailableStorySlotsForBusiness(params: {
     params.business.workingHours,
     targetDay?.dayName
   );
+  if (workingHour && !workingHour.isOpen) {
+    return {
+      dayLabel,
+      dateJalali,
+      slots: [],
+      isClosedDay: true,
+    };
+  }
   const targetDateKey = normalizeJalaliDateKey(dateJalali);
   const dayAppointments = params.appointments.filter(
     (a) =>
@@ -603,7 +614,7 @@ export function extractAvailableStorySlotsForBusiness(params: {
 
   const limit = Math.max(1, params.maxSlots ?? 6);
   if (available.length <= limit) {
-    return { dayLabel, dateJalali, slots: available };
+    return { dayLabel, dateJalali, slots: available, isClosedDay: false };
   }
   const picked: string[] = [];
   const step = available.length / limit;
@@ -613,7 +624,7 @@ export function extractAvailableStorySlotsForBusiness(params: {
       picked.push(available[idx]);
     }
   }
-  return { dayLabel, dateJalali, slots: picked };
+  return { dayLabel, dateJalali, slots: picked, isClosedDay: false };
 }
 
 export function buildStoryShareCaption(params: {

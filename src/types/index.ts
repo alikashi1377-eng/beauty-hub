@@ -218,6 +218,7 @@ export interface BusinessItem {
   walletBalanceToman?: number;
   autoNightlySettlement?: boolean;
   autoConfirmAppointments?: boolean;
+  smsReminder24h?: boolean;
   ownerName?: string;
   ownerPhone?: string;
   createdAtJalali?: string;
@@ -642,6 +643,7 @@ export interface SubscriptionPlanItem {
 
 export interface MarketingCampaignItem {
   id: string;
+  businessId?: string;
   title: string;
   targetSegment: string;
   discountPercent: number;

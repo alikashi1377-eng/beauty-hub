@@ -171,9 +171,11 @@ import {
   calculateCancellationRefundForAppointment,
   extractCustomerMobile11,
   resolveAdminBusinessGrantDecision,
+  resolveAppointmentCancellationRefund,
   resolveMergedBusinessApprovalStatus,
   shouldAllowAuthModalOpen,
   upsertCustomerOnManualBooking,
+  validateManualBookingPhoneInput,
 } from '../utils/panelBusinessLogic';
 import { findBlockedSlotViolation } from '../utils/timeBlockerLogic';
 import {
@@ -187,7 +189,12 @@ import {
   updateMemoryAccountPhoneOrProfile,
 } from '../components/auth/timetoAuthFlow';
 import { saveVisitorRole } from '../components/home/timetoHomeData';
-import { dispatchBusinessPushNotification } from '../utils/businessNotifications';
+import {
+  BusinessAppointmentSnapshot,
+  detectBusinessAppointmentTransitions,
+  dispatchBusinessPushNotification,
+  shouldWaitBeforeInitializingNotificationSnapshot,
+} from '../utils/businessNotifications';
 import {
   CustomerAppointmentSnapshot,
   detectCustomerAppointmentTransitions,
@@ -205,6 +212,7 @@ import {
   computeAppointmentReminderSchedule,
   findDueAppointmentReminders,
   findSlotConflict,
+  jalaliDateTimeToTimestampMs,
 } from '../utils/manualBookingEngine';
 import { clearCustomerAuthDraftStorage } from '../utils/customerPortalLogic';
 import {
@@ -466,6 +474,7 @@ interface PrototypeDataContextValue {
   specialists: SpecialistItem[];
   addSpecialist: (item: Omit<SpecialistItem, 'id'>) => void;
   updateSpecialist: (id: string, patch: Partial<SpecialistItem>) => void;
+  deleteSpecialist: (id: string) => Promise<boolean>;
   appointments: AppointmentItem[];
   updateAppointmentStatus: (
     id: string,
@@ -491,6 +500,7 @@ interface PrototypeDataContextValue {
     reminderOffsetsHours?: number[];
     sendConfirmationSmsNow?: boolean;
     allowOutsideHours?: boolean;
+    overwriteExistingCustomerName?: boolean;
   }) => Promise<{ ok: boolean; appointment?: AppointmentItem; error?: string }>;
   sendSingleAppointmentReminder: (appointmentId: string) => Promise<boolean>;
   customerWalletBalanceToman: number;
@@ -669,7 +679,8 @@ interface PrototypeDataContextValue {
     businessId?: string
   ) => { addedCount: number; updatedCount: number };
   updateCustomer: (id: string, patch: Partial<CustomerRecord>) => void;
-  deleteCustomer: (id: string) => void;
+  deleteCustomer: (id: string, phone?: string) => void;
+  deletedCustomerKeys: string[];
   adminUsers: AdminUserRecord[];
   reviews: ReviewItem[];
   addReview: (input: {
@@ -2172,6 +2183,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return baseList;
     }
   };
+
+  const [deletedCustomerKeys, setDeletedCustomerKeys] = useState<string[]>(() => {
+    try {
+      const deletedRaw = window.localStorage.getItem(
+        'timeto_deleted_customer_ids_v1'
+      );
+      const parsed = deletedRaw ? JSON.parse(deletedRaw) : [];
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const [customers, setCustomers] = useState<CustomerRecord[]>(() =>
     initialRealSnapshot ? mergeManualCustomers([]) : []
@@ -8405,6 +8428,47 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('اطلاعات متخصص بروزرسانی شد.');
   };
 
+  const deleteSpecialist = async (id: string): Promise<boolean> => {
+    const prevSnapshot = specialists;
+    if (dataMode === 'real') {
+      beginServerMutation();
+      try {
+        const res = await realApiClient.deleteSpecialist(id);
+        setSpecialists((prev) => {
+          const next = prev.filter((sp) => sp.id !== id);
+          persistLocalSpecialists(next);
+          return next;
+        });
+        showToast(
+          res.archived
+            ? 'متخصص از تیم فعال حذف شد (سوابق نوبت‌های قبلی حفظ شدند).'
+            : 'متخصص با موفقیت حذف شد.',
+          'info'
+        );
+        return true;
+      } catch (err) {
+        setSpecialists(prevSnapshot);
+        showToast(
+          err instanceof ApiClientError && err.message
+            ? err.message
+            : 'امکان حذف این متخصص وجود ندارد.',
+          'danger'
+        );
+        return false;
+      } finally {
+        endServerMutation();
+      }
+    }
+
+    setSpecialists((prev) => {
+      const next = prev.filter((sp) => sp.id !== id);
+      persistLocalSpecialists(next);
+      return next;
+    });
+    showToast('متخصص با موفقیت حذف شد.', 'info');
+    return true;
+  };
+
   // کیف پول مشتریان (شارژ، پرداخت رزرو، بازگشت خودکار بیعانه لغو نوبت و برداشت به کارت/شبا)
   const [allCustomerWalletTxs, setAllCustomerWalletTxs] = useState<
     CustomerWalletTransactionItem[]
@@ -8685,40 +8749,58 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     customRefundAmountToman?: number
   ) => {
     const targetApt = appointments.find((a) => a.id === id);
+    const targetBiz = targetApt
+      ? businesses.find(
+          (b) =>
+            b.id === targetApt.businessId ||
+            (targetApt.businessSlug && b.slug === targetApt.businessSlug)
+        )
+      : undefined;
 
-    // محاسبه مبلغ بازگشت بیعانه به کیف پول مشتری و سهم جریمه سالن در صورت لغو نوبت
+    // محاسبه امن و واقعی بازگشت بیعانه به کیف پول مشتری و سهم جریمه سالن در صورت لغو نوبت
     let refundedAmount = 0;
     let penaltyForSalon = 0;
     let cancelledDepositPaid = 0;
     const cancelDateJalali =
       getUpcomingJalaliDays(1)[0]?.dateJalali ||
       formatMsToJalaliPersian(Date.now());
+    const effectiveCancelledByRole: 'CUSTOMER' | 'BUSINESS_OWNER' =
+      cancelledByRole || 'CUSTOMER';
+
     if (
       status === AppointmentStatus.Cancelled &&
       targetApt &&
       targetApt.status !== AppointmentStatus.Cancelled &&
       !targetApt.refundedToWalletToman
     ) {
-      const targetBiz = businesses.find((b) => b.id === targetApt.businessId);
       const depositPct = normalizeDepositPercent(targetBiz?.depositPercent);
-      const baseDepositPaid =
-        targetApt.depositPaidToman && targetApt.depositPaidToman > 0
-          ? targetApt.depositPaidToman
-          : Math.round((targetApt.priceToman || 300000) * (depositPct / 100));
-      cancelledDepositPaid = baseDepositPaid;
-
-      const refundCalc = calculateCancellationRefundForAppointment({
-        depositPaidToman: baseDepositPaid,
-        cancelledByRole: cancelledByRole || 'CUSTOMER',
-        customRefundAmountToman,
-        isLateCustomerCancel: false,
+      const aptAtMs = jalaliDateTimeToTimestampMs(
+        targetApt.dateJalali,
+        targetApt.timeSlot
+      );
+      const refundPlan = resolveAppointmentCancellationRefund({
+        bookingSource: targetApt.bookingSource,
+        depositPaidToman: targetApt.depositPaidToman,
+        priceToman: targetApt.priceToman,
+        depositPercent: depositPct,
+        cancelledByRole: effectiveCancelledByRole,
+        appointmentAtMs: aptAtMs,
+        cancellationDeadlineHours: targetBiz?.cancellationDeadlineHours,
         lateCancellationPenaltyPercent:
-          targetBiz?.lateCancellationPenaltyPercent ?? 50,
+          targetBiz?.lateCancellationPenaltyPercent,
+        customRefundAmountToman,
       });
-      refundedAmount = refundCalc.refundToCustomerWalletToman;
-      penaltyForSalon = refundCalc.salonPenaltyCreditToman;
+      cancelledDepositPaid = refundPlan.actualPaidDepositToman;
+      refundedAmount = refundPlan.refundToCustomerWalletToman;
+      penaltyForSalon = refundPlan.salonPenaltyCreditToman;
+    }
 
-      if (refundedAmount > 0) {
+    const applyLocalStatusAndRefund = (persistWalletToServer: boolean) => {
+      if (
+        status === AppointmentStatus.Cancelled &&
+        targetApt &&
+        refundedAmount > 0
+      ) {
         const rawAptPhone = (
           targetApt.customerPhone ||
           targetApt.customerPhoneMasked ||
@@ -8749,8 +8831,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           return next;
         });
 
-        // ذخیره دائمی اعتبار استرداد بیعانه در دیتابیس PostgreSQL تا روی همه دستگاه‌ها حفظ شود
-        if (dataMode === 'real' && getSavedSessionToken()) {
+        if (persistWalletToServer && getSavedSessionToken()) {
           void realApiClient
             .recordCustomerWalletTransaction({
               type: 'REFUND_CANCEL',
@@ -8771,7 +8852,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
               ) {
                 setAllCustomerWalletTxs((prev) => {
                   const otherPhoneTxs = prev.filter(
-                    (item) => normalizeCustomerPhoneKey(item.customerPhone) !== serverPhone
+                    (item) =>
+                      normalizeCustomerPhoneKey(item.customerPhone) !==
+                      serverPhone
                   );
                   const next = [...res.data.transactions, ...otherPhoneTxs];
                   persistCustomerWalletTxs(next);
@@ -8784,7 +8867,6 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             });
         }
 
-        // کسر مبلغ بیعانه برگشتی از کیف پول سالن
         if (targetBiz && (targetBiz.walletBalanceToman ?? 0) > 0) {
           updateBusinessProfile(targetBiz.id, {
             walletBalanceToman: Math.max(
@@ -8794,68 +8876,47 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           });
         }
       }
-    }
 
-    setAppointments((prev) => {
-      const next = prev.map((a) =>
-        a.id === id
-          ? {
-              ...a,
-              status,
-              refundedToWalletToman:
-                status === AppointmentStatus.Cancelled
-                  ? refundedAmount > 0
-                    ? refundedAmount
-                    : a.refundedToWalletToman
-                  : a.refundedToWalletToman,
-              cancellationPenaltyToman:
-                status === AppointmentStatus.Cancelled
-                  ? penaltyForSalon
-                  : a.cancellationPenaltyToman,
-              cancelledByRole:
-                status === AppointmentStatus.Cancelled
-                  ? cancelledByRole || a.cancelledByRole
-                  : a.cancelledByRole,
-              cancelledAtJalali:
-                status === AppointmentStatus.Cancelled
-                  ? cancelDateJalali
-                  : a.cancelledAtJalali,
-            }
-          : a
-      );
-      persistSavedAppointments(next);
-      return next;
-    });
-
-    if (
-      targetApt &&
-      status === AppointmentStatus.Cancelled &&
-      cancelledByRole !== 'BUSINESS_OWNER'
-    ) {
-      dispatchBusinessPushNotification({
-        businessId: targetApt.businessId,
-        event: 'CANCELLED',
-        title: `لغو نوبت توسط ${targetApt.customerName}`,
-        body: `${targetApt.serviceTitle} · ${targetApt.dateJalali} ساعت ${targetApt.timeSlot}`,
-        tag: `timeto-cancel-${targetApt.id}`,
+      setAppointments((prev) => {
+        const next = prev.map((a) =>
+          a.id === id
+            ? {
+                ...a,
+                status,
+                refundedToWalletToman:
+                  status === AppointmentStatus.Cancelled
+                    ? refundedAmount > 0
+                      ? refundedAmount
+                      : a.refundedToWalletToman
+                    : a.refundedToWalletToman,
+                cancellationPenaltyToman:
+                  status === AppointmentStatus.Cancelled
+                    ? penaltyForSalon
+                    : a.cancellationPenaltyToman,
+                cancelledByRole:
+                  status === AppointmentStatus.Cancelled
+                    ? effectiveCancelledByRole
+                    : a.cancelledByRole,
+                cancelledAtJalali:
+                  status === AppointmentStatus.Cancelled
+                    ? cancelDateJalali
+                    : a.cancelledAtJalali,
+              }
+            : a
+        );
+        persistSavedAppointments(next);
+        return next;
       });
-    }
 
-    // همگام‌سازی وضعیت نوبت در دیتابیس و ارسال پیامک به مشتری پس از تایید یا رد/لغو توسط صاحب کسب‌وکار
-    if (
-      targetApt &&
-      (status === AppointmentStatus.Confirmed ||
-        status === AppointmentStatus.Cancelled ||
-        status === AppointmentStatus.Completed)
-    ) {
       if (
-        status === AppointmentStatus.Confirmed ||
-        status === AppointmentStatus.Cancelled
+        targetApt &&
+        (status === AppointmentStatus.Confirmed ||
+          status === AppointmentStatus.Cancelled)
       ) {
         const smsText =
           status === AppointmentStatus.Confirmed
             ? `${targetApt.customerName} عزیز، نوبت شما برای «${targetApt.serviceTitle}» در ${targetApt.businessName} در تاریخ ${targetApt.dateJalali} ساعت ${targetApt.timeSlot} توسط مدیریت سالن تایید نهایی شد.`
-            : `${targetApt.customerName} عزیز، نوبت شما در ${targetApt.businessName} (${targetApt.dateJalali} ساعت ${targetApt.timeSlot}) لغو شد و بیعانه پرداختی به کیف پول شما بازگشت داده شد.`;
+            : `${targetApt.customerName} عزیز، نوبت شما در ${targetApt.businessName} (${targetApt.dateJalali} ساعت ${targetApt.timeSlot}) لغو شد${refundedAmount > 0 ? ' و بیعانه پرداختی به کیف پول شما بازگشت داده شد.' : '.'}`;
         const newLog: SmsMessageLogItem = {
           id: `sms-status-${Date.now()}`,
           businessId: targetApt.businessId || 'biz-real-ayra',
@@ -8885,122 +8946,125 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           return next;
         });
       }
+    };
 
-      const notifyToken = getSavedSessionToken();
-      if (dataMode === 'real') {
-        void realApiClient
-          .updateAppointmentStatus(
-            id,
-            status,
-            undefined,
-            status === AppointmentStatus.Cancelled
-              ? {
-                  depositPaidToman:
-                    cancelledDepositPaid > 0
-                      ? cancelledDepositPaid
-                      : targetApt?.depositPaidToman,
-                  refundedToWalletToman: refundedAmount,
-                  cancellationPenaltyToman: penaltyForSalon,
-                  cancelledByRole: cancelledByRole || 'CUSTOMER',
-                  cancelledAtJalali: cancelDateJalali,
-                }
-              : undefined
-          )
-          .then(() => {
-            showToast(
-              status === AppointmentStatus.Cancelled && refundedAmount > 0
-                ? `نوبت لغو شد، پیامک اطلاع‌رسانی برای مشتری ارسال گردید و مبلغ ${formatPriceToman(refundedAmount)} بابت بازگشت بیعانه فوراً به کیف پول مشتری واریز شد ✓`
+    const notifyToken = getSavedSessionToken();
+    const resolvedOwnerPhoneForMeta =
+      targetBiz?.ownerPhone || targetBiz?.phoneDisplay || undefined;
+
+    if (dataMode === 'real') {
+      void realApiClient
+        .updateAppointmentStatus(id, status, undefined, {
+          ...(status === AppointmentStatus.Cancelled
+            ? {
+                depositPaidToman:
+                  cancelledDepositPaid > 0
+                    ? cancelledDepositPaid
+                    : targetApt?.depositPaidToman,
+                refundedToWalletToman: refundedAmount,
+                cancellationPenaltyToman: penaltyForSalon,
+                cancelledByRole: effectiveCancelledByRole,
+                cancelledAtJalali: cancelDateJalali,
+              }
+            : {}),
+          ...(targetApt
+            ? {
+                ownerPhone: resolvedOwnerPhoneForMeta,
+                customerName: targetApt.customerName,
+                customerPhone:
+                  targetApt.customerPhone || targetApt.customerPhoneMasked,
+                businessName: targetApt.businessName,
+                serviceTitle: targetApt.serviceTitle,
+                dateJalali: targetApt.dateJalali,
+                timeSlot: targetApt.timeSlot,
+              }
+            : {}),
+        })
+        .then(() => {
+          applyLocalStatusAndRefund(true);
+          showToast(
+            status === AppointmentStatus.Cancelled && refundedAmount > 0
+              ? `نوبت لغو شد، پیامک اطلاع‌رسانی ارسال گردید و مبلغ ${formatPriceToman(refundedAmount)} بابت بازگشت بیعانه فوراً به کیف پول مشتری واریز شد ✓`
+              : status === AppointmentStatus.Cancelled
+                ? 'نوبت با موفقیت لغو شد و پیامک اطلاع‌رسانی ارسال گردید ✓'
                 : status === AppointmentStatus.Confirmed
-                ? 'نوبت با موفقیت تایید شد و پیامک تایید نوبت برای مشتری ارسال گردید ✓'
-                : 'وضعیت نوبت بروزرسانی شد.'
-            );
-          })
-          .catch(async (err) => {
-            if (
-              notifyToken &&
-              err instanceof ApiClientError &&
-              err.errorCode === 'APPOINTMENT_NOT_FOUND'
-            ) {
-              try {
-                await fetch('/api/v1/appointments/notify-status', {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${notifyToken}`,
-                  },
-                  body: JSON.stringify({
-                    appointmentId: id,
-                    status,
-                    customerName: targetApt.customerName,
-                    customerPhone:
-                      targetApt.customerPhone || targetApt.customerPhoneMasked,
-                    businessName: targetApt.businessName,
-                    serviceTitle: targetApt.serviceTitle,
-                    dateJalali: targetApt.dateJalali,
-                    timeSlot: targetApt.timeSlot,
-                  }),
-                });
+                  ? 'نوبت با موفقیت تایید شد و پیامک تایید نوبت برای مشتری ارسال گردید ✓'
+                  : 'وضعیت نوبت بروزرسانی شد.'
+          );
+        })
+        .catch(async (err) => {
+          if (
+            targetApt &&
+            notifyToken &&
+            err instanceof ApiClientError &&
+            err.errorCode === 'APPOINTMENT_NOT_FOUND'
+          ) {
+            try {
+              const notifyRes = await fetch('/api/v1/appointments/notify-status', {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${notifyToken}`,
+                },
+                body: JSON.stringify({
+                  appointmentId: id,
+                  status,
+                  customerName: targetApt.customerName,
+                  customerPhone:
+                    targetApt.customerPhone || targetApt.customerPhoneMasked,
+                  businessName: targetApt.businessName,
+                  serviceTitle: targetApt.serviceTitle,
+                  dateJalali: targetApt.dateJalali,
+                  timeSlot: targetApt.timeSlot,
+                }),
+              });
+              if (notifyRes.ok) {
+                applyLocalStatusAndRefund(false);
                 showToast(
                   status === AppointmentStatus.Confirmed
                     ? 'نوبت با موفقیت تایید شد و پیامک تایید برای مشتری ارسال گردید ✓'
                     : 'وضعیت نوبت بروزرسانی شد.'
                 );
                 return;
-              } catch {
-                // fall through
               }
+            } catch {
+              // fall through
             }
-            showToast(
-              err instanceof Error
-                ? err.message
-                : 'بروزرسانی وضعیت نوبت در سرور با خطا مواجه شد.',
-              'warning'
-            );
-          });
-        return;
-      }
-
-      if (notifyToken) {
-        void fetch('/api/v1/appointments/notify-status', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${notifyToken}`,
-          },
-          body: JSON.stringify({
-            appointmentId: id,
-            status,
-            customerName: targetApt.customerName,
-            customerPhone: targetApt.customerPhone || targetApt.customerPhoneMasked,
-            businessName: targetApt.businessName,
-            serviceTitle: targetApt.serviceTitle,
-            dateJalali: targetApt.dateJalali,
-            timeSlot: targetApt.timeSlot,
-          }),
-        }).catch(() => {});
-      }
-    }
-
-    if (dataMode === 'real') {
-      void realApiClient
-        .updateAppointmentStatus(id, status)
-        .then(() => {
-          showToast('وضعیت نوبت بروزرسانی شد.');
-        })
-        .catch(() => {
-          showToast('وضعیت نوبت ثبت شد.');
+          }
+          showToast(
+            err instanceof Error
+              ? err.message
+              : 'بروزرسانی وضعیت نوبت در سرور با خطا مواجه شد.',
+            'warning'
+          );
         });
       return;
+    }
+
+    applyLocalStatusAndRefund(false);
+    if (
+      targetApt &&
+      status === AppointmentStatus.Cancelled &&
+      effectiveCancelledByRole !== 'BUSINESS_OWNER'
+    ) {
+      dispatchBusinessPushNotification({
+        businessId: targetApt.businessId,
+        event: 'CANCELLED',
+        title: `لغو نوبت توسط ${targetApt.customerName}`,
+        body: `${targetApt.serviceTitle} · ${targetApt.dateJalali} ساعت ${targetApt.timeSlot}`,
+        tag: `timeto-cancel-${targetApt.id}`,
+      });
     }
 
     showToast(
       status === AppointmentStatus.Cancelled && refundedAmount > 0
         ? `نوبت لغو شد، پیامک اطلاع‌رسانی برای مشتری ارسال گردید و مبلغ ${formatPriceToman(refundedAmount)} بابت بازگشت بیعانه فوراً به کیف پول مشتری واریز شد ✓`
-        : status === AppointmentStatus.Confirmed
-        ? 'نوبت با موفقیت تایید شد و پیامک تایید برای مشتری ارسال گردید ✓'
-        : 'وضعیت نوبت بروزرسانی شد.'
+        : status === AppointmentStatus.Cancelled
+          ? 'نوبت لغو شد.'
+          : status === AppointmentStatus.Confirmed
+            ? 'نوبت با موفقیت تایید شد و پیامک تایید نوبت برای مشتری ارسال گردید ✓'
+            : 'وضعیت نوبت بروزرسانی شد.'
     );
   };
 
@@ -10297,58 +10361,83 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     businessId?: string
   ): Promise<number> => {
     const targetBizId = businessId || currentBusiness?.id;
-    const upcoming = appointments.filter(
+    const nowMs = Date.now();
+    const scopedAppointments = appointments.filter(
       (a) =>
         (!targetBizId || a.businessId === targetBizId) &&
         a.autoReminderEnabled !== false &&
-        (a.status === AppointmentStatus.Confirmed ||
-          a.status === AppointmentStatus.Pending)
+        a.status === AppointmentStatus.Confirmed
     );
+    const dueReminders = findDueAppointmentReminders(scopedAppointments, nowMs);
 
-    if (upcoming.length === 0) {
+    if (dueReminders.length === 0) {
       showToast(
-        'در حال حاضر نوبت فعالی برای ارسال پیامک یادآور وجود ندارد.',
+        'در حال حاضر نوبت تاییدشده‌ای در پنجره یادآور (۲۴ یا ۳ ساعت آینده) برای ارسال پیامک وجود ندارد.',
         'info'
       );
       return 0;
     }
 
-    const itemsPayload = upcoming.map((a) => ({
-      appointmentId: a.id,
-      phone: a.customerPhone || a.customerPhoneMasked,
-      customerName: a.customerName,
-      businessName: a.businessName,
-      dateJalali: a.dateJalali,
-      timeSlot: a.timeSlot,
+    const itemsPayload = dueReminders.map((d) => ({
+      appointmentId: d.appointment.id,
+      stage: d.stage,
+      phone: d.phone,
+      customerName: d.appointment.customerName,
+      businessName: d.appointment.businessName,
+      dateJalali: d.appointment.dateJalali,
+      timeSlot: d.appointment.timeSlot,
     }));
 
+    let actualSentCount = dueReminders.length;
     if (dataMode === 'real') {
       try {
-        await fetch('/api/v1/appointments/send-reminders', {
+        const res = await fetch('/api/v1/appointments/send-reminders', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({ items: itemsPayload }),
         });
+        if (!res.ok) {
+          showToast('ارسال پیامک‌های یادآور در سرور با خطا مواجه شد.', 'warning');
+          return 0;
+        }
+        const data = (await res.json()) as { sentCount?: number; disabled?: boolean };
+        if (data.disabled) {
+          showToast('الگوی پیامک یادآور در تنظیمات سامانه غیرفعال است.', 'info');
+          return 0;
+        }
+        actualSentCount = Number(data.sentCount ?? 0);
       } catch {
-        // ادامه ثبت در گزارش
+        showToast('خطا در ارتباط با سرور برای ارسال پیامک یادآور.', 'warning');
+        return 0;
       }
     }
 
-    const sentNowMs = Date.now();
-    const upcomingIds = new Set(upcoming.map((a) => a.id));
-    setAppointments((prev) => {
-      const next = prev.map((a) =>
-        upcomingIds.has(a.id)
-          ? {
-              ...a,
-              reminder24hSentAtMs: a.reminder24hSentAtMs ?? sentNowMs,
-              reminderStatus: (a.reminder3hSentAtMs
-                ? 'SENT_ALL'
-                : 'SENT_24H') as AppointmentItem['reminderStatus'],
-            }
-          : a
+    if (actualSentCount === 0) {
+      showToast(
+        'یادآور نوبت‌های سررسیدشده قبلاً ارسال شده است و مورد جدیدی برای ارسال وجود نداشت.',
+        'info'
       );
+      return 0;
+    }
+
+    const sentNowMs = Date.now();
+    const stageById = new Map(dueReminders.map((d) => [d.appointment.id, d.stage]));
+    setAppointments((prev) => {
+      const next = prev.map((a) => {
+        const stage = stageById.get(a.id);
+        if (!stage) return a;
+        const next24 = stage === '24H' ? sentNowMs : a.reminder24hSentAtMs;
+        const next3 = stage === '3H' ? sentNowMs : a.reminder3hSentAtMs;
+        return {
+          ...a,
+          reminder24hSentAtMs: next24,
+          reminder3hSentAtMs: next3,
+          reminderStatus: (next3
+            ? 'SENT_ALL'
+            : 'SENT_24H') as AppointmentItem['reminderStatus'],
+        };
+      });
       persistSavedAppointments(next);
       return next;
     });
@@ -10357,12 +10446,12 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       id: `sms-rem-${sentNowMs}`,
       businessId: targetBizId || 'biz-1',
       businessName:
-        currentBusiness?.name || upcoming[0]?.businessName || 'سالن زیبایی',
-      recipientsCount: upcoming.length,
-      recipientPhones: upcoming.map(
-        (a) => a.customerPhone || a.customerPhoneMasked
-      ),
-      messageText: `یادآوری خودکار نوبت (پترن خدماتی ملی‌پیامک) برای ${upcoming.length} مراجع`,
+        currentBusiness?.name ||
+        dueReminders[0]?.appointment.businessName ||
+        'سالن زیبایی',
+      recipientsCount: actualSentCount,
+      recipientPhones: dueReminders.map((d) => d.phone),
+      messageText: `یادآوری خودکار نوبت (پترن خدماتی ملی‌پیامک) برای ${actualSentCount} مراجع سررسیدشده`,
       templateTitle: 'یادآور خودکار پیش از نوبت (۲۴ و ۳ ساعت قبل)',
       createdAtJalali: 'امروز',
       status: 'SENT',
@@ -10379,9 +10468,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
     showToast(
-      `پیامک یادآور پیش از نوبت با موفقیت برای ${upcoming.length} مراجع از طریق خط خدماتی ارسال شد.`
+      `پیامک یادآور پیش از نوبت با موفقیت برای ${actualSentCount} مراجع سررسیدشده ارسال شد.`
     );
-    return upcoming.length;
+    return actualSentCount;
   };
 
   const sendSingleAppointmentReminder = async (
@@ -10390,6 +10479,18 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     const target = appointments.find((a) => a.id === appointmentId);
     if (!target) {
       showToast('نوبت موردنظر یافت نشد.', 'warning');
+      return false;
+    }
+    if (target.status !== AppointmentStatus.Confirmed) {
+      showToast(
+        'یادآور نوبت فقط برای نوبت‌های تاییدشده قابل ارسال است.',
+        'warning'
+      );
+      return false;
+    }
+    const aptAtMs = jalaliDateTimeToTimestampMs(target.dateJalali, target.timeSlot);
+    if (aptAtMs !== null && aptAtMs <= Date.now()) {
+      showToast('زمان این نوبت گذشته است و امکان ارسال یادآور وجود ندارد.', 'warning');
       return false;
     }
     const cleanPhone = normalizeIranMobile(
@@ -10403,16 +10504,21 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return false;
     }
 
+    const hoursUntil = aptAtMs !== null ? (aptAtMs - Date.now()) / 3_600_000 : 12;
+    const stage: '24H' | '3H' = hoursUntil <= 3 ? '3H' : '24H';
+
     if (dataMode === 'real') {
       try {
-        await fetch('/api/v1/appointments/send-reminders', {
+        const res = await fetch('/api/v1/appointments/send-reminders', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
+            manualSingle: true,
             items: [
               {
                 appointmentId: target.id,
+                stage,
                 phone: cleanPhone,
                 customerName: target.customerName,
                 businessName: target.businessName,
@@ -10422,8 +10528,22 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             ],
           }),
         });
+        if (!res.ok) {
+          showToast('ارسال پیامک یادآور در سرور با خطا مواجه شد.', 'warning');
+          return false;
+        }
+        const data = (await res.json()) as { sentCount?: number; disabled?: boolean };
+        if (data.disabled) {
+          showToast('الگوی پیامک یادآور در تنظیمات سامانه غیرفعال است.', 'info');
+          return false;
+        }
+        if ((data.sentCount ?? 0) === 0) {
+          showToast('یادآور این مرحله قبلاً برای این نوبت ارسال شده است.', 'info');
+          return false;
+        }
       } catch {
-        // ادامه ثبت در گزارش
+        showToast('خطا در ارتباط با سرور برای ارسال پیامک یادآور.', 'warning');
+        return false;
       }
     }
 
@@ -10433,8 +10553,11 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         a.id === appointmentId
           ? {
               ...a,
-              reminder24hSentAtMs: a.reminder24hSentAtMs ?? sentNowMs,
-              reminderStatus: (a.reminder3hSentAtMs
+              reminder24hSentAtMs:
+                stage === '24H' ? sentNowMs : a.reminder24hSentAtMs,
+              reminder3hSentAtMs:
+                stage === '3H' ? sentNowMs : a.reminder3hSentAtMs,
+              reminderStatus: (stage === '3H' || a.reminder3hSentAtMs
                 ? 'SENT_ALL'
                 : 'SENT_24H') as AppointmentItem['reminderStatus'],
             }
@@ -10502,14 +10625,20 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         return { ok: false, error };
       }
 
-      const cleanPhone = normalizeIranMobile(input.customerPhone || '');
-      const hasValidPhone = /^09\d{9}$/.test(cleanPhone);
-      if ((input.autoReminderEnabled || input.sendConfirmationSmsNow) && !hasValidPhone) {
+      const phoneValidation = validateManualBookingPhoneInput({
+        rawPhone: input.customerPhone,
+        smsEnabled: Boolean(
+          input.autoReminderEnabled || input.sendConfirmationSmsNow
+        ),
+      });
+      if (!phoneValidation.valid) {
         const error =
-          'برای فعال‌سازی پیامک یادآور خودکار یا تایید، وارد کردن شماره موبایل معتبر ۱۱ رقمی (۰۹...) الزامی است.';
+          phoneValidation.error || 'شماره موبایل واردشده معتبر نیست.';
         showToast(error, 'warning');
         return { ok: false, error };
       }
+      const cleanPhone = phoneValidation.cleanPhone;
+      const hasValidPhone = /^09\d{9}$/.test(cleanPhone);
 
       const dateJalali = toPersianDigits(String(input.dateJalali || '').trim());
       const timeSlot = toPersianDigits(String(input.timeSlot || '').trim());
@@ -10661,6 +10790,9 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
             sendConfirmationSmsNow:
               Boolean(input.sendConfirmationSmsNow) && hasValidPhone,
             clientRequestId,
+            overwriteExistingCustomerName: Boolean(
+              input.overwriteExistingCustomerName
+            ),
           });
           if (res?.item?.id) {
             syncedToServer = true;
@@ -10717,6 +10849,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           dateJalali,
           notes: input.notes,
           nowMs,
+          overwriteExistingName: Boolean(input.overwriteExistingCustomerName),
         });
         persistManualCustomerList(next);
         return next;
@@ -11497,9 +11630,15 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const addCampaign = (item: Omit<MarketingCampaignItem, 'id'>) => {
+    const resolvedBusinessId =
+      item.businessId || currentBusiness?.id || currentBusiness?.slug || '';
+    const payload: Omit<MarketingCampaignItem, 'id'> = {
+      ...item,
+      ...(resolvedBusinessId ? { businessId: resolvedBusinessId } : {}),
+    };
     if (dataMode === 'real') {
       void realApiClient
-        .createCampaign(item)
+        .createCampaign(payload)
         .then((res) => {
           setCampaigns((prev) => [res.item, ...prev]);
           showToast('کمپین تبلیغاتی در پایگاه داده ثبت شد.');
@@ -11515,7 +11654,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       return;
     }
 
-    setCampaigns((prev) => [{ ...item, id: makeUniqueId('cmp') }, ...prev]);
+    setCampaigns((prev) => [{ ...payload, id: makeUniqueId('cmp') }, ...prev]);
     showToast('کمپین تبلیغاتی ایجاد شد.');
   };
 
@@ -11774,26 +11913,59 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('اطلاعات پرونده مشتری بروزرسانی شد.');
   };
 
-  const deleteCustomer = (id: string) => {
-    try {
-      const deletedRaw =
-        window.localStorage.getItem('timeto_deleted_customer_ids_v1') || '[]';
-      const deletedList: string[] = JSON.parse(deletedRaw);
-      if (!deletedList.includes(id)) {
-        deletedList.push(id);
+  const deleteCustomer = (id: string, phone?: string) => {
+    const matchedRecord = customers.find((c) => c.id === id);
+    const phone11 = extractCustomerMobile11(
+      phone || matchedRecord?.phone,
+      matchedRecord?.phoneMasked
+    );
+    const keysToAdd = [id];
+    if (phone11 && /^09\d{9}$/.test(phone11)) {
+      keysToAdd.push(`phone:${phone11}`);
+    }
+
+    setDeletedCustomerKeys((prev) => {
+      const nextSet = new Set(prev);
+      keysToAdd.forEach((k) => nextSet.add(k));
+      const nextArr = Array.from(nextSet);
+      try {
         window.localStorage.setItem(
           'timeto_deleted_customer_ids_v1',
-          JSON.stringify(deletedList)
+          JSON.stringify(nextArr)
         );
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
+      return nextArr;
+    });
+
     setCustomers((prev) => {
-      const next = prev.filter((c) => c.id !== id);
+      const next = prev.filter((c) => {
+        if (c.id === id) return false;
+        if (
+          phone11 &&
+          /^09\d{9}$/.test(phone11) &&
+          extractCustomerMobile11(c.phone, c.phoneMasked) === phone11
+        ) {
+          return false;
+        }
+        return true;
+      });
       persistManualCustomerList(next);
       return next;
     });
+
+    if (dataMode === 'real') {
+      void realApiClient
+        .deleteCustomer(id, {
+          businessId: currentBusiness?.id,
+          phone: phone11 || undefined,
+        })
+        .catch(() => {
+          // keep local suppression even if row was appointment-derived only
+        });
+    }
+
     showToast('پرونده مشتری از لیست حذف شد.', 'info');
   };
 
@@ -13810,9 +13982,14 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         body: `${effectiveDraft.customerName || authUser?.fullName || 'مشتری جدید'} · ${summary.combinedTitle || 'خدمات زیبایی'} (${effectiveDraft.dateJalali} ساعت ${effectiveDraft.timeSlot})`,
         tag: `timeto-book-${resolvedRefCode || refCode}`,
       });
+      const bookingToken = getSavedSessionToken();
       void fetch('/api/v1/appointments/notify-booking', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(bookingToken ? { Authorization: `Bearer ${bookingToken}` } : {}),
+        },
         body: JSON.stringify({
           businessSlug: finalAppointmentBizSlug,
           businessId: finalAppointmentBizId,
@@ -15554,6 +15731,13 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
     React.useEffect(() => {
+      if (
+        shouldWaitBeforeInitializingNotificationSnapshot({
+          isLoadingInitialData,
+        })
+      ) {
+        return;
+      }
       const normalizedUserPhone = authUser?.phone
         ? toEnglishDigitsClient(String(authUser.phone)).replace(/\D/g, '')
         : '';
@@ -15642,10 +15826,100 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
         byId: nextById,
         workshopRegIds: new Set(myWorkshopRegs.map((r) => r.id)),
       };
-    }, [authUser, appointments, workshopRegistrations, workshops]);
+    }, [authUser, appointments, workshopRegistrations, workshops, isLoadingInitialData]);
+
+    // ناظر اعلان‌های واقعی گوشی/مرورگر برای صاحب کسب‌وکار هنگام دریافت رزرو جدید یا لغو مشتری در همگام‌سازی زنده
+    const businessApptSnapshotRef = React.useRef<{
+      initializedForBizId: string | null;
+      byId: Record<string, BusinessAppointmentSnapshot>;
+    }>({
+      initializedForBizId: null,
+      byId: {},
+    });
+
+    React.useEffect(() => {
+      if (
+        shouldWaitBeforeInitializingNotificationSnapshot({
+          isLoadingInitialData,
+          isBusinessWorkspaceLoading,
+        })
+      ) {
+        return;
+      }
+      const ownedBiz =
+        authUser &&
+        businesses.find((b) => doesBusinessBelongToUser(b, authUser));
+      if (!authUser || !ownedBiz) {
+        businessApptSnapshotRef.current = {
+          initializedForBizId: null,
+          byId: {},
+        };
+        return;
+      }
+
+      const bizApts = appointments.filter(
+        (a) => a.businessId === ownedBiz.id || a.businessSlug === ownedBiz.slug
+      );
+
+      if (businessApptSnapshotRef.current.initializedForBizId !== ownedBiz.id) {
+        const initialById: Record<string, BusinessAppointmentSnapshot> = {};
+        for (const a of bizApts) {
+          initialById[a.id] = {
+            status: a.status,
+            dateJalali: a.dateJalali,
+            timeSlot: a.timeSlot,
+          };
+        }
+        businessApptSnapshotRef.current = {
+          initializedForBizId: ownedBiz.id,
+          byId: initialById,
+        };
+        return;
+      }
+
+      const bizAlerts = detectBusinessAppointmentTransitions({
+        previousMap: businessApptSnapshotRef.current.byId,
+        currentAppointments: bizApts,
+      });
+      for (const alert of bizAlerts) {
+        dispatchBusinessPushNotification({
+          businessId: ownedBiz.id,
+          event: alert.event,
+          title: alert.title,
+          body: alert.body,
+          tag: alert.tag,
+        });
+      }
+
+      const nextById: Record<string, BusinessAppointmentSnapshot> = {};
+      for (const a of bizApts) {
+        nextById[a.id] = {
+          status: a.status,
+          dateJalali: a.dateJalali,
+          timeSlot: a.timeSlot,
+        };
+      }
+      businessApptSnapshotRef.current = {
+        initializedForBizId: ownedBiz.id,
+        byId: nextById,
+      };
+    }, [
+      authUser,
+      businesses,
+      appointments,
+      isLoadingInitialData,
+      isBusinessWorkspaceLoading,
+    ]);
 
     // بررسی دوره‌ای یادآوری نوبت‌ها و ورکشاپ‌های امروز و فردا برای مشتری
     React.useEffect(() => {
+      if (
+        shouldWaitBeforeInitializingNotificationSnapshot({
+          isLoadingInitialData,
+        })
+      ) {
+        return;
+      }
       const normalizedUserPhone = authUser?.phone
         ? toEnglishDigitsClient(String(authUser.phone)).replace(/\D/g, '')
         : '';
@@ -15691,7 +15965,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
       checkCustomerReminders();
       const timer = window.setInterval(checkCustomerReminders, 5 * 60 * 1000);
       return () => window.clearInterval(timer);
-    }, [authUser, appointments, workshopRegistrations, workshops]);
+    }, [authUser, appointments, workshopRegistrations, workshops, isLoadingInitialData]);
 
     const isUserBusinessOnboardingCompleted = (
       userArg?: AuthenticatedSessionUser | null
@@ -15768,6 +16042,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           specialists: mergedSpecialists,
           addSpecialist,
           updateSpecialist,
+          deleteSpecialist,
           appointments,
           updateAppointmentStatus,
           createManualAppointment,
@@ -15827,6 +16102,7 @@ export const PrototypeDataProvider: React.FC<{ children: React.ReactNode }> = ({
           addCustomersBulk,
           updateCustomer,
           deleteCustomer,
+          deletedCustomerKeys,
           adminUsers,
           reviews,
           addReview,

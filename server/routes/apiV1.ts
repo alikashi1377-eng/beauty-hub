@@ -54,10 +54,12 @@ import {
   createSpecialistInDb,
   deleteAdminUserInDb,
   deleteAffiliationInDb,
+  deleteBusinessCustomerInDb,
   deleteBusinessPermanentlyInDb,
   deleteDiscountCodeInDb,
   deleteGalleryItemInDb,
   deleteReviewInDb,
+  deleteSpecialistInDb,
   deleteWorkshopInDb,
   ensureAppointmentFromNotifyBookingInDb,
   type EnsureNotifyBookingResult,
@@ -157,6 +159,7 @@ import {
   resolvePatternDispatchTarget,
   sendCancellationNoticeSmsViaGateway,
   sendPatternSmsViaGateway,
+  sendSimpleMarketingSmsViaGateway,
 } from '../services/smsGateway';
 import {
   buildReminderPatternArgs,
@@ -164,6 +167,7 @@ import {
   markReminderDeliveryMessageId,
   normalizeIranMobileForReminder,
   releaseReminderDeliveryClaim,
+  runDueAppointmentRemindersCycle,
   type AppointmentReminderStage,
 } from '../services/appointmentReminderScheduler';
 import {
@@ -307,6 +311,17 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
     return;
   }
 
+  if (errMsg === 'SPECIALIST_HAS_ACTIVE_APPOINTMENTS') {
+    res.status(409).json({
+      ok: false,
+      mode: 'real',
+      errorCode: errMsg,
+      message:
+        'این متخصص دارای نوبت فعال است و فعلاً قابل حذف نیست؛ ابتدا نوبت‌های فعال را منتقل یا لغو کنید، یا وضعیت متخصص را غیرفعال نمایید.',
+    });
+    return;
+  }
+
   if (
     errMsg === 'INVALID_IRAN_MOBILE_PHONE' ||
     errMsg === 'INVALID_OTP_CODE_FORMAT' ||
@@ -320,6 +335,11 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
     errMsg === 'TIME_SLOT_HELD_BY_EXCLUSIVE_OFFER' ||
     errMsg === 'FLASH_OFFER_EXPIRED_OR_CLAIMED' ||
     errMsg === 'INVALID_SERVICE_PRICE_TOO_LOW' ||
+    errMsg === 'INVALID_SERVICE_DURATION' ||
+    errMsg === 'INVALID_BANK_SHEBA' ||
+    errMsg === 'INVALID_BANK_CARD' ||
+    errMsg === 'INVALID_BOOKING_RULES' ||
+    errMsg === 'INVALID_DISCOUNT_CODE_FORMAT' ||
     errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE' ||
     errMsg === 'APPOINTMENT_TIME_IN_PAST' ||
     errMsg === 'BOOKING_ADVANCE_NOTICE_VIOLATION' ||
@@ -354,7 +374,17 @@ function handleRealModeRouteError(res: Response, err: unknown): void {
                         ? 'مهلت این پیشنهاد ویژه به پایان رسیده یا پیش از شما رزرو شده است.'
                         : errMsg === 'INVALID_SERVICE_PRICE_TOO_LOW'
                           ? 'قیمت خدمت باید عدد معتبر و حداقل ۸۰٬۰۰۰ تومان باشد. ثبت قیمت توافقی یا صفر مجاز نیست.'
-                          : errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE'
+                          : errMsg === 'INVALID_SERVICE_DURATION'
+                            ? 'مدت زمان خدمت باید عدد معتبر بین ۵ تا ۶۰۰ دقیقه باشد.'
+                            : errMsg === 'INVALID_BANK_SHEBA'
+                              ? 'شماره شبا واردشده نامعتبر است؛ لطفاً شماره شبای ۲۴ رقمی صحیح ایران (با رقم کنترلی معتبر) وارد کنید.'
+                              : errMsg === 'INVALID_BANK_CARD'
+                                ? 'شماره کارت بانکی واردشده معتبر نیست؛ لطفاً شماره کارت ۱۶ رقمی صحیح عضو شتاب وارد کنید.'
+                                : errMsg === 'INVALID_BOOKING_RULES'
+                                  ? 'قوانین رزرو با هم تناقض دارند؛ حداقل فاصله پیش‌ازنوبت باید کمتر از حداکثر بازه رزرو آینده باشد.'
+                                  : errMsg === 'INVALID_DISCOUNT_CODE_FORMAT'
+                                    ? 'کد تخفیف فقط باید شامل حروف انگلیسی (A-Z) و اعداد باشد؛ استفاده از حروف فارسی مجاز نیست.'
+                                    : errMsg === 'SPECIALIST_NOT_ASSIGNED_TO_SERVICE'
                             ? 'متخصص انتخاب‌شده ارائه این خدمت را بر عهده ندارد.'
                             : errMsg === 'APPOINTMENT_TIME_IN_PAST'
                               ? 'امکان ثبت نوبت برای تاریخ یا ساعت گذشته وجود ندارد.'
@@ -868,6 +898,22 @@ export function createApiV1Router(
             mode: 'real',
             errorCode: 'FORBIDDEN_WALLET_TARGET',
             message: 'شما مجاز به ثبت تراکنش برای کیف پول این کاربر نیستید.',
+          });
+          return;
+        }
+        if (
+          err instanceof Error &&
+          (err.message === 'WALLET_CREDIT_UNVERIFIED' ||
+            err.message === 'WALLET_REFUND_UNVERIFIED')
+        ) {
+          res.status(403).json({
+            ok: false,
+            mode: 'real',
+            errorCode: err.message,
+            message:
+              err.message === 'WALLET_CREDIT_UNVERIFIED'
+                ? 'تراکنش شارژ کیف پول تاییدشده در درگاه پرداخت یافت نشد.'
+                : 'نوبت لغوشده معتبر برای استرداد بیعانه به کیف پول یافت نشد.',
           });
           return;
         }
@@ -1975,6 +2021,69 @@ export function createApiV1Router(
     }
   );
 
+  router.delete(
+    '/specialists/:id',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+
+      try {
+        const result = await deleteSpecialistInDb(
+          pool,
+          req.authUser!,
+          req.params.id
+        );
+        invalidateBootstrapCache();
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          ...result,
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
+  router.delete(
+    '/customers/:id',
+    requireAuth,
+    async (req: Request, res: Response) => {
+      const { pool } = await resolvePoolOrFail(res);
+      if (!pool) return;
+
+      try {
+        const result = await deleteBusinessCustomerInDb(
+          pool,
+          req.authUser!,
+          req.params.id,
+          {
+            businessId:
+              typeof req.query.businessId === 'string'
+                ? req.query.businessId
+                : typeof req.body?.businessId === 'string'
+                  ? req.body.businessId
+                  : undefined,
+            phone:
+              typeof req.query.phone === 'string'
+                ? req.query.phone
+                : typeof req.body?.phone === 'string'
+                  ? req.body.phone
+                  : undefined,
+          }
+        );
+        res.status(200).json({
+          ok: true,
+          mode: 'real',
+          ...result,
+        });
+      } catch (err) {
+        handleRealModeRouteError(res, err);
+      }
+    }
+  );
+
   const recentBookingDispatchMap = new Map<string, number>();
 
   const normalizeIranMobile = (raw: unknown): string => {
@@ -2014,6 +2123,9 @@ export function createApiV1Router(
     zibalTrackId?: string;
     referenceCode?: string;
     dedupKey?: string;
+    skipSmsIfAlreadyExisted?: boolean;
+    skipOwnerSms?: boolean;
+    sendCustomerConfirmation?: boolean;
   }): Promise<{
     ownerSmsSent: boolean;
     customerSmsSent: boolean;
@@ -2161,14 +2273,33 @@ export function createApiV1Router(
     const ownerDedupKey = baseDedupKey ? `sms:owner:${baseDedupKey}` : '';
     const custDedupKey = baseDedupKey ? `sms:cust:${baseDedupKey}` : '';
 
+    // اگر این فراخوانی از بازیابی سفارش (زیبال/تطبیق) آمده و نوبت از قبل در دیتابیس موجود بوده، پیامک تکراری ارسال نشود
+    if (params.skipSmsIfAlreadyExisted && ensureResult?.alreadyExisted) {
+      return {
+        ownerSmsSent: Boolean(params.skipOwnerSms),
+        customerSmsSent: false,
+        ensureResult,
+      };
+    }
+
     let ownerSmsSent = Boolean(
-      ownerDedupKey && recentBookingDispatchMap.has(ownerDedupKey)
+      params.skipOwnerSms ||
+        (ownerDedupKey && recentBookingDispatchMap.has(ownerDedupKey))
     );
     let customerSmsSent = Boolean(
       custDedupKey && recentBookingDispatchMap.has(custDedupKey)
     );
 
-    if (ownerSmsSent && (customerSmsSent || !/^09\d{9}$/.test(cleanCustPhone))) {
+    const isAppointmentConfirmed =
+      ensureResult?.appointment?.status === AppointmentStatus.Confirmed ||
+      params.sendCustomerConfirmation === true;
+
+    if (
+      ownerSmsSent &&
+      (!isAppointmentConfirmed ||
+        customerSmsSent ||
+        !/^09\d{9}$/.test(cleanCustPhone))
+    ) {
       return { ownerSmsSent, customerSmsSent, ensureResult };
     }
 
@@ -2217,8 +2348,10 @@ export function createApiV1Router(
           }
         }
 
-        // ۲. پیامک رسید ثبت نوبت و پرداخت بیعانه برای خود مشتری (پترن ۵۷۹۳۴۷: ۴ پارامتر)
+        // ۲. پیامک تایید نوبت مشتری (پترن ۵۷۹۳۴۷: «تایید شد») هرگز در وضعیت PENDING ارسال نمی‌شود؛
+        // صرفاً پس از تایید واقعی سالن (CONFIRMED) یا نوبت خودکار تاییدشده ارسال می‌گردد.
         if (
+          isAppointmentConfirmed &&
           !customerSmsSent &&
           customerTarget.enabled &&
           /^09\d{9}$/.test(cleanCustPhone) &&
@@ -2233,7 +2366,7 @@ export function createApiV1Router(
           const customerDelivery = await sendPatternSmsViaGateway({
             phone: cleanCustPhone,
             args: [custLabel, resolvedBizName, safeDateStr, safeTimeStr],
-            fallbackSingleArg: `نوبت شما در ${resolvedBizName} (${srvLabel}) برای ${safeDateStr} ساعت ${safeTimeStr} با موفقیت ثبت شد.${refTag ? ` کد پیگیری: ${refTag}` : ''}`,
+            fallbackSingleArg: `نوبت شما در ${resolvedBizName} (${srvLabel}) برای ${safeDateStr} ساعت ${safeTimeStr} تایید شد.${refTag ? ` کد پیگیری: ${refTag}` : ''}`,
             customTemplateId: customerTarget.bodyId || undefined,
             config: effectiveSms,
             nodeEnv: config.nodeEnv,
@@ -2423,6 +2556,7 @@ export function createApiV1Router(
    */
   router.post(
     '/appointments/notify-booking',
+    requireAuth,
     async (req: Request, res: Response) => {
       try {
         const result = await dispatchBookingSmsAndWalletCredit({
@@ -2723,7 +2857,12 @@ export function createApiV1Router(
         }
 
         // ارسال پیامک اطلاع لغو نوبت توسط مشتری به مدیر سالن (پترن ۶۲۶۴۷۰)
-        if (status === 'CANCELLED' && req.body?.cancelledByRole === 'CUSTOMER') {
+        const isCustomerTriggeredCancel =
+          status === 'CANCELLED' &&
+          (req.body?.cancelledByRole === 'CUSTOMER' ||
+            (!req.authUser!.isPlatformAdmin &&
+              req.authUser!.businessMemberships.length === 0));
+        if (isCustomerTriggeredCancel) {
           void (async () => {
             try {
               const config = customEnv ?? loadServerEnv();
@@ -2745,20 +2884,30 @@ export function createApiV1Router(
               }
               const rowRes = await pool.query(
                 `
-                SELECT b.name AS business_name, b.phone_display AS owner_phone,
-                       u.full_name AS customer_name, a.date_jalali, a.time_slot
+                SELECT
+                  b.name AS business_name,
+                  b.phone_display AS owner_phone,
+                  u_owner.phone AS owner_user_phone,
+                  COALESCE(bme.extra_json->>'ownerPhone', '') AS extra_owner_phone,
+                  COALESCE(NULLIF(TRIM(a.customer_name), ''), u.full_name) AS customer_name,
+                  a.date_jalali,
+                  a.time_slot_label
                 FROM appointments a
                 JOIN businesses b ON b.id = a.business_id
                 LEFT JOIN users u ON u.id = a.customer_user_id
+                LEFT JOIN users u_owner ON u_owner.id = b.owner_user_id
+                LEFT JOIN business_meta_ext bme ON bme.business_id = b.id
                 WHERE a.id::text = $1 OR a.legacy_demo_id = $1 OR a.reference_code = $1
                 LIMIT 1
                 `,
                 [req.params.id]
               );
               const row = rowRes.rows[0];
-              const ownerPhone = normalizeIranMobile(
-                String(req.body?.ownerPhone || row?.owner_phone || '')
-              );
+              const ownerPhone =
+                normalizeIranMobile(req.body?.ownerPhone) ||
+                normalizeIranMobile(row?.extra_owner_phone) ||
+                normalizeIranMobile(row?.owner_user_phone) ||
+                normalizeIranMobile(row?.owner_phone);
               if (!/^09\d{9}$/.test(ownerPhone)) return;
               const bizLabel = String(
                 req.body?.businessName || row?.business_name || 'سالن زیبایی'
@@ -2770,7 +2919,7 @@ export function createApiV1Router(
                 req.body?.dateJalali || row?.date_jalali || ''
               ).trim();
               const timeLabel = String(
-                req.body?.timeSlot || row?.time_slot || ''
+                req.body?.timeSlot || row?.time_slot_label || ''
               ).trim();
               await sendPatternSmsViaGateway({
                 phone: ownerPhone,
@@ -2822,7 +2971,8 @@ export function createApiV1Router(
         const effectiveSms = customEnv
           ? config.sms
           : resolveEffectiveSmsConfig(config.sms);
-        const pool = getOrCreatePool(config);
+        const pool = customPool ?? getOrCreatePool(config);
+        const isManualSingle = Boolean(req.body?.manualSingle);
         const items: Array<{
           appointmentId?: string;
           stage?: AppointmentReminderStage;
@@ -2844,30 +2994,125 @@ export function createApiV1Router(
           return;
         }
 
+        // اگر درخواست چرخه خودکار یادآور سررسیدشده بدون لیست دستی ارسال شد، مستقیماً از دیتابیس اجرا کن
+        if (req.body?.runAutoDueCycle === true && items.length === 0 && pool) {
+          const cycleSummary = await runDueAppointmentRemindersCycle({
+            pool,
+            smsConfig: effectiveSms,
+            nodeEnv: config.nodeEnv,
+          });
+          res.status(200).json({
+            ok: true,
+            sentCount: cycleSummary.sentCount,
+            checkedCount: cycleSummary.checkedCount,
+            skippedCount: cycleSummary.skippedCount,
+            failedCount: cycleSummary.failedCount,
+            patternId: reminderTemplateId,
+          });
+          return;
+        }
+
+        const nowMs = Date.now();
         let sentCount = 0;
+        let skippedCount = 0;
+
         for (const item of items) {
-          const cleanPhone = normalizeIranMobileForReminder(item.phone);
-          if (!/^09\d{9}$/.test(cleanPhone)) continue;
-
-          const stage: AppointmentReminderStage | null =
+          let resolvedAptId = String(item.appointmentId || '').trim();
+          let resolvedPhone = item.phone;
+          let resolvedCustomerName = item.customerName || '';
+          let resolvedBusinessName = item.businessName || '';
+          let resolvedDateJalali = item.dateJalali || '';
+          let resolvedTimeSlot = item.timeSlot || '';
+          let derivedStage: AppointmentReminderStage | null =
             item.stage === '3H' || item.stage === '24H' ? item.stage : null;
-          const shouldTrackDedup = Boolean(pool && item.appointmentId && stage);
 
-          if (shouldTrackDedup && pool && item.appointmentId && stage) {
+          // اعتبارسنجی قطعی وضعیت و زمان نوبت در PostgreSQL: هرگز برای نوبت گذشته، لغوشده یا PENDING یادآور نفرست
+          if (pool) {
+            if (!resolvedAptId) {
+              skippedCount += 1;
+              continue;
+            }
+            const dbCheck = await pool.query(
+              `
+              SELECT
+                a.id::text AS id,
+                a.status,
+                a.service_starts_at,
+                a.customer_name,
+                a.customer_phone,
+                a.date_jalali,
+                a.time_slot_label,
+                b.name AS business_name
+              FROM appointments a
+              LEFT JOIN businesses b ON b.id = a.business_id
+              WHERE a.id::text = $1 OR a.legacy_demo_id = $1 OR a.reference_code = $1
+              LIMIT 1
+              `,
+              [resolvedAptId]
+            );
+            const aptRow = dbCheck.rows[0];
+            if (!aptRow) {
+              skippedCount += 1;
+              continue;
+            }
+            if (String(aptRow.status || '').toUpperCase() !== 'CONFIRMED') {
+              skippedCount += 1;
+              continue;
+            }
+            const startsAtMs =
+              aptRow.service_starts_at instanceof Date
+                ? aptRow.service_starts_at.getTime()
+                : new Date(String(aptRow.service_starts_at)).getTime();
+            const hoursUntil = (startsAtMs - nowMs) / 3_600_000;
+            if (!Number.isFinite(hoursUntil) || hoursUntil <= 0.1) {
+              skippedCount += 1;
+              continue;
+            }
+            if (!isManualSingle && hoursUntil > 24.25) {
+              skippedCount += 1;
+              continue;
+            }
+            resolvedAptId = String(aptRow.id);
+            resolvedPhone = String(aptRow.customer_phone || resolvedPhone || '');
+            resolvedCustomerName = String(
+              aptRow.customer_name || resolvedCustomerName
+            );
+            resolvedBusinessName = String(
+              aptRow.business_name || resolvedBusinessName
+            );
+            resolvedDateJalali = String(aptRow.date_jalali || resolvedDateJalali);
+            resolvedTimeSlot = String(aptRow.time_slot_label || resolvedTimeSlot);
+            derivedStage =
+              derivedStage ?? (hoursUntil <= 3.0 ? '3H' : '24H');
+          }
+
+          const cleanPhone = normalizeIranMobileForReminder(resolvedPhone);
+          if (!/^09\d{9}$/.test(cleanPhone)) {
+            skippedCount += 1;
+            continue;
+          }
+
+          const stage: AppointmentReminderStage = derivedStage ?? '24H';
+          const shouldTrackDedup = Boolean(pool && resolvedAptId);
+
+          if (shouldTrackDedup && pool && resolvedAptId) {
             const claimed = await claimReminderDeliveryStage(
               pool,
-              item.appointmentId,
+              resolvedAptId,
               stage
-            ).catch(() => true);
-            if (!claimed) continue;
+            ).catch(() => false);
+            if (!claimed) {
+              skippedCount += 1;
+              continue;
+            }
           }
 
           if (effectiveSms.provider !== 'disabled' && effectiveSms.apiKey) {
             const args = buildReminderPatternArgs({
-              customerName: item.customerName || '',
-              businessName: item.businessName || '',
-              dateJalali: item.dateJalali || '',
-              timeSlot: item.timeSlot || '',
+              customerName: resolvedCustomerName,
+              businessName: resolvedBusinessName,
+              dateJalali: resolvedDateJalali,
+              timeSlot: resolvedTimeSlot,
             });
             const delivery = await sendPatternSmsViaGateway({
               phone: cleanPhone,
@@ -2880,18 +3125,18 @@ export function createApiV1Router(
             });
             if (delivery.sent) {
               sentCount += 1;
-              if (shouldTrackDedup && pool && item.appointmentId && stage) {
+              if (shouldTrackDedup && pool && resolvedAptId) {
                 await markReminderDeliveryMessageId(
                   pool,
-                  item.appointmentId,
+                  resolvedAptId,
                   stage,
                   delivery.providerMessageId ?? null
                 ).catch(() => undefined);
               }
-            } else if (shouldTrackDedup && pool && item.appointmentId && stage) {
+            } else if (shouldTrackDedup && pool && resolvedAptId) {
               await releaseReminderDeliveryClaim(
                 pool,
-                item.appointmentId,
+                resolvedAptId,
                 stage
               ).catch(() => undefined);
             }
@@ -2903,6 +3148,7 @@ export function createApiV1Router(
         res.status(200).json({
           ok: true,
           sentCount,
+          skippedCount,
           patternId: reminderTemplateId,
         });
       } catch (err) {
@@ -4255,12 +4501,36 @@ export function createApiV1Router(
           return;
         }
 
-        let newSentCount = cleanPhones.length;
+        const smsEnvConfig = customEnv ?? loadServerEnv();
+        const effectiveMarketingSms = customEnv
+          ? smsEnvConfig.sms
+          : resolveEffectiveSmsConfig(smsEnvConfig.sms);
+        const canSendMarketingSms =
+          effectiveMarketingSms.provider === 'console'
+            ? smsEnvConfig.nodeEnv !== 'production'
+            : effectiveMarketingSms.provider === 'melipayamak' &&
+              Boolean(effectiveMarketingSms.apiKey) &&
+              Boolean(effectiveMarketingSms.sender);
+
+        // پیش از کسر هرگونه موجودی، از اتصال واقعی خط اختصاصی ارسال پیامک مطمئن شو
+        if (!canSendMarketingSms) {
+          res.status(400).json({
+            ok: false,
+            mode: 'real',
+            errorCode: 'SMS_MARKETING_LINE_NOT_CONFIGURED',
+            message:
+              'خط اختصاصی ارسال پیامک مستقیم (SMS_SENDER) هنوز روی سرور تنظیم نشده است؛ هیچ موجودی پیامکی از حساب شما کسر نشد. می‌توانید از کپی شماره‌ها یا ارسال از گوشی/واتساپ استفاده کنید.',
+          });
+          return;
+        }
+
+        let newSentCount = 0;
         let nextPlanSmsUsedInCycle: number | undefined;
         let nextExtraSmsBalance: number | undefined;
         let remainingSmsAfter: number | undefined;
         let deductedFromPlan = 0;
         let deductedFromExtra = 0;
+        let actualSentPhones: string[] = [];
 
         const bizLookup = await pool.query(
           `
@@ -4279,17 +4549,17 @@ export function createApiV1Router(
           `,
           [businessId]
         );
-        if (bizLookup.rowCount && bizLookup.rows[0]) {
-          const row = bizLookup.rows[0];
-          const bizUuid = String(row.id);
-          const extra =
-            row.extra_json &&
-            typeof row.extra_json === 'object' &&
-            !Array.isArray(row.extra_json)
-              ? (row.extra_json as Record<string, unknown>)
-              : {};
+        const bizRow = bizLookup.rowCount ? bizLookup.rows[0] : null;
+        const bizExtraObj =
+          bizRow?.extra_json &&
+          typeof bizRow.extra_json === 'object' &&
+          !Array.isArray(bizRow.extra_json)
+            ? (bizRow.extra_json as Record<string, unknown>)
+            : {};
+
+        const buildSmsBusinessInput = () => {
           const subStatusRaw = String(
-            extra.subscriptionStatus || row.subscription_status || 'TRIAL'
+            bizExtraObj.subscriptionStatus || bizRow?.subscription_status || 'TRIAL'
           ).toUpperCase();
           const subStatus =
             subStatusRaw === 'ACTIVE'
@@ -4297,69 +4567,109 @@ export function createApiV1Router(
               : subStatusRaw === 'EXPIRED'
                 ? SubscriptionStatus.Expired
                 : SubscriptionStatus.Trial;
-          const createdMs = row.created_at ? Date.parse(String(row.created_at)) : undefined;
+          const createdMs = bizRow?.created_at
+            ? Date.parse(String(bizRow.created_at))
+            : undefined;
+          return {
+            id: String(bizRow?.id || businessId),
+            slug: String(bizRow?.slug || ''),
+            name: String(bizRow?.name || ''),
+            subscriptionPlan: String(
+              (typeof bizExtraObj.subscriptionPlan === 'string' &&
+                bizExtraObj.subscriptionPlan) ||
+                bizRow?.subscription_plan ||
+                'شروع رایگان'
+            ),
+            subscriptionStatus: subStatus,
+            trialDaysRemaining:
+              typeof bizExtraObj.trialDaysRemaining === 'number'
+                ? bizExtraObj.trialDaysRemaining
+                : undefined,
+            freeTrialStartedAtMs:
+              typeof bizExtraObj.freeTrialStartedAtMs === 'number'
+                ? bizExtraObj.freeTrialStartedAtMs
+                : undefined,
+            freeTrialDurationDays:
+              typeof bizExtraObj.freeTrialDurationDays === 'number'
+                ? bizExtraObj.freeTrialDurationDays
+                : undefined,
+            createdAtMs:
+              typeof bizExtraObj.createdAtMs === 'number'
+                ? bizExtraObj.createdAtMs
+                : Number.isFinite(createdMs)
+                  ? createdMs
+                  : undefined,
+            planCycleStartedAtMs:
+              typeof bizExtraObj.planCycleStartedAtMs === 'number'
+                ? bizExtraObj.planCycleStartedAtMs
+                : undefined,
+            planExpiresAtMs:
+              typeof bizExtraObj.planExpiresAtMs === 'number'
+                ? bizExtraObj.planExpiresAtMs
+                : undefined,
+            extraSmsBalance:
+              typeof bizExtraObj.extraSmsBalance === 'number'
+                ? bizExtraObj.extraSmsBalance
+                : 0,
+            planSmsUsedInCycle:
+              typeof bizExtraObj.planSmsUsedInCycle === 'number'
+                ? bizExtraObj.planSmsUsedInCycle
+                : undefined,
+            smsSentCount:
+              typeof bizExtraObj.smsSentCount === 'number'
+                ? bizExtraObj.smsSentCount
+                : 0,
+          };
+        };
 
-          const deduction = computeSmsDeduction({
-            business: {
-              id: bizUuid,
-              slug: String(row.slug || ''),
-              name: String(row.name || ''),
-              subscriptionPlan: String(
-                (typeof extra.subscriptionPlan === 'string' && extra.subscriptionPlan) ||
-                  row.subscription_plan ||
-                  'شروع رایگان'
-              ),
-              subscriptionStatus: subStatus,
-              trialDaysRemaining:
-                typeof extra.trialDaysRemaining === 'number'
-                  ? extra.trialDaysRemaining
-                  : undefined,
-              freeTrialStartedAtMs:
-                typeof extra.freeTrialStartedAtMs === 'number'
-                  ? extra.freeTrialStartedAtMs
-                  : undefined,
-              freeTrialDurationDays:
-                typeof extra.freeTrialDurationDays === 'number'
-                  ? extra.freeTrialDurationDays
-                  : undefined,
-              createdAtMs:
-                typeof extra.createdAtMs === 'number'
-                  ? extra.createdAtMs
-                  : Number.isFinite(createdMs)
-                    ? createdMs
-                    : undefined,
-              planCycleStartedAtMs:
-                typeof extra.planCycleStartedAtMs === 'number'
-                  ? extra.planCycleStartedAtMs
-                  : undefined,
-              planExpiresAtMs:
-                typeof extra.planExpiresAtMs === 'number'
-                  ? extra.planExpiresAtMs
-                  : undefined,
-              extraSmsBalance:
-                typeof extra.extraSmsBalance === 'number' ? extra.extraSmsBalance : 0,
-              planSmsUsedInCycle:
-                typeof extra.planSmsUsedInCycle === 'number'
-                  ? extra.planSmsUsedInCycle
-                  : undefined,
-              smsSentCount:
-                typeof extra.smsSentCount === 'number' ? extra.smsSentCount : 0,
-            },
+        if (bizRow) {
+          const preCheck = computeSmsDeduction({
+            business: buildSmsBusinessInput(),
             recipientCount: cleanPhones.length,
           });
-
-          if (!deduction.ok) {
+          if (!preCheck.ok) {
             res.status(400).json({
               ok: false,
               mode: 'real',
               errorCode: 'INSUFFICIENT_SMS_BALANCE',
-              remainingSms: deduction.remainingBefore,
+              remainingSms: preCheck.remainingBefore,
               requestedCount: cleanPhones.length,
-              message: `موجودی پیامک قابل ارسال شما (${deduction.remainingBefore} عدد) کمتر از تعداد گیرندگان (${cleanPhones.length} نفر) است. لطفاً ابتدا بسته پیامک شارژ کنید.`,
+              message: `موجودی پیامک قابل ارسال شما (${preCheck.remainingBefore} عدد) کمتر از تعداد گیرندگان (${cleanPhones.length} نفر) است. لطفاً ابتدا بسته پیامک شارژ کنید.`,
             });
             return;
           }
+        }
 
+        for (const phone of cleanPhones) {
+          const del = await sendSimpleMarketingSmsViaGateway({
+            phone,
+            messageText,
+            config: effectiveMarketingSms,
+            nodeEnv: smsEnvConfig.nodeEnv,
+          }).catch(() => ({ sent: false }));
+          if (del.sent) {
+            actualSentPhones.push(phone);
+          }
+        }
+
+        if (actualSentPhones.length === 0) {
+          res.status(502).json({
+            ok: false,
+            mode: 'real',
+            errorCode: 'SMS_DELIVERY_FAILED',
+            message:
+              'ارسال پیامک از طریق خط اختصاصی با خطا مواجه شد؛ هیچ مبلغ یا سهمیه‌ای از موجودی پیامک شما کسر نشد.',
+          });
+          return;
+        }
+
+        newSentCount = actualSentPhones.length;
+        if (bizRow) {
+          const bizUuid = String(bizRow.id);
+          const deduction = computeSmsDeduction({
+            business: buildSmsBusinessInput(),
+            recipientCount: actualSentPhones.length,
+          });
           newSentCount = deduction.nextSmsSentCount;
           nextPlanSmsUsedInCycle = deduction.nextPlanSmsUsedInCycle;
           nextExtraSmsBalance = deduction.nextExtraSmsBalance;
@@ -4389,14 +4699,15 @@ export function createApiV1Router(
         res.status(200).json({
           ok: true,
           mode: 'real',
-          recipientsCount: cleanPhones.length,
+          recipientsCount: actualSentPhones.length,
+          failedCount: cleanPhones.length - actualSentPhones.length,
           smsSentCount: newSentCount,
           planSmsUsedInCycle: nextPlanSmsUsedInCycle,
           extraSmsBalance: nextExtraSmsBalance,
           remainingSms: remainingSmsAfter,
           deductedFromPlan,
           deductedFromExtra,
-          message: `پیامک شما برای ${cleanPhones.length} شماره ارسال شد و دقیقاً ${cleanPhones.length} پیامک از موجودی شما کسر گردید.`,
+          message: `پیامک شما برای ${actualSentPhones.length} شماره ارسال شد و دقیقاً ${actualSentPhones.length} پیامک از موجودی شما کسر گردید.`,
         });
       } catch (err) {
         handleRealModeRouteError(res, err);
@@ -5307,32 +5618,36 @@ export function createApiV1Router(
     lastReconcileAttemptAt?: string;
   }
 
+  const isZibalTestEnv = (customEnv ?? loadServerEnv()).nodeEnv === 'test';
   const zibalOrdersFilePath = path.resolve(
     process.cwd(),
     'zibal-gateway-orders.json'
   );
   const zibalOrdersMap = new Map<string, ZibalStoredOrder>();
-  try {
-    if (fs.existsSync(zibalOrdersFilePath)) {
-      const parsed = JSON.parse(
-        fs.readFileSync(zibalOrdersFilePath, 'utf-8')
-      ) as ZibalStoredOrder[];
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (item && item.trackId) {
-            zibalOrdersMap.set(`track:${item.trackId}`, item);
-          }
-          if (item && item.orderId) {
-            zibalOrdersMap.set(`order:${item.orderId}`, item);
+  if (!isZibalTestEnv) {
+    try {
+      if (fs.existsSync(zibalOrdersFilePath)) {
+        const parsed = JSON.parse(
+          fs.readFileSync(zibalOrdersFilePath, 'utf-8')
+        ) as ZibalStoredOrder[];
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && item.trackId) {
+              zibalOrdersMap.set(`track:${item.trackId}`, item);
+            }
+            if (item && item.orderId) {
+              zibalOrdersMap.set(`order:${item.orderId}`, item);
+            }
           }
         }
       }
+    } catch {
+      // ignore read error
     }
-  } catch {
-    // ignore read error
   }
 
   const persistZibalOrders = () => {
+    if (isZibalTestEnv) return;
     try {
       const uniqueByOrder = new Map<string, ZibalStoredOrder>();
       for (const val of zibalOrdersMap.values()) {
@@ -5465,6 +5780,8 @@ export function createApiV1Router(
         paymentTrackingCode: refNumStr,
         zibalTrackId: trackId,
         dedupKey: `zibal:${trackId}`,
+        skipSmsIfAlreadyExisted: true,
+        skipOwnerSms: Boolean(storedOrder.ownerSmsSent),
       });
       const persisted = Boolean(dispatchRes.ensureResult?.persisted);
       return {
@@ -6742,12 +7059,21 @@ export function createApiV1Router(
           ? new Set(req.body.trackIds.map((t: unknown) => String(t || '').trim()))
           : null;
 
+        const nowReconcileMs = Date.now();
+        const maxAutoReconcileAgeMs = 48 * 60 * 60 * 1000;
         const candidates = Array.from(allOrdersMap.values()).filter((ord) => {
           if (!ord?.trackId) return false;
           if (requestedTrackIds && requestedTrackIds.size > 0) {
             return requestedTrackIds.has(ord.trackId);
           }
-          // هم سفارش‌های هنوز verify نشده، هم سفارش‌های نوبت که verify شده‌اند ولی در DB ثبت نشده‌اند
+          // در همگام‌سازی خودکار، فقط سفارش‌های معتبر ۴۸ ساعت اخیر بررسی شوند تا سفارش‌های قدیمی پیامک تکراری ارسال نکنند
+          const createdMs = Date.parse(ord.createdAt || '');
+          if (
+            !Number.isFinite(createdMs) ||
+            nowReconcileMs - createdMs > maxAutoReconcileAgeMs
+          ) {
+            return false;
+          }
           return (
             !ord.verifiedAt ||
             (ord.purpose === 'booking' && ord.bookingPersisted !== true)
@@ -6786,16 +7112,9 @@ export function createApiV1Router(
           let isVerified = Boolean(order.verifiedAt);
 
           if (!isVerified) {
-            let verifyRes = await verifyOne(order.trackId, preferredMerchant).catch(
+            const verifyRes = await verifyOne(order.trackId, preferredMerchant).catch(
               () => null
             );
-            if (
-              verifyRes?.result !== 100 &&
-              verifyRes?.result !== 201 &&
-              preferredMerchant !== 'zibal'
-            ) {
-              verifyRes = await verifyOne(order.trackId, 'zibal').catch(() => null);
-            }
             if (verifyRes?.result === 100 || verifyRes?.result === 201) {
               isVerified = true;
               refNumStr = verifyRes.refNumber
@@ -7814,6 +8133,12 @@ export function createApiV1Router(
           failedCount,
           offerUrl,
           item: updatedOffer,
+          ...(sentPhones.length === 0
+            ? {
+                message:
+                  'ارسال پیامک تبلیغاتی آفر لحظه‌ای از خط خدماتی نوبت‌دهی مجاز نیست؛ لطفاً لینک پیشنهاد را کپی کرده یا از واتساپ/پیامک گوشی ارسال کنید.',
+              }
+            : {}),
         });
       } catch (err) {
         handleRealModeRouteError(res, err);

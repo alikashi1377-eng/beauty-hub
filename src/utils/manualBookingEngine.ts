@@ -478,10 +478,7 @@ export function findDueAppointmentReminders(
 
   for (const apt of appointments) {
     if (!apt) continue;
-    if (
-      apt.status !== AppointmentStatus.Confirmed &&
-      apt.status !== AppointmentStatus.Pending
-    ) {
+    if (apt.status !== AppointmentStatus.Confirmed) {
       continue;
     }
     if (apt.autoReminderEnabled === false) continue;

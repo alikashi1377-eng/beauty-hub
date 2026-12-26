@@ -730,6 +730,7 @@ test('getBootstrapPayload excludes private customer/appointment/CRM/campaign dat
     'reviews',
     'services',
     'specialists',
+    'workshops',
   ]);
 
   const combinedSql = executedSqlQueries.join('\n').toLowerCase();
@@ -3205,13 +3206,29 @@ test('Booking SMS Notification: POST /api/v1/appointments/notify-booking notifie
   const originalFetch = globalThis.fetch;
   const state: MockDbState = {
     sessions: new Map(),
-    users: new Map(),
+    users: new Map([
+      [
+        'user-notify-1',
+        {
+          id: 'user-notify-1',
+          phone: '09123334455',
+          full_name: 'مریم رضایی',
+          default_city: 'اصفهان',
+          is_active: true,
+        },
+      ],
+    ]),
     admins: new Map(),
     memberships: [],
     businesses: new Map(),
     services: new Map(),
     appointments: new Map(),
   };
+  const authToken = issueTestSession(state, {
+    sessionId: '77777777-7777-4777-8777-777777777701',
+    userId: 'user-notify-1',
+    expiresInMs: 60_000,
+  });
   const pool = createSecurityTestPool(state);
 
   const srv = await startEphemeralServer(
@@ -3246,7 +3263,10 @@ test('Booking SMS Notification: POST /api/v1/appointments/notify-booking notifie
   try {
     const res = await fetch(`${srv.baseUrl}/api/v1/appointments/notify-booking`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
       body: JSON.stringify({
         businessSlug: 'royal-golzar',
         businessName: 'سالن رویال گلزار',
@@ -3456,7 +3476,7 @@ test('SQL integrity: syncRegisteredAccountsInDb preserves existing DB business_m
   const userInsert = executedQueries.find((q) => q.sql.includes('INSERT INTO users'));
   assert.ok(userInsert);
   assert.equal(userInsert.params?.[1], 'کاربر تایم تو');
-  assert.equal(userInsert.params?.[2], 'اصفهان');
+  assert.equal(userInsert.params?.[2], 'تهران');
   assert.ok(userInsert.sql.includes("NOT ILIKE '%beuty%'"));
 
   const metaUpsert = executedQueries.find((q) =>
@@ -3854,8 +3874,8 @@ test('SQL integrity: updateBusinessProfileInDb syncs about_text with shortDescri
 
   const bizUpdate = executedQueries.find((q) => q.sql.includes('UPDATE businesses'));
   assert.ok(bizUpdate);
-  assert.equal(bizUpdate.params?.[7], 'توضیحات جدید سالن تست برای صفحه عمومی');
   assert.equal(bizUpdate.params?.[8], 'توضیحات جدید سالن تست برای صفحه عمومی');
+  assert.equal(bizUpdate.params?.[9], 'توضیحات جدید سالن تست برای صفحه عمومی');
 
   await updateAppointmentStatusInDb(
     spyPool as never,
@@ -4456,6 +4476,21 @@ test('Customer Wallet Ledger API: requires auth, blocks bank withdrawals, persis
           ) {
             return { rowCount: 0, rows: [] };
           }
+          if (sql.includes('FROM appointments')) {
+            return {
+              rowCount: 1,
+              rows: [
+                {
+                  id: 'apt-wallet-cancel-1',
+                  business_id: 'biz-wallet-1',
+                  customer_user_id: 'user-wallet-1',
+                  customer_phone: '09137778899',
+                  status: 'CANCELLED',
+                  service_price_toman_snapshot: 600_000,
+                },
+              ],
+            };
+          }
           if (sql.includes('FROM customer_wallet_transactions')) {
             const phone = String(params?.[0] || '');
             const rows = walletRows.filter((r) => r.customer_phone === phone);
@@ -4884,13 +4919,29 @@ test('Booking SMS Retry: failed owner SMS attempt does not poison 90s dedup cach
   const originalFetch = globalThis.fetch;
   const state: MockDbState = {
     sessions: new Map(),
-    users: new Map(),
+    users: new Map([
+      [
+        'user-retry-1',
+        {
+          id: 'user-retry-1',
+          phone: '09123334455',
+          full_name: 'نگار کریمی',
+          default_city: 'اصفهان',
+          is_active: true,
+        },
+      ],
+    ]),
     admins: new Map(),
     memberships: [],
     businesses: new Map(),
     services: new Map(),
     appointments: new Map(),
   };
+  const retryAuthToken = issueTestSession(state, {
+    sessionId: '77777777-7777-4777-8777-777777777702',
+    userId: 'user-retry-1',
+    expiresInMs: 60_000,
+  });
   const pool = createSecurityTestPool(state);
 
   const srv = await startEphemeralServer(
@@ -4944,7 +4995,10 @@ test('Booking SMS Retry: failed owner SMS attempt does not poison 90s dedup cach
       `${srv.baseUrl}/api/v1/appointments/notify-booking`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${retryAuthToken}`,
+        },
         body: JSON.stringify(payload),
       }
     );
@@ -4958,7 +5012,10 @@ test('Booking SMS Retry: failed owner SMS attempt does not poison 90s dedup cach
       `${srv.baseUrl}/api/v1/appointments/notify-booking`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${retryAuthToken}`,
+        },
         body: JSON.stringify(payload),
       }
     );

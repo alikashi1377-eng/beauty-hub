@@ -542,13 +542,15 @@ describe('Custom Service Lines, Strict Domain Matching, IBAN Check & Specialist 
     assert.deepEqual(resolved.customLineLabels, ['اسکالپ سر']);
   });
 
-  it('validates strict 24-digit Iranian IBAN (rejecting empty, short, or card-only values)', () => {
+  it('validates strict 24-digit Iranian IBAN with ISO-7064 Mod-97 (rejecting empty, short, repeated, or invalid-checksum values)', () => {
     assert.equal(hasValidIranianSheba(''), false);
     assert.equal(hasValidIranianSheba(undefined), false);
     assert.equal(hasValidIranianSheba('6037991812345678'), false);
     assert.equal(hasValidIranianSheba('IR12345'), false);
-    assert.equal(hasValidIranianSheba('IR123456789012345678901234'), true);
-    assert.equal(hasValidIranianSheba('IR۱۲۳۴۵۶۷۸۹۰۱۲۳۴۵۶۷۸۹۰۱۲۳۴'), true);
+    assert.equal(hasValidIranianSheba('IR111111111111111111111111'), false);
+    assert.equal(hasValidIranianSheba('IR123456789012345678901234'), false);
+    assert.equal(hasValidIranianSheba('IR050170000000123456789012'), true);
+    assert.equal(hasValidIranianSheba('IR۰۵۰۱۷۰۰۰۰۰۰۰۱۲۳۴۵۶۷۸۹۰۱۲'), true);
   });
 
   it('syncs appointments and financial totals accurately per specialist (internal vs affiliated independent vs host payout)', () => {

@@ -35,6 +35,7 @@ import {
   formatRemainingTimePersian,
   generateSuggestedDiscountCode,
   getDiscountCodeRuntimeStatus,
+  hasNonEnglishDiscountCodeChars,
   normalizeDiscountCode,
 } from '../../utils/discountCodeLogic';
 import {
@@ -113,6 +114,7 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>(
     'ALL'
   );
+  const [nonEnglishCodeHint, setNonEnglishCodeHint] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [activePresetId, setActivePresetId] =
@@ -643,9 +645,17 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                 type="text"
                 dir="ltr"
                 value={codeInput}
-                onChange={(e) =>
-                  setCodeInput(normalizeDiscountCode(e.target.value))
-                }
+                onChange={(e) => {
+                  const rawVal = e.target.value;
+                  if (hasNonEnglishDiscountCodeChars(rawVal)) {
+                    setNonEnglishCodeHint(
+                      'کد تخفیف فقط باید با حروف انگلیسی (A-Z) و اعداد نوشته شود؛ حروف فارسی پذیرفته نمی‌شوند.'
+                    );
+                  } else {
+                    setNonEnglishCodeHint('');
+                  }
+                  setCodeInput(normalizeDiscountCode(rawVal));
+                }}
                 placeholder="مثلاً LASER20"
                 maxLength={32}
                 data-testid="discount-code-input"
@@ -653,7 +663,10 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
               />
               <button
                 type="button"
-                onClick={handleGenerateCode}
+                onClick={() => {
+                  setNonEnglishCodeHint('');
+                  handleGenerateCode();
+                }}
                 data-testid="discount-code-generate-btn"
                 className="shrink-0 whitespace-nowrap rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-[11px] font-bold text-stone-700 hover:bg-stone-50 transition-colors flex items-center gap-1 cursor-pointer"
               >
@@ -661,6 +674,15 @@ export const DiscountCodesManager: React.FC<DiscountCodesManagerProps> = ({
                 خودکار
               </button>
             </div>
+            {nonEnglishCodeHint ? (
+              <p
+                role="alert"
+                data-testid="discount-code-persian-error"
+                className="mt-1 text-[11px] font-bold text-rose-600"
+              >
+                {nonEnglishCodeHint}
+              </p>
+            ) : null}
           </div>
 
           <div>

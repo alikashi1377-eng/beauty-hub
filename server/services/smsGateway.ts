@@ -1691,3 +1691,113 @@ export async function sendCancellationNoticeSmsViaGateway(params: {
   };
 }
 
+/**
+ * ارسال پیامک مستقیم/تبلیغاتی کسب‌وکار به مشتریان (صرفاً از طریق خط اختصاصی SMS_SENDER، هرگز از پترن خدماتی نوبت استفاده نمی‌شود)
+ */
+export async function sendSimpleMarketingSmsViaGateway(params: {
+  phone: string;
+  messageText: string;
+  config: SmsConfig;
+  nodeEnv: 'development' | 'production' | 'test';
+}): Promise<SmsDeliveryResult> {
+  const { phone, messageText, config, nodeEnv } = params;
+  if (config.provider === 'disabled') {
+    return {
+      sent: false,
+      provider: 'disabled',
+      errorCode: 'SMS_GATEWAY_NOT_CONFIGURED',
+    };
+  }
+  if (config.provider === 'console') {
+    if (nodeEnv === 'production') {
+      return {
+        sent: false,
+        provider: 'console',
+        errorCode: 'SMS_GATEWAY_NOT_CONFIGURED',
+      };
+    }
+    return {
+      sent: true,
+      provider: 'console',
+      providerMessageId: `dev-marketing-${Date.now()}`,
+    };
+  }
+  if (config.provider === 'melipayamak') {
+    const { extractedKey } = normalizeMelipayamakApiKey(config.apiKey || '');
+    const senderNum = normalizeDigitsToEnglish(config.sender || '').trim();
+    if (!extractedKey || !senderNum) {
+      return {
+        sent: false,
+        provider: 'melipayamak',
+        errorCode: 'SMS_GATEWAY_NOT_CONFIGURED',
+      };
+    }
+    const cleanRecipient = normalizeDigitsToEnglish(phone).replace(/\D/g, '');
+    const simpleEndpoint = `https://console.melipayamak.com/api/send/simple/${encodeURIComponent(
+      extractedKey
+    )}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch(simpleEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          from: senderNum,
+          to: cleanRecipient,
+          text: messageText,
+        }),
+        signal: controller.signal,
+      });
+      const rawText = await res.text();
+      let parsed: { recId?: number | string; status?: string } | null = null;
+      try {
+        parsed = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        parsed = null;
+      }
+      const recIdStr = parsed?.recId ? String(parsed.recId).trim() : '';
+      const numericRecId = recIdStr ? Number(recIdStr) : Number.NaN;
+      if (
+        res.ok &&
+        recIdStr &&
+        (Number.isNaN(numericRecId) || numericRecId > 100)
+      ) {
+        return {
+          sent: true,
+          provider: 'melipayamak',
+          providerMessageId: recIdStr,
+          httpStatus: res.status,
+        };
+      }
+      return {
+        sent: false,
+        provider: 'melipayamak',
+        errorCode: classifyMelipayamakFailure(
+          res.status,
+          parsed?.status ?? '',
+          parsed?.recId
+        ),
+        providerStatusText: parsed?.status,
+        httpStatus: res.status,
+      };
+    } catch {
+      return {
+        sent: false,
+        provider: 'melipayamak',
+        errorCode: 'SMS_NETWORK_OR_TIMEOUT_ERROR',
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  return {
+    sent: false,
+    provider: config.provider,
+    errorCode: 'SMS_GATEWAY_NOT_CONFIGURED',
+  };
+}
+

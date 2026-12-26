@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   Calendar,
   Check,
@@ -18,6 +19,7 @@ import {
   toPersianDigits,
 } from '../../utils/formatters';
 import {
+  findAppointmentsConflictingWithTimeBlock,
   PERSIAN_WEEKDAYS_ORDERED,
   validateBlockedTimeSlotInput,
 } from '../../utils/timeBlockerLogic';
@@ -36,11 +38,12 @@ export const BusinessTimeBlockerPage: React.FC = () => {
   const {
     currentBusiness,
     services,
+    appointments,
     updateBusinessProfile,
     showToast,
   } = usePrototypeData();
 
-  const upcomingDays = useMemo(() => getUpcomingJalaliDays(14), []);
+  const upcomingDays = useMemo(() => getUpcomingJalaliDays(60), []);
   const bizServices = useMemo(
     () =>
       currentBusiness
@@ -65,6 +68,55 @@ export const BusinessTimeBlockerPage: React.FC = () => {
   const [scope, setScope] = useState<'ALL' | 'SPECIFIC_SERVICES'>('ALL');
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [confirmConflictAck, setConfirmConflictAck] = useState<boolean>(false);
+
+  const dayNameByDateKey = useMemo(() => {
+    const map = new Map<string, string>();
+    upcomingDays.forEach((d) => {
+      map.set(
+        d.dateJalali
+          .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+          .replace(/\s+/g, ''),
+        d.dayName
+      );
+    });
+    return map;
+  }, [upcomingDays]);
+
+  const conflictingAppointments = useMemo(() => {
+    if (!currentBusiness) return [];
+    return findAppointmentsConflictingWithTimeBlock({
+      businessId: currentBusiness.id,
+      businessSlug: currentBusiness.slug,
+      appointments,
+      candidateBlock: {
+        mode,
+        dateJalali: selectedDateJalali,
+        weekdays: selectedWeekdays,
+        startTime,
+        endTime,
+        scope,
+        serviceIds: selectedServiceIds,
+      },
+      dateToDayName: (dateJalali) => {
+        const key = String(dateJalali || '')
+          .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+          .replace(/\s+/g, '');
+        return dayNameByDateKey.get(key);
+      },
+    });
+  }, [
+    currentBusiness,
+    appointments,
+    mode,
+    selectedDateJalali,
+    selectedWeekdays,
+    startTime,
+    endTime,
+    scope,
+    selectedServiceIds,
+    dayNameByDateKey,
+  ]);
 
   const savedBlocks = useMemo<BlockedTimeSlotItem[]>(
     () =>
@@ -121,6 +173,13 @@ export const BusinessTimeBlockerPage: React.FC = () => {
       return;
     }
 
+    if (conflictingAppointments.length > 0 && !confirmConflictAck) {
+      setFormError(
+        `در این بازه ${toPersianDigits(conflictingAppointments.length)} نوبت فعال ثبت شده است. لطفاً ابتدا تیک تایید آگاهی از تداخل نوبت‌ها را بزنید یا بازه دیگری انتخاب کنید.`
+      );
+      return;
+    }
+
     setFormError(null);
     const newBlock: BlockedTimeSlotItem = {
       id: `blk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -144,6 +203,7 @@ export const BusinessTimeBlockerPage: React.FC = () => {
     );
     if (saved) {
       setTitle('');
+      setConfirmConflictAck(false);
       showToast(
         `ساعت ${validation.normalizedStart} تا ${validation.normalizedEnd} با موفقیت بسته شد ✓`
       );
@@ -417,6 +477,52 @@ export const BusinessTimeBlockerPage: React.FC = () => {
                     })}
                   </div>
                 )}
+              </div>
+            ) : null}
+
+            {conflictingAppointments.length > 0 ? (
+              <div
+                role="alert"
+                data-testid="time-blocker-conflict-warning"
+                className="rounded-xl bg-[#FFFBEB] border border-[#F59E0B] p-3.5 space-y-2.5 text-xs text-[#92400E]"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold">
+                      هشدار تداخل با {toPersianDigits(conflictingAppointments.length)} نوبت فعال موجود
+                    </p>
+                    <p className="text-[11px] leading-relaxed">
+                      بستن این بازه، نوبت‌های ثبت‌شده قبلی را خودکار لغو نمی‌کند؛ لطفاً با مشتریان زیر هماهنگ کنید یا بازه دیگری انتخاب نمایید:
+                    </p>
+                  </div>
+                </div>
+                <ul className="space-y-1 pr-5 list-disc text-[11px] font-bold">
+                  {conflictingAppointments.slice(0, 4).map((apt) => (
+                    <li key={apt.id}>
+                      {apt.customerName} — {apt.serviceTitle} ({apt.dateJalali} ساعت {apt.timeSlot})
+                    </li>
+                  ))}
+                  {conflictingAppointments.length > 4 ? (
+                    <li>
+                      و {toPersianDigits(conflictingAppointments.length - 4)} نوبت فعال دیگر...
+                    </li>
+                  ) : null}
+                </ul>
+                <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={confirmConflictAck}
+                    onChange={(e) => {
+                      setConfirmConflictAck(e.target.checked);
+                      setFormError(null);
+                    }}
+                    className="w-4 h-4 rounded border-[#D97706] text-[#0057FF]"
+                  />
+                  <span className="text-[11px] font-extrabold text-[#78350F]">
+                    از وجود این نوبت‌های فعال مطلع هستم و می‌خواهم فقط پذیرش رزرو جدید در این بازه بسته شود
+                  </span>
+                </label>
               </div>
             ) : null}
 

@@ -47,6 +47,10 @@ import {
 } from '../../utils/formatters';
 import { buildSafeServiceCategorySlug } from '../../utils/serviceIntegrity';
 import { getMeaningfulServiceDescription } from '../../utils/servicePresentation';
+import {
+  doesServiceBelongToGuidedGroup,
+  resolveGuidedWizardReadiness,
+} from '../../utils/panelBusinessLogic';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -78,7 +82,8 @@ interface BusinessServicesGuidedFlowProps {
   }) => Promise<boolean> | void;
   onUpdateBusinessProfile: (
     businessId: string,
-    patch: Partial<BusinessItem>
+    patch: Partial<BusinessItem>,
+    options?: { silentToast?: boolean }
   ) => void;
   onOpenAdvancedList?: () => void;
   onOpenCustomServiceModal?: (categoryTitle?: string) => void;
@@ -141,19 +146,10 @@ function parseCustomCategoryTitle(rawSlugOrId: string): string {
 
 function doesServiceBelongToGroup(
   srv: ServiceItem,
-  group: OnboardingServiceCategoryGroup
+  group: OnboardingServiceCategoryGroup,
+  allGroups?: ReadonlyArray<OnboardingServiceCategoryGroup>
 ): boolean {
-  const srvCat = srv.category.trim();
-  if (srvCat === group.title.trim()) return true;
-  if (srv.categorySlug === group.id) return true;
-  if (group.id.startsWith('custom-') || group.id.startsWith('custom:')) {
-    if (srv.categorySlug === group.categorySlug) return true;
-  }
-  const cleanTitle = srv.title.trim();
-  if (group.items.some((item) => item.title.trim() === cleanTitle)) {
-    return true;
-  }
-  return false;
+  return doesServiceBelongToGuidedGroup(srv, group, allGroups);
 }
 
 function isServicePriceConfigured(srv: ServiceItem): boolean {
@@ -267,7 +263,7 @@ export const BusinessServicesGuidedFlow: React.FC<
     });
 
     bizServices.forEach((srv) => {
-      const matched = base.some((g) => doesServiceBelongToGroup(srv, g));
+      const matched = base.some((g) => doesServiceBelongToGroup(srv, g, base));
       if (!matched) {
         const catTitle = srv.category.trim() || 'سایر خدمات';
         ensureCustomGroup(catTitle, srv.categorySlug);
@@ -304,7 +300,7 @@ export const BusinessServicesGuidedFlow: React.FC<
         bizServices.some(
           (srv) =>
             isServiceSelectedInGuidedFlow(srv) &&
-            doesServiceBelongToGroup(srv, cat)
+            doesServiceBelongToGroup(srv, cat, allCategories)
         )
       ) {
         set.add(cat.id);
@@ -410,8 +406,9 @@ export const BusinessServicesGuidedFlow: React.FC<
     if (!currentBiz) return;
     const nextIds = new Set(activeCategoryIdSet);
     const targetGroup = allCategories.find((c) => c.id === catId);
+    const isCurrentlyActive = nextIds.has(catId);
 
-    if (nextIds.has(catId)) {
+    if (isCurrentlyActive) {
       if (nextIds.size <= 1) {
         onShowToast('حداقل یک دسته‌بندی خدمات باید فعال بماند.', 'warning');
         return;
@@ -421,7 +418,7 @@ export const BusinessServicesGuidedFlow: React.FC<
       // هنگام غیرفعال‌سازی یک دسته، آیتم‌های داخل آن نباید خودکار فعال بمانند
       if (targetGroup) {
         bizServices
-          .filter((srv) => doesServiceBelongToGroup(srv, targetGroup))
+          .filter((srv) => doesServiceBelongToGroup(srv, targetGroup, allCategories))
           .forEach((srv) => {
             if (!isServicePriceConfigured(srv)) {
               onDeleteService(srv.id);
@@ -435,9 +432,21 @@ export const BusinessServicesGuidedFlow: React.FC<
       nextIds.add(catId);
     }
 
-    onUpdateBusinessProfile(currentBiz.id, {
-      categorySlugs: Array.from(nextIds),
-    });
+    onUpdateBusinessProfile(
+      currentBiz.id,
+      {
+        categorySlugs: Array.from(nextIds),
+      },
+      { silentToast: true }
+    );
+    if (targetGroup) {
+      onShowToast(
+        isCurrentlyActive
+          ? `دسته‌بندی «${targetGroup.title}» غیرفعال شد.`
+          : `دسته‌بندی «${targetGroup.title}» فعال شد ✓`,
+        isCurrentlyActive ? 'info' : 'success'
+      );
+    }
   };
 
   const handleCreateCustomCategory = (e: React.FormEvent) => {
@@ -470,9 +479,13 @@ export const BusinessServicesGuidedFlow: React.FC<
       nextIds.add(customId);
     }
 
-    onUpdateBusinessProfile(currentBiz.id, {
-      categorySlugs: Array.from(nextIds),
-    });
+    onUpdateBusinessProfile(
+      currentBiz.id,
+      {
+        categorySlugs: Array.from(nextIds),
+      },
+      { silentToast: true }
+    );
 
     setNewCategoryTitleInput('');
     setNewCategoryModalOpen(false);
@@ -509,7 +522,10 @@ export const BusinessServicesGuidedFlow: React.FC<
     onAddService({
       businessId: currentBiz.id,
       category: selectedCategoryGroup.title,
-      categorySlug: selectedCategoryGroup.categorySlug || selectedCategoryGroup.id,
+      categorySlug:
+        selectedCategoryGroup.id.startsWith('custom-')
+          ? selectedCategoryGroup.categorySlug
+          : selectedCategoryGroup.id,
       title: title.trim(),
       durationMinutes: defaultDuration || 30,
       pricingType: 'FIXED',
@@ -540,7 +556,10 @@ export const BusinessServicesGuidedFlow: React.FC<
     const ok = onAddService({
       businessId: currentBiz.id,
       category: selectedCategoryGroup.title,
-      categorySlug: selectedCategoryGroup.categorySlug || selectedCategoryGroup.id,
+      categorySlug:
+        selectedCategoryGroup.id.startsWith('custom-')
+          ? selectedCategoryGroup.categorySlug
+          : selectedCategoryGroup.id,
       title: clean,
       durationMinutes: 30,
       pricingType: 'FIXED',
@@ -799,27 +818,38 @@ export const BusinessServicesGuidedFlow: React.FC<
 
   const handleCompleteCategorySetup = () => {
     if (!currentBiz || !selectedCategoryGroup) return;
+    const pricedServices = selectedServicesInCategory.filter((srv) =>
+      isServicePriceConfigured(srv)
+    );
+    if (pricedServices.length === 0) {
+      onShowToast(
+        'برای فعال‌سازی این دسته در رزرو آنلاین، ابتدا حداقل برای ۱ خدمت قیمت معتبر تعیین کنید.',
+        'warning'
+      );
+      setWizardStep(2);
+      return;
+    }
     const nextCategorySlugs = Array.from(
       new Set([...activeCategoryIdSet, selectedCategoryGroup.id])
     );
-    onUpdateBusinessProfile(currentBiz.id, {
-      categorySlugs: nextCategorySlugs,
-    });
+    onUpdateBusinessProfile(
+      currentBiz.id,
+      {
+        categorySlugs: nextCategorySlugs,
+      },
+      { silentToast: true }
+    );
 
     let activatedCount = 0;
-    selectedServicesInCategory.forEach((srv) => {
-      if (isServicePriceConfigured(srv)) {
-        if (srv.isActive === false) {
-          onUpdateService(srv.id, { isActive: true });
-        }
-        activatedCount += 1;
+    pricedServices.forEach((srv) => {
+      if (srv.isActive === false) {
+        onUpdateService(srv.id, { isActive: true });
       }
+      activatedCount += 1;
     });
 
     onShowToast(
-      activatedCount > 0
-        ? `دسته «${selectedCategoryGroup.title}» با ${toPersianDigits(activatedCount)} خدمت فعال و ذخیره شد ✓`
-        : `تنظیمات دسته «${selectedCategoryGroup.title}» ذخیره شد ✓`
+      `دسته «${selectedCategoryGroup.title}» با ${toPersianDigits(activatedCount)} خدمت فعال و ذخیره شد ✓`
     );
     setViewMode('OVERVIEW');
   };
@@ -840,7 +870,9 @@ export const BusinessServicesGuidedFlow: React.FC<
 
     activeCategories.forEach((cat) => {
       const catServices = bizServices.filter(
-        (s) => isServiceSelectedInGuidedFlow(s) && doesServiceBelongToGroup(s, cat)
+        (s) =>
+          isServiceSelectedInGuidedFlow(s) &&
+          doesServiceBelongToGroup(s, cat, allCategories)
       );
       const missingPriceCount = catServices.filter(
         (s) => !isServicePriceConfigured(s)
@@ -1182,50 +1214,73 @@ export const BusinessServicesGuidedFlow: React.FC<
             </div>
 
             <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
-              {(
-                [
-                  { step: 1 as WizardStep, label: 'خدمات' },
-                  { step: 2 as WizardStep, label: 'قیمت و زمان' },
-                  { step: 3 as WizardStep, label: 'پرسنل' },
-                  { step: 4 as WizardStep, label: 'تکمیل' },
-                ] as const
-              ).map((item) => {
-                const isActive = wizardStep === item.step;
-                const isDone = wizardStep > item.step;
+              {(() => {
+                const wizardReadiness = resolveGuidedWizardReadiness({
+                  wizardStep,
+                  selectedCount: selectedServicesInCategory.length,
+                  configuredCount: configuredCountInSelected,
+                });
                 return (
-                  <button
-                    key={item.step}
-                    type="button"
-                    onClick={() => setWizardStep(item.step)}
-                    className={`flex flex-col items-center gap-1 py-2 px-1 rounded-xl border transition-all cursor-pointer ${
-                      isActive
-                        ? 'bg-[#EFF6FF] border-[#0057FF] text-[#0057FF]'
-                        : isDone
-                          ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#059669]'
-                          : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B]'
-                    }`}
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-full text-[11px] font-black flex items-center justify-center tabular-nums ${
+                  [
+                    { step: 1 as WizardStep, label: 'خدمات' },
+                    { step: 2 as WizardStep, label: 'قیمت و زمان' },
+                    { step: 3 as WizardStep, label: 'پرسنل' },
+                    { step: 4 as WizardStep, label: 'تکمیل' },
+                  ] as const
+                ).map((item) => {
+                  const isActive = wizardStep === item.step;
+                  const isDone =
+                    item.step === 1
+                      ? wizardReadiness.step1Done
+                      : item.step === 2
+                        ? wizardReadiness.step2Done
+                        : item.step === 3
+                          ? wizardReadiness.step3Done
+                          : false;
+                  const needsAttention =
+                    (item.step === 1 && wizardStep > 1 && !wizardReadiness.step1Done) ||
+                    (item.step === 2 && wizardReadiness.step2NeedsAttention);
+                  return (
+                    <button
+                      key={item.step}
+                      type="button"
+                      onClick={() => setWizardStep(item.step)}
+                      className={`flex flex-col items-center gap-1 py-2 px-1 rounded-xl border transition-all cursor-pointer ${
                         isActive
-                          ? 'bg-[#0057FF] text-white'
+                          ? 'bg-[#EFF6FF] border-[#0057FF] text-[#0057FF]'
                           : isDone
-                            ? 'bg-[#059669] text-white'
-                            : 'bg-[#E2E8F0] text-[#475569]'
+                            ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#059669]'
+                            : needsAttention
+                              ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#B45309]'
+                              : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B]'
                       }`}
                     >
-                      {isDone ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        toPersianDigits(item.step)
-                      )}
-                    </span>
-                    <span className="text-[11px] font-extrabold truncate max-w-full">
-                      {item.label}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span
+                        className={`w-6 h-6 rounded-full text-[11px] font-black flex items-center justify-center tabular-nums ${
+                          isActive
+                            ? 'bg-[#0057FF] text-white'
+                            : isDone
+                              ? 'bg-[#059669] text-white'
+                              : needsAttention
+                                ? 'bg-[#F59E0B] text-white'
+                                : 'bg-[#E2E8F0] text-[#475569]'
+                        }`}
+                      >
+                        {isDone ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : needsAttention ? (
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                        ) : (
+                          toPersianDigits(item.step)
+                        )}
+                      </span>
+                      <span className="text-[11px] font-extrabold truncate max-w-full">
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                });
+              })()}
             </div>
           </div>
 
@@ -2141,7 +2196,9 @@ export const BusinessServicesGuidedFlow: React.FC<
                       تکمیل تنظیمات «{selectedCategoryGroup.title}»
                     </h2>
                     <p className="text-xs text-sky-100/85">
-                      آماده فعال‌سازی در ویترین رزرو آنلاین تایم‌تو
+                      {configuredCountInSelected > 0
+                        ? 'آماده فعال‌سازی در ویترین رزرو آنلاین تایم‌تو'
+                        : 'برای فعال‌سازی در رزرو آنلاین، ابتدا حداقل برای ۱ خدمت قیمت تعیین کنید'}
                     </p>
                   </div>
                 </div>
@@ -2205,10 +2262,15 @@ export const BusinessServicesGuidedFlow: React.FC<
                   type="button"
                   variant="primary"
                   size="sm"
+                  disabled={configuredCountInSelected === 0}
                   onClick={handleCompleteCategorySetup}
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>فعال کن و ذخیره</span>
+                  <span>
+                    {configuredCountInSelected > 0
+                      ? 'فعال کن و ذخیره'
+                      : 'ابتدا قیمت تعیین کنید'}
+                  </span>
                 </Button>
               </div>
             </div>

@@ -79,8 +79,10 @@ import {
 } from '../../utils/financialEngine';
 import {
   formatAppointmentCancellationPolicySummary,
+  resolveAppointmentCancellationRefund,
   resolveInitialBookingStep,
 } from '../../utils/panelBusinessLogic';
+import { jalaliDateTimeToTimestampMs } from '../../utils/manualBookingEngine';
 import { BecomeProviderCard } from '../../components/customer/BecomeProviderCard';
 import { BookingPendingApprovalModal } from '../../components/customer/BookingPendingApprovalModal';
 import {
@@ -4972,19 +4974,23 @@ export const CustomerAppointmentsPage: React.FC = () => {
               const depositPercent = normalizeDepositPercent(
                 matchedBiz?.depositPercent
               );
-              const paidDeposit =
-                cancelTarget.depositPaidToman &&
-                cancelTarget.depositPaidToman > 0
-                  ? cancelTarget.depositPaidToman
-                  : Math.round(
-                      (cancelTarget.priceToman * depositPercent) / 100
-                    );
-              const calculatedRefund = simulateLateCancel
-                ? Math.max(
-                    0,
-                    Math.round((paidDeposit * (100 - penaltyPercent)) / 100)
-                  )
-                : paidDeposit;
+              const aptAtMs = jalaliDateTimeToTimestampMs(
+                cancelTarget.dateJalali,
+                cancelTarget.timeSlot
+              );
+              const refundPlan = resolveAppointmentCancellationRefund({
+                bookingSource: cancelTarget.bookingSource,
+                depositPaidToman: cancelTarget.depositPaidToman,
+                priceToman: cancelTarget.priceToman,
+                depositPercent,
+                cancelledByRole: 'CUSTOMER',
+                appointmentAtMs: aptAtMs,
+                cancellationDeadlineHours: matchedBiz?.cancellationDeadlineHours,
+                lateCancellationPenaltyPercent:
+                  matchedBiz?.lateCancellationPenaltyPercent,
+              });
+              const paidDeposit = refundPlan.actualPaidDepositToman;
+              const calculatedRefund = refundPlan.refundToCustomerWalletToman;
 
               return (
                 <div className="space-y-4 text-xs">
@@ -5021,36 +5027,13 @@ export const CustomerAppointmentsPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* سوییچ تست حالت لغو در مهلت مجاز یا لغو دیرهنگام */}
-                  <div className="p-3 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] space-y-2">
-                    <span className="font-extrabold text-[#061138] block">
-                      شبیه‌سازی زمان لغو نسبت به نوبت:
-                    </span>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSimulateLateCancel(false)}
-                        className={`p-2.5 rounded-xl border font-bold text-right transition-all ${
-                          !simulateLateCancel
-                            ? 'bg-[#0057FF] text-white border-[#0057FF]'
-                            : 'bg-white text-[#061138] border-[#CBD5E1]'
-                        }`}
-                      >
-                        ✅ لغو در مهلت مجاز (بیش از {toPersianDigits(deadlineHours)} ساعت مانده · بازگشت ۱۰۰٪)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSimulateLateCancel(true)}
-                        className={`p-2.5 rounded-xl border font-bold text-right transition-all ${
-                          simulateLateCancel
-                            ? 'bg-[#F59E0B] text-white border-[#F59E0B]'
-                            : 'bg-white text-[#061138] border-[#CBD5E1]'
-                        }`}
-                      >
-                        ⏰ لغو دیرهنگام ({cancelPolicy.lateCancelShortLabel})
-                      </button>
+                  {refundPlan.isLateCustomerCancel &&
+                  refundPlan.salonPenaltyCreditToman > 0 ? (
+                    <div className="p-3 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] text-[#B45309] font-bold leading-5">
+                      ⏰ کمتر از {toPersianDigits(deadlineHours)} ساعت تا زمان
+                      نوبت باقی مانده است ({cancelPolicy.lateCancelShortLabel}).
                     </div>
-                  </div>
+                  ) : null}
 
                   <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#CBD5E1]">
                     <Button
@@ -5067,11 +5050,12 @@ export const CustomerAppointmentsPage: React.FC = () => {
                         updateAppointmentStatus(
                           cancelTarget.id,
                           AppointmentStatus.Cancelled,
-                          'CUSTOMER',
-                          calculatedRefund
+                          'CUSTOMER'
                         );
                         setCancelRefundNotice(
-                          `نوبت شما لغو شد و مبلغ ${formatPriceToman(calculatedRefund)} بابت استرداد بیعانه به کیف پول شما واریز گردید.`
+                          calculatedRefund > 0
+                            ? `نوبت شما لغو شد و مبلغ ${formatPriceToman(calculatedRefund)} بابت استرداد بیعانه به کیف پول شما واریز گردید.`
+                            : 'نوبت شما با موفقیت لغو شد.'
                         );
                         setCancelTarget(null);
                       }}

@@ -1024,8 +1024,12 @@ export function validateServiceForm(input: {
   if (!input.category || input.category.trim().length === 0) {
     errors.category = 'انتخاب دسته‌بندی خدمت الزامی است.';
   }
-  if (!Number.isFinite(input.durationMinutes) || input.durationMinutes < 10) {
-    errors.durationMinutes = 'مدت زمان خدمت باید حداقل ۱۰ دقیقه باشد.';
+  if (
+    !Number.isFinite(input.durationMinutes) ||
+    input.durationMinutes < 10 ||
+    input.durationMinutes > 600
+  ) {
+    errors.durationMinutes = 'مدت زمان خدمت باید بین ۱۰ تا ۶۰۰ دقیقه باشد.';
   }
   if (!Number.isFinite(input.priceToman) || input.priceToman < 50000) {
     errors.priceToman = 'قیمت خدمت باید حداقل ۵۰,۰۰۰ تومان باشد.';

@@ -326,6 +326,7 @@ export const BusinessStoryMakerPage: React.FC = () => {
       featuredServices: normalizedServices,
       emptySlotsDayLabel: emptySlotsInfo.dayLabel,
       emptySlots: emptySlotsInfo.slots,
+      emptySlotsIsClosedDay: emptySlotsInfo.isClosedDay,
       shortDisplayUrl,
     };
   };
@@ -1292,25 +1293,36 @@ export const BusinessStoryMakerPage: React.FC = () => {
           <div className="w-full max-w-[330px] space-y-3 pt-1">
             {/* تنظیم سریع روز برای قالب ساعت‌های خالی */}
             {template === 'EMPTY_SLOTS' ? (
-              <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 p-1">
-                {[
-                  { offset: 0, label: 'امروز' },
-                  { offset: 1, label: 'فردا' },
-                  { offset: 2, label: 'پس‌فردا' },
-                ].map((opt) => (
-                  <button
-                    key={opt.offset}
-                    type="button"
-                    onClick={() => setDayOffset(opt.offset)}
-                    className={`py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
-                      dayOffset === opt.offset
-                        ? 'bg-[#061138] text-white'
-                        : 'text-[#64748B] hover:text-[#061138]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 p-1">
+                  {[
+                    { offset: 0, label: 'امروز' },
+                    { offset: 1, label: 'فردا' },
+                    { offset: 2, label: 'پس‌فردا' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.offset}
+                      type="button"
+                      onClick={() => setDayOffset(opt.offset)}
+                      className={`py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+                        dayOffset === opt.offset
+                          ? 'bg-[#061138] text-white'
+                          : 'text-[#64748B] hover:text-[#061138]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {emptySlotsInfo.isClosedDay ? (
+                  <p className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-[11px] font-bold text-[#B91C1C]">
+                    «{emptySlotsInfo.dayLabel}» در ساعات کاری سالن تعطیل است؛ برای نمایش تایم‌های خالی روز کاری دیگری را انتخاب کنید.
+                  </p>
+                ) : emptySlotsInfo.slots.length === 0 ? (
+                  <p className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[11px] font-bold text-[#92400E]">
+                    در «{emptySlotsInfo.dayLabel}» ساعت خالی برای رزرو باقی نمانده است.
+                  </p>
+                ) : null}
               </div>
             ) : null}
 

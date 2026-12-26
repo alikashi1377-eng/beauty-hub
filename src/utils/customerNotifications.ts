@@ -352,10 +352,7 @@ export function findUpcomingCustomerReminders(params: {
   );
 
   for (const appt of params.appointments) {
-    if (
-      appt.status !== AppointmentStatus.Confirmed &&
-      appt.status !== AppointmentStatus.Pending
-    ) {
+    if (appt.status !== AppointmentStatus.Confirmed) {
       continue;
     }
     if (!targetDates.has(appt.dateJalali)) continue;

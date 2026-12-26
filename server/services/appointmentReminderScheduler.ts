@@ -4,6 +4,7 @@ import { getOrCreatePool } from '../db/pool';
 import {
   DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID,
   resolveEffectiveSmsConfig,
+  resolvePatternDispatchTarget,
   sendPatternSmsViaGateway,
   type SmsConfig,
   type SmsDeliveryResult,
@@ -44,6 +45,7 @@ export type PatternReminderSender = (params: {
 const REMINDER_24H_MAX_HOURS = 24.25;
 const REMINDER_3H_MAX_HOURS = 3.0;
 const REMINDER_MIN_LEAD_HOURS = 0.1; // skip appointments starting in less than 6 minutes
+const REMINDER_24H_MIN_AGE_MS = 2 * 3_600_000; // avoid sending 24H reminder immediately right after booking
 
 export function normalizeIranMobileForReminder(raw: string | null | undefined): string {
   if (!raw) return '';
@@ -72,6 +74,7 @@ export function resolveDueReminderStage(input: {
   sent24h: boolean;
   sent3h: boolean;
   smsReminder24h: boolean;
+  createdAtMs?: number | null;
 }): AppointmentReminderStage | null {
   if (!input.smsReminder24h) return null;
   if (!Number.isFinite(input.serviceStartsAtMs) || !Number.isFinite(input.nowMs)) {
@@ -83,6 +86,13 @@ export function resolveDueReminderStage(input: {
   }
   if (hoursUntil <= REMINDER_3H_MAX_HOURS) {
     return input.sent3h ? null : '3H';
+  }
+  if (
+    typeof input.createdAtMs === 'number' &&
+    Number.isFinite(input.createdAtMs) &&
+    input.nowMs - input.createdAtMs < REMINDER_24H_MIN_AGE_MS
+  ) {
+    return null;
   }
   return input.sent24h ? null : '24H';
 }
@@ -186,6 +196,7 @@ interface ReminderDbRow {
   date_jalali: string | null;
   time_slot_label: string | null;
   service_starts_at: string | Date;
+  created_at?: string | Date | null;
   sms_reminder_24h: boolean | null;
   sent_24h: boolean;
   sent_3h: boolean;
@@ -227,6 +238,15 @@ export async function runDueAppointmentRemindersCycle(params: {
     return summary;
   }
 
+  const reminderTarget = resolvePatternDispatchTarget(
+    smsConfig,
+    'reminder',
+    nodeEnv
+  );
+  if (!reminderTarget.enabled) {
+    return summary;
+  }
+
   await ensureAppointmentReminderDeliveriesTable(pool);
 
   const nowIso = new Date(nowMs).toISOString();
@@ -243,6 +263,7 @@ export async function runDueAppointmentRemindersCycle(params: {
        a.date_jalali,
        a.time_slot_label,
        a.service_starts_at,
+       a.created_at,
        COALESCE(bs.sms_reminder_24h, TRUE) AS sms_reminder_24h,
        EXISTS (
          SELECT 1 FROM appointment_reminder_deliveries d24
@@ -255,7 +276,7 @@ export async function runDueAppointmentRemindersCycle(params: {
      FROM appointments a
      INNER JOIN businesses b ON b.id = a.business_id
      LEFT JOIN business_settings bs ON bs.business_id = b.id
-     WHERE a.status IN ('PENDING', 'CONFIRMED')
+     WHERE a.status = 'CONFIRMED'
        AND a.service_starts_at > $1::timestamptz
        AND a.service_starts_at <= $2::timestamptz
      ORDER BY a.service_starts_at ASC
@@ -267,6 +288,7 @@ export async function runDueAppointmentRemindersCycle(params: {
   summary.checkedCount = rows.length;
 
   const reminderTemplateId =
+    reminderTarget.bodyId ||
     smsConfig.reminderTemplate ||
     (smsConfig.provider === 'melipayamak'
       ? DEFAULT_MELIPAYAMAK_REMINDER_TEMPLATE_ID
@@ -277,6 +299,12 @@ export async function runDueAppointmentRemindersCycle(params: {
       row.service_starts_at instanceof Date
         ? row.service_starts_at.getTime()
         : new Date(row.service_starts_at).getTime();
+    const createdAtMs =
+      row.created_at instanceof Date
+        ? row.created_at.getTime()
+        : row.created_at
+          ? new Date(row.created_at).getTime()
+          : null;
 
     const dueStage = resolveDueReminderStage({
       serviceStartsAtMs: startsAtMs,
@@ -284,6 +312,7 @@ export async function runDueAppointmentRemindersCycle(params: {
       sent24h: Boolean(row.sent_24h),
       sent3h: Boolean(row.sent_3h),
       smsReminder24h: row.sms_reminder_24h !== false,
+      createdAtMs,
     });
 
     if (!dueStage) {

@@ -13,7 +13,7 @@ import {
   SubscriptionStatus,
 } from '../../types';
 
-const VALID_TEST_SHEBA = 'IR120170000000123456789012';
+const VALID_TEST_SHEBA = 'IR050170000000123456789012';
 
 const baseBusiness: BusinessItem = {
   id: 'biz-test-1',

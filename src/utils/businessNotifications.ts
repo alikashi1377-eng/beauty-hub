@@ -1,4 +1,4 @@
-import type { PlatformBusinessNoticeItem } from '../types';
+import { AppointmentStatus, type AppointmentItem, type PlatformBusinessNoticeItem } from '../types';
 
 export const BUSINESS_WELCOME_NOTICE_TITLE =
   'به تایم‌تو خوش آمدید! کسب‌وکار شما آماده جذب مشتری است';
@@ -281,4 +281,83 @@ export function dispatchBusinessPushNotification(params: {
     params.body,
     params.tag || `timeto-${params.event.toLowerCase()}`
   );
+}
+
+export interface BusinessAppointmentSnapshot {
+  status: AppointmentStatus;
+  dateJalali: string;
+  timeSlot: string;
+}
+
+export interface BusinessDetectedNotification {
+  event: 'NEW_BOOKING' | 'CANCELLED' | 'RESCHEDULED';
+  title: string;
+  body: string;
+  tag: string;
+}
+
+/**
+ * گارد جلوگیری از ارسال اعلان‌های کاذب روی نوبت‌های قدیمی در زمان بارگذاری اولیه داده‌ها
+ */
+export function shouldWaitBeforeInitializingNotificationSnapshot(params: {
+  isLoadingInitialData: boolean;
+  isBusinessWorkspaceLoading?: boolean;
+}): boolean {
+  return Boolean(params.isLoadingInitialData || params.isBusinessWorkspaceLoading);
+}
+
+/**
+ * تشخیص نوبت‌های جدید یا لغو/تغییریافته برای ارسال اعلان لحظه‌ای روی دستگاه صاحب کسب‌وکار
+ */
+export function detectBusinessAppointmentTransitions(params: {
+  previousMap: Record<string, BusinessAppointmentSnapshot>;
+  currentAppointments: AppointmentItem[];
+}): BusinessDetectedNotification[] {
+  const alerts: BusinessDetectedNotification[] = [];
+
+  for (const apt of params.currentAppointments) {
+    const prev = params.previousMap[apt.id];
+    const custLabel = apt.customerName || 'مشتری جدید';
+    const srvLabel = apt.serviceTitle || 'خدمات زیبایی';
+
+    if (!prev) {
+      if (
+        apt.status === AppointmentStatus.Pending ||
+        apt.status === AppointmentStatus.Confirmed
+      ) {
+        alerts.push({
+          event: 'NEW_BOOKING',
+          title: `رزرو جدید در ${apt.businessName || 'سالن شما'}`,
+          body: `${custLabel} · ${srvLabel} (${apt.dateJalali} ساعت ${apt.timeSlot})`,
+          tag: `timeto-biz-new-${apt.id}`,
+        });
+      }
+      continue;
+    }
+
+    if (
+      prev.status !== AppointmentStatus.Cancelled &&
+      apt.status === AppointmentStatus.Cancelled &&
+      apt.cancelledByRole !== 'BUSINESS_OWNER'
+    ) {
+      alerts.push({
+        event: 'CANCELLED',
+        title: `لغو نوبت توسط ${custLabel}`,
+        body: `${srvLabel} · ${apt.dateJalali} ساعت ${apt.timeSlot}`,
+        tag: `timeto-biz-cancel-${apt.id}`,
+      });
+    } else if (
+      apt.status !== AppointmentStatus.Cancelled &&
+      (prev.dateJalali !== apt.dateJalali || prev.timeSlot !== apt.timeSlot)
+    ) {
+      alerts.push({
+        event: 'RESCHEDULED',
+        title: `تغییر زمان نوبت ${custLabel}`,
+        body: `${srvLabel} · زمان جدید: ${apt.dateJalali} ساعت ${apt.timeSlot}`,
+        tag: `timeto-biz-resched-${apt.id}-${apt.dateJalali}-${apt.timeSlot}`,
+      });
+    }
+  }
+
+  return alerts;
 }

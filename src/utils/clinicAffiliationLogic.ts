@@ -810,8 +810,68 @@ export function resolveBusinessDomainKitCategories(
   };
 }
 
+const IRAN_SHETAB_BANK_BINS = new Set<string>([
+  '603799', // ملی
+  '589210', // سپه
+  '627648', // توسعه صادرات
+  '207177', // توسعه صادرات
+  '627961', // صنعت و معدن
+  '603770', // کشاورزی
+  '639217', // کشاورزی
+  '628023', // مسکن
+  '627760', // پست بانک
+  '502908', // توسعه تعاون
+  '627412', // اقتصاد نوین
+  '622106', // پارسیان
+  '639194', // پارسیان
+  '627884', // پارسیان
+  '502229', // پاسارگاد
+  '639347', // پاسارگاد
+  '627488', // کارآفرین
+  '502910', // کارآفرین
+  '621986', // سامان / بلوبانک
+  '639346', // سینا
+  '639607', // سرمایه
+  '636214', // آینده
+  '502806', // شهر
+  '504706', // شهر
+  '502938', // دی
+  '603769', // صادرات
+  '610433', // ملت
+  '991975', // ملت
+  '627353', // تجارت
+  '585983', // تجارت
+  '589463', // رفاه کارگران
+  '627381', // انصار
+  '639370', // مهر اقتصاد
+  '639599', // قوامین
+  '505801', // کوثر
+  '636949', // حکمت ایرانیان
+  '505416', // گردشگری
+  '505785', // ایران‌زمین
+  '606373', // قرض‌الحسنه مهر ایران
+  '504172', // قرض‌الحسنه رسالت
+  '585947', // خاورمیانه
+  '606256', // ملل
+  '507677', // نور
+  '636795', // مرکزی
+  '628157', // اعتباری توسعه
+  '505809', // خاورمیانه
+  '581672', // شاپرک
+]);
+
+function computeIso7064Mod97(numericString: string): number {
+  let remainder = 0;
+  for (let i = 0; i < numericString.length; i += 1) {
+    const digit = numericString.charCodeAt(i) - 48;
+    if (digit < 0 || digit > 9) return -1;
+    remainder = (remainder * 10 + digit) % 97;
+  }
+  return remainder;
+}
+
 /**
- * اعتبارسنجی دقیق شماره شبا ۲۴ رقمی ایران (تبدیل ارقام فارسی/عربی به انگلیسی و الزام دقیق ۲۴ رقم)
+ * اعتبارسنجی دقیق شماره شبا ۲۴ رقمی ایران (استاندارد ISO 7064 Mod-97 + رد ارقام تکراری)
  */
 export function hasValidIranianSheba(sheba?: string | null): boolean {
   const normalized = String(sheba || '')
@@ -821,7 +881,74 @@ export function hasValidIranianSheba(sheba?: string | null): boolean {
     .replace(/-/g, '')
     .toUpperCase()
     .replace(/^IR/, '');
-  return /^\d{24}$/.test(normalized);
+  if (!/^\d{24}$/.test(normalized)) return false;
+  if (/^(\d)\1{23}$/.test(normalized)) return false;
+  // ISO 7064 Mod-97: move "IR" (I=18, R=27) + 2 check digits to end => remainder must equal 1
+  const rearranged = `${normalized.slice(2)}1827${normalized.slice(0, 2)}`;
+  return computeIso7064Mod97(rearranged) === 1;
+}
+
+/**
+ * اعتبارسنجی شماره کارت ۱۶ رقمی شتاب ایران (الگوریتم Luhn + پیش‌شماره معتبر بانک‌های ایران + رد الگوهای جعلی)
+ */
+export function hasValidIranianBankCard(card?: string | null): boolean {
+  const digits = String(card || '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/\D/g, '');
+  if (!/^\d{16}$/.test(digits)) return false;
+  if (/^(\d)\1{15}$/.test(digits)) return false;
+  // رد الگوهای چهاررقمی تکراری مثل 1111222233334444
+  if (/^(\d)\1{3}(\d)\2{3}(\d)\3{3}(\d)\4{3}$/.test(digits)) return false;
+  if (!IRAN_SHETAB_BANK_BINS.has(digits.slice(0, 6))) return false;
+
+  let sum = 0;
+  for (let i = 0; i < 16; i += 1) {
+    let val = digits.charCodeAt(i) - 48;
+    if (i % 2 === 0) {
+      val *= 2;
+      if (val > 9) val -= 9;
+    }
+    sum += val;
+  }
+  return sum % 10 === 0;
+}
+
+/**
+ * فیلتر یکپارچه پرسنل داخلی فعال یک کسب‌وکار میزبان (حذف رکورد مجازی spec-ind-<bizId> در سالن/کلینیک)
+ */
+export function filterHostInternalSpecialistsForAssignment(params: {
+  business: Pick<BusinessItem, 'id' | 'slug' | 'type'>;
+  internalSpecialists: SpecialistItem[];
+  seenAffiliatedBusinessIds?: Set<string>;
+}): SpecialistItem[] {
+  const { business, internalSpecialists, seenAffiliatedBusinessIds } = params;
+  return (internalSpecialists || []).filter(
+    (sp) =>
+      (sp.businessId === business.id ||
+        (Boolean(business.slug) && sp.businessId === business.slug)) &&
+      sp.isActive !== false &&
+      !(
+        sp.id === `spec-ind-${business.id}` &&
+        business.type !== BusinessType.IndependentSpecialist
+      ) &&
+      (!sp.linkedSpecialistBusinessId ||
+        !seenAffiliatedBusinessIds?.has(sp.linkedSpecialistBusinessId))
+  );
+}
+
+/**
+ * شمارش دقیق متخصصان فعالِ مشمول سهمیه پلن اشتراک (متخصصان غیرفعال و رکورد مجازی spec-ind شمارش نمی‌شوند)
+ */
+export function countActiveInternalSpecialistsForQuota(
+  business: Pick<BusinessItem, 'id' | 'slug' | 'type'> | null | undefined,
+  specialists: SpecialistItem[]
+): number {
+  if (!business) return 0;
+  return filterHostInternalSpecialistsForAssignment({
+    business,
+    internalSpecialists: specialists,
+  }).length;
 }
 
 export function getBusinessTypeDisplayLabel(
