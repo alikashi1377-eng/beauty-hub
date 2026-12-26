@@ -11386,6 +11386,110 @@ export const BusinessMarketingPage: React.FC<{
                   />
                   <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleAddCustomPhone}
+                  >
+                    + افزودن
+                  </Button>
+                </div>
+
+                {customRecipients.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#475569]">
+                    {customRecipients.map((r) => (
+                      <span
+                        key={r.phone}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#F1F5F9] px-2 py-1 text-[11px] font-bold text-[#061138]"
+                      >
+                        <span dir="ltr" className="tabular-nums">
+                          {toPersianDigits(r.phone)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`حذف شماره ${r.phone}`}
+                          onClick={() =>
+                            setCustomRecipients((prev) =>
+                              prev.filter((item) => item.phone !== r.phone)
+                            )
+                          }
+                          className="text-[#DC2626] hover:text-[#991B1B] cursor-pointer leading-none"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* متن پیامک و ارسال */}
+              <div className="lg:col-span-7 space-y-3">
+                <FormField id="sms-msg-body" label="متن پیامک ارسالی" required>
+                  <Textarea
+                    id="sms-msg-body"
+                    rows={4}
+                    value={smsMessageText}
+                    onChange={(e) => setSmsMessageText(e.target.value)}
+                  />
+                </FormField>
+
+                {(() => {
+                  const chosenPhones = extractUniqueValidPhonesForCopy([
+                    ...bizCustomers
+                      .filter((c) => selectedCustomerIds.includes(c.id))
+                      .map((c) => c.phone || c.phoneMasked),
+                    ...customRecipients.map((r) => r.phone),
+                  ]);
+                  const singleLinks =
+                    chosenPhones.length === 1
+                      ? buildOwnerShareMessageLinks(chosenPhones[0], smsMessageText)
+                      : null;
+                  return (
+                    <div className="pt-2 border-t border-[#F1F5F9] flex flex-wrap items-center justify-between gap-2.5">
+                      <span className="text-xs text-[#64748B] tabular-nums">
+                        شماره‌های معتبر انتخاب‌شده:{' '}
+                        <strong className="text-[#061138]">
+                          {toPersianDigits(chosenPhones.length)} نفر
+                        </strong>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={chosenPhones.length === 0}
+                          onClick={() => {
+                            void navigator.clipboard
+                              ?.writeText(chosenPhones.join('\n'))
+                              .then(() =>
+                                showToast(
+                                  `${toPersianDigits(chosenPhones.length)} شماره موبایل کپی شد ✓`
+                                )
+                              )
+                              .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                          }}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>کپی شماره‌ها</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={!smsMessageText.trim()}
+                          onClick={() => {
+                            void navigator.clipboard
+                              ?.writeText(smsMessageText)
+                              .then(() => showToast('متن پیام کپی شد ✓'))
+                              .catch(() => showToast('امکان کپی خودکار وجود نداشت.', 'info'));
+                          }}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>کپی متن پیام</span>
+                        </Button>
+                        {singleLinks?.isValidMobile ? (
+                          <>
+                            <a
                               href={singleLinks.smsHref}
                               className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-[#0057FF] hover:bg-[#0044CC] text-white text-xs font-extrabold transition-colors"
                             >
